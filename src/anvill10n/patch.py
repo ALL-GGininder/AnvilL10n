@@ -7,23 +7,26 @@
 """
 
 import json
+import re
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from anvill10n import records
-from anvill10n.extract import GRAPH, PAIR_FORMS, Extractor, mcfunction, syntax
+from anvill10n.extract import GRAPH, PAIR_FORMS, Extractor, itemmodel, mcfunction, syntax
 from anvill10n.extract.jsonfile import parse
 from anvill10n.extract.world import get_plain, source_type
 from anvill10n.nbt import NbtError, Tag, from_plain, replace_at, to_plain
 from anvill10n.nbt import parse as parse_nbt
 from anvill10n.nbt import write as write_nbt
 from anvill10n.records import Record, sha256, write_atomic
-from anvill10n.refgraph import swap_site
+from anvill10n.refgraph import PAIR_KINDS, swap_site
 from anvill10n.textcomp import ComponentError, MarkupError, dumps
 from anvill10n.textcomp.markup import visible_text
-from anvill10n.workspace import RAW, WorkspaceError, baseline_file, commit, read_manifest
+from anvill10n.workspace import (
+    RAW, WorkspaceError, baseline_file, begin_change, commit, finish_change, read_manifest, unfinished,
+)  # fmt: skip
 
 APPLIED = "l10n/applied.json"  # 檔案 → 最後一次寫入的內容的 SHA-256
 
@@ -37,6 +40,7 @@ MAX_COMMAND = 32_500  # 命令方塊的指令長度上限
 _WORLD = ("region", "entities", "level", "scoreboard", "playerdata", "storage", "structure")
 _BATCH_OF = {"lang": 1, "pack_mcmeta": 1, **dict.fromkeys(_WORLD, 3)}  # 其餘都是資料包的內容，屬於第 2 批
 _READY = (records.TRANSLATED, records.PATCHED)
+_LANG = re.compile(r".*assets/[^/]+/lang/en_us\.json")
 
 
 class _PairFailed(Exception):
@@ -77,6 +81,7 @@ class Patcher:
         self.records = records.load(workspace)
         self.applied: dict[str, str] = _load_applied(workspace)
         self._imported = imported_hashes(workspace)
+        self._interrupted = list(unfinished(workspace).values())  # 寫到一半中斷的檔案
         graph = workspace / GRAPH
         self.pairs: dict[str, list[dict]] = (
             json.loads(graph.read_text(encoding="utf-8")).get("pairs", {}) if graph.exists() else {}
@@ -87,20 +92,27 @@ class Patcher:
     def apply(self, batch: int, files: Collection[str] = ()) -> ApplyResult:
         self.batch = batch
         result = ApplyResult()
+        files = set(files)
         while True:
             try:
                 outputs = self._build(batch, files, result)
                 break
             except _PairFailed as error:
                 # 名稱有一處改不動，整組都保留原文，重新組一次
-                self._fail(self._pair_records(error.name), result)
+                group = self._pair_records(error.name)
+                self._fail(group, result)
+                # 先前可能已經寫進別的檔案，也要一起改回原文，機關的兩邊才會一致
+                files |= {record.file for record in group} | {site["file"] for site in self.pairs.get(error.name, ())}
                 result.patched = 0
         # 全部組好、確認都沒問題後才開始寫入
-        records.save(self.workspace, self.records)
-        result.files = self._write(outputs, f"apply: 第 {batch} 批，{BATCHES[batch]}（{result.patched} 筆）")
+        message = f"apply: 第 {batch} 批，{BATCHES[batch]}（{result.patched} 筆）"
+        result.files = self._write(outputs, f"apply --batch {batch}", message)
         return result
 
-    def _write(self, outputs: Mapping[Path, bytes], message: str) -> list[str]:
+    def _write(self, outputs: Mapping[Path, bytes], command: str, message: str) -> list[str]:
+        """寫入檔案與紀錄；中途中斷時，重新執行 command 就能完成。"""
+        begin_change(self.workspace, command, {self._key(path): sha256(data) for path, data in outputs.items()})
+        records.save(self.workspace, self.records)
         changed = []
         for path, data in outputs.items():
             if not path.exists() or path.read_bytes() != data:
@@ -109,6 +121,7 @@ class Patcher:
             self.applied[self._key(path)] = sha256(data)
         _save_applied(self.workspace, self.applied)
         commit(self.workspace, message)
+        finish_change(self.workspace, command)
         return changed
 
     def write_files(self, contents: Mapping[str, bytes], message: str) -> list[str]:
@@ -116,7 +129,7 @@ class Patcher:
         outputs = {self.files[file]: data for file, data in contents.items()}
         for path, data in outputs.items():
             self._refuse_if_edited(path, data)
-        return self._write(outputs, message)
+        return self._write(outputs, "media apply", message)
 
     def _build(self, batch: int, files: Collection[str], result: ApplyResult) -> dict[Path, bytes]:
         """組出這一批要寫入的所有檔案。"""
@@ -125,21 +138,62 @@ class Patcher:
         for name in self.names:
             for site in self.pairs[name]:
                 self.sites[site["file"]].append((name, site))
+        conditions = {site["file"] for sites in self.pairs.values() for site in sites}
 
         by_file: dict[str, list[Record]] = defaultdict(list)
         for record in self.records:
             by_file[record.file].append(record)
         outputs: dict[Path, bytes] = {}
-        for file in dict.fromkeys([*by_file, *self.sites]):
+        for file in dict.fromkeys([*by_file, *sorted(conditions)]):
             relevant = [r for r in by_file[file] if batch_of(r) == batch]
             changes = any(r.status in _READY for r in relevant) or (batch == 4 and file in self.sites)
-            if not changes and not (file in files and (relevant or batch == 4)):
+            # 寫入過、但譯文後來拿掉了，也要重新產生，地圖才會回到原文
+            outdated = self._is_written(file) and (relevant or (batch == 4 and file in conditions) or file in files)
+            if not changes and not outdated:
                 continue
             wanted = [r for r in by_file[file] if batch_of(r) == batch or r.status == records.PATCHED]
             for path, data in self._file(file, wanted, result).items():
                 self._refuse_if_edited(path, data)
                 outputs[path] = data
+        for file in self.model_files():
+            path, data = self.files[file], self.item_model(file)[0].encode("utf-8")
+            if self._is_written(file) or data != path.read_bytes():
+                self._refuse_if_edited(path, data)
+                outputs[path] = data
         return outputs
+
+    def model_files(self) -> list[str]:
+        """資源包裡依名稱選擇模型的檔案；格式錯誤的留給 validate 回報。"""
+        found = []
+        for file in (f for pack in self.extractor.packs if not pack.is_data for f in self.extractor.model_files(pack)):
+            try:
+                if itemmodel.names_in(self._original(file, []).decode("utf-8")):
+                    found.append(file)
+            except (ComponentError, UnicodeDecodeError):
+                continue
+        return found
+
+    def item_model(self, file: str) -> tuple[str, list[itemmodel.Clash]]:
+        """依目前寫進地圖的名稱，組出模型檔的內容。"""
+        names: dict[str, set[str]] = defaultdict(set)
+        for record in self.records:
+            if record.status == records.PATCHED and record.kind in PAIR_KINDS:
+                names[record.markup].add(record.translation)
+        original = self._original(file, []).decode("utf-8")
+        return itemmodel.add_names(original, names, self.extractor.profile.text_format)
+
+    def _is_written(self, file: str) -> bool:
+        """這個工具寫入過這個檔案（語言檔則是它的 zh_tw.json）。"""
+        key = self._key(self.output_path(file))
+        return key in self.applied or any(key in interrupted for interrupted in self._interrupted)
+
+    def output_path(self, file: str) -> Path:
+        """這個檔案的譯文寫在哪裡；語言檔寫在旁邊的 zh_tw.json，其他都是原檔。"""
+        path = self.files[file]
+        if not _LANG.fullmatch(file):
+            return path
+        chinese = self._chinese_name(file)
+        return self.files[chinese] if chinese else path.with_name("zh_tw.json")
 
     def _file(self, file: str, wanted: list[Record], result: ApplyResult) -> dict[Path, bytes]:
         if wanted and wanted[0].source_type == "lang":
@@ -190,8 +244,8 @@ class Patcher:
         if not path.exists():
             return
         key, current = self._key(path), path.read_bytes()
-        # 內容已經和要寫入的相同：上次寫到一半中斷，可以繼續
-        if current != output and sha256(current) not in (self.applied.get(key), self._imported.get(key)):
+        known = [self.applied.get(key), self._imported.get(key), *(files.get(key) for files in self._interrupted)]
+        if current != output and sha256(current) not in known:
             raise WorkspaceError(f"檔案在匯入後被其他程式改過，沒有寫入任何東西：{key}")
 
     def _original(self, file: str, found: list[Record]) -> bytes:
@@ -281,7 +335,8 @@ class Patcher:
     def _world_file(self, file: str, found: list[Record], result: ApplyResult) -> dict[Path, bytes]:
         """只重寫有譯文的區塊；區塊裡也只有文字所在的位置會變。"""
         data = self._original(file, found)
-        container = self.extractor.open_container(file, data)
+        # .mcc 和 .mca 是同一份內容，兩個都要用匯入時的樣子
+        container = self.extractor.open_container(file, data, lambda external: self._original(external, []))
         chunks: dict[int, dict[str, list[Record]]] = defaultdict(lambda: defaultdict(list))
         for record in found:
             if record.status in _READY:
@@ -314,6 +369,9 @@ class Patcher:
             changed[chunk] = write_nbt(root_name, root)
         output, externals = container.write(changed)
         folder = self.files[file].parent
+        for name, original in container.externals.items():  # 譯文都拿掉的大型區塊也要回到原樣
+            if name not in externals and (folder / name).read_bytes() != original:
+                externals[name] = original
         return {self.files[file]: output, **{folder / name: extra for name, extra in externals.items()}}
 
     def _replace_in_nbt(self, root: Tag, group: list[Record]) -> None:
@@ -397,14 +455,16 @@ class Patcher:
 
     def existing_chinese(self, file: str) -> tuple[Path, str] | None:
         """地圖原本就有的 zh_tw.json。"""
+        if (chinese := self._chinese_name(file)) is None:
+            return None
+        path = self.files[chinese]
+        return path, baseline_file(self.workspace, path).decode("utf-8")
+
+    def _chinese_name(self, file: str) -> str | None:
         for pack in self.extractor.packs:
             for name, effective in pack.files.items():
                 if effective == file:
-                    chinese = pack.files.get(name.replace("en_us.json", "zh_tw.json"))
-                    if chinese is None:
-                        return None
-                    path = self.files[chinese]
-                    return path, baseline_file(self.workspace, path).decode("utf-8")
+                    return pack.files.get(name.replace("en_us.json", "zh_tw.json"))
         return None
 
 
@@ -481,23 +541,23 @@ def _save_applied(workspace: Path, applied: dict[str, str]) -> None:
 
 def sync_after_rollback(workspace: Path) -> None:
     """地圖還原後，讓紀錄的狀態和地圖的實際內容一致。"""
-    if not (workspace / APPLIED).exists():
+    if not (workspace / APPLIED).exists() and not unfinished(workspace):
         return
-    applied = {
-        name: digest
-        for name, digest in _load_applied(workspace).items()
-        if (workspace / name).exists() and sha256((workspace / name).read_bytes()) == digest
-    }
     patcher = Patcher(workspace)
+    with_records = {patcher._key(patcher.output_path(record.file)) for record in patcher.records}
+    applied = {}
+    for name, digest in _load_applied(workspace).items():
+        if (workspace / name).exists():
+            current = sha256((workspace / name).read_bytes())
+            # 沒有對應紀錄的檔案（例如物品模型、圖片）不影響狀態，內容就是還原後的樣子
+            if current == digest or name not in with_records:
+                applied[name] = current
     for record in patcher.records:
         if record.status != records.PATCHED:
             continue
-        path = patcher.files[record.file]
-        if record.source_type == "lang":
-            existing = patcher.existing_chinese(record.file)
-            path = existing[0] if existing else path.with_name("zh_tw.json")
-        if patcher._key(path) not in applied:
+        if patcher._key(patcher.output_path(record.file)) not in applied:
             record.status = records.TRANSLATED
     records.save(workspace, patcher.records)
     _save_applied(workspace, applied)
     commit(workspace, "rollback: 更新紀錄")
+    finish_change(workspace)

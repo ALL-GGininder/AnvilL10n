@@ -8,6 +8,8 @@
       packs/        不在存檔裡、另外指定的資源包
       l10n/map.json 還原成原本形式需要的資訊
       out/          匯出結果（不進 git）
+      .lock         正在使用這個工作區的程序會鎖住它（不進 git）
+      unfinished.json  寫到一半、還沒完成的指令；平常不存在（不進 git）
       .git          這張地圖自己的版本紀錄，標籤 baseline 是匯入時的狀態
 
 原始地圖只讀取，不寫入。
@@ -28,7 +30,7 @@ import time
 import warnings
 import zipfile
 import zlib
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -44,6 +46,8 @@ MAX_PATH = 240  # Windows 傳統路徑上限是 260，保留餘裕給暫存檔�
 BASELINE = "baseline"
 RAW = "__raw__"  # 檔名無法直接放在磁碟上的檔案，改以編號存放
 MANIFEST = "l10n/map.json"
+LOCK = ".lock"
+UNFINISHED = "unfinished.json"
 
 _CHUNK = 1024 * 1024
 _RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?", re.IGNORECASE)
@@ -478,6 +482,8 @@ def _usable(part: str) -> bool:
 def export(workspace: Path, out: Path | None = None) -> Path:
     """把工作區還原成原本的形式（資料夾或 zip）。不會覆蓋已存在的檔案。"""
     manifest = read_manifest(workspace)
+    if problem := unfinished_problem(workspace):
+        raise WorkspaceError(problem)
     source = manifest["source"]
     out = Path(out) if out is not None else workspace / "out" / source["name"]
     if out.exists():
@@ -625,6 +631,78 @@ def _zip_info(record: dict) -> zipfile.ZipInfo:
     return info
 
 
+# ---------------------------------------------------------------- 同時執行與中斷
+
+
+@contextmanager
+def lock(workspace: Path) -> Iterator[None]:
+    """同一個工作區一次只讓一個程序使用；已經有人在用時丟出 WorkspaceError。
+
+    每個步驟都是讀入整份 strings.jsonl、處理、再存回去，兩個指令同時執行時，後存的會蓋掉
+    先存的。使用作業系統的檔案鎖，所以程式當掉時會自動解除。
+    """
+    read_manifest(workspace)
+    with (workspace / LOCK).open("a+b") as file:
+        try:
+            _lock(file)
+        except OSError as error:
+            raise WorkspaceError(f"另一個指令正在使用這個工作區，請等它完成再執行：{workspace}") from error
+        try:
+            yield
+        finally:
+            _lock(file, release=True)
+
+
+def _lock(file, *, release: bool = False) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        file.seek(0)
+        msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK if release else msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(file, fcntl.LOCK_UN if release else fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def begin_change(workspace: Path, command: str, hashes: Mapping[str, str]) -> None:
+    """開始寫入地圖之前留下記號；到 finish_change 為止如果中斷，地圖可能只改了一半。
+
+    command 是重新執行就能完成的指令；hashes 是打算寫入的檔案與內容的 SHA-256，之後才認得
+    出哪些檔案是自己寫的。
+    """
+    _save_unfinished(workspace, {**unfinished(workspace), command: dict(hashes)})
+
+
+def finish_change(workspace: Path, command: str | None = None) -> None:
+    """command 已經完成；省略時代表地圖已經還原，先前沒做完的都不必再做。"""
+    left = {} if command is None else unfinished(workspace)
+    left.pop(command, None)
+    _save_unfinished(workspace, left)
+
+
+def unfinished(workspace: Path) -> dict[str, dict[str, str]]:
+    """中斷而沒有完成的指令 → 它打算寫入的檔案。"""
+    path = workspace / UNFINISHED
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def unfinished_problem(workspace: Path) -> str | None:
+    if commands := "、".join(sorted(unfinished(workspace))):
+        return f"先前的寫入中斷了，地圖可能只改了一半；請重新執行 {commands}，或用 rollback 還原"
+    return None
+
+
+def _save_unfinished(workspace: Path, content: dict) -> None:
+    path = workspace / UNFINISHED
+    if not content:
+        path.unlink(missing_ok=True)
+        return
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(content, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(temporary, path)
+
+
 # ---------------------------------------------------------------- 工作區紀錄
 
 
@@ -737,7 +815,7 @@ def _init_git(workspace: Path) -> None:
     # info/attributes 優先於地圖自帶的 .gitattributes，確保 git 不改動任何位元組
     attributes = "* -text -ident -filter -working-tree-encoding\n"
     (info / "attributes").write_text(attributes, encoding="utf-8", newline="\n")
-    (info / "exclude").write_text("/out/\n", encoding="utf-8", newline="\n")
+    (info / "exclude").write_text(f"/out/\n/{LOCK}\n/{UNFINISHED}\n", encoding="utf-8", newline="\n")
     commit(workspace, "baseline: 匯入原始地圖")
     _git(workspace, "tag", BASELINE)
 

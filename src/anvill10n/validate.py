@@ -5,23 +5,23 @@
 
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from anvill10n import guardrail, records
-from anvill10n.extract import Extractor, mcfunction, world
+from anvill10n.extract import Extractor, itemmodel, mcfunction, world
 from anvill10n.extract.jsonfile import JsonError, LineIndex, parse
 from anvill10n.extract.packs import Pack
 from anvill10n.nbt import NbtError
 from anvill10n.nbt import parse as parse_nbt
-from anvill10n.patch import Patcher, imported_hashes
+from anvill10n.patch import Patcher, batch_of, imported_hashes
 from anvill10n.records import sha256, write_atomic
 from anvill10n.refgraph import PAIR_KINDS
 from anvill10n.textcomp import ComponentError
 from anvill10n.textcomp.markup import visible_text
-from anvill10n.workspace import baseline_file, commit
+from anvill10n.workspace import baseline_file, commit, unfinished_problem
 
 REPORT = "l10n/validate_report.json"
 
@@ -31,7 +31,7 @@ _LANG = re.compile(r"assets/([^/]+)/lang/en_us\.json")
 
 @dataclass(frozen=True)
 class Issue:
-    kind: str  # bom、encoding、json、command、missing_key、arguments、nbt、missing、pair
+    kind: str  # bom、encoding、json、command、missing_key、arguments、nbt、missing、pair、name、model、unfinished
     file: str
     line: int
     message: str
@@ -43,6 +43,7 @@ class Report:
     issues: list[Issue]
     counts: dict[str, int]  # 狀態 → 筆數
     untranslated: list[dict]  # 沒有寫入譯文的文字與原因
+    notices: list[str]  # 不算錯誤，但匯出前要知道的事
 
     @property
     def new_issues(self) -> list[Issue]:
@@ -61,6 +62,7 @@ def validate(workspace: Path) -> Report:
              "status": r.status, "reason": r.reason}
             for r in found if r.status != records.PATCHED
         ],
+        checker.notices,
     )  # fmt: skip
     text = json.dumps(asdict(report), ensure_ascii=False, indent=1)
     write_atomic(workspace / REPORT, f"{text}\n".encode("utf-8", "replace"))
@@ -74,8 +76,11 @@ class _Checker:
         self.extractor = Extractor(workspace)
         self.patcher = Patcher(workspace)
         self.imported = imported_hashes(workspace)
+        self.notices: list[str] = []
 
     def run(self) -> Iterator[Issue]:
+        if problem := unfinished_problem(self.workspace):
+            yield Issue("unfinished", "", 0, problem)
         for pack in self.extractor.packs:
             for name, file in {"pack.mcmeta": f"{pack.prefix}pack.mcmeta", **pack.files}.items():
                 path = self.extractor.files[file]
@@ -85,6 +90,8 @@ class _Checker:
                 yield from self._language_files(pack)
         yield from self._world_files()
         yield from self._pairs()
+        yield from self._item_names()
+        yield from self._item_models()
 
     def _file(self, file: str, path: Path, *, is_function: bool) -> Iterator[Issue]:
         if not path.exists():
@@ -151,6 +158,49 @@ class _Checker:
                 yield Issue("pair", file, line, f"「{name}」在這裡還是原文，但其他地方已改成「{target}」：{place}")
             if extractor.references.reason_for(target) is None:
                 yield Issue("pair", "", 0, f"找不到比對「{target}」的條件，原文是「{name}」")
+
+    def _item_names(self) -> Iterator[Issue]:
+        """同名的物品要用同一個譯名，否則不能堆疊，交易與寶庫也認不出來。"""
+        places: dict[str, dict[str, list[records.Record]]] = defaultdict(lambda: defaultdict(list))
+        waiting: dict[str, set[int]] = defaultdict(set)  # 名稱 → 還沒寫入的批次
+        for record in self.patcher.records:
+            if record.kind != "item_name" or not record.markup:
+                continue
+            name = record.raw_text_joined.strip()
+            if record.status == records.TRANSLATED:
+                waiting[name].add(batch_of(record))
+            else:
+                shown = visible_text(record.translation).strip() if record.status == records.PATCHED else name
+                places[name][shown].append(record)
+        for name, found in sorted(places.items()):
+            if len(found) > 1:
+                rare = min(found.values(), key=len)[0]  # 最少的那一種多半就是漏改的
+                variants = "、".join(f"「{shown}」{len(group)} 處" for shown, group in found.items())
+                message = f"物品「{name}」在地圖裡有不同的名稱：{variants}（例如 {rare.place}）"
+                yield Issue("name", rare.file, rare.line, message)
+        # 只寫入部分批次時，同一種物品會有的是中文、有的還是英文
+        mixed = {name for name in waiting if any(shown != name for shown in places.get(name, ()))}
+        if mixed:
+            batches = "、".join(map(str, sorted(set().union(*(waiting[name] for name in mixed)))))
+            self.notices.append(f"第 {batches} 批還沒寫入，有 {len(mixed)} 種同名的物品名稱不一致，寫完再匯出")
+
+    def _item_models(self) -> Iterator[Issue]:
+        """資源包依名稱選擇模型的條件，要包含地圖裡用到的譯名。"""
+        for file in self.patcher.model_files():
+            expected, clashes = self.patcher.item_model(file)
+            line = LineIndex(expected)
+            for clash in clashes:
+                message = f"「{clash.name}」和「{clash.other}」都翻成「{clash.target}」，資源包無法用名稱分辨；請改成不同的譯名"
+                yield Issue("model", file, line(clash.position), message)
+            try:
+                current = itemmodel.names_in(self.extractor.read(file))
+            except (ComponentError, UnicodeDecodeError, OSError):
+                continue  # 前面已經回報
+            missing = [shown for key, shown in itemmodel.names_in(expected).items() if key not in current]
+            if missing:
+                names = "、".join(f"「{shown}」" for shown in missing[:5])
+                message = f"選擇模型的條件少了 {len(missing)} 個名稱：{names}；這些物品會失去自訂的外觀"
+                yield Issue("model", file, 1, message)
 
     def _world_files(self) -> Iterator[Issue]:
         """改寫過的世界存檔：每個區塊都要能讀取。原本就損壞的區塊在抽取時已經記錄。"""

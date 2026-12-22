@@ -228,18 +228,29 @@ def test_command_line(tmp_path, capsys):
 # ---------------------------------------------------------------- Gemini（不連網）
 
 FAKE_AGY = '''
-import json, pathlib, re, sys
+import json, os, pathlib, sys, uuid
+here = pathlib.Path(__file__).parent
 prompt = sys.argv[sys.argv.index("-p") + 1]
-state = pathlib.Path(__file__).with_name("calls.txt")
+state = here / "calls.txt"
 calls = state.read_text().split() if state.exists() else []
-limit = int(pathlib.Path(__file__).with_name("limit.txt").read_text())
-if len(calls) >= limit:
+if len(calls) >= int((here / "limit.txt").read_text()):
     print("RESOURCE_EXHAUSTED: quota exceeded (429)", file=sys.stderr); sys.exit(1)
 items = [json.loads(line) for line in prompt.split("\\n") if line.startswith('{"id"')]
 state.write_text(" ".join([*calls, *(item["id"] for item in items)]))
+mode = (here / "mode.txt").read_text()
+if mode == "offline":
+    print("network unreachable", file=sys.stderr); sys.exit(1)
+name = f"conversation-{uuid.uuid4().hex}"
+if mode != "unguarded":  # 批次工具會核對對話紀錄，確認模型沒有動用工具
+    logs = pathlib.Path(os.environ["RGS_AGY_BRAIN"], name, ".system_generated", "logs")
+    logs.mkdir(parents=True)
+    step = {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": []}
+    (logs / "transcript_full.jsonl").write_text(json.dumps(step))
+text = "still English" if mode == "bad" else "譯文"
 answer = [{"id": item["id"], "strings": [
-    {"uid": s["uid"], "action": "TRANSLATE", "text": "譯文"} for s in item["strings"]]} for item in items]
-print(json.dumps({"status": "SUCCESS", "structured_output": {"items": answer}}))
+    {"uid": s["uid"], "action": "TRANSLATE", "text": text} for s in item["strings"]]} for item in items]
+output = {"items": [] if mode == "silent" else answer}
+print(json.dumps({"conversation_id": name, "status": "SUCCESS", "structured_output": output}))
 '''
 
 
@@ -251,7 +262,10 @@ def agy(tmp_path, monkeypatch):
     folder = tmp_path / "agy"
     folder.mkdir()
     (folder / "agy.py").write_text(FAKE_AGY, encoding="utf-8")
+    (folder / "limit.txt").write_text("99")
+    (folder / "mode.txt").write_text("")
     monkeypatch.setenv("RGS_AGY", str(folder / "agy.py"))
+    monkeypatch.setenv("RGS_AGY_BRAIN", str(folder / "brain"))
     monkeypatch.setattr(GeminiEngine, "prepare", lambda self: None)
     return folder
 
@@ -283,6 +297,39 @@ def test_replies_survive_an_interrupted_run(workspace, agy, tmp_path):
         records.save(path, [record("Text")])
         translate(path, GeminiEngine(tmp_path / "work"), None)
         assert states(path) == [("translated", "譯文")]
+
+
+@pytest.mark.parametrize("mode, reason", [("offline", "連不上模型"), ("unguarded", "提前停止")])
+def test_tool_failure_is_not_a_bad_translation(workspace, agy, tmp_path, mode, reason):
+    """網路或工具出錯時要說出來；文字維持待翻譯，修好後重跑就能完成。"""
+    path = workspace(record("Text"))
+    (agy / "mode.txt").write_text(mode)
+    with pytest.raises(EngineError, match=reason):
+        translate(path, GeminiEngine(tmp_path / "work"), None)
+    assert states(path) == [("pending", None)]
+    (agy / "mode.txt").write_text("")
+    translate(path, GeminiEngine(tmp_path / "work"), None)
+    assert states(path) == [("translated", "譯文")]
+
+
+def test_a_text_the_model_never_answers_does_not_block_the_rest(workspace, agy, tmp_path):
+    path = workspace(record("Text"))
+    (agy / "mode.txt").write_text("silent")
+    translate(path, GeminiEngine(tmp_path / "work"), None)
+    assert states(path) == [("guard_failed", None)]
+
+
+def test_retry_asks_the_model_again(workspace, agy, tmp_path):
+    """重翻不合格的文字時，不能拿到上次留下的回覆。"""
+    path = workspace(record("Text"))
+    (agy / "mode.txt").write_text("bad")
+    translate(path, GeminiEngine(tmp_path / "work"), None)
+    assert states(path)[0][0] == "guard_failed"
+    calls = (agy / "calls.txt").read_text().split()
+    assert len(calls) == len(set(calls)) == 3  # 每次重送都真的問了模型
+    (agy / "mode.txt").write_text("")
+    translate(path, GeminiEngine(tmp_path / "work"), None, retry_failed=True)
+    assert states(path) == [("translated", "譯文")]
 
 
 def test_missing_tool_is_explained(tmp_path, monkeypatch):

@@ -3,12 +3,12 @@
 import hashlib
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from anvill10n import records
-from anvill10n.extract import content, mcfunction, syntax, world
+from anvill10n.extract import content, itemmodel, mcfunction, syntax, world
 from anvill10n.extract.jsonfile import JsonError, LineIndex, Node, parse
 from anvill10n.extract.packs import Pack, find_packs
 from anvill10n.nbt import NbtError
@@ -19,7 +19,9 @@ from anvill10n.records import PLACEHOLDER, Record
 from anvill10n.refgraph import PAIR_KINDS, ReferenceGraph, swap_site
 from anvill10n.textcomp import ComponentError
 from anvill10n.textcomp.model import TextFormat
-from anvill10n.workspace import WorkspaceError, changed_since_baseline, commit, map_files, read_manifest
+from anvill10n.workspace import (
+    WorkspaceError, changed_since_baseline, commit, finish_change, map_files, read_manifest,
+)  # fmt: skip
 
 _CHINESE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]")
 _LETTERS = re.compile(r"[A-Za-z\u00c0-\u024f]+")
@@ -75,6 +77,7 @@ def extract(workspace: Path) -> ExtractResult:
     graph = json.dumps(content, ensure_ascii=False, indent=1)
     records.write_atomic(workspace / GRAPH, f"{graph}\n".encode())
     commit(workspace, f"extract: {len(result.records)} 筆文字")
+    finish_change(workspace)  # 地圖和匯入時相同，沒有寫到一半的內容
     return result
 
 
@@ -82,11 +85,20 @@ def extract(workspace: Path) -> ExtractResult:
 _SETTLED = {"model_skip", "server_error", "rebuild_failed"}
 
 
+# 抽取時由程式決定不翻的原因；其他的 skip 是使用者自己標的
+_AUTOMATIC_SKIP = {"already_chinese", "no_letters", "custom_font", "has_zh_tw"}
+
+
 def _keep_translations(new: list[Record], old: list[Record]) -> None:
-    done = {record.uid: record for record in old if record.translation is not None or record.reason in _SETTLED}
+    def is_settled(record: Record) -> bool:
+        by_hand = record.status == records.SKIP and record.reason not in _AUTOMATIC_SKIP
+        return record.translation is not None or record.reason in _SETTLED or by_hand
+
+    done = {record.uid: record for record in old if is_settled(record)}
     for record in new:
         previous = done.get(record.uid)
-        if previous and previous.markup == record.markup and record.status == records.PENDING:
+        # skip 的文字使用者可以自己填譯文；其他狀態（例如 logic_bound）改了也寫不進去
+        if previous and previous.markup == record.markup and record.status in (records.PENDING, records.SKIP):
             record.translation = previous.translation
             # 地圖已經還原成原文，所以先前寫入過的也要重新寫入
             patched = previous.status == records.PATCHED
@@ -117,6 +129,7 @@ class Extractor:
                 result.records += self._data_files(pack, result.ignored)
             else:
                 result.records += self._lang(pack)
+                self._item_models(pack)
         result.records += self._world(result)
         complete = not any(r.reason in ("damaged_chunk", "not_utf8") for r in result.records)
         self.references.mark(result.records, self._can_swap, complete)
@@ -186,6 +199,21 @@ class Extractor:
 
             yield from source.json_fields(fields)
 
+    def _item_models(self, pack: Pack) -> None:
+        """依物品的說明等內容選擇模型的條件。依名稱選擇的不用處理，寫入時會加上譯名。"""
+        for file in self.model_files(pack):
+            try:
+                root = parse(self.read(file).removeprefix("\ufeff"))
+            except (ComponentError, UnicodeDecodeError):
+                continue  # validate 會列出格式錯誤的檔案
+            for condition in itemmodel.other_conditions(root):
+                self.references.add_value(condition.plain(), "item_model", file)
+
+    def model_files(self, pack: Pack) -> list[str]:
+        """資源包裡依物品內容選擇模型的檔案。"""
+        files = [file for name, file in pack.files.items() if itemmodel.FILE.fullmatch(name)]
+        return [file for file in files if self.files[file].exists() and b"component" in self.files[file].read_bytes()]
+
     def _function(self, file: str, function: str) -> Iterator[Record]:
         source = _Source(self, file, "mcfunction", f"函式 {function}")
         if source.text is None:
@@ -247,11 +275,13 @@ class Extractor:
             for chunk, message in container.problems:
                 yield source.damaged(chunk, message)
 
-    def open_container(self, file: str, data: bytes) -> NbtFile | RegionFile:
+    def open_container(
+        self, file: str, data: bytes, read: Callable[[str], bytes] | None = None
+    ) -> NbtFile | RegionFile:
+        """read 讀取同資料夾的 .mcc 檔，參數是工作區裡的檔案；省略時讀目前的內容。"""
         folder = file.rpartition("/")[0]
-        return open_container(
-            Path(file).name, data, lambda name: self.files[f"{folder}/{name}"].read_bytes()
-        )
+        read = read or (lambda external: self.files[external].read_bytes())
+        return open_container(Path(file).name, data, lambda name: read(f"{folder}/{name}"))
 
     def _nbt(self, source: "_Source", kind: str, chunk: int, data: bytes) -> Iterator[Record]:
         try:

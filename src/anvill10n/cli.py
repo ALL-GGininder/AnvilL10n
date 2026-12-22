@@ -5,6 +5,7 @@ import io
 import sys
 from collections import Counter
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
 
 from anvill10n import __version__, glossary, records, visual
@@ -18,7 +19,7 @@ from anvill10n.server import MinecraftNotFound, ServerError
 from anvill10n.servercheck import check_server, heal
 from anvill10n.translate import suggest_terms, translate
 from anvill10n.validate import REPORT, validate
-from anvill10n.workspace import BASELINE, WorkspaceError, commit, export, read_manifest, rollback, scan
+from anvill10n.workspace import BASELINE, WorkspaceError, commit, export, lock, read_manifest, rollback, scan
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -108,8 +109,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments.command is None:
         parser.print_help()
         return 0
+    workspace = getattr(arguments, "workspace", None)
     try:
-        arguments.run(arguments)
+        with lock(workspace) if workspace else nullcontext():
+            arguments.run(arguments)
     except (WorkspaceError, UnsupportedVersion, EngineError, ServerError, MinecraftNotFound, OcrUnavailable) as error:
         print(f"錯誤：{error}", file=sys.stderr)
         return 1
@@ -210,6 +213,8 @@ def _validate(arguments: argparse.Namespace) -> None:
         print("  （原圖就有的，也包括遊戲接受、但這個工具看不懂的指令寫法）")
     for issue in report.new_issues[:20]:
         print(f"  {issue.file}:{issue.line}：{issue.message}")
+    for notice in report.notices:
+        print(f"注意：{notice}")
     reasons = Counter((item["status"], item["reason"]) for item in report.untranslated)
     for (status, reason), count in reasons.most_common():
         print(f"  未寫入譯文 {count} 筆：{status}" + (f"（{reason}）" if reason else ""))

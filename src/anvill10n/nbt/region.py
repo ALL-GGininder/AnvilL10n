@@ -88,6 +88,10 @@ class Region:
             raise RegionError(f"檔名不是 r.X.Z.mca：{self.name}")
         return f"c.{int(match[1]) * 32 + index % 32}.{int(match[2]) * 32 + index // 32}.mcc"
 
+    def externals(self) -> dict[str, bytes]:
+        """讀入的 .mcc 檔：檔名 → 內容。"""
+        return {self.external_name(index): slot.data for index, slot in self._slots.items() if slot.external}
+
     def chunks(self) -> Iterator[tuple[int, bytes]]:
         """（區塊編號, 解壓後的 NBT）；損壞或不支援的區塊記在 problems 並略過。"""
         for index, slot in self._slots.items():

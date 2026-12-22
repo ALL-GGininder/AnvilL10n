@@ -55,32 +55,37 @@ def translate(
     feedback 是先前已知不能用的譯文與原因（uid → 譯文, 問題）；only 限制只翻這些 uid。
     """
     found = records.load(workspace)
-    if retry_failed:
-        for record in found:
-            if record.status == records.GUARD_FAILED:
-                record.status, record.reason, record.translation = records.PENDING, None, None
+    failed = [record for record in found if record.status == records.GUARD_FAILED] if retry_failed else []
+    if failed:
+        engine.forget()
+        for record in failed:
+            record.status, record.reason, record.translation = records.PENDING, None, None
     selected = [record for record in found if only is None or record.uid in only]
     chunks, too_long = chunk(selected, load_calls(workspace))
     for record in too_long:
         record.status, record.reason = records.MANUAL, "too_long"
+    if failed or too_long:
+        records.save(workspace, found)  # 先存檔：中斷後重跑時，這次已經收到的回覆可以沿用
     if limit is not None:
         chunks = _limited(chunks, limit)
 
-    by_uid = {record.uid: record for record in found}
-    wanted = [by_uid[uid] for part in chunks for task in part.tasks for uid in task.uids]
+    main = {uid: task.uid for part in chunks for task in part.tasks for uid in task.uids}  # 重複的文字 → 送出的那一筆
     engine.prepare()
 
     def save(finished: Mapping[str, Outcome]) -> None:
-        for part in chunks:
-            for task in part.tasks:
-                if outcome := finished.get(task.uid):
-                    _apply(outcome, (by_uid[uid] for uid in task.uids))
-        records.save(workspace, found)
+        """只填入這次的譯文；等待模型的期間，使用者可能手動改過 strings.jsonl。"""
+        current = records.load(workspace)
+        for record in current:
+            if record.status == records.PENDING and (outcome := finished.get(main.get(record.uid))):
+                _apply(outcome, [record])
+        records.save(workspace, current)
 
     session = Session(engine, glossary.locked(glossary.load(workspace)), official, found, progress)
     session.rejected |= feedback or {}
     quota = session.run(chunks, save)
     save(session.outcomes)
+    by_uid = {record.uid: record for record in records.load(workspace)}
+    wanted = [by_uid[uid] for uid in main if uid in by_uid]
 
     report = Report(
         engine=engine.name,
@@ -213,7 +218,8 @@ class Session:
                 must_use[name] = target
         reference = self.official.found_in(text) if self.official else {}
         reference = {name: targets for name, targets in reference.items() if name not in must_use}
-        return Batch(strings, must_use, dict(list(reference.items())[:MAX_REFERENCES]))
+        attempt = max(self._attempts[task.uid] for task in tasks)
+        return Batch(strings, must_use, dict(list(reference.items())[:MAX_REFERENCES]), attempt)
 
     def _mention(self, name: str) -> str | None:
         """提到這個名稱的句子，讓模型知道它是什麼。"""

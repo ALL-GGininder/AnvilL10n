@@ -69,7 +69,11 @@ l10n translate workspaces\some_map --limit 20
 l10n translate workspaces\some_map
 ```
 
-想修改某一句時，編輯 `strings.jsonl` 裡那一筆的 `translation`，再重新執行第 5 步。
+網路或翻譯工具出錯時會直接說明原因，還沒翻的文字維持 `pending`；修正後重跑同一個指令即可。
+
+想修改某一句時，編輯 `strings.jsonl` 裡那一筆的 `translation`，再重新執行第 5 步。物品的名稱要把同名的每一筆都改成一樣，否則不能堆疊，也可能無法交易或開啟寶庫；漏改時第 7 步會指出來。
+
+想把某一句改回英文時，把 `status` 改成 `skip`，再重新執行第 5 步。
 
 ### 5. 寫入地圖
 
@@ -85,6 +89,10 @@ l10n translate workspaces\some_map
 ```powershell
 1..4 | ForEach-Object { l10n apply workspaces\some_map --batch $_ }
 ```
+
+同一個工作區一次只能執行一個指令，例如翻譯還沒結束時不能寫入。寫入途中中斷的話，重新執行同一批就會補完；補完之前不能匯出。
+
+資源包如果依物品的名稱決定外觀（`assets/*/items/*.json`），條件會自動加上譯名。
 
 ### 6. 圖片裡的英文（可以略過）
 
@@ -155,9 +163,9 @@ l10n rollback workspaces\some_map
 | `pending` | 還沒翻譯 | 執行 `translate` |
 | `translated` | 有譯文，還沒寫入 | 執行 `apply` |
 | `patched` | 已寫入地圖 | |
-| `skip` | 不需要翻譯：沒有英文、已經是中文，或模型判斷不是給玩家看的 | 不同意時，手動填入 `translation` 並把 `status` 改成 `translated` |
+| `skip` | 不需要翻譯：沒有英文、已經是中文，或模型判斷不是給玩家看的 | 不同意時，手動填入 `translation` 並把 `status` 改成 `translated`；重新抽取時會保留 |
 | `guard_failed` | 三次都沒通過檢查 | 看 `reason`，手動修改，或用 `translate --retry-failed` |
-| `logic_bound` | 機關會比對這個名稱，而且有地方無法一起改 | 保留英文；硬翻會讓機關失效 |
+| `logic_bound` | 機關或資源包會比對這段文字，而且有地方無法一起改 | 保留英文；硬翻會讓機關失效 |
 | `manual` | 用途不明、巨集，或譯文組不回去 | 需要時自己修改 |
 | `unparsed` | 指令或區塊無法解析 | 可能是原圖本來就有的錯誤，或遊戲接受、但工具看不懂的寫法；看一下裡面有沒有玩家看得到的文字 |
 

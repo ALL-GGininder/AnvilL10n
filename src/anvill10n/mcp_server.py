@@ -8,7 +8,8 @@ import functools
 import re
 import threading
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -48,14 +49,14 @@ def create_server(root: Path, maps: Sequence[Path] = ()) -> MCPServer:
     root = root.resolve()
     allowed = [root, *(folder.resolve() for folder in maps)]
 
-    lock = threading.Lock()  # 一次只做一件事，避免同時修改同一個工作區
+    one_at_a_time = threading.Lock()  # 這個程序裡一次只做一件事；其他程序由 workspaces.lock 擋下
 
     def tool(function):
         """登記成工具；預期中的錯誤把原因告訴助理，讓它能自己修正。"""
 
         @functools.wraps(function)
         def run(*arguments, **options):
-            with lock:
+            with one_at_a_time:
                 try:
                     return function(*arguments, **options)
                 except (WorkspaceError, UnsupportedVersion, ServerError, MinecraftNotFound) as error:
@@ -69,6 +70,13 @@ def create_server(root: Path, maps: Sequence[Path] = ()) -> MCPServer:
         path = root / name
         workspaces.read_manifest(path)
         return path
+
+    @contextmanager
+    def locked_workspace(name: str) -> Iterator[Path]:
+        """要修改工作區時使用；命令列同時在使用時會丟出 WorkspaceError。"""
+        path = open_workspace(name)
+        with workspaces.lock(path):
+            yield path
 
     def official(path: Path) -> glossary.OfficialTerms | None:
         try:
@@ -106,25 +114,25 @@ def create_server(root: Path, maps: Sequence[Path] = ()) -> MCPServer:
 
         refresh 重新抽取（已有的譯文會保留）；images 另外檢查圖片裡的英文，寫入視覺待辦。
         """
-        path = open_workspace(workspace)
-        if refresh or not (path / records.STRINGS).exists():
-            extraction.extract(path)
-        found = records.load(path)
-        waiting = pending_strings(path, official(path))
-        start, size = max(0, offset), max(1, min(limit, MAX_PAGE))
-        answer = {
-            "counts": dict(Counter(record.status for record in found)),
-            "logic_bound": sorted({r.raw_text_joined for r in found if r.risk == "LOGIC_BOUND"}),
-            "strings": waiting[start : start + size],
-            "remaining": max(0, len(waiting) - start - size),
-        }
-        if images:
-            try:
-                todo = visual.find(path, WindowsOcr())
-                answer["pictures_with_english"] = [picture.file for picture in [*todo.textures, *todo.maps]]
-            except OcrUnavailable as error:
-                answer["pictures_with_english"] = str(error)
-        return answer
+        with locked_workspace(workspace) as path:
+            if refresh or not (path / records.STRINGS).exists():
+                extraction.extract(path)
+            found = records.load(path)
+            waiting = pending_strings(path, official(path))
+            start, size = max(0, offset), max(1, min(limit, MAX_PAGE))
+            answer = {
+                "counts": dict(Counter(record.status for record in found)),
+                "logic_bound": sorted({r.raw_text_joined for r in found if r.risk == "LOGIC_BOUND"}),
+                "strings": waiting[start : start + size],
+                "remaining": max(0, len(waiting) - start - size),
+            }
+            if images:
+                try:
+                    todo = visual.find(path, WindowsOcr())
+                    answer["pictures_with_english"] = [picture.file for picture in [*todo.textures, *todo.maps]]
+                except OcrUnavailable as error:
+                    answer["pictures_with_english"] = str(error)
+            return answer
 
     @tool
     def lookup_glossary(terms: list[str], workspace: str | None = None) -> dict[str, Any]:
@@ -152,48 +160,49 @@ def create_server(root: Path, maps: Sequence[Path] = ()) -> MCPServer:
         translations 的每一項是 {"uid": …, "text": 譯文}，不需要翻譯時用
         {"uid": …, "action": "SKIP"}。batch 是 1～4，省略時只檢查並儲存譯文。
         """
-        path = open_workspace(workspace)
-        answer: dict[str, Any] = {}
-        if translations:
-            replies = {
-                str(item.get("uid", "")): Reply(item.get("action") == "SKIP", str(item.get("text", "")))
-                for item in translations
-            }
-            accepted, rejected = submit(path, official(path), replies)
-            answer |= {"accepted": accepted, "rejected": rejected}
-        if batch is not None:
-            result = patch.apply(path, batch)
-            answer |= {
-                "written": result.patched,
-                "files": result.files,
-                "failed": [{"place": r.place, "text": r.raw_text_joined} for r in result.failed],
-                "diff": workspaces.last_change(path) if result.files else "",
-            }
-        return answer
+        with locked_workspace(workspace) as path:
+            answer: dict[str, Any] = {}
+            if translations:
+                replies = {
+                    str(item.get("uid", "")): Reply(item.get("action") == "SKIP", str(item.get("text", "")))
+                    for item in translations
+                }
+                accepted, rejected = submit(path, official(path), replies)
+                answer |= {"accepted": accepted, "rejected": rejected}
+            if batch is not None:
+                result = patch.apply(path, batch)
+                answer |= {
+                    "written": result.patched,
+                    "files": result.files,
+                    "failed": [{"place": r.place, "text": r.raw_text_joined} for r in result.failed],
+                    "diff": workspaces.last_change(path) if result.files else "",
+                }
+            return answer
 
     @tool
     def validate_map(workspace: str, server_check: bool = False) -> dict[str, Any]:
         """檢查漢化後的地圖；server_check 另外用測試伺服器實際載入（需要幾分鐘）。"""
-        path = open_workspace(workspace)
-        report = validate(path)
-        problems = [{"place": f"{i.file}:{i.line}", "kind": i.kind, "message": i.message} for i in report.new_issues]
-        if server_check and not problems:
-            issues, _ = check_server(path)
-            problems += [{"place": f"{i.file}:{i.line}", "kind": "server", "message": i.message} for i in issues]
-        return {
-            "result": "FAIL" if problems else "PASS",
-            "problems": problems,
-            "counts": report.counts,
-            "already_in_original": sum(issue.existing for issue in report.issues),
-        }
+        with locked_workspace(workspace) as path:
+            report = validate(path)
+            problems = [{"place": f"{i.file}:{i.line}", "kind": i.kind, "message": i.message} for i in report.new_issues]
+            if server_check and not problems:
+                issues, _ = check_server(path)
+                problems += [{"place": f"{i.file}:{i.line}", "kind": "server", "message": i.message} for i in issues]
+            return {
+                "result": "FAIL" if problems else "PASS",
+                "problems": problems,
+                "notices": report.notices,
+                "counts": report.counts,
+                "already_in_original": sum(issue.existing for issue in report.issues),
+            }
 
     @tool
     def rollback(workspace: str, revision: str = workspaces.BASELINE) -> dict[str, Any]:
         """把地圖內容還原到指定的 commit；預設是剛匯入時的狀態。譯文會保留。"""
-        path = open_workspace(workspace)
-        commit = workspaces.rollback(path, revision)
-        patch.sync_after_rollback(path)
-        return {"changed": commit is not None, "revision": revision}
+        with locked_workspace(workspace) as path:
+            commit = workspaces.rollback(path, revision)
+            patch.sync_after_rollback(path)
+            return {"changed": commit is not None, "revision": revision}
 
     return server
 

@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -14,6 +15,8 @@ from typing import Protocol
 CONFIG = "anvill10n.toml"
 EXIT_QUOTA = 3  # batch.py：額度用完
 EXIT_MISSING = 5  # batch.py：有些項目沒有結果
+_ANSWERED = ("ok", "empty")  # batch.py 記錄的呼叫結果中，模型有回應的
+_RESUME = "；修正後重跑同一個指令會接續"
 
 _REPLIES = {
     "type": "object",
@@ -56,10 +59,13 @@ class Batch:
     strings: list[dict]  # uid、kind、where、text，重試時另有 previous 與 problems
     must_use: dict[str, str] = field(default_factory=dict)  # 一定要遵守的譯名
     reference: dict[str, list[str]] = field(default_factory=dict)  # 參考用的官方譯名
+    attempt: int = 0  # 第幾次重送；只用來產生新的編號，不送給模型
 
     def payload(self) -> dict:
         content = {"must_use": self.must_use, "reference": self.reference, "strings": self.strings}
-        digest = hashlib.sha256(json.dumps(content, ensure_ascii=False).encode("utf-8", "surrogatepass"))
+        # 重送時內容可能和上次一樣（例如模型又回傳同一句），編號不同才不會拿到上次的回覆
+        identity = [content, self.attempt] if self.attempt else content
+        digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8", "surrogatepass"))
         return {"id": digest.hexdigest()[:16], **content}
 
 
@@ -83,6 +89,9 @@ class Engine(Protocol):
 
     def translate(self, batches: Sequence[Batch]) -> Replies: ...
 
+    def forget(self) -> None:
+        """之後不再沿用先前收到的回覆；重翻不合格的文字之前呼叫。"""
+
 
 # ---------------------------------------------------------------- 離線測試用
 
@@ -95,6 +104,9 @@ class FakeEngine:
     _KEEP = re.compile(r"(\\?</?\d+/?>|%(?:\d+\$)?[A-Za-z%]|§.|\$\(\w+\)|@[praesn]\b)")
 
     def prepare(self) -> None:
+        pass
+
+    def forget(self) -> None:
         pass
 
     def translate(self, batches: Sequence[Batch]) -> Replies:
@@ -156,13 +168,20 @@ class GeminiEngine:
         prompt.write_text(PROMPT, encoding="utf-8", newline="\n")
         schema.write_text(json.dumps(_REPLIES), encoding="utf-8")
         out = self.work / "out"
+        earlier = set((out / "raw").glob("*.json"))
         result = self._run(
             [self.tool, "--input", items, "--prompt", prompt, "--schema", schema, "--out", out,
              "--batch", "1", "--workers", self.workers, "--model", self.model, "--retries", "2"]
         )  # fmt: skip
         if result.returncode not in (0, EXIT_QUOTA, EXIT_MISSING):
             raise EngineError(f"批次翻譯工具失敗：{(result.stdout + result.stderr).strip()[-500:]}")
+        if result.returncode == EXIT_MISSING:
+            _refuse_if_broken(out, earlier)
         return Replies(read_results(out / "results.jsonl", payloads), result.returncode == EXIT_QUOTA)
+
+    def forget(self) -> None:
+        if (out := self.work / "out").is_dir():
+            out.rename(self.work / f"out-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000:06}")
 
     def _run(self, command: list) -> subprocess.CompletedProcess:
         return subprocess.run(
@@ -170,6 +189,26 @@ class GeminiEngine:
             cwd=self.work if self.work.is_dir() else None,
             stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
         )  # fmt: skip
+
+
+def _refuse_if_broken(out: Path, earlier: set[Path]) -> None:
+    """缺少回覆時，分辨是模型漏掉幾筆（重送就好），還是工具或網路出錯（重送也沒用）。
+
+    出錯時不能當成譯文不合格，否則網路一斷，整張地圖都會標成 guard_failed。earlier 是這次
+    執行之前就有的回覆檔。
+    """
+    log = out / "run.log"
+    try:
+        summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+        paths = [path for path in (out / "raw").glob("*.json") if path not in earlier]
+        calls = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+    except (OSError, ValueError) as error:
+        raise EngineError(f"批次翻譯工具沒有留下完整的結果，請看 {log}") from error
+    if reasons := [*summary.get("guard_failed", []), *summary.get("stop_reasons", [])]:
+        raise EngineError(f"批次翻譯工具提前停止：{str(reasons[0])[:300]}（紀錄在 {log}）{_RESUME}")
+    if not any(call.get("kind") in _ANSWERED for call in calls):
+        detail = next((str(call["detail"])[:300] for call in calls if call.get("detail")), "沒有收到任何回應")
+        raise EngineError(f"連不上模型：{detail}（紀錄在 {log}）{_RESUME}")
 
 
 def load_settings(section: str = "translate") -> dict:

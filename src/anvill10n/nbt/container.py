@@ -17,6 +17,7 @@ class NbtFile:
         self.data = data
         self.problems: list[tuple[int, str]] = []
         self._compressed = data[:2] == b"\x1f\x8b"
+        self.externals: dict[str, bytes] = {}
 
     def items(self) -> Iterator[tuple[int, bytes]]:
         if not self._compressed:
@@ -46,6 +47,11 @@ class RegionFile:
     @property
     def problems(self) -> list[tuple[int, str]]:
         return [(problem.chunk, problem.message) for problem in self._region.problems]
+
+    @property
+    def externals(self) -> dict[str, bytes]:
+        """讀入的 .mcc 檔：檔名 → 內容。"""
+        return self._region.externals()
 
     def items(self) -> Iterator[tuple[int, bytes]]:
         return self._region.chunks()
