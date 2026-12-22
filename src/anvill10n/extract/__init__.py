@@ -169,7 +169,7 @@ class _Source:
         self.source_type = source_type
         self.hint = hint
         data = extractor.files[file].read_bytes()
-        self.sha256 = hashlib.sha256(data).hexdigest()
+        self.sha256 = records.sha256(data)
         try:
             self.text = data.decode("utf-8")
         except UnicodeDecodeError:

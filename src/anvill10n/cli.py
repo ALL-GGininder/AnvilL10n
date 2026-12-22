@@ -9,9 +9,11 @@ from pathlib import Path
 from anvill10n import __version__, glossary, records
 from anvill10n.engines import CONFIG, Engine, EngineError, FakeEngine, GeminiEngine
 from anvill10n.extract import extract
+from anvill10n.patch import BATCHES, apply, sync_after_rollback
 from anvill10n.profiles import UnsupportedVersion, release_for
 from anvill10n.server import MinecraftNotFound
 from anvill10n.translate import suggest_terms, translate
+from anvill10n.validate import REPORT, validate
 from anvill10n.workspace import BASELINE, WorkspaceError, commit, export, read_manifest, rollback, scan
 
 
@@ -48,6 +50,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     command.add_argument("--retry-failed", action="store_true", help="連同先前不合格的一起重翻")
     _engine_options(command)
     command.set_defaults(run=_translate)
+
+    command = commands.add_parser("apply", help="把譯文寫進地圖")
+    command.add_argument("workspace", type=Path)
+    batches = "；".join(f"{number}：{name}" for number, name in BATCHES.items())
+    command.add_argument("--batch", type=int, required=True, choices=BATCHES, help=batches)
+    command.set_defaults(run=_apply)
+
+    command = commands.add_parser("validate", help="檢查漢化後的地圖")
+    command.add_argument("workspace", type=Path)
+    command.set_defaults(run=_validate)
 
     command = commands.add_parser("export", help="把工作區匯出成原本的形式")
     command.add_argument("workspace", type=Path)
@@ -149,10 +161,33 @@ def _translate(arguments: argparse.Namespace) -> None:
         raise EngineError("額度用完，已完成的部分都已存檔；額度重置後重跑同一個指令會接續")
 
 
+def _apply(arguments: argparse.Namespace) -> None:
+    result = apply(arguments.workspace, arguments.batch)
+    print(f"第 {arguments.batch} 批：寫入 {result.patched} 筆，更新 {len(result.files)} 個檔案")
+    for record in result.failed:
+        print(f"  無法組回，保留原文 {record.file}:{record.line}：{record.raw_text_joined[:60]}")
+
+
+def _validate(arguments: argparse.Namespace) -> None:
+    report = validate(arguments.workspace)
+    print("狀態：" + "、".join(f"{status} {count}" for status, count in report.counts.items()))
+    existing = len(report.issues) - len(report.new_issues)
+    print(f"新問題 {len(report.new_issues)} 個，原圖就有的問題 {existing} 個")
+    for issue in report.new_issues[:20]:
+        print(f"  {issue.file}:{issue.line}：{issue.message}")
+    reasons = Counter((item["status"], item["reason"]) for item in report.untranslated)
+    for (status, reason), count in reasons.most_common():
+        print(f"  未寫入譯文 {count} 筆：{status}" + (f"（{reason}）" if reason else ""))
+    print(f"完整報告：{arguments.workspace / REPORT}")
+    if report.new_issues:
+        raise WorkspaceError("檢查沒有通過")
+
+
 def _export(arguments: argparse.Namespace) -> None:
     print(f"已匯出：{export(arguments.workspace, arguments.out)}")
 
 
 def _rollback(arguments: argparse.Namespace) -> None:
     revision = rollback(arguments.workspace, arguments.to)
+    sync_after_rollback(arguments.workspace)
     print(f"已還原到 {arguments.to}" if revision else "內容相同，不需要還原")

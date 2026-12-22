@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from build_maps import IDS, build, expected, zip_folder
+from helpers import edit_zip
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from mecha import Mecha
@@ -203,17 +204,11 @@ def test_chat_translations_cannot_break_the_command(markup):
 # ---------------------------------------------------------------- 語言檔與 pack.mcmeta
 
 
-def edit_resources(world: Path, files: dict[str, bytes]) -> None:
-    with zipfile.ZipFile(world / "resources.zip", "w") as pack:
-        for name, data in files.items():
-            pack.writestr(name, data)
-
-
 META = b'{"pack":{"pack_format":64,"description":"Pack"}}'
 
 
 def test_keys_already_translated_are_skipped(world, run):
-    edit_resources(world, {
+    edit_zip(world / "resources.zip", {
         "pack.mcmeta": META,
         "assets/quest/lang/en_us.json": b'{"a": "One", "b": "Two"}',
         "assets/quest/lang/zh_tw.json": '{"a": "一"}'.encode(),
@@ -225,7 +220,7 @@ def test_keys_already_translated_are_skipped(world, run):
 
 
 def test_odd_language_files(world, run):
-    edit_resources(world, {
+    edit_zip(world / "resources.zip", {
         "pack.mcmeta": META,
         "assets/a/lang/en_us.json": b'\xef\xbb\xbf{\r\n"x": "With BOM",\r\n"n": 5, "x": "Last \\u0077ins"\r\n}',
         "assets/b/lang/en_us.json": b'{\n"x": "a"\n"y": "b"}',

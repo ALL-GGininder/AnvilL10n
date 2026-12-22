@@ -4,7 +4,7 @@
 
 語言模型只負責翻譯文字；解析、定位、回填與驗證都由程式處理，避免翻譯弄壞地圖。
 
-**目前狀態**：開發初期，可以匯入、匯出地圖並抽取文字，還不能翻譯。技術試驗的結論見 [docs/spikes.md](docs/spikes.md)。
+**目前狀態**：開發初期，語言檔與資料包指令的文字已可走完整個流程；告示牌、書、箱子等世界存檔內容還沒有支援。技術試驗的結論見 [docs/spikes.md](docs/spikes.md)。
 
 ## 使用方式
 
@@ -20,6 +20,30 @@
 
 ```powershell
 .venv\Scripts\python.exe -m anvill10n extract workspaces\my_map
+```
+
+整理專有名詞。先填譯名，確認後再鎖定；鎖定的譯名一定會照用：
+
+```powershell
+.venv\Scripts\python.exe -m anvill10n glossary workspaces\my_map --set "Old Tom" "老湯姆" --lock
+```
+
+翻譯。透過 Antigravity CLI 呼叫 Gemini，設定在 `anvill10n.toml`；**地圖的文字會送到 Google**。額度用完時重跑同一個指令會接續。加上 `--engine fake` 可以不連網測試流程：
+
+```powershell
+.venv\Scripts\python.exe -m anvill10n translate workspaces\my_map
+```
+
+寫入地圖，一次一批（1：語言檔與說明，2：資料包的文字）：
+
+```powershell
+.venv\Scripts\python.exe -m anvill10n apply workspaces\my_map --batch 1
+```
+
+檢查漢化後的地圖：
+
+```powershell
+.venv\Scripts\python.exe -m anvill10n validate workspaces\my_map
 ```
 
 把工作區匯出成原本的形式，結果在 `workspaces\my_map\out`：

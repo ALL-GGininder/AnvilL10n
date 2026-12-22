@@ -80,7 +80,7 @@ def _characters(source: str, text: str) -> list[str]:
 def _placeholders(source: str, text: str, kind: str) -> list[str]:
     problems = []
     if kind in FORMAT_KINDS:
-        problems += _format_arguments(source, text)
+        problems += format_arguments(source, text)
     for name, pattern in (("格式碼", _SECTION), ("變數", _MACRO), ("選擇器", _SELECTOR)):
         before, after = Counter(pattern.findall(source)), Counter(pattern.findall(text))
         if missing := before - after:
@@ -90,7 +90,7 @@ def _placeholders(source: str, text: str, kind: str) -> list[str]:
     return problems
 
 
-def _format_arguments(source: str, text: str) -> list[str]:
+def format_arguments(source: str, text: str) -> list[str]:
     """%s 依順序代入；語序改變時要寫成 %1$s，否則參數會放錯位置。"""
 
     def read(value: str) -> tuple[list[tuple[int, str]], bool, bool, int]:

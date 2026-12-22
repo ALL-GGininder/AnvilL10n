@@ -6,6 +6,7 @@
 file、line、span 都以剛匯入的地圖（baseline）為準，不隨翻譯改變。
 """
 
+import hashlib
 import json
 import os
 import re
@@ -70,6 +71,10 @@ def save(workspace: Path, records: Iterable[Record]) -> None:
 def _dump(value: dict) -> str:
     text = json.dumps(value, ensure_ascii=False)
     return re.sub(r"[\ud800-\udfff]", lambda match: f"\\u{ord(match[0]):04x}", text)
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 def write_atomic(path: Path, data: bytes) -> None:

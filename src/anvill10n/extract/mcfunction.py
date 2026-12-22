@@ -100,6 +100,14 @@ def lines(source: str, release: Release) -> Iterator[Line]:
             yield Line(first, text, tuple(pieces))
 
 
+_CONTINUATION = re.compile(r"\\[\x00-\x09\x0b\x0c\x0e-\x20]*(?:\r\n|\r|\n)[\x00-\x20]*")
+
+
+def join_lines(fragment: str) -> str:
+    """把原始檔中跨行的片段合併成一行，和 lines() 的結果相同。"""
+    return _CONTINUATION.sub("", fragment)
+
+
 class CommandParser:
     """解析單行指令，找出其中的文字。"""
 

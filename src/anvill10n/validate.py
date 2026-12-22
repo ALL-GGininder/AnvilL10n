@@ -1,0 +1,157 @@
+"""靜態檢查：不啟動遊戲，重新解析地圖裡的檔案，找出漢化造成的錯誤。
+
+原圖本來就有的問題也會列出，但標成 existing，不算漢化的錯誤。
+"""
+
+import json
+import re
+from collections import Counter
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from anvill10n import guardrail, records
+from anvill10n.extract import Extractor, mcfunction
+from anvill10n.extract.jsonfile import JsonError, LineIndex, parse
+from anvill10n.extract.packs import Pack
+from anvill10n.patch import Patcher, imported_hashes
+from anvill10n.records import sha256, write_atomic
+from anvill10n.textcomp import ComponentError
+from anvill10n.workspace import baseline_file, commit
+
+REPORT = "l10n/validate_report.json"
+
+_FUNCTION = re.compile(r"data/[^/]+/functions?/.+\.mcfunction")
+_LANG = re.compile(r"assets/([^/]+)/lang/en_us\.json")
+
+
+@dataclass(frozen=True)
+class Issue:
+    kind: str  # bom、encoding、json、command、missing_key、arguments
+    file: str
+    line: int
+    message: str
+    existing: bool = False  # 原圖就有
+
+
+@dataclass
+class Report:
+    issues: list[Issue]
+    counts: dict[str, int]  # 狀態 → 筆數
+    untranslated: list[dict]  # 沒有寫入譯文的文字與原因
+
+    @property
+    def new_issues(self) -> list[Issue]:
+        return [issue for issue in self.issues if not issue.existing]
+
+
+def validate(workspace: Path) -> Report:
+    checker = _Checker(workspace)
+    issues = sorted(checker.run(), key=lambda issue: (issue.existing, issue.file, issue.line, issue.kind))
+    found = records.load(workspace)
+    report = Report(
+        issues,
+        dict(sorted(Counter(record.status for record in found).items())),
+        [
+            {"file": r.file, "line": r.line, "kind": r.kind, "text": r.raw_text_joined,
+             "status": r.status, "reason": r.reason}
+            for r in found if r.status != records.PATCHED
+        ],
+    )  # fmt: skip
+    text = json.dumps(asdict(report), ensure_ascii=False, indent=1)
+    write_atomic(workspace / REPORT, f"{text}\n".encode("utf-8", "replace"))
+    commit(workspace, f"validate: 新問題 {len(report.new_issues)} 個")
+    return report
+
+
+class _Checker:
+    def __init__(self, workspace: Path) -> None:
+        self.workspace = workspace
+        self.extractor = Extractor(workspace)
+        self.patcher = Patcher(workspace)
+        self.imported = imported_hashes(workspace)
+
+    def run(self) -> Iterator[Issue]:
+        for pack in self.extractor.packs:
+            for name, file in {"pack.mcmeta": f"{pack.prefix}pack.mcmeta", **pack.files}.items():
+                path = self.extractor.files[file]
+                if _FUNCTION.fullmatch(name) or path.suffix in (".json", ".mcmeta"):
+                    yield from self._file(file, path, is_function=path.suffix == ".mcfunction")
+            if not pack.is_data:
+                yield from self._language_files(pack)
+
+    def _file(self, file: str, path: Path, *, is_function: bool) -> Iterator[Issue]:
+        if not path.exists():
+            yield Issue("missing", file, 1, "檔案不見了")
+            return
+        data = path.read_bytes()
+        unchanged = sha256(data) == self.imported.get(path.relative_to(self.workspace).as_posix())
+        found = list(self._content(file, data, is_function))
+        if found and not unchanged:
+            before = self._before(file, path, is_function)
+        for issue, key in found:
+            existing = unchanged or key in before
+            yield Issue(issue.kind, issue.file, issue.line, issue.message, existing)
+
+    def _before(self, file: str, path: Path, is_function: bool) -> set:
+        """匯入時就有的問題；用內容比對，因為行號可能改變。"""
+        if path.relative_to(self.workspace).as_posix() not in self.imported:
+            return set()
+        return {key for _, key in self._content(file, baseline_file(self.workspace, path), is_function)}
+
+    def _content(self, file: str, data: bytes, is_function: bool) -> Iterator[tuple[Issue, object]]:
+        """（問題, 用來和原圖比對的鍵）。"""
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError as error:
+            line = data.count(b"\n", 0, error.start) + 1
+            yield Issue("encoding", file, line, "不是 UTF-8 編碼"), "encoding"
+            return
+        if text.startswith("\ufeff"):
+            yield Issue("bom", file, 1, "檔案開頭有 BOM，遊戲會無法讀取"), "bom"
+        if is_function:
+            for line in mcfunction.lines(text, self.extractor.release):
+                if not self.extractor.commands.is_macro(line.text):
+                    if self.extractor.commands.parse(line.text) is None:
+                        yield Issue("command", file, line.number, f"指令無法解析：{line.text[:120]}"), line.text
+            return
+        body = text.removeprefix("\ufeff")
+        try:
+            json.loads(body, strict=False)  # 比 parse 快很多；有錯時才用 parse 找位置
+            return
+        except (ValueError, RecursionError):
+            pass
+        try:
+            parse(body)
+        except JsonError as error:
+            yield Issue("json", file, LineIndex(body)(error.position), str(error)), "json"
+
+    def _language_files(self, pack: Pack) -> Iterator[Issue]:
+        """第 1 批寫入後，en_us.json 的每個鍵都要在 zh_tw.json 裡。"""
+        for name, file in pack.files.items():
+            if not _LANG.fullmatch(name):
+                continue
+            existing = self.patcher.existing_chinese(file)
+            path = existing[0] if existing else self.extractor.files[file].with_name("zh_tw.json")
+            key = path.relative_to(self.workspace).as_posix()
+            if key not in self.patcher.applied:
+                continue
+            chinese_file = str(Path(file).with_name("zh_tw.json").as_posix())
+            if not existing:  # 新增的檔案不在匯入清單裡，前面沒有檢查過
+                yield from self._file(chinese_file, path, is_function=False)
+            try:
+                text = self.extractor.read(file).removeprefix("\ufeff")
+                english = parse(text).value
+                chinese = parse(path.read_bytes().decode("utf-8").removeprefix("\ufeff")).value
+            except (ComponentError, UnicodeDecodeError, OSError):
+                continue  # 前面已經回報
+            line = LineIndex(text)
+            for entry, node in english.items():
+                if not isinstance(node.value, str):
+                    continue
+                if entry not in chinese:
+                    yield Issue("missing_key", file, line(node.start), f"zh_tw.json 缺少 {entry}")
+                elif isinstance(chinese[entry].value, str):
+                    for problem in guardrail.format_arguments(node.value, chinese[entry].value):
+                        was_there = entry in (parse(existing[1].removeprefix("\ufeff")).value if existing else {})
+                        yield Issue("arguments", file, line(node.start), f"{entry}：{problem}", was_there)

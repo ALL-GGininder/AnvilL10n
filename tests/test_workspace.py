@@ -1,5 +1,3 @@
-import hashlib
-import io
 import json
 import os
 import subprocess
@@ -9,6 +7,7 @@ from pathlib import Path
 
 import pytest
 from build_maps import IDS, build, save_level, zip_folder
+from helpers import contents, git
 
 from anvill10n import workspace as ws
 from anvill10n.cli import main
@@ -16,33 +15,10 @@ from anvill10n.profiles import UnsupportedVersion
 from anvill10n.workspace import WorkspaceError, commit, export, read_manifest, rollback, scan
 
 
-def contents(source: Path | bytes) -> list[tuple]:
-    """列出每個檔案的名稱與 SHA-256；zip 依序比對內容成員，包括裡面的 zip。"""
-    if isinstance(source, Path) and source.is_dir():
-        paths = sorted(source.rglob("*"))
-        items = [(p.relative_to(source).as_posix(), None if p.is_dir() else p.read_bytes()) for p in paths]
-    else:
-        with zipfile.ZipFile(io.BytesIO(source) if isinstance(source, bytes) else source) as file:
-            items = [(info.filename, file.read(info)) for info in file.infolist()]
-    result = []
-    for name, data in items:
-        if data and name.endswith(".zip") and zipfile.is_zipfile(io.BytesIO(data)):
-            result.append((name, contents(data)))
-        else:
-            result.append((name, None if data is None else hashlib.sha256(data).hexdigest()))
-    return result
-
-
 def snapshot(path: Path) -> dict:
     """檔案內容與修改時間，用來確認原始地圖沒有被動過。"""
     paths = [path, *path.rglob("*")] if path.is_dir() else [path]
     return {p: (p.stat().st_mtime_ns, p.is_file() and p.read_bytes()) for p in paths}
-
-
-def git(workspace: Path, *arguments: str) -> str:
-    return subprocess.run(
-        ["git", *arguments], cwd=workspace, check=True, capture_output=True, encoding="utf-8"
-    ).stdout.strip()
 
 
 @pytest.fixture

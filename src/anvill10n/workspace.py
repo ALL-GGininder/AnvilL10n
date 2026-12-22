@@ -631,6 +631,12 @@ def map_files(workspace: Path) -> dict[str, Path]:
     return {name: workspace / path for name, path in files.items()}
 
 
+def baseline_file(workspace: Path, path: Path) -> bytes:
+    """檔案剛匯入時的內容。"""
+    stored = path.relative_to(workspace).as_posix()
+    return _run_git(workspace, "cat-file", "blob", f"{BASELINE}:{stored}")
+
+
 def changed_since_baseline(workspace: Path) -> list[str]:
     """匯入之後內容有變動、新增或刪除的檔案。"""
     folders = [name for name in ("map", "packs") if (workspace / name).exists()]
@@ -699,20 +705,22 @@ def _init_git(workspace: Path) -> None:
 
 
 def _git(workspace: Path, *arguments: str) -> str:
+    return _run_git(workspace, *arguments).decode("utf-8", "replace").strip()
+
+
+def _run_git(workspace: Path, *arguments: str) -> bytes:
     # 不受使用者的 git 設定與環境變數影響
     environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     # 指定 GIT_DIR：工作區的 .git 不見時要失敗，不能往上找到別的 repo
     environment |= {"GIT_DIR": ".git", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-    command = ["git", *arguments]
     try:
-        result = subprocess.run(
-            command, cwd=workspace, env=environment, capture_output=True, encoding="utf-8", errors="replace"
-        )
+        result = subprocess.run(["git", *arguments], cwd=workspace, env=environment, capture_output=True)
     except FileNotFoundError as error:
         raise WorkspaceError("找不到 git，請先安裝 Git") from error
     if result.returncode:
-        raise WorkspaceError(f"git {arguments[0]} 失敗：{result.stderr.strip()}")
-    return result.stdout.strip()
+        message = result.stderr.decode("utf-8", "replace").strip()
+        raise WorkspaceError(f"git {arguments[0]} 失敗：{message}")
+    return result.stdout
 
 
 def _temporary_folder(parent: Path) -> Path:
