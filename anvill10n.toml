@@ -7,3 +7,7 @@ model = "gemini-4-hydrogen-medium"
 workers = 4
 # 批次翻譯工具的位置；~ 代表使用者資料夾
 batch_tool = "~/.claude/skills/rgs-core/scripts/batch.py"
+
+[media]
+# 重畫圖片文字用的字型
+font = "C:/Windows/Fonts/msjhbd.ttc"

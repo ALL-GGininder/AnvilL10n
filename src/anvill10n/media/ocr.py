@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Protocol
 
 import numpy
-from PIL import Image
+from PIL import Image, ImageOps
 
 SCRIPT = Path(__file__).with_name("ocr.ps1")
 MIN_SIDE = 256  # 小圖先放大，像素字才認得出來
@@ -109,6 +109,52 @@ def _lines(result: dict, scale: int) -> Lines:
     return [[word(item) for item in line] for line in result["lines"] or [] if line]
 
 
+def read_carefully(engine: OcrEngine, images: Sequence[Image.Image], first: Sequence[Lines]) -> list[Lines]:
+    """已知有英文的圖片，換幾種處理方式再認一次，補上漏掉的行。"""
+    results = [list(lines) for lines in first]
+    for change in (_contrast, _inverted, _upper_half, _lower_half):
+        changed = [change(image) for image in images]
+        for lines, found, (_, top) in zip(results, engine.read([image for image, _ in changed]), changed):
+            for line in found:
+                moved = [Word(w.text, w.left, w.top + top, w.right, w.bottom + top) for w in line]
+                if not any(_overlaps(moved, known) for known in lines):
+                    lines.append(moved)
+    return [sorted(lines, key=lambda line: line[0].top) for lines in results]
+
+
+def _contrast(image: Image.Image) -> tuple[Image.Image, int]:
+    return ImageOps.autocontrast(image.convert("RGB"), cutoff=2).convert("L").convert("RGB"), 0
+
+
+def _inverted(image: Image.Image) -> tuple[Image.Image, int]:
+    return ImageOps.invert(image.convert("RGB")), 0
+
+
+def _upper_half(image: Image.Image) -> tuple[Image.Image, int]:
+    return image.crop((0, 0, image.width, max(1, image.height * 5 // 9))), 0
+
+
+def _lower_half(image: Image.Image) -> tuple[Image.Image, int]:
+    top = image.height * 4 // 9
+    return image.crop((0, top, image.width, image.height)), top
+
+
+def _overlaps(line: list[Word], other: list[Word]) -> bool:
+    """兩行的高度範圍是否重疊一半以上，而且左右也有交集。"""
+    top, bottom = min(w.top for w in line), max(w.bottom for w in line)
+    other_top, other_bottom = min(w.top for w in other), max(w.bottom for w in other)
+    shared = min(bottom, other_bottom) - max(top, other_top)
+    beside = min(line[-1].right, other[-1].right) - max(line[0].left, other[0].left)
+    return beside > 0 and shared > 0.5 * min(bottom - top, other_bottom - other_top)
+
+
+def _looks_like_word(text: str) -> bool:
+    """不在單字表裡、但不像是花紋的長單字，例如 WANTED。"""
+    word = text.strip(".,!?:;\"'()-")
+    regular = word.isupper() or word.islower() or word.istitle()
+    return len(word) >= 6 and word.isascii() and word.isalpha() and regular and len(set(word.lower()) & set("aeiouy")) >= 2
+
+
 def english_lines(lines: Lines, vocabulary: Collection[str]) -> Lines:
     """圖片裡的英文；沒有的話回傳空清單。
 
@@ -117,6 +163,8 @@ def english_lines(lines: Lines, vocabulary: Collection[str]) -> Lines:
     """
 
     def is_english(line: list[Word]) -> bool:
+        if any(_looks_like_word(word.text) for word in line):
+            return True
         words = [re.sub(r"[^A-Za-z]", "", word.text).lower() for word in line]
         known = [word for word in words if word in vocabulary]
         return any(len(word) >= 4 for word in known) or sum(len(word) >= 3 for word in known) >= 2

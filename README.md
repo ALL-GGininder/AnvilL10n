@@ -54,6 +54,20 @@
 .venv\Scripts\python.exe -m anvill10n visual workspaces\my_map
 ```
 
+把圖片裡的英文重畫成中文。`render` 會產生原圖與候選圖的對照，**你逐張看過並確認編號之後才會寫入**：
+
+```powershell
+.venv\Scripts\python.exe -m anvill10n media workspaces\my_map prepare
+```
+
+```powershell
+.venv\Scripts\python.exe -m anvill10n media workspaces\my_map translate
+```
+
+```powershell
+.venv\Scripts\python.exe -m anvill10n media workspaces\my_map render
+```
+
 也可以用測試伺服器實際載入，比對漢化前後的記錄檔。第一次使用前，請先閱讀 [Minecraft EULA](https://aka.ms/MinecraftEULA)，同意的話建立 `server\eula.txt` 並寫入 `eula=true`：
 
 ```powershell

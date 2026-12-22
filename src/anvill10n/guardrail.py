@@ -124,7 +124,9 @@ def format_arguments(source: str, text: str) -> list[str]:
 
 def _layout(source: str, text: str, kind: str) -> list[str]:
     problems = []
-    if kind == "sign":
+    if kind == "picture":
+        pass  # 圖片上的文字會重新排版
+    elif kind == "sign":
         if text.count("\n") >= SIGN_LINES:
             problems.append(f"告示牌最多 {SIGN_LINES} 行")
     elif source.count("\n") != text.count("\n"):

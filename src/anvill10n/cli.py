@@ -8,8 +8,9 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from anvill10n import __version__, glossary, records, visual
-from anvill10n.engines import CONFIG, Engine, EngineError, FakeEngine, GeminiEngine
+from anvill10n.engines import CONFIG, Engine, EngineError, FakeEngine, GeminiEngine, load_settings
 from anvill10n.extract import extract
+from anvill10n.media import pictures
 from anvill10n.media.ocr import OcrUnavailable, WindowsOcr
 from anvill10n.patch import BATCHES, apply, sync_after_rollback
 from anvill10n.profiles import UnsupportedVersion, release_for
@@ -71,6 +72,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     command.add_argument("workspace", type=Path)
     command.add_argument("--no-images", action="store_true", help="不檢查圖片裡的英文")
     command.set_defaults(run=_visual)
+
+    command = commands.add_parser("media", help="把圖片裡的英文重畫成中文；要由你逐張確認才會寫入")
+    command.add_argument("workspace", type=Path)
+    command.add_argument(
+        "step", choices=["prepare", "translate", "render", "approve", "apply"],
+        help="prepare 建立清單；translate 翻譯；render 產生候選圖；approve 確認；apply 寫入確認過的",
+    )  # fmt: skip
+    command.add_argument("ids", nargs="*", help="approve 要確認的圖片編號")
+    _engine_options(command)
+    command.set_defaults(run=_media)
 
     command = commands.add_parser("export", help="把工作區匯出成原本的形式")
     command.add_argument("workspace", type=Path)
@@ -238,6 +249,31 @@ def _visual(arguments: argparse.Namespace) -> None:
     print(f"有英文的貼圖：{len(todo.textures)}，地圖畫：{len(todo.maps)}（檢查了 {todo.checked_images} 張）")
     print(f"可能是配音的音檔：{len(todo.sounds)}")
     print(f"清單：{arguments.workspace / visual.TODO}")
+
+
+def _media(arguments: argparse.Namespace) -> None:
+    workspace, folder = arguments.workspace, arguments.workspace / pictures.FOLDER
+    if arguments.step == "prepare":
+        for item in pictures.prepare(workspace):
+            print(f"  {item.id}  {item.file}" + (f"（{item.note}）" if item.note else ""))
+            for text in item.texts:
+                print(f"      {text.source}")
+        print(f"辨識錯誤的字、漏掉的文字（調整 box 的範圍）可以在這裡校正：{workspace / pictures.LIST}")
+    elif arguments.step == "translate":
+        print(f"翻譯了 {pictures.translate(workspace, _engine(arguments), _official(workspace))} 段")
+    elif arguments.step == "render":
+        for item in pictures.render(workspace, load_settings("media")["font"]):
+            print(f"  {item.id}  {folder / f'{item.id}.preview.png'}" + ("（已確認）" if item.is_approved else ""))
+            if item.warning:
+                print(f"      注意：{item.warning}")
+        print("請逐張看過，再用 media approve 加上編號確認")
+    elif arguments.step == "approve":
+        if not arguments.ids:
+            raise WorkspaceError("請列出要確認的圖片編號")
+        print(f"已確認 {len(pictures.approve(workspace, arguments.ids))} 張")
+    else:
+        files = pictures.apply(workspace)
+        print(f"寫入 {len(files)} 張確認過的圖片")
 
 
 def _mcp(arguments: argparse.Namespace) -> None:

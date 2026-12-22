@@ -8,7 +8,7 @@
 
 import json
 from collections import defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -96,15 +96,27 @@ class Patcher:
                 self._fail(self._pair_records(error.name), result)
                 result.patched = 0
         # 全部組好、確認都沒問題後才開始寫入
+        records.save(self.workspace, self.records)
+        result.files = self._write(outputs, f"apply: 第 {batch} 批，{BATCHES[batch]}（{result.patched} 筆）")
+        return result
+
+    def _write(self, outputs: Mapping[Path, bytes], message: str) -> list[str]:
+        changed = []
         for path, data in outputs.items():
             if not path.exists() or path.read_bytes() != data:
                 write_atomic(path, data)
-                result.files.append(self._key(path))
+                changed.append(self._key(path))
             self.applied[self._key(path)] = sha256(data)
-        records.save(self.workspace, self.records)
         _save_applied(self.workspace, self.applied)
-        commit(self.workspace, f"apply: 第 {batch} 批，{BATCHES[batch]}（{result.patched} 筆）")
-        return result
+        commit(self.workspace, message)
+        return changed
+
+    def write_files(self, contents: Mapping[str, bytes], message: str) -> list[str]:
+        """寫入文字以外的檔案（例如圖片），並建立一個 commit。鍵是邏輯路徑。"""
+        outputs = {self.files[file]: data for file, data in contents.items()}
+        for path, data in outputs.items():
+            self._refuse_if_edited(path, data)
+        return self._write(outputs, message)
 
     def _build(self, batch: int, files: Collection[str], result: ApplyResult) -> dict[Path, bytes]:
         """組出這一批要寫入的所有檔案。"""
@@ -433,6 +445,13 @@ def _add_missing(text: str, entries: dict[str, str], path: Path) -> str:
         return f"{text[:position]},{newline}{added}{text[position:]}"
     position = offset + root.start + 1
     return f"{text[:position]}{newline}{added}{newline}{text[offset + root.end - 1 :]}"
+
+
+def imported_content(workspace: Path, path: Path) -> bytes:
+    """檔案剛匯入時的內容。"""
+    data = path.read_bytes() if path.exists() else b""
+    expected = imported_hashes(workspace).get(path.relative_to(workspace).as_posix())
+    return data if sha256(data) == expected else baseline_file(workspace, path)
 
 
 def imported_hashes(workspace: Path) -> dict[str, str]:

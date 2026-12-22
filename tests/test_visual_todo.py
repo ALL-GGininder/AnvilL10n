@@ -38,7 +38,9 @@ class FakeOcr:
         self.sizes = []
 
     def read(self, images):
-        self.sizes += [image.size for image in images]
+        if self.sizes:
+            return [[] for _ in images]  # 之後是針對有英文的圖片再認一次
+        self.sizes = [image.size for image in images]
         results = {
             (255, 0, 0): [[Word("Keep", 4, 6, 40, 20), Word("out", 44, 7, 60, 21)], [Word("cf", 4, 30, 20, 40)]],
             (0, 255, 0): [[Word("III", 0, 0, 9, 9), Word("oOo", 9, 9, 18, 18)]],
@@ -139,6 +141,9 @@ def test_command_line_without_pictures(workspace, capsys):
         (["the"], False),  # 太短的單字常是誤認
         (["III", "ooO"], False),
         (["Wanted!"], True),
+        (["UNKNOWN"], True),  # 不在單字表裡，但看起來是單字
+        (["xXxXxXx"], False),
+        (["lllllll"], False),
         ([], False),
     ],
 )

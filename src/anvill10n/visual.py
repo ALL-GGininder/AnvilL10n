@@ -17,7 +17,7 @@ from PIL import Image
 from anvill10n import fonts, records, width
 from anvill10n.extract import Extractor
 from anvill10n.media import mapart
-from anvill10n.media.ocr import Lines, OcrEngine, english_lines
+from anvill10n.media.ocr import Lines, OcrEngine, english_lines, read_carefully
 from anvill10n.nbt import NbtError
 from anvill10n.nbt import parse as parse_nbt
 from anvill10n.nbt.container import NbtFile
@@ -81,13 +81,15 @@ def find(
         images = [*_textures(extractor), *_maps(extractor)]
         todo.checked_images = len(images)
         progress(f"檢查 {len(images)} 張圖片裡有沒有英文")
-        for file, is_map, size, lines in _read(images, ocr):
+        loaders = {file: load for file, _, load in images}
+        hits = [result for result in _read(images, ocr) if english_lines(result[3], vocabulary)]
+        again = read_carefully(ocr, [loaders[file]() for file, *_ in hits], [lines for *_, lines in hits])
+        for (file, is_map, size, _), lines in zip(hits, again):
             texts = [
-                {"text": " ".join(word.text for word in line), "box": _box(line)}
+                {"text": " ".join(word.text for word in line), "box": _box(line, size)}
                 for line in english_lines(lines, vocabulary)
             ]
-            if texts:
-                (todo.maps if is_map else todo.textures).append(Picture(file, size, texts))
+            (todo.maps if is_map else todo.textures).append(Picture(file, size, texts))
     text = json.dumps(asdict(todo), ensure_ascii=False, indent=1)
     write_atomic(workspace / TODO, f"{text}\n".encode("utf-8", "replace"))
     commit(workspace, "visual: 更新視覺待辦")
@@ -98,10 +100,10 @@ def _resource_packs(extractor: Extractor):
     return [pack for pack in extractor.packs if not pack.is_data]
 
 
-def _box(line) -> list[int]:
+def _box(line, size: tuple[int, int]) -> list[int]:
     return [
         max(0, min(word.left for word in line)), max(0, min(word.top for word in line)),
-        max(word.right for word in line), max(word.bottom for word in line),
+        min(size[0], max(word.right for word in line)), min(size[1], max(word.bottom for word in line)),
     ]  # fmt: skip
 
 
