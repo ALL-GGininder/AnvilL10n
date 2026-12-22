@@ -5,6 +5,7 @@ from pathlib import Path
 
 from build_maps import IDS, build
 
+from anvill10n.extract import extract
 from anvill10n.workspace import remove_tree, scan
 
 WORKSPACES = Path(__file__).resolve().parent.parent / "workspaces"
@@ -16,7 +17,8 @@ def main() -> None:
         remove_tree(WORKSPACES / name)
         with tempfile.TemporaryDirectory() as folder:
             result = scan(build(map_id, Path(folder)), WORKSPACES, name)
-        print(f"{result.path.name}：{result.level.version}（{result.level.profile.id}），{result.files} 個檔案")
+        found = len(extract(result.path).records)
+        print(f"{result.path.name}：{result.level.version}（{result.level.profile.id}），{found} 筆文字")
 
 
 if __name__ == "__main__":

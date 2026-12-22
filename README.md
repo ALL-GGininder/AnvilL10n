@@ -4,7 +4,7 @@
 
 語言模型只負責翻譯文字；解析、定位、回填與驗證都由程式處理，避免翻譯弄壞地圖。
 
-**目前狀態**：開發初期，可以匯入、匯出地圖，還不能翻譯。技術試驗的結論見 [docs/spikes.md](docs/spikes.md)。
+**目前狀態**：開發初期，可以匯入、匯出地圖並抽取文字，還不能翻譯。技術試驗的結論見 [docs/spikes.md](docs/spikes.md)。
 
 ## 使用方式
 
@@ -12,6 +12,14 @@
 
 ```powershell
 .venv\Scripts\python.exe -m anvill10n scan "地圖.zip" --name my_map
+```
+
+資源包不在存檔裡時，用 `--resource-pack` 另外指定。
+
+抽取要翻譯的文字，結果在 `workspaces\my_map\l10n\strings.jsonl`：
+
+```powershell
+.venv\Scripts\python.exe -m anvill10n extract workspaces\my_map
 ```
 
 把工作區匯出成原本的形式，結果在 `workspaces\my_map\out`：

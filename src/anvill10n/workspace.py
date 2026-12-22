@@ -5,6 +5,7 @@
     workspaces/<名稱>/
       map/          世界資料夾的內容；資料包與資源包的 zip 解開成同名資料夾
       outer/        來源 zip 中，世界資料夾以外的檔案
+      packs/        不在存檔裡、另外指定的資源包
       l10n/map.json 還原成原本形式需要的資訊
       out/          匯出結果（不進 git）
       .git          這張地圖自己的版本紀錄，標籤 baseline 是匯入時的狀態
@@ -25,7 +26,7 @@ import time
 import warnings
 import zipfile
 import zlib
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -75,8 +76,10 @@ class ScanResult:
 # ---------------------------------------------------------------- 匯入
 
 
-def scan(source: Path, workspaces: Path, name: str | None = None) -> ScanResult:
-    """把地圖（資料夾或 zip）複製成新的工作區。"""
+def scan(
+    source: Path, workspaces: Path, name: str | None = None, resource_packs: Sequence[Path] = ()
+) -> ScanResult:
+    """把地圖（資料夾或 zip）與另外提供的資源包複製成新的工作區。"""
     source = Path(source)
     if source.is_dir():
         opened = _open_folder(source)
@@ -100,6 +103,7 @@ def scan(source: Path, workspaces: Path, name: str | None = None) -> ScanResult:
         try:
             importer = _Importer(building, target, budget, level)
             files = importer.container(container, root)
+            packs = [importer.resource_pack(Path(pack)) for pack in resource_packs]
             manifest = {
                 "format": 1,
                 "name": level.name,
@@ -114,6 +118,7 @@ def scan(source: Path, workspaces: Path, name: str | None = None) -> ScanResult:
                     "comment": container.comment.decode("latin-1"),
                 },
                 "files": files,
+                "packs": packs,
                 "warnings": importer.warnings,
             }
             _write_manifest(building, manifest)
@@ -356,6 +361,23 @@ class _Importer:
                 records.append(self._plain(container, entry, area, relative))
         return records
 
+    def resource_pack(self, path: Path) -> dict:
+        """匯入另外提供的資源包，形式可以是 zip 或資料夾。"""
+        name = path.resolve().name
+        if not path.exists():
+            raise WorkspaceError(f"找不到資源包：{path}")
+        stored = f"packs/{name}"
+        if not self._claim(stored, is_dir=True):
+            raise WorkspaceError(f"資源包的名稱重複或不能使用：{name}")
+        opened = _open_folder(path) if path.is_dir() else _open_zip(path)
+        with opened as pack:
+            if not any(entry.name == "pack.mcmeta" for entry in pack.entries):
+                raise WorkspaceError(f"這不是資源包，最上層沒有 pack.mcmeta：{name}")
+            pack.reserve(self.budget)
+            files = [self._plain(pack, entry, stored, entry.name) for entry in pack.entries]
+            comment = pack.comment.decode("latin-1")
+        return {"name": name, "kind": pack.kind, "path": stored, "files": files, "comment_zip": comment}
+
     def _is_pack(self, relative: str) -> bool:
         lowered = relative.lower()
         return (
@@ -467,7 +489,14 @@ def export(workspace: Path, out: Path | None = None) -> Path:
             writer.write_zip(result, manifest["files"], source["comment"], writer.added_to_map())
         else:
             writer.write_folder(result, manifest["files"], writer.added_to_map())
+        for pack in manifest["packs"]:
+            target = out.parent / pack["name"]
+            if target.exists():
+                raise WorkspaceError(f"匯出位置已經有東西，請先移走或換一個位置：{target}")
+            writer.write_pack(building / pack["name"], pack)
         _rename(result, out)
+        for pack in manifest["packs"]:
+            _rename(building / pack["name"], out.parent / pack["name"])
     finally:
         remove_tree(building)
     return out
@@ -479,7 +508,8 @@ class _Exporter:
         self.temporary = building / "pack.tmp"
         self.root = manifest["source"]["root"]
         self.packs = [record for record in manifest["files"] if "files" in record]
-        known = [*manifest["files"], *(file for pack in self.packs for file in pack["files"])]
+        packs = [*self.packs, *manifest["packs"]]
+        known = [*manifest["files"], *(file for pack in packs for file in pack["files"])]
         self.known = {record["path"].casefold() for record in known if "path" in record}
 
     def added_to_map(self) -> list[dict]:
@@ -519,15 +549,22 @@ class _Exporter:
                     with path.open("rb") as source, file.open(info, "w") as target:
                         shutil.copyfileobj(source, target, _CHUNK)
 
+    def write_pack(self, out: Path, pack: dict) -> None:
+        added = self._added_to_pack(pack["path"])
+        if pack["kind"] == "folder":
+            self.write_folder(out, pack["files"], added)
+        else:
+            self.write_zip(out, pack["files"], pack["comment_zip"], added)
+
+    def _added_to_pack(self, folder: str) -> list[dict]:
+        return [{"name": path.removeprefix(f"{folder}/"), "path": path} for path in self._added(folder)]
+
     def _content(self, record: dict) -> Path | None:
         """檔案內容的位置；已從工作區刪除時回傳 None。"""
         if "files" not in record:
             path = self.workspace / record["path"]
             return path if path.is_file() else None
-        folder = record["path"]
-        added = [
-            {"name": path.removeprefix(f"{folder}/"), "path": path} for path in self._added(folder)
-        ]
+        added = self._added_to_pack(record["path"])
         self.write_zip(self.temporary, record["files"], record["comment_zip"], added)
         return self.temporary
 
@@ -572,9 +609,39 @@ def _write_manifest(workspace: Path, manifest: dict) -> None:
     path.write_text(text + "\n", encoding="utf-8", newline="\n")
 
 
+def map_files(workspace: Path) -> dict[str, Path]:
+    """世界資料夾與另外提供的資源包裡的檔案：邏輯路徑 → 工作區中的實際位置。
+
+    邏輯路徑以世界資料夾為起點，解開的 zip 視為資料夾，例如
+    datapacks/quest.zip/pack.mcmeta；另外提供的資源包以 @packs/<名稱>/ 開頭。
+    """
+    manifest = read_manifest(workspace)
+    root = manifest["source"]["root"]
+    files = {}
+    for record in manifest["files"]:
+        if not record["name"].startswith(root) or "path" not in record:
+            continue
+        name = record["name"].removeprefix(root)
+        if "files" in record:
+            files |= {f"{name}/{file['name']}": file["path"] for file in record["files"] if "path" in file}
+        else:
+            files[name] = record["path"]
+    for pack in manifest["packs"]:
+        files |= {f"@{pack['path']}/{file['name']}": file["path"] for file in pack["files"] if "path" in file}
+    return {name: workspace / path for name, path in files.items()}
+
+
+def changed_since_baseline(workspace: Path) -> list[str]:
+    """匯入之後內容有變動、新增或刪除的檔案。"""
+    folders = [name for name in ("map", "packs") if (workspace / name).exists()]
+    _git(workspace, "add", "--all", "--force", "--", *folders)
+    changed = _git(workspace, "-c", "core.quotePath=false", "diff", "--cached", "--name-only", BASELINE, "--", *folders)
+    return changed.splitlines()
+
+
 def commit(workspace: Path, message: str) -> str | None:
     """把 map、outer、l10n 的變更記成一個 commit；沒有變更時回傳 None。"""
-    folders = [name for name in ("map", "outer", "l10n") if (workspace / name).exists()]
+    folders = [name for name in ("map", "outer", "packs", "l10n") if (workspace / name).exists()]
     # --force：地圖自帶的 .gitignore 不能讓檔案漏掉
     _git(workspace, "add", "--all", "--force", "--", *folders)
     if not _git(workspace, "diff", "--cached", "--name-only"):
@@ -584,7 +651,7 @@ def commit(workspace: Path, message: str) -> str | None:
 
 
 def rollback(workspace: Path, revision: str = BASELINE) -> str | None:
-    """把 map 還原到指定的 commit 或標籤，並另外建立一個 commit。
+    """把 map 與 packs 還原到指定的 commit 或標籤，並另外建立一個 commit。
 
     只還原地圖內容，不動 l10n。尚未 commit 的變更會先存成一個 commit，不會遺失。
     回傳新 commit 的編號；內容本來就相同時回傳 None。
@@ -597,7 +664,8 @@ def rollback(workspace: Path, revision: str = BASELINE) -> str | None:
     except WorkspaceError as error:
         raise WorkspaceError(f"找不到這個版本：{revision}") from error
     commit(workspace, "rollback 前自動保存")
-    _git(workspace, "restore", f"--source={target}", "--staged", "--worktree", "--", "map")
+    folders = [name for name in ("map", "packs") if (workspace / name).exists()]
+    _git(workspace, "restore", f"--source={target}", "--staged", "--worktree", "--", *folders)
     return commit(workspace, f"rollback: 還原到 {revision}")
 
 

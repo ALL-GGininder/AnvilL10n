@@ -2,10 +2,12 @@
 
 import argparse
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
-from anvill10n import __version__
+from anvill10n import __version__, records
+from anvill10n.extract import extract
 from anvill10n.profiles import UnsupportedVersion
 from anvill10n.workspace import BASELINE, WorkspaceError, export, rollback, scan
 
@@ -19,7 +21,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     command.add_argument("map", type=Path, help="世界資料夾，或包含世界的 zip")
     command.add_argument("--name", help="工作區名稱；預設由檔名產生")
     command.add_argument("--workspaces", type=Path, default=Path("workspaces"), help="工作區的上層資料夾")
+    command.add_argument(
+        "--resource-pack", type=Path, action="append", default=[], metavar="PACK",
+        help="不在存檔裡的資源包（zip 或資料夾），可重複指定",
+    )  # fmt: skip
     command.set_defaults(run=_scan)
+
+    command = commands.add_parser("extract", help="抽取要翻譯的文字")
+    command.add_argument("workspace", type=Path)
+    command.set_defaults(run=_extract)
 
     command = commands.add_parser("export", help="把工作區匯出成原本的形式")
     command.add_argument("workspace", type=Path)
@@ -44,7 +54,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _scan(arguments: argparse.Namespace) -> None:
-    result = scan(arguments.map, arguments.workspaces, arguments.name)
+    result = scan(arguments.map, arguments.workspaces, arguments.name, arguments.resource_pack)
     level = result.level
     print(f"地圖：{level.name}")
     print(f"版本：{level.version or '未知'}（DataVersion {level.data_version}，{level.profile.id}）")
@@ -54,6 +64,20 @@ def _scan(arguments: argparse.Namespace) -> None:
     for warning in result.warnings:
         print(f"警告：{warning}")
     print(f"工作區：{result.path}")
+
+
+def _extract(arguments: argparse.Namespace) -> None:
+    result = extract(arguments.workspace)
+    print(f"共 {len(result.records)} 筆：")
+    for status, count in Counter(record.status for record in result.records).most_common():
+        print(f"  {status}：{count}")
+    problems = [r for r in result.records if r.status in (records.UNPARSED, records.MANUAL)]
+    for record in problems[:20]:
+        print(f"  {record.status}（{record.reason}）{record.file}:{record.line}：{record.raw_text_joined[:60]}")
+    if len(problems) > 20:
+        print(f"  ……另有 {len(problems) - 20} 筆，見 {arguments.workspace / records.STRINGS}")
+    if result.ignored:
+        print(f"這個版本用不到的檔案：{len(result.ignored)}")
 
 
 def _export(arguments: argparse.Namespace) -> None:
