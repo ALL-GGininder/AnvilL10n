@@ -1,0 +1,27 @@
+[project]
+name = "anvill10n"
+version = "0.0.1"
+description = "把 Minecraft Java 版英文地圖漢化成台灣繁體中文的工具"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "beet==0.122.0",
+    "mecha==0.107.0",
+    "mutf8==1.1.0",
+    "lz4==4.4.5",
+    "jsonschema==4.26.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest==9.2.0", "hypothesis==6.177.1"]
+
+[project.scripts]
+anvill10n = "anvill10n.cli:main"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = '-m "not server and not live"'
+markers = [
+    "server: 需要啟動完整的 Minecraft 伺服器（須先由使用者同意 EULA）",
+    "live: 需要真的呼叫 Gemini",
+]
