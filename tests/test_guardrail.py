@@ -20,6 +20,8 @@ GOOD = [
     ("Press X", "按 X 鍵", "tellraw"),
     ("One\u2028Two", "一\u2028二", "tellraw"),  # 原文就有的特殊字元可以保留
     ("Taiwan 台湾 text", "台湾文字", "tellraw"),  # 原文就有的字不算
+    ("Hidden Library\nof Cosmos", "宇宙隱藏圖書館", "sign"),  # 告示牌可以重新分行
+    ("Gate", "通往\n大門", "sign"),
     ("x" * 1000, "字" * 21_845, "book"),
 ]
 BAD = [
@@ -68,6 +70,11 @@ def test_bad_translations_are_refused(source, text, problem):
         assert problems == []
     else:
         assert problem in "\n".join(problems)
+
+
+def test_signs_have_at_most_four_lines():
+    assert check("a", "一\n二\n三\n四", "sign") == []
+    assert check("a", "一\n二\n三\n四\n五", "sign") == ["告示牌最多 4 行"]
 
 
 def test_locked_terms_must_be_used():

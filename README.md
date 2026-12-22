@@ -4,7 +4,7 @@
 
 語言模型只負責翻譯文字；解析、定位、回填與驗證都由程式處理，避免翻譯弄壞地圖。
 
-**目前狀態**：開發初期，語言檔與資料包指令的文字已可走完整個流程；告示牌、書、箱子等世界存檔內容還沒有支援。技術試驗的結論見 [docs/spikes.md](docs/spikes.md)。
+**目前狀態**：開發初期，語言檔、資料包與世界存檔的文字已可走完整個流程；命令方塊裡的文字還沒有支援。目前只用程式檢查過，尚未用真正的伺服器與模型驗證。技術試驗的結論見 [docs/spikes.md](docs/spikes.md)。
 
 ## 使用方式
 
@@ -34,7 +34,7 @@
 .venv\Scripts\python.exe -m anvill10n translate workspaces\my_map
 ```
 
-寫入地圖，一次一批（1：語言檔與說明，2：資料包的文字）：
+寫入地圖，一次一批（1：語言檔與說明，2：資料包的文字，3：告示牌、書、容器等世界存檔內容）：
 
 ```powershell
 .venv\Scripts\python.exe -m anvill10n apply workspaces\my_map --batch 1
@@ -44,6 +44,12 @@
 
 ```powershell
 .venv\Scripts\python.exe -m anvill10n validate workspaces\my_map
+```
+
+也可以用測試伺服器實際載入，比對漢化前後的記錄檔。第一次使用前，請先閱讀 [Minecraft EULA](https://aka.ms/MinecraftEULA)，同意的話建立 `server\eula.txt` 並寫入 `eula=true`：
+
+```powershell
+.venv\Scripts\python.exe -m anvill10n validate workspaces\my_map --server
 ```
 
 把工作區匯出成原本的形式，結果在 `workspaces\my_map\out`：

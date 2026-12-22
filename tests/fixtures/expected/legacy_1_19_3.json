@@ -9,5 +9,12 @@
   {"since": "M8", "file": "datapacks/quest.zip/data/quest/functions/start.mcfunction", "line": 5, "kind": "item_lore", "status": "pending", "text": "Hums quietly."},
   {"since": "M3", "file": "datapacks/quest.zip/data/quest/functions/start.mcfunction", "line": 6, "kind": "tellraw", "status": "pending", "text": "It’s dark & cold."},
   {"since": "M3", "file": "resources.zip/pack.mcmeta", "line": 1, "kind": "pack_description", "status": "pending", "text": "Dry Well textures"},
-  {"since": "M3", "file": "resources.zip/assets/quest/lang/en_us.json", "line": 2, "kind": "lang", "key": "quest.bucket", "status": "pending", "text": "Empty Bucket"}
+  {"since": "M3", "file": "resources.zip/assets/quest/lang/en_us.json", "line": 2, "kind": "lang", "key": "quest.bucket", "status": "pending", "text": "Empty Bucket"},
+
+  {"since": "M10", "file": "level.dat", "at": "世界名稱", "kind": "level_name", "status": "pending", "text": "The Dry Well"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "sign（1 70 -500）", "kind": "sign", "status": "pending", "text": "Beware\nof the well"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（2 70 -500）", "kind": "book_title", "status": "pending", "text": "Well Log"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（2 70 -500）", "kind": "book", "status": "pending", "text": "Day one"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（2 70 -500）", "kind": "item_name", "status": "pending", "text": "Magic Wand"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（2 70 -500）", "kind": "item_name", "status": "logic_bound", "reason": "container_lock", "text": "Well Key"}
 ]

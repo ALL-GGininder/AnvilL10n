@@ -87,7 +87,7 @@ def translate(
         requested=len(wanted),
         counts=dict(Counter(record.status for record in wanted)),
         failures=[
-            {"uid": r.uid, "file": r.file, "line": r.line, "source": r.markup, "reason": r.reason,
+            {"uid": r.uid, "file": r.file, "line": r.line, "place": r.place, "source": r.markup, "reason": r.reason,
              "translation": r.translation}
             for r in wanted if r.status == records.GUARD_FAILED
         ],

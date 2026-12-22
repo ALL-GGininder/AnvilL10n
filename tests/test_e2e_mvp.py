@@ -25,12 +25,15 @@ def test_whole_flow(map_id, tmp_path, capsys):
     run("translate", path, "--engine", "fake")
     run("apply", path, "--batch", 1)
     run("apply", path, "--batch", 2)
+    run("apply", path, "--batch", 3)
     run("validate", path)
     run("export", path, "--out", out)
 
     before, after = dict(contents(source)), dict(contents(out))
     assert set(before) == set(after)  # 沒有多出或少掉檔案（zip 裡面另外比對）
     changed = {name.split("/", 1)[1] for name in before if before[name] != after[name]}
+    world = ("region/", "entities/", "data/", "playerdata/", "generated/", "dimensions/", "level.dat")
+    changed = {name for name in changed if not name.startswith(world)}
     packs = {"datapacks/quest.zip", "datapacks/extras/pack.mcmeta", "resources.zip", "resourcepacks/resources.zip"}
     assert changed and all(name in packs or name.startswith("datapacks/extras/data") for name in changed)
 
@@ -45,4 +48,4 @@ def test_whole_flow(map_id, tmp_path, capsys):
     run("export", path, "--out", tmp_path / "back.zip")
     assert contents(tmp_path / "back.zip") == contents(source)
     subjects = [line.split(":")[0] for line in git(path, "log", "--reverse", "--format=%s").splitlines()]
-    assert subjects[:7] == ["baseline", "extract", "glossary", "translate", "apply", "apply", "validate"]
+    assert subjects[:7] == ["baseline", "extract", "glossary", "translate", "apply", "apply", "apply"]

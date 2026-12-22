@@ -9,5 +9,16 @@
   {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/start.mcfunction", "line": 6, "kind": "tellraw", "status": "pending", "text": "Read the letter"},
   {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/start.mcfunction", "line": 6, "kind": "hover", "status": "pending", "text": "It smells of smoke"},
   {"since": "M3", "file": "resources.zip/pack.mcmeta", "line": 1, "kind": "pack_description", "status": "pending", "text": "Broken Bridge textures"},
-  {"since": "M3", "file": "resources.zip/assets/quest/lang/en_us.json", "line": 2, "kind": "lang", "key": "quest.toll", "status": "pending", "text": "Pay the toll"}
+  {"since": "M3", "file": "resources.zip/assets/quest/lang/en_us.json", "line": 2, "kind": "lang", "key": "quest.toll", "status": "pending", "text": "Pay the toll"},
+
+  {"since": "M10", "file": "level.dat", "at": "世界名稱", "kind": "level_name", "status": "pending", "text": "Broken Bridge"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "oak_sign（1 70 -500）", "kind": "sign", "status": "pending", "text": "Toll\nGate"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（2 70 -500）", "kind": "entity_name", "status": "pending", "text": "Toll Box"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（2 70 -500）", "kind": "item_name", "status": "pending", "text": "Torn Letter"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（2 70 -500）", "kind": "book_title", "status": "pending", "text": "Rules"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（2 70 -500）", "kind": "book", "status": "pending", "text": "Pay first."},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "sign（17 70 -500）", "kind": "sign", "status": "pending", "text": "Very\nold sign"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "armor_stand（18 70 -499）", "kind": "entity_name", "status": "pending", "text": "Statue"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "armor_stand（18 70 -499）", "kind": "item_name", "status": "pending", "text": "Old Wand"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "armor_stand（18 70 -499）", "kind": "item_lore", "status": "pending", "text": "Still works."}
 ]

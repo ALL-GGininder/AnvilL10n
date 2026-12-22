@@ -42,7 +42,8 @@ def run(world, tmp_path):
 def summary(record: records.Record) -> dict:
     fields = {
         "file": record.file,
-        "line": record.line,
+        "line": record.line or None,
+        "at": record.anchor.get("at"),
         "kind": record.kind,
         "key": record.anchor.get("key"),
         "text": record.raw_text_joined,
@@ -62,11 +63,7 @@ def of_file(result, name: str) -> list[tuple]:
 @pytest.mark.parametrize("map_id", IDS)
 def test_matches_the_expected_list(map_id, tmp_path):
     result = extract(workspace_of(map_id, tmp_path))
-    wanted = [
-        {key: value for key, value in record.items() if key != "since"}
-        for record in expected(map_id)
-        if record["since"] in ("M3", "M8")
-    ]
+    wanted = [{key: value for key, value in record.items() if key != "since"} for record in expected(map_id)]
 
     def order(record):
         return json.dumps(record, sort_keys=True)
@@ -89,7 +86,7 @@ def test_spans_point_at_the_original_text(map_id, tmp_path):
     path = workspace_of(map_id, tmp_path)
     files = map_files(path)
     for record in extract(path).records:
-        if not record.syntax:
+        if not record.syntax or record.span is None:
             continue
         text = files[record.file].read_bytes().decode()[slice(*record.span)]
         text = text.replace("\\\n    ", "")  # 續行

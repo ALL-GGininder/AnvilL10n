@@ -14,7 +14,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -89,6 +89,10 @@ def server_command(version: str, *, max_memory: str = "2G") -> list[str]:
     return [
         str(find_java(info["javaVersion"]["component"])),
         f"-Xmx{max_memory}",
+        # 記錄檔一律輸出 UTF-8；Windows 預設會用系統的編碼，中文會變成亂碼
+        "-Dfile.encoding=UTF-8",
+        "-Dstdout.encoding=UTF-8",
+        "-Dstderr.encoding=UTF-8",
         "-cp",
         os.pathsep.join([*classpath, str(jar)]),
         "net.minecraft.server.Main",
@@ -162,12 +166,13 @@ class Server:
         *,
         command: Callable[[str], list[str]] = server_command,
         eula: Path | None = None,
+        properties: Mapping[str, str] | None = None,
     ) -> None:
         self.folder = folder
         self.entries: list[LogEntry] = []
         shutil.copyfile(require_eula(eula), folder / "eula.txt")
-        properties = {**_PROPERTIES, "server-port": str(_free_port())}
-        lines = [f"{key}={value}\n" for key, value in properties.items()]
+        settings = {**_PROPERTIES, "server-port": str(_free_port()), **(properties or {})}
+        lines = [f"{key}={value}\n" for key, value in settings.items()]
         (folder / "server.properties").write_text("".join(lines), encoding="utf-8")
         self._command = command(version)
         self._lines: queue.Queue[str | None] = queue.Queue()  # None 代表輸出結束

@@ -1,0 +1,13 @@
+{
+  "region/r.0.-1.mca": {
+    "0": [
+      "{DataVersion:4189,xPos:0,zPos:-32,block_entities:[",
+      "{id:\"minecraft:oak_sign\",x:1,y:70,z:-500,front_text:{messages:['{\"text\":\"Toll\",\"color\":\"red\"}','{\"text\":\"Gate\",\"color\":\"red\"}','\"\"','\"\"']}},",
+      "{id:\"minecraft:chest\",x:2,y:70,z:-500,CustomName:'{\"text\":\"Toll Box\"}',Items:[{Slot:0b,id:\"minecraft:paper\",count:1,components:{\"minecraft:custom_name\":'{\"text\":\"Torn Letter\"}',\"minecraft:written_book_content\":{title:{raw:\"Rules\"},author:\"x\",pages:[{raw:'{\"text\":\"Pay first.\"}'}]}}}]}]}"
+    ],
+    "1": [
+      "{DataVersion:2586,Level:{xPos:1,zPos:-32,TileEntities:[{id:\"minecraft:sign\",x:17,y:70,z:-500,Text1:'{\"text\":\"Very\"}',Text2:'{\"text\":\"old sign\"}',Text3:'{\"text\":\"\"}',Text4:'{\"text\":\"\"}'}],",
+      "Entities:[{id:\"minecraft:armor_stand\",Pos:[18.5d,70.0d,-499.5d],CustomName:'{\"text\":\"Statue\"}',HandItems:[{id:\"minecraft:stick\",Count:1b,tag:{display:{Name:'{\"text\":\"Old Wand\"}',Lore:['{\"text\":\"Still works.\"}']}}},{}]}]}}"
+    ]
+  }
+}

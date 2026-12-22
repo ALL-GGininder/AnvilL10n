@@ -91,7 +91,7 @@ def test_comparisons_in_json_files(condition, tmp_path):
         target.write_text(text)
     (world / "datapacks/quest.zip").unlink()
     path = scan(world, tmp_path / "workspaces", "demo").path
-    found = {r.raw_text_joined: r.status for r in extract(path).records if r.kind == "item_name"}
+    found = {r.raw_text_joined: r.status for r in extract(path).records if "/data/a/" in r.file}
     assert found == {"Old Key": "logic_bound", "Free": "pending"}
 
 

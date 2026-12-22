@@ -7,7 +7,7 @@ from helpers import contents, edit_zip, git, translated_workspace
 
 from anvill10n import records
 from anvill10n.engines import FakeEngine
-from anvill10n.patch import apply, sync_after_rollback
+from anvill10n.patch import BATCHES, apply, sync_after_rollback
 from anvill10n.translate import translate
 from anvill10n.workspace import WorkspaceError, baseline_file, export, map_files, rollback
 
@@ -29,7 +29,7 @@ def test_only_the_translated_fragments_change(map_id, tmp_path):
     found = records.load(path)
     for batch in (1, 2):
         apply(path, batch)
-    for file in {r.file for r in found if r.source_type != "lang"}:
+    for file in {r.file for r in found if r.source_type != "lang" and r.span}:
         before, after = baseline_file(path, files[file]).decode(), read(path, files[file].relative_to(path))
         spans = sorted({tuple(r.span) for r in found if r.file == file and r.status == "translated"})
         position = 0
@@ -58,7 +58,7 @@ def test_batches_are_separate_commits(tmp_path):
     assert all(name.endswith(("zh_tw.json", "pack.mcmeta")) for name in first.files)
     assert all("/data/" in name and "datapacks/" in name for name in second.files)
     assert (first.patched, second.patched, first.failed, second.failed) == (7, 30, [], [])
-    assert {r.status for r in records.load(path)} == {"patched", "skip", "manual", "unparsed", "logic_bound"}
+    assert {r.status for r in records.load(path) if r.span} == {"patched", "skip", "manual", "unparsed", "logic_bound"}
     assert [line.split("，")[0] for line in git(path, "log", "--format=%s", "-2").splitlines()] == ["apply: 第 2 批", "apply: 第 1 批"]
     with pytest.raises(WorkspaceError):
         apply(path, 9)
@@ -205,13 +205,15 @@ def test_broken_existing_language_file_is_reported(tmp_path):
 @pytest.mark.parametrize("map_id", IDS)
 def test_rollback_gives_back_the_original_map(map_id, tmp_path):
     path = translated_workspace(map_id, tmp_path)
-    apply(path, 1), apply(path, 2)
+    for batch in BATCHES:
+        apply(path, batch)
     rollback(path)
     sync_after_rollback(path)
     [source] = (tmp_path / "source").iterdir()
     assert contents(export(path)) == contents(source)
     assert "patched" not in {r.status for r in records.load(path)}
-    apply(path, 1), apply(path, 2)  # 還原後可以重新寫入
+    for batch in BATCHES:  # 還原後可以重新寫入
+        apply(path, batch)
     assert "translated" not in {r.status for r in records.load(path)}
 
 
@@ -224,4 +226,5 @@ def test_rollback_to_the_first_batch(tmp_path):
     sync_after_rollback(path)
     states = {r.source_type: r.status for r in records.load(path) if r.translation}
     assert states.pop("lang") == states.pop("pack_mcmeta") == "patched"
-    assert set(states) == {"mcfunction", "advancement", "loot_table"} and set(states.values()) == {"translated"}
+    assert {"mcfunction", "advancement", "loot_table", "region"} <= set(states)
+    assert set(states.values()) == {"translated"}

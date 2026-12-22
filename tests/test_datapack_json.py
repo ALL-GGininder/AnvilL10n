@@ -249,7 +249,7 @@ def test_old_folder_names_are_used_only_by_old_versions(tmp_path):
 @pytest.mark.parametrize("map_id", ["snbt_1_21_8", "json_1_21_4", "legacy_1_19_3"])
 def test_items_and_data_files_are_written_back(map_id, tmp_path):
     path = translated_workspace(map_id, tmp_path)
-    found = [r for r in records.load(path) if r.kind in ("item_name", "item_lore", "advancement") and r.translation]
+    found = [r for r in records.load(path) if r.kind in ("item_name", "item_lore", "advancement") and r.translation and r.span]
     assert found
     apply(path, 2)
     assert validate(path).new_issues == []

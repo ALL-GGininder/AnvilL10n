@@ -9,6 +9,7 @@ import mutf8
 from anvill10n.glossary import NAME_KINDS, occurs
 from anvill10n.textcomp.markup import MarkupError, split_markup, tags_of, visible_text
 
+SIGN_LINES = 4
 MAX_STRING_BYTES = 65_535  # NBT 字串的上限（Modified UTF-8）
 
 # 這些類型由遊戲代入參數，% 有特殊意義
@@ -123,7 +124,10 @@ def format_arguments(source: str, text: str) -> list[str]:
 
 def _layout(source: str, text: str, kind: str) -> list[str]:
     problems = []
-    if source.count("\n") != text.count("\n"):
+    if kind == "sign":
+        if text.count("\n") >= SIGN_LINES:
+            problems.append(f"告示牌最多 {SIGN_LINES} 行")
+    elif source.count("\n") != text.count("\n"):
         problems.append(f"換行數量不同（原文 {source.count(chr(10))} 個，譯文 {text.count(chr(10))} 個）")
     if "\\n" in text and "\\n" not in source:
         problems.append("把換行寫成了文字 \\n")

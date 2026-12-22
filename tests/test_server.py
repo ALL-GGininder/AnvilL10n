@@ -1,12 +1,11 @@
 """伺服器相關測試。沒有標記 server 的使用模擬伺服器，不需要 Minecraft 或 EULA。"""
 
-import shutil
 import sys
 from pathlib import Path
 
 import pytest
 from build_maps import IDS, build, zip_folder
-from helpers import contents, translated_workspace
+from helpers import VERSION_OF, contents, generate_world, translated_workspace, use_real_server
 from samples import record
 from test_translate import Script
 
@@ -14,7 +13,7 @@ from anvill10n import records, server, servercheck
 from anvill10n.cli import main
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
-from anvill10n.patch import apply
+from anvill10n.patch import BATCHES, apply
 from anvill10n.server import EulaNotAccepted, LogEntry, Server, ServerError, require_eula
 from anvill10n.servercheck import ServerIssue, check_server, heal
 from anvill10n.translate import translate
@@ -40,7 +39,7 @@ def eula(tmp_path):
 def fake(monkeypatch, eula):
     monkeypatch.setattr(server, "EULA", eula)
     monkeypatch.setattr(server, "QUIET", 0.3)
-    monkeypatch.setattr(Server.__init__, "__kwdefaults__", {"command": fake_command(), "eula": None})
+    monkeypatch.setattr(Server.__init__, "__kwdefaults__", {"command": fake_command(), "eula": None, "properties": None})
 
 
 @pytest.fixture
@@ -213,30 +212,14 @@ def test_command_line(workspace, fake, capsys):
 
 # ---------------------------------------------------------------- 真正的伺服器
 
-VERSION_OF = {"legacy_1_19_3": "1.19.3", "json_1_21_4": "1.21.4", "snbt_1_21_8": "1.21.8"}
-USER_EULA = Path(__file__).resolve().parent.parent / "server/eula.txt"
-
-
 @pytest.fixture
 def real_map(tmp_path, monkeypatch, request):
     """由伺服器產生的世界，加上測試地圖的資料包；翻譯並寫入。"""
-    monkeypatch.setattr(server, "EULA", USER_EULA)
-    try:
-        require_eula()
-        server.server_command(VERSION_OF[request.param])
-    except (EulaNotAccepted, server.MinecraftNotFound) as error:
-        pytest.skip(str(error))
-    folder = tmp_path / "generate"
-    folder.mkdir()
-    with Server(folder, VERSION_OF[request.param]):
-        pass
-    source = build(request.param, tmp_path / "source")
-    world = tmp_path / "Real Map"
-    shutil.copytree(folder / "world", world, ignore=shutil.ignore_patterns("session.lock"))
-    shutil.copytree(source / "datapacks", world / "datapacks", dirs_exist_ok=True)
+    use_real_server(monkeypatch, VERSION_OF[request.param])
+    world = generate_world(tmp_path, request.param)
     path = scan(world, tmp_path / "workspaces", "real").path
     extract(path), translate(path, FakeEngine(), None)
-    for batch in (1, 2):
+    for batch in BATCHES:
         apply(path, batch)
     return path
 

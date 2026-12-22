@@ -7,7 +7,7 @@ from helpers import edit_zip, translated_workspace
 
 from anvill10n import records
 from anvill10n.cli import main
-from anvill10n.patch import apply
+from anvill10n.patch import BATCHES, apply
 from anvill10n.validate import REPORT, validate
 
 QUEST = "map/datapacks/quest.zip/data/quest"
@@ -18,7 +18,8 @@ META = b'{"pack":{"pack_format":64,"description":"Pack"}}'
 @pytest.fixture
 def workspace(tmp_path):
     path = translated_workspace("snbt_1_21_8", tmp_path)
-    apply(path, 1), apply(path, 2)
+    for batch in BATCHES:
+        apply(path, batch)
     return path
 
 
@@ -29,7 +30,8 @@ def found(path: Path) -> list[tuple]:
 @pytest.mark.parametrize("map_id", IDS)
 def test_translated_maps_pass(map_id, tmp_path):
     path = translated_workspace(map_id, tmp_path)
-    apply(path, 1), apply(path, 2)
+    for batch in BATCHES:
+        apply(path, batch)
     report = validate(path)
     assert report.new_issues == []
     assert all(item["status"] and item["reason"] for item in report.untranslated)  # 每筆都有原因
@@ -110,4 +112,4 @@ def test_untranslated_texts_are_listed(workspace):
     assert texts["Welcome back, $(name)!"] == (records.MANUAL, "macro")
     assert texts["1.0"] == (records.SKIP, "no_letters")
     assert texts["Old Key"] == (records.LOGIC_BOUND, "item_predicate")
-    assert report.counts == {"logic_bound": 2, "manual": 1, "patched": 37, "skip": 5, "unparsed": 1}
+    assert report.counts == {"logic_bound": 4, "manual": 1, "patched": 58, "skip": 5, "unparsed": 1}

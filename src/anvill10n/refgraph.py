@@ -33,13 +33,15 @@ class ReferenceGraph:
         if re.search(r"\w", text):
             self.names[text.strip()].add((reason, where))
 
-    def add_value(self, value, reason: str, where: str, item: str = "") -> None:
+    def add_value(
+        self, value, reason: str, where: str, item: str = "", text_format: TextFormat | None = None
+    ) -> None:
         """value 是比對條件的內容：裡面的字串，以及字串或元件代表的文字。"""
         for text in strings_in(value):
             self.add(text, reason, where)
             if text.lstrip().startswith("{"):  # 1.20.4 以前的條件把 NBT 寫成字串
                 try:
-                    self.add_value(snbt_codec.loads(text), reason, where, item)
+                    self.add_value(snbt_codec.loads(text), reason, where, item, text_format)
                 except ComponentError:
                     self.add_loose(text, where)
         for found in find_texts(value, item=item):
@@ -47,7 +49,7 @@ class ReferenceGraph:
             for key in found.path:
                 inner = inner[key]
             try:
-                unit = open_value(found.form, inner, self.text_format).units()[0]
+                unit = open_value(found.form, inner, text_format or self.text_format).units()[0]
             except ComponentError:
                 continue
             for line in {unit.text, *unit.text.split("\n")}:

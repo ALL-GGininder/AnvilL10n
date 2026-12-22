@@ -1,0 +1,10 @@
+{
+  "region/r.0.-1.mca": {
+    "0": [
+      "{DataVersion:3218,xPos:0,zPos:-32,block_entities:[",
+      "{id:\"minecraft:sign\",x:1,y:70,z:-500,Color:\"black\",Text1:'{\"text\":\"Beware\"}',Text2:'{\"text\":\"of the well\"}',Text3:'{\"text\":\"\"}',Text4:'{\"text\":\"\"}'},",
+      "{id:\"minecraft:chest\",x:2,y:70,z:-500,Lock:\"Well Key\",Items:[{Slot:0b,id:\"minecraft:written_book\",Count:1b,tag:{title:\"Well Log\",author:\"Tom\",pages:['{\"text\":\"Day one\"}']}},",
+      "{Slot:1b,id:\"minecraft:stick\",Count:1b,tag:{display:{Name:'{\"text\":\"Magic Wand\"}'}}},{Slot:2b,id:\"minecraft:stone\",Count:1b,tag:{display:{Name:'{\"text\":\"Well Key\"}'}}}]}]}"
+    ]
+  }
+}

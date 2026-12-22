@@ -15,6 +15,10 @@ from pathlib import Path
 from anvill10n import records
 from anvill10n.extract import Extractor, mcfunction, syntax
 from anvill10n.extract.jsonfile import parse
+from anvill10n.extract.world import get_plain
+from anvill10n.nbt import NbtError, Tag, from_plain, replace_at, to_plain
+from anvill10n.nbt import parse as parse_nbt
+from anvill10n.nbt import write as write_nbt
 from anvill10n.records import Record, sha256, write_atomic
 from anvill10n.textcomp import ComponentError, MarkupError, dumps
 from anvill10n.workspace import RAW, WorkspaceError, baseline_file, commit, read_manifest
@@ -24,8 +28,10 @@ APPLIED = "l10n/applied.json"  # 檔案 → 最後一次寫入的內容的 SHA-2
 BATCHES = {
     1: "語言檔與資料包、資源包的說明",
     2: "資料包中顯示給玩家的文字",
+    3: "世界存檔：告示牌、書、容器、實體、記分板",
 }
-_BATCH_OF = {"lang": 1, "pack_mcmeta": 1}  # 其餘都是資料包的內容，屬於第 2 批
+_WORLD = {"region", "entities", "level", "scoreboard", "playerdata", "storage", "structure"}
+_BATCH_OF = {"lang": 1, "pack_mcmeta": 1, **dict.fromkeys(_WORLD, 3)}  # 其餘都是資料包的內容，屬於第 2 批
 _READY = (records.TRANSLATED, records.PATCHED)
 
 
@@ -71,10 +77,11 @@ class Patcher:
             if not relevant or not (file in files or any(r.status in _READY for r in relevant)):
                 continue
             wanted = [r for r in found if batch_of(r) == batch or r.status == records.PATCHED]
-            build = self._language_file if found[0].source_type == "lang" else self._replaced
-            path, data = build(file, wanted, result)
-            self._refuse_if_edited(path, data)
-            outputs[path] = data
+            kind = found[0].source_type
+            build = self._language_file if kind == "lang" else self._world_file if kind in _WORLD else self._replaced
+            for path, data in build(file, wanted, result).items():
+                self._refuse_if_edited(path, data)
+                outputs[path] = data
         # 全部組好、確認都沒問題後才開始寫入
         for path, data in outputs.items():
             if not path.exists() or path.read_bytes() != data:
@@ -97,20 +104,20 @@ class Patcher:
         if current != output and sha256(current) not in (self.applied.get(key), self._imported.get(key)):
             raise WorkspaceError(f"檔案在匯入後被其他程式改過，沒有寫入任何東西：{key}")
 
-    def _original(self, file: str, expected: str) -> str:
-        """檔案剛匯入時的文字。"""
+    def _original(self, file: str, expected: str) -> bytes:
+        """檔案剛匯入時的內容。"""
         path = self.files[file]
         data = path.read_bytes()
         if sha256(data) != expected:
             data = baseline_file(self.workspace, path)
             if sha256(data) != expected:
                 raise WorkspaceError(f"{file} 和抽取時的內容不同，請重新執行 extract")
-        return data.decode("utf-8")
+        return data
 
     # ------------------------------------------------------------ 原地替換
 
-    def _replaced(self, file: str, found: list[Record], result: ApplyResult) -> tuple[Path, bytes]:
-        text = self._original(file, found[0].file_sha256)
+    def _replaced(self, file: str, found: list[Record], result: ApplyResult) -> dict[Path, bytes]:
+        text = self._original(file, found[0].file_sha256).decode("utf-8")
         groups: dict[tuple[int, int], list[Record]] = defaultdict(list)
         for record in found:
             if record.status in _READY:
@@ -126,7 +133,7 @@ class Patcher:
                 continue
             text = changed
             self._done(group, result)
-        return self.files[file], text.encode("utf-8")
+        return {self.files[file]: text.encode("utf-8")}
 
     def _rebuild(
         self, text: str, span: tuple[int, int], group: list[Record], line_start: int | None
@@ -159,15 +166,42 @@ class Patcher:
             record.status, record.reason = records.MANUAL, "rebuild_failed"
             result.failed.append(record)
 
+    # ------------------------------------------------------------ 世界存檔
+
+    def _world_file(self, file: str, found: list[Record], result: ApplyResult) -> dict[Path, bytes]:
+        """只重寫有譯文的區塊；區塊裡也只有文字所在的位置會變。"""
+        data = self._original(file, found[0].file_sha256)
+        container = self.extractor.open_container(file, data)
+        chunks: dict[int, dict[str, list[Record]]] = defaultdict(lambda: defaultdict(list))
+        for record in found:
+            if record.status in _READY:
+                chunks[record.anchor["chunk"]][json.dumps(record.anchor["paths"])].append(record)
+        changed = {}
+        for chunk, content in container.items():
+            if chunk not in chunks:
+                continue
+            name, root = parse_nbt(content)
+            for group in chunks.pop(chunk).values():
+                try:
+                    _replace_in_nbt(root, group)
+                except (ComponentError, MarkupError, NbtError, LookupError):
+                    self._fail(group, result)
+                    continue
+                self._done(group, result)
+            changed[chunk] = write_nbt(name, root)
+        output, externals = container.write(changed)
+        folder = self.files[file].parent
+        return {self.files[file]: output, **{folder / name: extra for name, extra in externals.items()}}
+
     # ------------------------------------------------------------ 語言檔
 
-    def _language_file(self, file: str, found: list[Record], result: ApplyResult) -> tuple[Path, bytes]:
+    def _language_file(self, file: str, found: list[Record], result: ApplyResult) -> dict[Path, bytes]:
         """產生 zh_tw.json，內含 en_us.json 所有的鍵。
 
         沒有譯文的鍵也要寫入原文：地圖如果改掉了原版的鍵，而 zh_tw.json 沒有寫，繁體中文
         玩家看到的會是原版的翻譯，不是地圖的內容。
         """
-        english = parse(self._original(file, found[0].file_sha256).removeprefix("\ufeff"))
+        english = parse(self._original(file, found[0].file_sha256).decode("utf-8").removeprefix("\ufeff"))
         translated = {}
         for record in found:
             if record.status in _READY:
@@ -186,9 +220,9 @@ class Patcher:
             if RAW in path.parts:
                 raise WorkspaceError(f"路徑太長或檔名特殊，無法在旁邊新增 zh_tw.json：{file}")
             lines = ",\n".join(f"  {dumps(key)}: {dumps(value)}" for key, value in entries.items())
-            return path, f"{{\n{lines}\n}}\n".encode()
+            return {path: f"{{\n{lines}\n}}\n".encode()}
         path, text = existing
-        return path, _add_missing(text, entries, path).encode("utf-8")
+        return {path: _add_missing(text, entries, path).encode("utf-8")}
 
     def existing_chinese(self, file: str) -> tuple[Path, str] | None:
         """地圖原本就有的 zh_tw.json。"""
@@ -203,9 +237,34 @@ class Patcher:
         return None
 
 
-def rebuild_fragment(source: str, group: Iterable[Record], text_format) -> str:
-    """用譯文重建一個片段；同一片段中沒有譯文的單位保留原文。"""
-    fragment = syntax.parse(source=source, syntax=next(iter(group)).syntax, text_format=text_format)
+def rebuild_fragment(source: str, group: list[Record], text_format) -> str:
+    """用譯文重建文字檔裡的一個片段。"""
+    return _rebuild(syntax.parse(group[0].syntax, source, text_format), group)
+
+
+def _replace_in_nbt(root: Tag, group: list[Record]) -> None:
+    anchor, form = group[0].anchor, group[0].syntax.removeprefix("nbt:")
+    paths = [tuple(path) for path in anchor["paths"]]
+    values = [_plain_at(root, path) for path in paths]
+    fragment = syntax.open_value(form, values[0] if len(paths) == 1 else values, anchor["format"])
+    changed = _rebuild(fragment, group)
+    # 全部轉換成功才動手，避免只改到一半
+    for path, value in zip(paths, [changed] if len(paths) == 1 else changed, strict=True):
+        from_plain(value)
+    for path, value in zip(paths, [changed] if len(paths) == 1 else changed, strict=True):
+        replace_at(root, path, value)
+
+
+def _plain_at(root: Tag, path: tuple):
+    first, *rest = path
+    tag = root.get(first)
+    if tag is None:
+        raise NbtError(f"找不到 {first}")
+    return get_plain(to_plain(tag), tuple(rest))
+
+
+def _rebuild(fragment: syntax.Fragment, group: list[Record]):
+    """同一片段中沒有譯文的單位保留原文。"""
     markups = [unit.markup for unit in fragment.units()]
     for record in group:
         if markups[record.anchor["unit"]] != record.markup:

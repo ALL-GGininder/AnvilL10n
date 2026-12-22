@@ -34,7 +34,10 @@ def test_expected_matches_the_source(map_id):
     for record in expected(map_id):
         assert record["status"] in STATUSES, record
         assert ("reason" in record) == (record["status"] != "pending"), record
-        assert record["since"] in ("M3", "M8"), record
+        assert record["since"] in ("M3", "M8", "M10"), record
+        if record["since"] == "M10":
+            assert record["at"] and "line" not in record, record
+            continue
         text = source(map_id, record["file"])
         line = text.splitlines()[record["line"] - 1]
         if record["file"].endswith(".mcfunction"):
@@ -48,7 +51,7 @@ def test_expected_matches_the_source(map_id):
 
 @pytest.mark.parametrize("map_id", IDS)
 def test_every_visible_string_is_listed(map_id):
-    listed = {(record["file"], record["line"]) for record in expected(map_id)}
+    listed = {(record["file"], record.get("line")) for record in expected(map_id)}
     keys = {(record["file"], record.get("key")) for record in expected(map_id)}
     world = FIXTURES / "maps" / map_id / "world"
     for path in (path for path in world.rglob("*") if path.is_file()):
@@ -66,7 +69,7 @@ def test_every_visible_string_is_listed(map_id):
 
 @pytest.mark.parametrize("map_id", IDS)
 def test_commands_are_valid_for_the_version(map_id):
-    unparsed = {(r["file"], r["line"]) for r in expected(map_id) if r["status"] == "unparsed"}
+    unparsed = {(r["file"], r.get("line")) for r in expected(map_id) if r["status"] == "unparsed"}
     mecha = Mecha(version=description(map_id)["version"])
     world = FIXTURES / "maps" / map_id / "world"
     for path in world.rglob("*.mcfunction"):

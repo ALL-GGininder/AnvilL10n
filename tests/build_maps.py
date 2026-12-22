@@ -1,14 +1,19 @@
 """把 fixtures/maps 的來源檔組成完整的世界存檔。"""
 
+import gzip
+import io
 import json
 import shutil
+import struct
 import zipfile
+import zlib
 from pathlib import Path
 
 import nbtlib
 from nbtlib import Byte, Compound, Int, List, String
 
 FIXTURES = Path(__file__).parent / "fixtures"
+NEWLINE = "\u2424"
 IDS = ["legacy_1_19_3", "json_1_21_4", "snbt_1_21_8", "modern_26_1"]
 
 
@@ -29,10 +34,17 @@ def build(map_id: str, parent: Path) -> Path:
     save_level(world / "level.dat", info["level_name"], info["data_version"], info["version"])
     _save(world / info["scoreboard"], {"data": Compound(), "DataVersion": Int(info["data_version"])})
     _write(world / info["region"], bytes(8192))  # 沒有任何區塊的 region 檔
+    content = FIXTURES / "maps" / map_id / "world.json"
+    for path, value in json.loads(content.read_text(encoding="utf-8")).items():
+        if path.endswith(".mca"):
+            chunks = {int(index): zlib.compress(nbt_bytes("\n".join(snbt))) for index, snbt in value.items()}
+            _write(world / path, region_bytes(chunks))
+        else:
+            _write(world / path, gzip.compress(nbt_bytes("\n".join(value)), mtime=0))
     for path in info["empty"]:
         _write(world / path, b"")
     _write(world / "session.lock", "☃".encode())
-    (world / "generated").mkdir()
+    (world / "stats").mkdir()  # 空資料夾也要能原樣匯出
     return world
 
 
@@ -53,6 +65,33 @@ def save_level(path: Path, name: str, data_version: int | None, version: str = "
     if data_version is not None:
         data["DataVersion"] = Int(data_version)
     _save(path, {"Data": data})
+
+
+def nbt_bytes(snbt: str) -> bytes:
+    """SNBT → NBT；使用 nbtlib，不使用要測試的程式。"""
+    buffer = io.BytesIO()
+    tag = nbtlib.parse_nbt(snbt.replace("\\n", NEWLINE))  # nbtlib 不認得 \\n
+    nbtlib.File({"": _with_newlines(tag)}).write(buffer)
+    return buffer.getvalue()
+
+
+def _with_newlines(tag):
+    if isinstance(tag, String):
+        return String(tag.replace(NEWLINE, "\n"))
+    if isinstance(tag, Compound):
+        return Compound({key: _with_newlines(value) for key, value in tag.items()})
+    return type(tag)(map(_with_newlines, tag)) if isinstance(tag, List) else tag
+
+
+def region_bytes(chunks: dict[int, bytes], compression: int = 2) -> bytes:
+    """組成 region 檔；chunks 是區塊編號 → 已壓縮的內容。"""
+    locations, body = bytearray(8192), b""
+    for index, packed in chunks.items():
+        record = struct.pack(">IB", len(packed) + 1, compression) + packed
+        sectors = -(-len(record) // 4096)
+        locations[index * 4 : index * 4 + 4] = (2 + len(body) // 4096 << 8 | sectors).to_bytes(4, "big")
+        body += record + bytes(sectors * 4096 - len(record))
+    return bytes(locations) + body
 
 
 def _save(path: Path, content: dict) -> None:

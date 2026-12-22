@@ -1,0 +1,44 @@
+{
+  "region/r.0.-1.mca": {
+    "0": [
+      "{DataVersion:4440,Status:\"minecraft:full\",xPos:0,zPos:-32,sections:[],block_entities:[",
+      "{id:\"minecraft:oak_sign\",x:3,y:64,z:-510,is_waxed:1b,front_text:{color:\"black\",messages:[\"\",\"Hidden Library\",\"of Cosmos\",\"\"]},back_text:{messages:[\"\",\"\",\"\",\"\"]}},",
+      "{id:\"minecraft:oak_sign\",x:4,y:64,z:-510,front_text:{messages:[{\"\":\" \"},{text:\"[ TALK ]\",click_event:{action:\"run_command\",command:\"/say hi\"}},{text:\"\",click_event:{action:\"run_command\",command:\"/say two\"}},{\"\":\"\"}]}},",
+      "{id:\"minecraft:chest\",x:5,y:64,z:-510,CustomName:\"Supply Box\",Items:[",
+      "  {Slot:0b,id:\"minecraft:iron_sword\",count:1,components:{\"minecraft:custom_name\":{text:\"Rusty Sword\",italic:0b},\"minecraft:lore\":[\"Found in a cave.\"],\"minecraft:custom_data\":{custom_name:\"internal id\"}}},",
+      "  {Slot:1b,id:\"minecraft:gold_nugget\",count:3,components:{\"minecraft:custom_name\":\"Silver Coin\"}},",
+      "  {Slot:2b,id:\"minecraft:shulker_box\",count:1,components:{\"minecraft:container\":[{slot:0,item:{id:\"minecraft:stone\",count:1,components:{\"minecraft:item_name\":\"Deep Stone\"}}}]}}]},",
+      "{id:\"minecraft:lectern\",x:6,y:64,z:-510,Page:0,Book:{id:\"minecraft:writable_book\",count:1,components:{\"minecraft:writable_book_content\":{pages:[{raw:\"Dear diary,\\nthe well ran dry.\"},{raw:\"\"}]}}}},",
+      "{id:\"minecraft:lectern\",x:7,y:64,z:-510,Page:0,Book:{id:\"minecraft:written_book\",count:1,components:{\"minecraft:written_book_content\":{title:{raw:\"Old Tales\"},author:\"Mara Quill\",pages:[{raw:{text:\"Once upon a time\"}}]}}}}",
+      "],block_ticks:[]}"
+    ],
+    "33": [
+      "{DataVersion:4440,xPos:1,zPos:-31,block_entities:[",
+      "{id:\"minecraft:mob_spawner\",x:20,y:60,z:-490,SpawnData:{entity:{id:\"minecraft:zombie\",CustomName:\"Tomb Keeper\"}},SpawnPotentials:[{weight:1,data:{entity:{id:\"minecraft:zombie\",CustomName:\"Tomb Keeper\"}}}]},",
+      "{id:\"minecraft:command_block\",x:21,y:60,z:-490,Command:\"/clear @p *[custom_name=\\\"Silver Coin\\\"] 1\"},",
+      "{id:\"minecraft:command_block\",x:22,y:60,z:-490,Command:\"tellraw @a \\\"The gate opens\\\"\"},",
+      "{id:\"minecraft:barrel\",x:23,y:60,z:-490,lock:{components:{\"minecraft:custom_name\":\"Vault Key\"}},Items:[{Slot:0b,id:\"minecraft:tripwire_hook\",count:1,components:{\"minecraft:custom_name\":\"Vault Key\"}}]}]}"
+    ]
+  },
+  "entities/r.0.-1.mca": {
+    "0": [
+      "{DataVersion:4440,Position:[I;0,-32],Entities:[",
+      "{id:\"minecraft:villager\",Pos:[2.5d,64.0d,-509.5d],CustomName:\"Trader Joe\",Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:1},sell:{id:\"minecraft:potion\",count:1,components:{\"minecraft:custom_name\":\"Vigor Potion\"}}}]}},",
+      "{id:\"minecraft:text_display\",Pos:[8.0d,66.0d,-509.0d],text:{text:\"Welcome to town\",color:\"gold\"}},",
+      "{id:\"minecraft:pig\",Pos:[9.0d,64.0d,-509.0d],text:\"not shown\"}]}"
+    ]
+  },
+  "data/scoreboard.dat": [
+    "{DataVersion:4440,data:{Objectives:[{Name:\"coins\",CriteriaName:\"dummy\",DisplayName:\"Gold Coins\"}],",
+    "Teams:[{Name:\"guards\",DisplayName:\"Village Guards\",MemberNamePrefix:\"[Guard] \",MemberNameSuffix:\"\",Players:[]}],PlayerScores:[]}}"
+  ],
+  "data/command_storage_quest.dat": [
+    "{DataVersion:4440,data:{contents:{text:{hint:[{text:\"Ask the elder.\",color:\"gray\"}],id:\"hint_1\"}}}}"
+  ],
+  "playerdata/00000000-0000-0000-0000-000000000001.dat": [
+    "{DataVersion:4440,Inventory:[{Slot:0b,id:\"minecraft:iron_sword\",count:1,components:{\"minecraft:custom_name\":{text:\"Rusty Sword\",italic:0b}}}]}"
+  ],
+  "generated/minecraft/structures/hut.nbt": [
+    "{DataVersion:4440,size:[1,1,1],palette:[{Name:\"minecraft:oak_sign\"}],entities:[],blocks:[{state:0,pos:[0,0,0],nbt:{id:\"minecraft:oak_sign\",front_text:{messages:[\"Fisher's\",\"Hut\",\"\",\"\"]}}}]}"
+  ]
+}

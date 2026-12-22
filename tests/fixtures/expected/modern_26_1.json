@@ -2,5 +2,9 @@
   {"since": "M3", "file": "datapacks/quest.zip/pack.mcmeta", "line": 1, "kind": "pack_description", "status": "pending", "text": "New Shore quests"},
   {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/start.mcfunction", "line": 1, "kind": "tellraw", "status": "pending", "text": "Welcome to the new shore."},
   {"since": "M3", "file": "resourcepacks/resources.zip/pack.mcmeta", "line": 1, "kind": "pack_description", "status": "pending", "text": "New Shore textures"},
-  {"since": "M3", "file": "resourcepacks/resources.zip/assets/quest/lang/en_us.json", "line": 2, "kind": "lang", "key": "quest.boat", "status": "pending", "text": "Repair the boat"}
+  {"since": "M3", "file": "resourcepacks/resources.zip/assets/quest/lang/en_us.json", "line": 2, "kind": "lang", "key": "quest.boat", "status": "pending", "text": "Repair the boat"},
+
+  {"since": "M10", "file": "level.dat", "at": "世界名稱", "kind": "level_name", "status": "pending", "text": "New Shore"},
+  {"since": "M10", "file": "dimensions/minecraft/overworld/region/r.0.-1.mca", "at": "oak_sign（1 70 -500）", "kind": "sign", "status": "pending", "text": "North\nPier"},
+  {"since": "M10", "file": "data/quest/command_storage.dat", "at": "storage tip", "kind": "storage_text", "status": "pending", "text": "Mind the tide."}
 ]

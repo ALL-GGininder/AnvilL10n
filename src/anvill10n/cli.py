@@ -126,9 +126,11 @@ def _extract(arguments: argparse.Namespace) -> None:
         print(f"  {status}：{count}")
     problems = [r for r in result.records if r.status in (records.UNPARSED, records.MANUAL)]
     for record in problems[:20]:
-        print(f"  {record.status}（{record.reason}）{record.file}:{record.line}：{record.raw_text_joined[:60]}")
+        print(f"  {record.status}（{record.reason}）{record.place}：{record.raw_text_joined[:60]}")
     if len(problems) > 20:
         print(f"  ……另有 {len(problems) - 20} 筆，見 {arguments.workspace / records.STRINGS}")
+    if result.command_blocks:
+        print(f"命令方塊裡有 {result.command_blocks} 條指令帶有文字，目前還不支援翻譯")
     if result.ignored:
         print(f"這個版本用不到的檔案：{len(result.ignored)}")
 
@@ -160,7 +162,7 @@ def _translate(arguments: argparse.Namespace) -> None:
     )  # fmt: skip
     print(f"共 {report.requested} 筆：" + "、".join(f"{k} {v}" for k, v in report.counts.items()))
     for failure in report.failures[:10]:
-        print(f"  不合格 {failure['file']}:{failure['line']}：{failure['reason']}")
+        print(f"  不合格 {failure['place']}：{failure['reason']}")
     if report.quota_exhausted:
         raise EngineError("額度用完，已完成的部分都已存檔；額度重置後重跑同一個指令會接續")
 
@@ -169,7 +171,7 @@ def _apply(arguments: argparse.Namespace) -> None:
     result = apply(arguments.workspace, arguments.batch)
     print(f"第 {arguments.batch} 批：寫入 {result.patched} 筆，更新 {len(result.files)} 個檔案")
     for record in result.failed:
-        print(f"  無法組回，保留原文 {record.file}:{record.line}：{record.raw_text_joined[:60]}")
+        print(f"  無法組回，保留原文 {record.place}：{record.raw_text_joined[:60]}")
 
 
 def _validate(arguments: argparse.Namespace) -> None:
@@ -195,7 +197,7 @@ def _validate_on_server(arguments: argparse.Namespace) -> None:
         result = heal(arguments.workspace, _engine(arguments), _official(arguments.workspace), print)
         issues = result.issues
         for record in result.reverted:
-            print(f"  改回原文 {record.file}:{record.line}：{record.raw_text_joined[:60]}")
+            print(f"  改回原文 {record.place}：{record.raw_text_joined[:60]}")
     else:
         issues, _ = check_server(arguments.workspace)
     print(f"伺服器新增的錯誤：{len(issues)}")

@@ -10,8 +10,10 @@ import zipfile
 from functools import cache
 from pathlib import Path
 
+import pytest
 from build_maps import build
 
+from anvill10n import server
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
 from anvill10n.translate import translate
@@ -74,3 +76,38 @@ def edit_zip(path: Path, files: dict[str, bytes]) -> None:
     with zipfile.ZipFile(path, "w") as pack:
         for name, data in files.items():
             pack.writestr(name, data)
+
+
+# ---------------------------------------------------------------- 真正的伺服器（標記 server 的測試）
+
+VERSION_OF = {"legacy_1_19_3": "1.19.3", "json_1_21_4": "1.21.4", "snbt_1_21_8": "1.21.8"}
+USER_EULA = Path(__file__).resolve().parent.parent / "server/eula.txt"
+
+
+def use_real_server(monkeypatch, version: str) -> None:
+    """使用者沒有同意 EULA，或沒有安裝這個版本時略過測試。"""
+    monkeypatch.setattr(server, "EULA", USER_EULA)
+    try:
+        server.require_eula()
+        server.server_command(version)
+    except (server.EulaNotAccepted, server.MinecraftNotFound) as error:
+        pytest.skip(str(error))
+
+
+def generate_world(tmp_path: Path, map_id: str, commands: list[str] = (), properties: dict | None = None) -> Path:
+    """讓伺服器產生新的世界並執行指令，再放進測試地圖的資料包。"""
+    folder = tmp_path / "generate"
+    folder.mkdir()
+    with server.Server(folder, VERSION_OF[map_id], properties=properties) as running:
+        if commands:
+            running.ask("forceload add 0 0 15 15", "force loaded")
+            for command in commands:
+                running.send(command)
+            running.ask("save-all flush", "Saved the game", 60)
+    errors = [entry.text for entry in running.entries if entry.level == "ERROR" and "eula" not in entry.text]
+    assert not errors, errors
+    source = build(map_id, tmp_path / "source")
+    world = tmp_path / "Real Map"
+    shutil.copytree(folder / "world", world, ignore=shutil.ignore_patterns("session.lock"))
+    shutil.copytree(source / "datapacks", world / "datapacks", dirs_exist_ok=True)
+    return world

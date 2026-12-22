@@ -11,9 +11,11 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from anvill10n import guardrail, records
-from anvill10n.extract import Extractor, mcfunction
+from anvill10n.extract import Extractor, mcfunction, world
 from anvill10n.extract.jsonfile import JsonError, LineIndex, parse
 from anvill10n.extract.packs import Pack
+from anvill10n.nbt import NbtError
+from anvill10n.nbt import parse as parse_nbt
 from anvill10n.patch import Patcher, imported_hashes
 from anvill10n.records import sha256, write_atomic
 from anvill10n.textcomp import ComponentError
@@ -27,7 +29,7 @@ _LANG = re.compile(r"assets/([^/]+)/lang/en_us\.json")
 
 @dataclass(frozen=True)
 class Issue:
-    kind: str  # bom、encoding、json、command、missing_key、arguments
+    kind: str  # bom、encoding、json、command、missing_key、arguments、nbt、missing
     file: str
     line: int
     message: str
@@ -53,7 +55,7 @@ def validate(workspace: Path) -> Report:
         issues,
         dict(sorted(Counter(record.status for record in found).items())),
         [
-            {"file": r.file, "line": r.line, "kind": r.kind, "text": r.raw_text_joined,
+            {"file": r.file, "line": r.line, "place": r.place, "kind": r.kind, "text": r.raw_text_joined,
              "status": r.status, "reason": r.reason}
             for r in found if r.status != records.PATCHED
         ],
@@ -79,6 +81,7 @@ class _Checker:
                     yield from self._file(file, path, is_function=path.suffix == ".mcfunction")
             if not pack.is_data:
                 yield from self._language_files(pack)
+        yield from self._world_files()
 
     def _file(self, file: str, path: Path, *, is_function: bool) -> Iterator[Issue]:
         if not path.exists():
@@ -125,6 +128,29 @@ class _Checker:
             parse(body)
         except JsonError as error:
             yield Issue("json", file, LineIndex(body)(error.position), str(error)), "json"
+
+    def _world_files(self) -> Iterator[Issue]:
+        """改寫過的世界存檔：每個區塊都要能讀取。原本就損壞的區塊在抽取時已經記錄。"""
+        for file, path in self.extractor.files.items():
+            if world.source_type(file, self.extractor.profile) is None:
+                continue
+            if path.relative_to(self.workspace).as_posix() not in self.patcher.applied:
+                continue
+            if not path.exists():
+                yield Issue("missing", file, 0, "檔案不見了")
+                continue
+            before = {chunk for chunk, _ in self._unreadable(file, baseline_file(self.workspace, path))}
+            for chunk, message in self._unreadable(file, path.read_bytes()):
+                yield Issue("nbt", file, 0, f"區塊 {chunk}：{message}", chunk in before)
+
+    def _unreadable(self, file: str, data: bytes) -> list[tuple[int, str]]:
+        container, found = self.extractor.open_container(file, data), []
+        for chunk, content in container.items():
+            try:
+                parse_nbt(content)
+            except NbtError as error:
+                found.append((chunk, str(error)))
+        return found + container.problems
 
     def _language_files(self, pack: Pack) -> Iterator[Issue]:
         """第 1 批寫入後，en_us.json 的每個鍵都要在 zh_tw.json 裡。"""

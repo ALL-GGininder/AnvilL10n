@@ -168,6 +168,8 @@ class _Sign:
         self.event = "clickEvent" if text_format == "json" else "click_event"
         self.lines = [decode_stored(message, text_format) for message in messages]
         segments = [list(flatten(line)) for line in self.lines]
+        # 只有空白的行是用來排版或放點擊事件的，不送翻
+        segments = [line if any(s.kind != "text" or s.text.strip() for s in line) else [] for line in segments]
         used = [index for index, line in enumerate(segments) if line]
         self.first, self.last = (used[0], used[-1]) if used else (0, -1)
         parts: list = [""]

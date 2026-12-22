@@ -35,7 +35,7 @@ class Record:
     source_type: str  # lang、pack_mcmeta、mcfunction…
     file: str  # 邏輯路徑，見 workspace.map_files
     anchor: dict  # line、kind、unit，語言檔另有 key
-    span: list[int] | None  # 在檔案內容中的起訖位置（以字元計）
+    span: list[int] | None  # 在文字檔中的起訖位置（以字元計）；世界存檔的位置記在 anchor
     file_sha256: str
     profile: str
     syntax: str  # 這段原文的語法，見 extract.syntax
@@ -55,6 +55,11 @@ class Record:
     @property
     def line(self) -> int:
         return self.anchor["line"]
+
+    @property
+    def place(self) -> str:
+        """給人看的位置：檔案與行號，世界存檔則是方塊或實體的座標。"""
+        return f"{self.file}:{self.anchor.get('at') or self.line}"
 
 
 def load(workspace: Path) -> list[Record]:
