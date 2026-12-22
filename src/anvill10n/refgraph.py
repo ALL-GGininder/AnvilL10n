@@ -90,11 +90,12 @@ class ReferenceGraph:
             if any(path[: len(done)] == done for done in covered):
                 continue
             self.add(text, reason, where)
-            if text.lstrip().startswith("{"):  # 1.20.4 以前的條件把 NBT 寫成字串
+            if text.lstrip()[:1] in ("{", "["):  # 1.20.4 以前的條件把 NBT 或文字元件寫成字串
                 try:
                     self.add_value(snbt_codec.loads(text), reason, where, item=item, text_format=text_format)
                 except ComponentError:
-                    self.add_loose(text)
+                    if text.lstrip().startswith("{"):
+                        self.add_loose(text)
 
     def add_loose(self, text: str) -> None:
         """無法解析的指令；裡面的每個字串都可能是比對條件。"""

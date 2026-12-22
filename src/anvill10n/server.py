@@ -70,7 +70,9 @@ def server_command(version: str, *, max_memory: str = "2G") -> list[str]:
     manifest, jar = folder / f"{version}.json", folder / f"{version}.jar"
     for path in (manifest, jar):
         if not path.is_file():
-            raise MinecraftNotFound(f"本機沒有 Minecraft {version}：缺少 {path.name}")
+            raise MinecraftNotFound(
+                f"本機沒有 Minecraft {version}（缺少 {path.name}），請用官方啟動器安裝這個版本並執行一次"
+            )
 
     info = json.loads(manifest.read_text(encoding="utf-8"))
     classpath, missing = [], []

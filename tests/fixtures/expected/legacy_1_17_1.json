@@ -1,0 +1,17 @@
+[
+  {"since": "M3", "file": "datapacks/quest.zip/pack.mcmeta", "line": 1, "kind": "pack_description", "status": "pending", "text": "Mine quests"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/mine/functions/start.mcfunction", "line": 1, "kind": "tellraw", "status": "pending", "text": "Foreman: The lift is broken."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/mine/functions/start.mcfunction", "line": 2, "kind": "title", "status": "pending", "text": "Lift repaired"},
+  {"since": "M8", "file": "datapacks/quest.zip/data/mine/functions/start.mcfunction", "line": 3, "kind": "item_name", "status": "pending", "risk": "LOGIC_BOUND", "text": "Lift Gear"},
+  {"since": "M8", "file": "datapacks/quest.zip/data/mine/loot_tables/crate.json", "line": 3, "kind": "item_name", "status": "pending", "text": "Miner Pick"},
+  {"since": "M3", "file": "resources.zip/pack.mcmeta", "line": 1, "kind": "pack_description", "status": "pending", "text": "Mine textures"},
+  {"since": "M3", "file": "resources.zip/assets/minecraft/lang/en_us.json", "line": 2, "kind": "lang", "key": "item.minecraft.gold_nugget", "status": "pending", "text": "Cave Coin"},
+  {"since": "M10", "file": "level.dat", "at": "世界名稱", "kind": "level_name", "status": "pending", "text": "The Silent Mine"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "sign（1 20 -500）", "kind": "sign", "status": "pending", "text": "Danger\ndeep shaft"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "mob_spawner（2 20 -500）", "kind": "entity_name", "status": "pending", "text": "Lost Miner"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "mob_spawner（2 20 -500）", "kind": "entity_name", "status": "pending", "text": "Lost Miner"},
+  {"since": "M10", "file": "entities/r.0.-1.mca", "at": "armor_stand（4 20 -499）", "kind": "entity_name", "status": "pending", "text": "Old Statue"},
+  {"since": "M15", "file": "data/command_storage_mine.dat", "at": "storage temp", "kind": "item_name", "status": "pending", "risk": "LOGIC_BOUND", "text": "Lift Gear"},
+  {"since": "M15", "file": "data/command_storage_mine.dat", "at": "storage temp", "kind": "item_lore", "status": "pending", "text": "Greasy."},
+  {"since": "M15", "file": "data/command_storage_mine.dat", "at": "storage temp", "kind": "storage_string", "status": "manual", "reason": "unknown_use", "text": "Do not lose this"}
+]

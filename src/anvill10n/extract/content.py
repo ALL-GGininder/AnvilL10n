@@ -4,6 +4,7 @@
 str），再用同一套規則尋找，所以三種來源的判斷方式一致。
 """
 
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -93,9 +94,11 @@ def _each(kind: str, path: tuple, values: list, form: str) -> Iterator[Found]:
 
 def _book(book: dict, path: tuple, form: str) -> Iterator[Found]:
     """書名與內文；作者名稱不翻譯。每一項可能包在 {raw: …} 裡。"""
-    if "title" in book:
-        title = book["title"]
-        yield Found("book_title", (*path, "title", *(["raw"] if isinstance(title, dict) else [])), PLAIN)
+    title = book.get("title")
+    if isinstance(title, str):
+        yield Found("book_title", (*path, "title"), PLAIN)
+    elif isinstance(title, dict) and "raw" in title:
+        yield Found("book_title", (*path, "title", "raw"), PLAIN)
     pages = book.get("pages")
     for index, page in enumerate(pages if isinstance(pages, list) else []):
         wrapped = isinstance(page, dict) and "raw" in page
@@ -194,12 +197,18 @@ def conditions_in(node: Node) -> Iterator[Node]:
 
 
 def find_in_storage(value, path: tuple = ()) -> Iterator[Found]:
-    """storage 裡看起來是文字元件的內容；之後會用 {"nbt":…,"interpret":true} 顯示。"""
+    """storage 裡會顯示給玩家的內容：文字元件（之後用 {"nbt":…,"interpret":true} 顯示），以及物品的
+    名稱與說明。其他欄位的意義由地圖作者決定，不猜測。
+    """
     if _is_component(value):
         yield Found("storage_text", path, COMPONENT)
     elif isinstance(value, (list, dict)):
         for key, child in enumerate(value) if isinstance(value, list) else value.items():
-            yield from find_in_storage(child, (*path, key))
+            item = list(find_texts({key: child})) if key in ("display", "components") else []
+            if item:
+                yield from (Found(found.kind, (*path, *found.path), found.form) for found in item)
+            else:
+                yield from find_in_storage(child, (*path, key))
 
 
 def _is_component(value) -> bool:
@@ -208,6 +217,10 @@ def _is_component(value) -> bool:
     if isinstance(value, list):
         return any(map(_is_component, value)) and all(isinstance(v, str) or isinstance(v, dict) for v in value)
     return False
+
+
+def looks_like_sentence(text: str) -> bool:
+    return re.search(r"[A-Za-z]{2,}\s+[A-Za-z]{2,}", text) is not None
 
 
 def strings_in(value) -> Iterator[str]:

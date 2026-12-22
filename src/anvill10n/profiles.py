@@ -33,7 +33,7 @@ class Profile:
 
 
 PROFILES = (
-    Profile("legacy", "1.19.3～1.20.4", 3218, 3700, "json"),
+    Profile("legacy", "1.17～1.20.4", 2724, 3700, "json"),
     Profile("component_json", "1.20.5～1.21.4", 3837, 4189, "json"),
     Profile("component_snbt", "1.21.5～1.21.11", 4325, 4671, "snbt"),
     Profile(
@@ -62,6 +62,14 @@ class Release:
 RELEASES = tuple(
     Release(name, version, (data, minor), (resource, 0))
     for name, version, data, minor, resource in (
+        ("1.17", 2724, 7, 0, 7),
+        ("1.17.1", 2730, 7, 0, 7),
+        ("1.18", 2860, 8, 0, 8),
+        ("1.18.1", 2865, 8, 0, 8),
+        ("1.18.2", 2975, 9, 0, 8),
+        ("1.19", 3105, 10, 0, 9),
+        ("1.19.1", 3117, 10, 0, 9),
+        ("1.19.2", 3120, 10, 0, 9),
         ("1.19.3", 3218, 10, 0, 12),
         ("1.19.4", 3337, 12, 0, 13),
         ("1.20", 3463, 15, 0, 15),

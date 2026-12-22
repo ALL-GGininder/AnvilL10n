@@ -4,7 +4,15 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from anvill10n.extract.content import PLAIN, SIGN, STORED, Found, find_in_storage, find_texts, strings_in
+from anvill10n.extract.content import (
+    PLAIN,
+    SIGN,
+    STORED,
+    Found,
+    find_in_storage,
+    find_texts,
+    looks_like_sentence,
+)
 from anvill10n.nbt import Tag, to_plain
 from anvill10n.profiles import Profile
 from anvill10n.textcomp import ComponentError, json_codec
@@ -28,7 +36,7 @@ _HINTS = (
 @dataclass(frozen=True)
 class WorldText:
     kind: str
-    form: str
+    form: str  # 空字串代表用途不明，只記錄、不翻譯
     paths: tuple[tuple, ...]  # 在 NBT 裡的位置；1.19.4 以前的告示牌四行分開存，所以有四個
     value: object  # 一般的值；有四個位置時是四個值的清單
     where: str
@@ -87,9 +95,11 @@ def text_format(root: Tag, default: TextFormat) -> TextFormat:
     地圖裡可能混有舊版本存下、之後沒有再載入過的區塊，格式要依各自的 DataVersion 判斷。
     """
     version = root.get("DataVersion") or (root.get("Data") and root.get("Data").get("DataVersion"))
-    if version is None:
+    try:
+        number = int(to_plain(version).text)
+    except (AttributeError, ValueError):  # 沒有 DataVersion，或類型不對
         return default
-    return "snbt" if int(to_plain(version).text) >= SNBT_TEXT_VERSION else "json"
+    return "snbt" if number >= SNBT_TEXT_VERSION else "json"
 
 
 def scan(kind: str, root: Tag) -> Iterator[WorldText | Condition | CommandText]:
@@ -232,19 +242,22 @@ def _scoreboard(root: Tag) -> Iterator[WorldText]:
 def _storage(root: Tag) -> Iterator[WorldText | Condition]:
     contents = root.get("data") and root.get("data").get("contents")
     value = to_plain(contents) if contents else {}
-    found = [item.path for item in find_in_storage(value)]
-    for path in found:
-        where = f"storage {path[0]}" if path else "storage"
-        yield WorldText("storage_text", "component", (("data", "contents", *path),), get_plain(value, path), where)
-    for text in strings_in(_without(value, set(found))):
+    found = list(find_in_storage(value))
+    for item in found:
+        where = f"storage {item.path[0]}" if item.path else "storage"
+        path = ("data", "contents", *item.path)
+        yield WorldText(item.kind, item.form, (path,), get_plain(value, item.path), where)
+    for path, text in _strings(value):
+        if any(path[: len(item.path)] == item.path for item in found):
+            continue
         yield Condition("string_literal", text, "storage")
+        if looks_like_sentence(text):  # 用途不明；列出來讓使用者判斷
+            yield WorldText("storage_string", "", (("data", "contents", *path),), text, f"storage {path[0]}")
 
 
-def _without(value, removed: set[tuple], path: tuple = ()):
-    if path in removed:
-        return None
-    if isinstance(value, dict):
-        return {key: _without(child, removed, (*path, key)) for key, child in value.items()}
-    if isinstance(value, list):
-        return [_without(child, removed, (*path, index)) for index, child in enumerate(value)]
-    return value
+def _strings(value, path: tuple = ()) -> Iterator[tuple[tuple, str]]:
+    if isinstance(value, str):
+        yield path, value
+    elif isinstance(value, (dict, list)):
+        for key, child in value.items() if isinstance(value, dict) else enumerate(value):
+            yield from _strings(child, (*path, key))

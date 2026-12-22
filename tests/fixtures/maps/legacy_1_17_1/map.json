@@ -1,0 +1,9 @@
+{
+  "folder": "Silent Mine",
+  "level_name": "The Silent Mine",
+  "version": "1.17.1",
+  "data_version": 2730,
+  "scoreboard": "data/scoreboard.dat",
+  "region": "region/r.0.0.mca",
+  "empty": []
+}

@@ -181,6 +181,8 @@ def test_commands_explain_what_is_missing(tmp_path, capsys):
     path = scan(build("json_1_21_4", tmp_path / "source"), tmp_path / "workspaces", "demo").path
     assert main(["translate", str(path), "--engine", "fake"]) == 1
     assert "請先執行 extract" in capsys.readouterr().err
+    assert main(["extract", str(tmp_path / "missing")]) == 1
+    assert "這不是工作區" in capsys.readouterr().err
     assert main(["apply", str(tmp_path), "--batch", "1"]) == 1
     assert "這不是工作區" in capsys.readouterr().err
 

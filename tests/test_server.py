@@ -148,6 +148,21 @@ def test_problems_of_the_original_map_are_not_reported(workspace, fake):
     assert contents(workspace / "map") == before
 
 
+@pytest.mark.parametrize(
+    ("first", "second", "same"),
+    [
+        ("Couldn't load a:b: Task{display=al@5009e592, x=1}", "Couldn't load a:b: Task{display=al@3f1c0a, x=2}", True),
+        ("Failed: Foo$$Lambda$12/0x00000008000c@1a2b", "Failed: Foo$$Lambda$9/0x0000000800ff@99", True),
+        ("Failed to load function a:b", "Failed to load function a:c", False),
+        ("Couldn't load a:b", "Couldn't load a:c", False),
+    ],
+)
+def test_same_problem_in_two_runs(first, second, same):
+    """訊息裡有每次執行都不同的代號時，仍要認得是同一個問題。"""
+    keys = {servercheck._key(LogEntry("ERROR", message)) for message in (first, second)}
+    assert (len(keys) == 1) == same
+
+
 def test_new_errors_have_a_file_and_line(workspace, fake):
     damage(workspace, "{selector} has {score} coins.", "<1/> BROKEN <2/>")
     issues, _ = check_server(workspace)

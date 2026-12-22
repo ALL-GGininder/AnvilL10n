@@ -40,6 +40,9 @@ def graph_of(*commands: str, parser: CommandParser = NEW) -> ReferenceGraph:
         ('execute if data entity @s Items[{components:{"minecraft:custom_name":"Old Key"}}] run say hi', "data_condition"),
         ('data modify storage a:b wanted set value "Old Key"', "string_literal"),
         ('data modify storage a:b x set value {name:"Old Key"}', "string_literal"),
+        ('data modify storage a:b x set value \'{"text":"Old Key","color":"red"}\'', "string_literal"),
+        ('data modify storage a:b x set value \'["",{"text":"Old Key"}]\'', "string_literal"),
+        ('data modify storage a:b x set value {id:"stone",components:{custom_name:"Old Key"}}', None),  # 物品的名稱
         ('tellraw @a {selector:"@e[name=\\"Old Key\\"]"}', "selector_name"),
         ('tellraw @a {text:"x",click_event:{action:"run_command",command:"/clear @s *[custom_name=\'Old Key\']"}}', "item_predicate"),
         ('$execute as @e[tag=$(tag)] if data storage a:b {n:Old Key} run say hi', "unparsed_reference"),

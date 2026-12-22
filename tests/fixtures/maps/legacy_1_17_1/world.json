@@ -1,0 +1,18 @@
+{
+  "region/r.0.-1.mca": {
+    "0": [
+      "{DataVersion:2730,Level:{xPos:0,zPos:-32,TileEntities:[",
+      "{id:\"minecraft:sign\",x:1,y:20,z:-500,Color:\"black\",Text1:'{\"text\":\"\"}',Text2:'{\"text\":\"Danger\"}',Text3:'{\"text\":\"deep shaft\"}',Text4:'{\"text\":\"\"}'},",
+      "{id:\"minecraft:mob_spawner\",x:2,y:20,z:-500,SpawnData:{id:\"minecraft:zombie\",CustomName:'{\"text\":\"Lost Miner\"}'},SpawnPotentials:[{Weight:1,Entity:{id:\"minecraft:zombie\",CustomName:'{\"text\":\"Lost Miner\"}'}}]},",
+      "{id:\"minecraft:command_block\",x:3,y:20,z:-500,Command:\"clear @p minecraft:gold_nugget{display:{Name:'{\\\"text\\\":\\\"Lift Gear\\\"}'}} 1\"}]}}"
+    ]
+  },
+  "entities/r.0.-1.mca": {
+    "0": [
+      "{DataVersion:2730,Position:[I;0,-32],Entities:[{id:\"minecraft:armor_stand\",Pos:[4.5d,20.0d,-499.5d],CustomName:'{\"text\":\"Old Statue\"}'}]}"
+    ]
+  },
+  "data/command_storage_mine.dat": [
+    "{DataVersion:2730,data:{contents:{temp:{held:{id:\"minecraft:gold_nugget\",tag:{display:{Name:'{\"text\":\"Lift Gear\"}',Lore:['{\"text\":\"Greasy.\"}']}}},note:\"Do not lose this\",mode:\"idle\"}}}}"
+  ]
+}

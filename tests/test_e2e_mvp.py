@@ -40,8 +40,9 @@ def test_whole_flow(map_id, tmp_path, capsys):
     with zipfile.ZipFile(out) as exported:
         [name] = [name for name in exported.namelist() if name.endswith("resources.zip")]
         with exported.open(name) as inner, zipfile.ZipFile(inner) as pack:
-            chinese = json.loads(pack.read("assets/quest/lang/zh_tw.json"))
-    assert not any(character.isascii() and character.isalpha() for text in chinese.values()
+            chinese = [json.loads(pack.read(name)) for name in pack.namelist() if name.endswith("/zh_tw.json")]
+    assert chinese
+    assert not any(character.isascii() and character.isalpha() for texts in chinese for text in texts.values()
                    for character in text.replace("%1$s", "").replace("%2$s", "").replace("%s", ""))  # fmt: skip
 
     run("rollback", path)

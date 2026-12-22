@@ -206,6 +206,8 @@ def _validate(arguments: argparse.Namespace) -> None:
     print("狀態：" + "、".join(f"{status} {count}" for status, count in report.counts.items()))
     existing = len(report.issues) - len(report.new_issues)
     print(f"新問題 {len(report.new_issues)} 個，原圖就有的問題 {existing} 個")
+    if existing:
+        print("  （原圖就有的，也包括遊戲接受、但這個工具看不懂的指令寫法）")
     for issue in report.new_issues[:20]:
         print(f"  {issue.file}:{issue.line}：{issue.message}")
     reasons = Counter((item["status"], item["reason"]) for item in report.untranslated)

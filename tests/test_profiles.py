@@ -8,6 +8,7 @@ from anvill10n.nbt import NbtError, read, read_gzip
 from anvill10n.profiles import UnsupportedVersion, detect, read_level
 
 PROFILE_OF = {
+    "legacy_1_17_1": "legacy",
     "legacy_1_19_3": "legacy",
     "json_1_21_4": "component_json",
     "snbt_1_21_8": "component_snbt",
@@ -37,6 +38,8 @@ def test_sample_maps_are_recognised(map_id, tmp_path):
 @pytest.mark.parametrize(
     ("data_version", "profile"),
     [
+        (2724, "legacy"),  # 1.17
+        (2730, "legacy"),  # 1.17.1
         (3218, "legacy"),  # 1.19.3
         (3700, "legacy"),  # 1.20.4
         (3837, "component_json"),  # 1.20.5
@@ -55,7 +58,7 @@ def test_release_boundaries(data_version, profile):
 @pytest.mark.parametrize(
     ("data_version", "reason"),
     [
-        (3217, "太舊"),
+        (2723, "太舊"),
         (3819, "快照版"),  # 24w09a，物品元件剛加入
         (4298, "快照版"),  # 25w02a，文字元件改成 SNBT
         (4774, "快照版"),  # 26.1-snapshot-6

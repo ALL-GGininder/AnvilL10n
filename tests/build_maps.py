@@ -14,7 +14,7 @@ from nbtlib import Byte, Compound, Int, List, String
 
 FIXTURES = Path(__file__).parent / "fixtures"
 NEWLINE = "\u2424"
-IDS = ["legacy_1_19_3", "json_1_21_4", "snbt_1_21_8", "modern_26_1"]
+IDS = ["legacy_1_17_1", "legacy_1_19_3", "json_1_21_4", "snbt_1_21_8", "modern_26_1"]
 
 
 def description(map_id: str) -> dict:

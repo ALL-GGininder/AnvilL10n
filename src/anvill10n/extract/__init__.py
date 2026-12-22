@@ -62,6 +62,7 @@ class ExtractResult:
 
 def extract(workspace: Path) -> ExtractResult:
     """抽取文字並存檔。先前已有的譯文會保留。"""
+    read_manifest(workspace)  # 不是工作區時，在這裡就說清楚
     if changed := changed_since_baseline(workspace):
         raise WorkspaceError(
             f"地圖內容和剛匯入時不同（{len(changed)} 個檔案，例如 {changed[0]}），請先執行 rollback 再抽取"
@@ -263,8 +264,8 @@ class Extractor:
         for item in found:
             if isinstance(item, world.Condition):
                 place = {"file": source.file, "chunk": chunk, "form": "value"}
-                if isinstance(item.value, str):  # 1.21.1 以前的容器鎖是純字串，內容就是物品名稱
-                    site = item.path and {**place, "path": list(item.path), "source": item.value}
+                if isinstance(item.value, str) and item.path:  # 1.21.1 以前的容器鎖是純字串，內容就是物品名稱
+                    site = {**place, "path": list(item.path), "source": item.value}
                     self.references.add(item.value, item.reason, item.where, site)
                     continue
                 self.references.add_value(
@@ -372,6 +373,9 @@ class _Source:
         self.hint = item.where
         paths = [list(path) for path in item.paths]
         place = {"line": 0, "at": item.where, "chunk": chunk, "paths": paths, "format": text_format}
+        if not item.form:
+            anchor = {**place, "kind": item.kind, "unit": 0}
+            return [self._record(anchor, None, "", item.value, "", status=records.MANUAL, reason="unknown_use")]
         try:
             fragment = syntax.open_value(item.form, item.value, text_format, self.extractor.commands.texts)
             return self._units(fragment, item.kind, f"nbt:{item.form}", None, place, {}, item.value)

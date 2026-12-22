@@ -28,7 +28,6 @@ from anvill10n.textcomp.model import Raw
 
 # 選擇器的 name 條件；直接比對原文，連同藏在文字元件裡、多層跳脫的也找得到
 _SELECTOR_NAME = re.compile(r"""[\[,]\s*name\s*=\s*!?\s*("[^"]*"|'[^']*'|[^,\]"'\s]+)""")
-_WORDS = re.compile(r"[A-Za-z]{2,}\s+[A-Za-z]{2,}")
 
 
 def walk(node: AstNode) -> Iterator[AstNode]:
@@ -217,5 +216,5 @@ def _inside(path: tuple, covered: list[tuple]) -> bool:
 def _loose_strings(node: Node, kind: str, covered: list[tuple] = ()) -> Iterator[tuple[Node, Found]]:
     """用途不明、但看起來像句子的字串；只記錄，讓使用者判斷。"""
     for path, child in node.walk():
-        if isinstance(child.value, str) and _WORDS.search(child.value) and not _inside(path, covered):
+        if isinstance(child.value, str) and content.looks_like_sentence(child.value) and not _inside(path, covered):
             yield child, Found(kind, path, "")

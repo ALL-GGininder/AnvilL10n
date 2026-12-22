@@ -77,10 +77,11 @@ def _problems(entries: list[LogEntry]) -> list[LogEntry]:
 
 
 def _key(entry: LogEntry) -> str:
-    """判斷兩次執行的訊息是否為同一個問題；忽略數字與錯誤內容的節錄。"""
+    """判斷兩次執行的訊息是否為同一個問題；忽略數字、錯誤內容的節錄，以及每次執行都不同的物件代號。"""
     if match := _FUNCTION.search(entry.message):
         return f"function {match[1]}:{match[2]}"
-    return re.sub(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d+", "#", entry.message)
+    changing = r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|(?<=\w)@[0-9a-f]{1,8}\b|0x[0-9a-f]+|\d+"
+    return re.sub(changing, "#", entry.message)
 
 
 class _Locator:

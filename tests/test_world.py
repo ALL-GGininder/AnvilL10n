@@ -284,6 +284,19 @@ def test_only_structures_used_by_this_version(tmp_path):
     assert "datapacks/extras/data/a/structures/old.nbt" in result.ignored
 
 
+def test_odd_values_do_not_stop_the_extraction(tmp_path):
+    book = "written_book_content"
+    chunks = {
+        0: f'{{DataVersion:1.5f,block_entities:[{{id:"chest",x:1,y:1,z:1,Items:[{{components:{{{book}:{{title:{{x:1}},pages:3}}}}}}]}}]}}',
+        1: '{DataVersion:"new",block_entities:[{id:"oak_sign",x:2,y:1,z:1,front_text:{messages:["Hello","","",""]}}]}',
+        2: '{block_entities:[{id:5,x:3,y:1,z:1,CustomName:[I;1,2],Items:"none"}]}',
+    }
+    data = {index: zlib.compress(nbt_bytes(text)) for index, text in chunks.items()}
+    path = world_with(tmp_path, {"region/r.5.5.mca": region_bytes(data)})
+    found = {(r.status, r.raw_text_joined) for r in extract(path).records if r.file == "region/r.5.5.mca"}
+    assert ("pending", "Hello") in found
+
+
 def test_unreadable_texts_are_listed(tmp_path):
     chunk = nbt_bytes('{DataVersion:4189,block_entities:[{id:"chest",x:1,y:1,z:1,CustomName:"not json"}]}')
     path = world_with(tmp_path, {"region/r.5.5.mca": region_bytes({0: zlib.compress(chunk)})})
