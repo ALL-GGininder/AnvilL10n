@@ -8,9 +8,12 @@ publish.workspace = true
 
 [dependencies]
 anvilkit-component.workspace = true
+anvilkit-core.workspace = true
 png.workspace = true
 rmcp = { workspace = true, features = ["server", "client", "transport-io"] }
+serde.workspace = true
 serde_json.workspace = true
+sha1.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt", "io-std", "process", "time"] }
 tungstenite.workspace = true

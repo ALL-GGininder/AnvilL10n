@@ -23,6 +23,8 @@ export interface AttributeModifier {
   operation: Operation;
   slot?: Slot;
   id?: string;
+  /** 只有 1.20.5～1.20.6 的指令有，匯入時保留原文用。 */
+  name?: string;
 }
 
 /** 物品中介格式（計畫 5.2）。沒有填的欄位代表「照原版」。 */
@@ -48,17 +50,20 @@ export interface Item {
 
 export interface Notice { field: string; code: string; message: string }
 export interface FieldError { field: string; message: string }
-export interface ParseError { position: number | null; message: string }
+/** `more` 是同時找到的其他問題，照位置排列。 */
+export interface ParseError { position: number | null; message: string; more?: { position: number; message: string }[] }
 
 export interface Built {
   command: string;
   argument: string;
+  /** 實體寫法；數量超過 99 時是空字串。 */
   stack_snbt: string;
   length_utf16: number;
   warnings: Notice[];
 }
 
-export interface Parsed { item: Item; warnings: Notice[] }
+/** `selector` 是指令裡的對象；只匯入物品參數時沒有。 */
+export interface Parsed { item: Item; selector?: string; warnings: Notice[] }
 
 export interface VersionInfo {
   version: string;

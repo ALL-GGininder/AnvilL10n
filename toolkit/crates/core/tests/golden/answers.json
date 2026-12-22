@@ -1,0 +1,1106 @@
+[
+  {
+    "name": "五段寫法各不相同的樣本",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6"
+        ],
+        "argument": "iron_sword[custom_name='{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments={levels:{sharpness:5},show_in_tooltip:false},attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",uuid:[I;-885041709,1683771192,-1533567981,-1556236849],name:\"Weapon modifier\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",uuid:[I;-98353636,1098926181,-1340359474,-1752847197],name:\"Weapon modifier\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]},custom_model_data=7]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{custom_name:'{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments:{levels:{sharpness:5},show_in_tooltip:false},attribute_modifiers:{modifiers:[{type:\"generic.attack_damage\",uuid:[I;-885041709,1683771192,-1533567981,-1556236849],name:\"Weapon modifier\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",uuid:[I;-98353636,1098926181,-1340359474,-1752847197],name:\"Weapon modifier\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]},custom_model_data:7}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21",
+          "1.21.1"
+        ],
+        "argument": "iron_sword[custom_name='{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments={levels:{sharpness:5},show_in_tooltip:false},attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]},custom_model_data=7]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{custom_name:'{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments:{levels:{sharpness:5},show_in_tooltip:false},attribute_modifiers:{modifiers:[{type:\"generic.attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]},custom_model_data:7}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.2",
+          "1.21.3"
+        ],
+        "argument": "iron_sword[custom_name='{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments={levels:{sharpness:5},show_in_tooltip:false},attribute_modifiers={modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]},custom_model_data=7]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{custom_name:'{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments:{levels:{sharpness:5},show_in_tooltip:false},attribute_modifiers:{modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]},custom_model_data:7}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.4"
+        ],
+        "argument": "iron_sword[custom_name='{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments={levels:{sharpness:5},show_in_tooltip:false},attribute_modifiers={modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]},custom_model_data={floats:[7]}]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{custom_name:'{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments:{levels:{sharpness:5},show_in_tooltip:false},attribute_modifiers:{modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]},custom_model_data:{floats:[7]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "iron_sword[custom_name={text:\"王者之劍\",color:\"gold\",italic:false},enchantments={sharpness:5},attribute_modifiers=[{type:\"attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}],custom_model_data={floats:[7]},tooltip_display={hidden_components:[\"enchantments\"]}]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{custom_name:{text:\"王者之劍\",color:\"gold\",italic:false},enchantments:{sharpness:5},attribute_modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}],custom_model_data:{floats:[7]},tooltip_display:{hidden_components:[\"enchantments\"]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "名稱：計畫 5.2 的範例",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6"
+        ],
+        "argument": "iron_sword[custom_name='{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments={levels:{sharpness:5}},attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",uuid:[I;-885041709,1683771192,-1533567981,-1556236849],name:\"Weapon modifier\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",uuid:[I;-98353636,1098926181,-1340359474,-1752847197],name:\"Weapon modifier\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]}]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{custom_name:'{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments:{levels:{sharpness:5}},attribute_modifiers:{modifiers:[{type:\"generic.attack_damage\",uuid:[I;-885041709,1683771192,-1533567981,-1556236849],name:\"Weapon modifier\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",uuid:[I;-98353636,1098926181,-1340359474,-1752847197],name:\"Weapon modifier\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21",
+          "1.21.1"
+        ],
+        "argument": "iron_sword[custom_name='{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments={levels:{sharpness:5}},attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]}]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{custom_name:'{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments:{levels:{sharpness:5}},attribute_modifiers:{modifiers:[{type:\"generic.attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "iron_sword[custom_name='{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments={levels:{sharpness:5}},attribute_modifiers={modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]}]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{custom_name:'{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments:{levels:{sharpness:5}},attribute_modifiers:{modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "iron_sword[custom_name={text:\"王者之劍\",color:\"gold\",italic:false},enchantments={sharpness:5},attribute_modifiers=[{type:\"attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{custom_name:{text:\"王者之劍\",color:\"gold\",italic:false},enchantments:{sharpness:5},attribute_modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "名稱：沒有樣式",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "stone[custom_name='\"普通的石頭\"']",
+        "stack_snbt": "{id:\"stone\",count:1,components:{custom_name:'\"普通的石頭\"'}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "stone[custom_name=\"普通的石頭\"]",
+        "stack_snbt": "{id:\"stone\",count:1,components:{custom_name:\"普通的石頭\"}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "名稱：全部樣式與接續的文字",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "stone[custom_name='{\"text\":\"甲\",\"color\":\"#12AbEf\",\"bold\":true,\"italic\":false,\"underlined\":true,\"strikethrough\":false,\"obfuscated\":true,\"extra\":[\"乙\",{\"text\":\"丙\",\"color\":\"dark_purple\",\"extra\":[{\"text\":\"丁\",\"bold\":false}]}]}']",
+        "stack_snbt": "{id:\"stone\",count:1,components:{custom_name:'{\"text\":\"甲\",\"color\":\"#12AbEf\",\"bold\":true,\"italic\":false,\"underlined\":true,\"strikethrough\":false,\"obfuscated\":true,\"extra\":[\"乙\",{\"text\":\"丙\",\"color\":\"dark_purple\",\"extra\":[{\"text\":\"丁\",\"bold\":false}]}]}'}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "stone[custom_name={text:\"甲\",color:\"#12AbEf\",bold:true,italic:false,underlined:true,strikethrough:false,obfuscated:true,extra:[\"乙\",{text:\"丙\",color:\"dark_purple\",extra:[{text:\"丁\",bold:false}]}]}]",
+        "stack_snbt": "{id:\"stone\",count:1,components:{custom_name:{text:\"甲\",color:\"#12AbEf\",bold:true,italic:false,underlined:true,strikethrough:false,obfuscated:true,extra:[\"乙\",{text:\"丙\",color:\"dark_purple\",extra:[{text:\"丁\",bold:false}]}]}}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "名稱：引號、反斜線、換行、emoji",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "stone[custom_name='{\"text\":\"\\\\\"雙\\\\\" \\'單\\' \\\\\\\\反\\\\\\\\\\\\\\\\ {a:1}\\\\n[換行]\\\\t😀\",\"italic\":false}']",
+        "stack_snbt": "{id:\"stone\",count:1,components:{custom_name:'{\"text\":\"\\\\\"雙\\\\\" \\'單\\' \\\\\\\\反\\\\\\\\\\\\\\\\ {a:1}\\\\n[換行]\\\\t😀\",\"italic\":false}'}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "stone[custom_name={text:\"\\\"雙\\\" '單' \\\\反\\\\\\\\ {a:1}\\n[換行]\\t😀\",italic:false}]",
+        "stack_snbt": "{id:\"stone\",count:1,components:{custom_name:{text:\"\\\"雙\\\" '單' \\\\反\\\\\\\\ {a:1}\\n[換行]\\t😀\",italic:false}}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "名稱：打不進聊天欄的字元",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "stone[custom_name='\"\\\\u00a76甲\\\\u007f\\\\u0085乙\"']",
+        "stack_snbt": "{id:\"stone\",count:1,components:{custom_name:'\"\\\\u00a76甲\\\\u007f\\\\u0085乙\"'}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "stone[custom_name=\"\\xa76甲\\x7f\\x85乙\"]",
+        "stack_snbt": "{id:\"stone\",count:1,components:{custom_name:\"\\xa76甲\\x7f\\x85乙\"}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "敘述：多行、空行、跳脫",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "stone[lore=['\"第一行\"','\"\"','{\"text\":\"It\\'s \\\\\\\\ \\\\\"x\\\\\"\",\"color\":\"gray\",\"italic\":false}']]",
+        "stack_snbt": "{id:\"stone\",count:1,components:{lore:['\"第一行\"','\"\"','{\"text\":\"It\\'s \\\\\\\\ \\\\\"x\\\\\"\",\"color\":\"gray\",\"italic\":false}']}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "stone[lore=[\"第一行\",\"\",{text:'It\\'s \\\\ \"x\"',color:\"gray\",italic:false}]]",
+        "stack_snbt": "{id:\"stone\",count:1,components:{lore:[\"第一行\",\"\",{text:'It\\'s \\\\ \"x\"',color:\"gray\",italic:false}]}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "附魔：超過原生上限與互斥",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "diamond_sword[enchantments={levels:{sharpness:255,smite:1,sweeping_edge:3}}]",
+        "stack_snbt": "{id:\"diamond_sword\",count:1,components:{enchantments:{levels:{sharpness:255,smite:1,sweeping_edge:3}}}}",
+        "warnings": [
+          "enchantments.sharpness over_native_max",
+          "enchantments.smite exclusive"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "diamond_sword[enchantments={sharpness:255,smite:1,sweeping_edge:3}]",
+        "stack_snbt": "{id:\"diamond_sword\",count:1,components:{enchantments:{sharpness:255,smite:1,sweeping_edge:3}}}",
+        "warnings": [
+          "enchantments.sharpness over_native_max",
+          "enchantments.smite exclusive"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "附魔書",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "enchanted_book[stored_enchantments={levels:{mending:1,protection:4}}]",
+        "stack_snbt": "{id:\"enchanted_book\",count:1,components:{stored_enchantments:{levels:{mending:1,protection:4}}}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "enchanted_book[stored_enchantments={mending:1,protection:4}]",
+        "stack_snbt": "{id:\"enchanted_book\",count:1,components:{stored_enchantments:{mending:1,protection:4}}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "攻擊傷害與攻擊速度",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6"
+        ],
+        "argument": "diamond_axe[attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",uuid:[I;-885041709,1683771192,-1533567981,-1556236849],name:\"Tool modifier\",amount:19,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",uuid:[I;-98353636,1098926181,-1340359474,-1752847197],name:\"Tool modifier\",amount:-2.75,operation:\"add_value\",slot:\"mainhand\"}]}]",
+        "stack_snbt": "{id:\"diamond_axe\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"generic.attack_damage\",uuid:[I;-885041709,1683771192,-1533567981,-1556236849],name:\"Tool modifier\",amount:19,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",uuid:[I;-98353636,1098926181,-1340359474,-1752847197],name:\"Tool modifier\",amount:-2.75,operation:\"add_value\",slot:\"mainhand\"}]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21",
+          "1.21.1"
+        ],
+        "argument": "diamond_axe[attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",id:\"base_attack_damage\",amount:19,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",id:\"base_attack_speed\",amount:-2.75,operation:\"add_value\",slot:\"mainhand\"}]}]",
+        "stack_snbt": "{id:\"diamond_axe\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"generic.attack_damage\",id:\"base_attack_damage\",amount:19,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",id:\"base_attack_speed\",amount:-2.75,operation:\"add_value\",slot:\"mainhand\"}]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "diamond_axe[attribute_modifiers={modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:19,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.75,operation:\"add_value\",slot:\"mainhand\"}]}]",
+        "stack_snbt": "{id:\"diamond_axe\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:19,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.75,operation:\"add_value\",slot:\"mainhand\"}]}}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "diamond_axe[attribute_modifiers=[{type:\"attack_damage\",id:\"base_attack_damage\",amount:19,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.75,operation:\"add_value\",slot:\"mainhand\"}]]",
+        "stack_snbt": "{id:\"diamond_axe\",count:1,components:{attribute_modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:19,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.75,operation:\"add_value\",slot:\"mainhand\"}]}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "沒有原生屬性的物品填攻擊傷害",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6"
+        ],
+        "argument": "stick[attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",uuid:[I;-885041709,1683771192,-1533567981,-1556236849],name:\"Weapon modifier\",amount:9,operation:\"add_value\",slot:\"mainhand\"}]}]",
+        "stack_snbt": "{id:\"stick\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"generic.attack_damage\",uuid:[I;-885041709,1683771192,-1533567981,-1556236849],name:\"Weapon modifier\",amount:9,operation:\"add_value\",slot:\"mainhand\"}]}}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21",
+          "1.21.1"
+        ],
+        "argument": "stick[attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",id:\"base_attack_damage\",amount:9,operation:\"add_value\",slot:\"mainhand\"}]}]",
+        "stack_snbt": "{id:\"stick\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"generic.attack_damage\",id:\"base_attack_damage\",amount:9,operation:\"add_value\",slot:\"mainhand\"}]}}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "stick[attribute_modifiers={modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:9,operation:\"add_value\",slot:\"mainhand\"}]}]",
+        "stack_snbt": "{id:\"stick\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:9,operation:\"add_value\",slot:\"mainhand\"}]}}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "stick[attribute_modifiers=[{type:\"attack_damage\",id:\"base_attack_damage\",amount:9,operation:\"add_value\",slot:\"mainhand\"}]]",
+        "stack_snbt": "{id:\"stick\",count:1,components:{attribute_modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:9,operation:\"add_value\",slot:\"mainhand\"}]}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "屬性：三種運算、各種部位、自訂與自動 ID",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6"
+        ],
+        "argument": "golden_sword[attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",uuid:[I;-885041709,1683771192,-1533567981,-1556236849],name:\"Weapon modifier\",amount:3,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",uuid:[I;-98353636,1098926181,-1340359474,-1752847197],name:\"Weapon modifier\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.max_health\",uuid:[I;142644531,-810869783,1520464688,1437360429],name:\"hp\",amount:4,operation:\"add_value\",slot:\"offhand\"},{type:\"generic.movement_speed\",uuid:[I;1934168932,-1651800543,-160611225,485105271],name:\"golden_sword.1\",amount:0.1,operation:\"add_multiplied_base\",slot:\"hand\"},{type:\"generic.scale\",uuid:[I;1934168932,-1635023327,-160611225,485105586],name:\"golden_sword.2\",amount:-0.25,operation:\"add_multiplied_total\"},{type:\"player.block_break_speed\",uuid:[I;439468057,-357484022,595960546,-752432010],name:\"pack:dig/speed\",amount:1.0e-7,operation:\"add_value\",slot:\"mainhand\"}]}]",
+        "stack_snbt": "{id:\"golden_sword\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"generic.attack_damage\",uuid:[I;-885041709,1683771192,-1533567981,-1556236849],name:\"Weapon modifier\",amount:3,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",uuid:[I;-98353636,1098926181,-1340359474,-1752847197],name:\"Weapon modifier\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.max_health\",uuid:[I;142644531,-810869783,1520464688,1437360429],name:\"hp\",amount:4,operation:\"add_value\",slot:\"offhand\"},{type:\"generic.movement_speed\",uuid:[I;1934168932,-1651800543,-160611225,485105271],name:\"golden_sword.1\",amount:0.1,operation:\"add_multiplied_base\",slot:\"hand\"},{type:\"generic.scale\",uuid:[I;1934168932,-1635023327,-160611225,485105586],name:\"golden_sword.2\",amount:-0.25,operation:\"add_multiplied_total\"},{type:\"player.block_break_speed\",uuid:[I;439468057,-357484022,595960546,-752432010],name:\"pack:dig/speed\",amount:1.0e-7,operation:\"add_value\",slot:\"mainhand\"}]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21",
+          "1.21.1"
+        ],
+        "argument": "golden_sword[attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",id:\"base_attack_damage\",amount:3,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.max_health\",id:\"hp\",amount:4,operation:\"add_value\",slot:\"offhand\"},{type:\"generic.movement_speed\",id:\"golden_sword.1\",amount:0.1,operation:\"add_multiplied_base\",slot:\"hand\"},{type:\"generic.scale\",id:\"golden_sword.2\",amount:-0.25,operation:\"add_multiplied_total\"},{type:\"player.block_break_speed\",id:\"pack:dig/speed\",amount:1.0e-7,operation:\"add_value\",slot:\"mainhand\"}]}]",
+        "stack_snbt": "{id:\"golden_sword\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"generic.attack_damage\",id:\"base_attack_damage\",amount:3,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.max_health\",id:\"hp\",amount:4,operation:\"add_value\",slot:\"offhand\"},{type:\"generic.movement_speed\",id:\"golden_sword.1\",amount:0.1,operation:\"add_multiplied_base\",slot:\"hand\"},{type:\"generic.scale\",id:\"golden_sword.2\",amount:-0.25,operation:\"add_multiplied_total\"},{type:\"player.block_break_speed\",id:\"pack:dig/speed\",amount:1.0e-7,operation:\"add_value\",slot:\"mainhand\"}]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "golden_sword[attribute_modifiers={modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:3,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"},{type:\"max_health\",id:\"hp\",amount:4,operation:\"add_value\",slot:\"offhand\"},{type:\"movement_speed\",id:\"golden_sword.1\",amount:0.1,operation:\"add_multiplied_base\",slot:\"hand\"},{type:\"scale\",id:\"golden_sword.2\",amount:-0.25,operation:\"add_multiplied_total\"},{type:\"block_break_speed\",id:\"pack:dig/speed\",amount:1.0e-7,operation:\"add_value\",slot:\"mainhand\"}]}]",
+        "stack_snbt": "{id:\"golden_sword\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:3,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"},{type:\"max_health\",id:\"hp\",amount:4,operation:\"add_value\",slot:\"offhand\"},{type:\"movement_speed\",id:\"golden_sword.1\",amount:0.1,operation:\"add_multiplied_base\",slot:\"hand\"},{type:\"scale\",id:\"golden_sword.2\",amount:-0.25,operation:\"add_multiplied_total\"},{type:\"block_break_speed\",id:\"pack:dig/speed\",amount:1.0e-7,operation:\"add_value\",slot:\"mainhand\"}]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "golden_sword[attribute_modifiers=[{type:\"attack_damage\",id:\"base_attack_damage\",amount:3,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"},{type:\"max_health\",id:\"hp\",amount:4,operation:\"add_value\",slot:\"offhand\"},{type:\"movement_speed\",id:\"golden_sword.1\",amount:0.1,operation:\"add_multiplied_base\",slot:\"hand\"},{type:\"scale\",id:\"golden_sword.2\",amount:-0.25,operation:\"add_multiplied_total\"},{type:\"block_break_speed\",id:\"pack:dig/speed\",amount:1.0e-7,operation:\"add_value\",slot:\"mainhand\"}]]",
+        "stack_snbt": "{id:\"golden_sword\",count:1,components:{attribute_modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:3,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"},{type:\"max_health\",id:\"hp\",amount:4,operation:\"add_value\",slot:\"offhand\"},{type:\"movement_speed\",id:\"golden_sword.1\",amount:0.1,operation:\"add_multiplied_base\",slot:\"hand\"},{type:\"scale\",id:\"golden_sword.2\",amount:-0.25,operation:\"add_multiplied_total\"},{type:\"block_break_speed\",id:\"pack:dig/speed\",amount:1.0e-7,operation:\"add_value\",slot:\"mainhand\"}]}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "屬性：盔甲加生命值，保留防禦",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6"
+        ],
+        "argument": "netherite_chestplate[attribute_modifiers={modifiers:[{type:\"generic.armor\",uuid:[I;-1623373971,-1055374012,-2090507132,1761916046],name:\"Armor modifier\",amount:8,operation:\"add_value\",slot:\"chest\"},{type:\"generic.armor_toughness\",uuid:[I;-1623373971,-1055374012,-2090507132,1761916046],name:\"Armor toughness\",amount:3,operation:\"add_value\",slot:\"chest\"},{type:\"generic.knockback_resistance\",uuid:[I;-1623373971,-1055374012,-2090507132,1761916046],name:\"Armor knockback resistance\",amount:0.1,operation:\"add_value\",slot:\"chest\"},{type:\"generic.max_health\",uuid:[I;142644531,-810869783,1520464688,1437360429],name:\"hp\",amount:20,operation:\"add_value\",slot:\"chest\"}]}]",
+        "stack_snbt": "{id:\"netherite_chestplate\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"generic.armor\",uuid:[I;-1623373971,-1055374012,-2090507132,1761916046],name:\"Armor modifier\",amount:8,operation:\"add_value\",slot:\"chest\"},{type:\"generic.armor_toughness\",uuid:[I;-1623373971,-1055374012,-2090507132,1761916046],name:\"Armor toughness\",amount:3,operation:\"add_value\",slot:\"chest\"},{type:\"generic.knockback_resistance\",uuid:[I;-1623373971,-1055374012,-2090507132,1761916046],name:\"Armor knockback resistance\",amount:0.1,operation:\"add_value\",slot:\"chest\"},{type:\"generic.max_health\",uuid:[I;142644531,-810869783,1520464688,1437360429],name:\"hp\",amount:20,operation:\"add_value\",slot:\"chest\"}]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21",
+          "1.21.1"
+        ],
+        "argument": "netherite_chestplate[attribute_modifiers={modifiers:[{type:\"generic.armor\",id:\"armor.chestplate\",amount:8,operation:\"add_value\",slot:\"chest\"},{type:\"generic.armor_toughness\",id:\"armor.chestplate\",amount:3,operation:\"add_value\",slot:\"chest\"},{type:\"generic.knockback_resistance\",id:\"armor.chestplate\",amount:0.1,operation:\"add_value\",slot:\"chest\"},{type:\"generic.max_health\",id:\"hp\",amount:20,operation:\"add_value\",slot:\"chest\"}]}]",
+        "stack_snbt": "{id:\"netherite_chestplate\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"generic.armor\",id:\"armor.chestplate\",amount:8,operation:\"add_value\",slot:\"chest\"},{type:\"generic.armor_toughness\",id:\"armor.chestplate\",amount:3,operation:\"add_value\",slot:\"chest\"},{type:\"generic.knockback_resistance\",id:\"armor.chestplate\",amount:0.1,operation:\"add_value\",slot:\"chest\"},{type:\"generic.max_health\",id:\"hp\",amount:20,operation:\"add_value\",slot:\"chest\"}]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "netherite_chestplate[attribute_modifiers={modifiers:[{type:\"armor\",id:\"armor.chestplate\",amount:8,operation:\"add_value\",slot:\"chest\"},{type:\"armor_toughness\",id:\"armor.chestplate\",amount:3,operation:\"add_value\",slot:\"chest\"},{type:\"knockback_resistance\",id:\"armor.chestplate\",amount:0.1,operation:\"add_value\",slot:\"chest\"},{type:\"max_health\",id:\"hp\",amount:20,operation:\"add_value\",slot:\"chest\"}]}]",
+        "stack_snbt": "{id:\"netherite_chestplate\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"armor\",id:\"armor.chestplate\",amount:8,operation:\"add_value\",slot:\"chest\"},{type:\"armor_toughness\",id:\"armor.chestplate\",amount:3,operation:\"add_value\",slot:\"chest\"},{type:\"knockback_resistance\",id:\"armor.chestplate\",amount:0.1,operation:\"add_value\",slot:\"chest\"},{type:\"max_health\",id:\"hp\",amount:20,operation:\"add_value\",slot:\"chest\"}]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "netherite_chestplate[attribute_modifiers=[{type:\"armor\",id:\"armor.chestplate\",amount:8,operation:\"add_value\",slot:\"chest\"},{type:\"armor_toughness\",id:\"armor.chestplate\",amount:3,operation:\"add_value\",slot:\"chest\"},{type:\"knockback_resistance\",id:\"armor.chestplate\",amount:0.1,operation:\"add_value\",slot:\"chest\"},{type:\"max_health\",id:\"hp\",amount:20,operation:\"add_value\",slot:\"chest\"}]]",
+        "stack_snbt": "{id:\"netherite_chestplate\",count:1,components:{attribute_modifiers:[{type:\"armor\",id:\"armor.chestplate\",amount:8,operation:\"add_value\",slot:\"chest\"},{type:\"armor_toughness\",id:\"armor.chestplate\",amount:3,operation:\"add_value\",slot:\"chest\"},{type:\"knockback_resistance\",id:\"armor.chestplate\",amount:0.1,operation:\"add_value\",slot:\"chest\"},{type:\"max_health\",id:\"hp\",amount:20,operation:\"add_value\",slot:\"chest\"}]}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "屬性：取代原生的防禦值",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6"
+        ],
+        "argument": "leather_boots[attribute_modifiers={modifiers:[{type:\"generic.armor\",uuid:[I;-2074234244,-970700449,-1935712224,-1448768661],name:\"Armor modifier\",amount:9,operation:\"add_value\",slot:\"feet\"},{type:\"generic.armor_toughness\",uuid:[I;-2074234244,-970700449,-1935712224,-1448768661],name:\"Armor toughness\",amount:0,operation:\"add_value\",slot:\"feet\"}]}]",
+        "stack_snbt": "{id:\"leather_boots\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"generic.armor\",uuid:[I;-2074234244,-970700449,-1935712224,-1448768661],name:\"Armor modifier\",amount:9,operation:\"add_value\",slot:\"feet\"},{type:\"generic.armor_toughness\",uuid:[I;-2074234244,-970700449,-1935712224,-1448768661],name:\"Armor toughness\",amount:0,operation:\"add_value\",slot:\"feet\"}]}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21",
+          "1.21.1"
+        ],
+        "argument": "leather_boots[attribute_modifiers={modifiers:[{type:\"generic.armor\",id:\"armor.boots\",amount:9,operation:\"add_value\",slot:\"feet\"},{type:\"generic.armor_toughness\",id:\"armor.boots\",amount:0,operation:\"add_value\",slot:\"feet\"}]}]",
+        "stack_snbt": "{id:\"leather_boots\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"generic.armor\",id:\"armor.boots\",amount:9,operation:\"add_value\",slot:\"feet\"},{type:\"generic.armor_toughness\",id:\"armor.boots\",amount:0,operation:\"add_value\",slot:\"feet\"}]}}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "leather_boots[attribute_modifiers={modifiers:[{type:\"armor\",id:\"armor.boots\",amount:9,operation:\"add_value\",slot:\"feet\"},{type:\"armor_toughness\",id:\"armor.boots\",amount:0,operation:\"add_value\",slot:\"feet\"}]}]",
+        "stack_snbt": "{id:\"leather_boots\",count:1,components:{attribute_modifiers:{modifiers:[{type:\"armor\",id:\"armor.boots\",amount:9,operation:\"add_value\",slot:\"feet\"},{type:\"armor_toughness\",id:\"armor.boots\",amount:0,operation:\"add_value\",slot:\"feet\"}]}}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "leather_boots[attribute_modifiers=[{type:\"armor\",id:\"armor.boots\",amount:9,operation:\"add_value\",slot:\"feet\"},{type:\"armor_toughness\",id:\"armor.boots\",amount:0,operation:\"add_value\",slot:\"feet\"}]]",
+        "stack_snbt": "{id:\"leather_boots\",count:1,components:{attribute_modifiers:[{type:\"armor\",id:\"armor.boots\",amount:9,operation:\"add_value\",slot:\"feet\"},{type:\"armor_toughness\",id:\"armor.boots\",amount:0,operation:\"add_value\",slot:\"feet\"}]}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "耐久上限與損耗",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4",
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "iron_pickaxe[max_damage=5000,damage=12]",
+        "stack_snbt": "{id:\"iron_pickaxe\",count:1,components:{max_damage:5000,damage:12}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "損耗只差一點到上限",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4",
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "iron_sword[damage=249]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{damage:249}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "沒有耐久的物品加上耐久",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4",
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "stick[max_damage=10,damage=0,max_stack_size=1]",
+        "stack_snbt": "{id:\"stick\",count:1,components:{max_damage:10,damage:0,max_stack_size:1}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "無法破壞、隱藏單項說明",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6"
+        ],
+        "argument": "iron_sword[enchantments={levels:{unbreaking:3},show_in_tooltip:false},attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",uuid:[I;-885041709,1683771192,-1533567981,-1556236849],name:\"Weapon modifier\",amount:5,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",uuid:[I;-98353636,1098926181,-1340359474,-1752847197],name:\"Weapon modifier\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}],show_in_tooltip:false},unbreakable={show_in_tooltip:false}]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{enchantments:{levels:{unbreaking:3},show_in_tooltip:false},attribute_modifiers:{modifiers:[{type:\"generic.attack_damage\",uuid:[I;-885041709,1683771192,-1533567981,-1556236849],name:\"Weapon modifier\",amount:5,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",uuid:[I;-98353636,1098926181,-1340359474,-1752847197],name:\"Weapon modifier\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}],show_in_tooltip:false},unbreakable:{show_in_tooltip:false}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21",
+          "1.21.1"
+        ],
+        "argument": "iron_sword[enchantments={levels:{unbreaking:3},show_in_tooltip:false},attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",id:\"base_attack_damage\",amount:5,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}],show_in_tooltip:false},unbreakable={show_in_tooltip:false}]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{enchantments:{levels:{unbreaking:3},show_in_tooltip:false},attribute_modifiers:{modifiers:[{type:\"generic.attack_damage\",id:\"base_attack_damage\",amount:5,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}],show_in_tooltip:false},unbreakable:{show_in_tooltip:false}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "iron_sword[enchantments={levels:{unbreaking:3},show_in_tooltip:false},attribute_modifiers={modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:5,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}],show_in_tooltip:false},unbreakable={show_in_tooltip:false}]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{enchantments:{levels:{unbreaking:3},show_in_tooltip:false},attribute_modifiers:{modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:5,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}],show_in_tooltip:false},unbreakable:{show_in_tooltip:false}}}",
+        "warnings": [
+          "use_command_block"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "iron_sword[enchantments={unbreaking:3},unbreakable={},tooltip_display={hidden_components:[\"enchantments\",\"unbreakable\",\"attribute_modifiers\"]}]",
+        "stack_snbt": "{id:\"iron_sword\",count:1,components:{enchantments:{unbreaking:3},unbreakable:{},tooltip_display:{hidden_components:[\"enchantments\",\"unbreakable\",\"attribute_modifiers\"]}}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "隱藏整個說明框、附魔光澤",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4"
+        ],
+        "argument": "stick[enchantment_glint_override=true,hide_tooltip={}]",
+        "stack_snbt": "{id:\"stick\",count:1,components:{enchantment_glint_override:true,hide_tooltip:{}}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "stick[enchantment_glint_override=true,tooltip_display={hide_tooltip:true}]",
+        "stack_snbt": "{id:\"stick\",count:1,components:{enchantment_glint_override:true,tooltip_display:{hide_tooltip:true}}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "堆疊上限與數量",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4",
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "ender_pearl[max_stack_size=99]",
+        "stack_snbt": "{id:\"ender_pearl\",count:99,components:{max_stack_size:99}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "自訂模型資料：一個整數",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3"
+        ],
+        "argument": "stick[custom_model_data=1234567]",
+        "stack_snbt": "{id:\"stick\",count:1,components:{custom_model_data:1234567}}",
+        "warnings": []
+      },
+      {
+        "versions": [
+          "1.21.4",
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "stick[custom_model_data={floats:[1234567]}]",
+        "stack_snbt": "{id:\"stick\",count:1,components:{custom_model_data:{floats:[1234567]}}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "自訂模型資料：四個清單",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3"
+        ],
+        "argument": "stick[custom_model_data=1]",
+        "stack_snbt": "{id:\"stick\",count:1,components:{custom_model_data:1}}",
+        "warnings": [
+          "custom_model_data unsupported"
+        ]
+      },
+      {
+        "versions": [
+          "1.21.4",
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "stick[custom_model_data={floats:[1.0,0.5],flags:[true,false],strings:[\"a'b\",\"鑽\"],colors:[16711680,255]}]",
+        "stack_snbt": "{id:\"stick\",count:1,components:{custom_model_data:{floats:[1.0,0.5],flags:[true,false],strings:[\"a'b\",\"鑽\"],colors:[16711680,255]}}}",
+        "warnings": []
+      }
+    ]
+  },
+  {
+    "name": "其他元件：原樣放回",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6",
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4",
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "apple[enchantment_glint_override=false,rarity=\"epic\",repair_cost=5]",
+        "stack_snbt": "{id:\"apple\",count:1,components:{enchantment_glint_override:false,rarity:\"epic\",repair_cost:5}}",
+        "warnings": [
+          "extra.enchantment_glint_override extra_not_checked",
+          "extra.rarity extra_not_checked",
+          "extra.repair_cost extra_not_checked"
+        ]
+      }
+    ]
+  },
+  {
+    "name": "其他元件：移除",
+    "outputs": [
+      {
+        "versions": [
+          "1.20.5",
+          "1.20.6"
+        ],
+        "argument": "apple",
+        "stack_snbt": "{id:\"apple\",count:1}",
+        "warnings": [
+          "extra.food unsupported"
+        ]
+      },
+      {
+        "versions": [
+          "1.21",
+          "1.21.1",
+          "1.21.2",
+          "1.21.3",
+          "1.21.4",
+          "1.21.5",
+          "1.21.6",
+          "1.21.7",
+          "1.21.8",
+          "1.21.9",
+          "1.21.10",
+          "1.21.11",
+          "26.1",
+          "26.1.1",
+          "26.1.2",
+          "26.2",
+          "26.3",
+          "26.4",
+          "26.4.1"
+        ],
+        "argument": "apple[!food]",
+        "stack_snbt": "{id:\"apple\",count:1,components:{\"!food\":{}}}",
+        "warnings": []
+      }
+    ]
+  }
+]

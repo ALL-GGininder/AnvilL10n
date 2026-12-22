@@ -127,9 +127,12 @@ pub struct AttributeModifier {
     pub operation: Operation,
     #[serde(default)]
     pub slot: Slot,
-    /// 修飾符 ID。不填時由編譯器產生不重複的 ID。
+    /// 修飾符 ID。和原生屬性的 ID 相同時取代那一條；不填時由編譯器產生不重複的 ID。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// 只有 1.20.5～1.20.6 的指令有這一項，遊戲裡看不到。匯入時保留原文用，平常不用填。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// 1.21.4 起是四個清單；更早的版本只有一個整數，用 `floats` 的第一個值。
@@ -169,6 +172,7 @@ pub struct Built {
     /// 指令裡的物品參數：`iron_sword[…]`。
     pub argument: String,
     /// 實體裡的寫法：`{id:…,count:…,components:{…}}`（計畫 G3）。
+    /// 這種寫法一疊最多 99 個；`count` 超過時是空字串，並附上提醒。
     pub stack_snbt: String,
     /// `command` 的長度，以 UTF-16 單位計算（計畫 G10）。
     pub length_utf16: usize,
@@ -196,6 +200,9 @@ pub struct FieldError {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Parsed {
     pub item: Item,
+    /// 指令裡的對象，例如 `@p`。只有物品參數時是 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
     pub warnings: Vec<Notice>,
 }
 
@@ -204,6 +211,16 @@ pub struct ParseError {
     /// 出錯的位置，從 0 起算，以 UTF-16 單位計算，介面可以直接拿來選取。和位置無關時是 `None`。
     pub position: Option<usize>,
     pub message: String,
+    /// 其他同時找到的問題，照位置排列。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<Issue>,
+}
+
+/// `ParseError` 裡的另一個問題。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Issue {
+    pub position: usize,
+    pub message: String,
 }
 
 /// 中介格式 → 指令。有任何錯誤就不輸出指令，並一次列出全部錯誤。
@@ -211,7 +228,7 @@ pub fn build_item(item: &Item, version: &str, opts: &BuildOptions) -> Result<Bui
     crate::compile::compile(item, version, opts)
 }
 
-/// 指令 → 中介格式。接受完整的 `/give` 指令，也接受單獨的物品參數。
+/// 指令 → 中介格式。接受完整的 `/give` 指令、單獨的物品參數，以及實體寫法 `{id:…,count:…,components:{…}}`。
 pub fn parse_item(command: &str, version: &str) -> Result<Parsed, ParseError> {
     crate::parse::parse(command, version)
 }

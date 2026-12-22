@@ -3,6 +3,7 @@
 //! 官方的圖示、材質、字型和譯名都在執行時從這裡讀，不包進程式（計畫 3.4）。
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Read};
@@ -55,7 +56,7 @@ type Result<T> = std::result::Result<T, GameError>;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Installed {
     pub id: String,
-    /// 正式版是 `true`；快照等其他類型是 `false`。
+    /// 官方正式版是 `true`；快照、模組載入器建立的版本等是 `false`。
     pub release: bool,
     /// ISO 8601，時區相同，可以直接比大小。
     pub release_time: String,
@@ -68,6 +69,8 @@ struct Descriptor {
     kind: String,
     release_time: String,
     asset_index: Option<AssetIndexRef>,
+    /// 模組載入器建立的版本才有，指向原本的版本。它的 jar 可能是空的，時間也是安裝時間。
+    inherits_from: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -95,13 +98,7 @@ impl Game {
     /// 依序找：`ANVILKIT_MINECRAFT`、使用者手動指定的資料夾、`%APPDATA%\.minecraft`。
     /// 前面的有指定但不能用時直接回報，不會悄悄改用後面的。
     pub fn locate(manual: Option<&Path>) -> Result<Self> {
-        if let Some(dir) = std::env::var_os(GAME_DIR_ENV) {
-            return Self::open(dir);
-        }
-        if let Some(dir) = manual {
-            return Self::open(dir);
-        }
-        Self::open(PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join(".minecraft"))
+        Self::open(choose_folder(std::env::var_os(GAME_DIR_ENV), manual, std::env::var_os("APPDATA")))
     }
 
     pub fn open(root: impl Into<PathBuf>) -> Result<Self> {
@@ -125,7 +122,8 @@ impl Game {
                     return None;
                 }
                 let info = self.descriptor(&name).ok()?;
-                Some(Installed { id: name, release: info.kind == "release", release_time: info.release_time })
+                let release = info.kind == "release" && info.inherits_from.is_none();
+                Some(Installed { id: name, release, release_time: info.release_time })
             })
             .collect();
         found.sort_by(|a, b| b.release_time.cmp(&a.release_time));
@@ -190,6 +188,21 @@ impl Game {
     }
 }
 
+fn choose_folder(env: Option<OsString>, manual: Option<&Path>, appdata: Option<OsString>) -> PathBuf {
+    let set = |value: Option<OsString>| value.filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(dir) = set(env) {
+        return dir;
+    }
+    if let Some(dir) = manual {
+        return dir.into();
+    }
+    match set(appdata) {
+        Some(dir) => dir.join(".minecraft"),
+        // 不能用相對路徑，否則會找到目前資料夾裡的東西。
+        None => PathBuf::from("%APPDATA%/.minecraft"),
+    }
+}
+
 /// 開著的 jar。
 pub struct Jar {
     path: PathBuf,
@@ -241,6 +254,7 @@ mod tests {
 
     use super::*;
 
+    const TEXTURE: &str = "assets/minecraft/textures/item/apple.png";
     const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
 
     fn install(root: &Path, id: &str, kind: &str, time: &str) {
@@ -251,6 +265,8 @@ mod tests {
         let mut jar = zip::ZipWriter::new(File::create(dir.join(format!("{id}.jar"))).unwrap());
         jar.start_file("assets/minecraft/lang/en_us.json", SimpleFileOptions::default()).unwrap();
         jar.write_all(br#"{"item.minecraft.apple":"Apple"}"#).unwrap();
+        jar.start_file(TEXTURE, SimpleFileOptions::default()).unwrap();
+        jar.write_all(b"self-made pixels").unwrap();
         jar.finish().unwrap();
     }
 
@@ -303,5 +319,97 @@ mod tests {
             assert!(matches!(game.jar(name), Err(GameError::NoVersion(_))), "{name}");
         }
         assert!(matches!(game.asset("98.2", "minecraft/lang/bad.json"), Err(GameError::NoFile(_))));
+    }
+
+    #[test]
+    fn folder_order_is_env_then_manual_then_default() {
+        let manual = Path::new("D:/manual");
+        let some = |text: &str| Some(OsString::from(text));
+        assert_eq!(choose_folder(some("D:/env"), Some(manual), some("D:/roaming")), Path::new("D:/env"));
+        assert_eq!(choose_folder(some(""), Some(manual), some("D:/roaming")), manual);
+        assert_eq!(choose_folder(None, None, some("D:/roaming")), Path::new("D:/roaming/.minecraft"));
+        assert!(matches!(Game::open(choose_folder(None, None, None)), Err(GameError::NotFound(_))));
+    }
+
+    #[test]
+    fn manual_folder_is_used_and_checked() {
+        let (dir, _) = fake();
+        // 執行測試的環境有指定遊戲資料夾時，它優先，這裡就測不到手動指定。
+        if std::env::var_os(GAME_DIR_ENV).is_none() {
+            assert_eq!(Game::locate(Some(dir.path())).unwrap().root(), dir.path());
+        }
+        // 選到遊戲資料夾裡面一層時，要說明，不能當成沒有版本。
+        let error = Game::open(dir.path().join("assets")).unwrap_err();
+        assert!(error.to_string().contains("手動指定遊戲資料夾"), "{error}");
+    }
+
+    #[test]
+    fn reads_textures_from_the_jar() {
+        let (_dir, game) = fake();
+        let mut jar = game.jar("98.2").unwrap();
+        assert_eq!(jar.read(TEXTURE).unwrap(), b"self-made pixels");
+        assert!(jar.names().any(|name| name == TEXTURE));
+    }
+
+    #[test]
+    fn missing_language_files_are_reported() {
+        let (dir, game) = fake();
+        let assets = dir.path().join("assets");
+        // 索引有寫，但檔案不在：下載到一半，或被清掉。
+        fs::remove_file(assets.join("objects/01").join(HASH)).unwrap();
+        let error = game.lang("98.2", "zh_tw").unwrap_err();
+        assert!(matches!(error, GameError::Unreadable { .. }));
+        assert!(error.to_string().contains("重新啟動一次這個版本"), "{error}");
+        // 索引裡沒有這個語言：不能拿別的語言代替。
+        fs::write(assets.join("indexes/9.json"), r#"{"objects":{}}"#).unwrap();
+        assert!(matches!(game.lang("98.2", "zh_tw"), Err(GameError::NoFile(_))));
+        // 連索引都沒有。
+        fs::remove_file(assets.join("indexes/9.json")).unwrap();
+        assert!(matches!(game.lang("98.2", "zh_tw"), Err(GameError::NoFile(_))));
+    }
+
+    #[test]
+    fn broken_language_file_is_reported() {
+        let (dir, game) = fake();
+        fs::write(dir.path().join("assets/objects/01").join(HASH), r#"{"item.minecraft"#).unwrap();
+        assert!(matches!(game.lang("98.2", "zh_tw"), Err(GameError::Unreadable { .. })));
+    }
+
+    #[test]
+    fn broken_jar_is_reported() {
+        let (dir, game) = fake();
+        let jar = dir.path().join("versions/98.2/98.2.jar");
+        let bytes = fs::read(&jar).unwrap();
+        for broken in [&b""[..], b"not a zip", &bytes[..bytes.len() / 2]] {
+            fs::write(&jar, broken).unwrap();
+            let error = game.jar("98.2").err().unwrap();
+            assert!(matches!(error, GameError::Unreadable { .. }), "{error:?}");
+        }
+        // 壞掉的只有它，其他版本照常。
+        assert!(game.jar("98.1").is_ok());
+    }
+
+    #[test]
+    fn incomplete_versions_are_skipped() {
+        let (dir, game) = fake();
+        let versions = dir.path().join("versions");
+        // 只有描述檔、從沒啟動過。
+        fs::remove_file(versions.join("98.2/98.2.jar")).unwrap();
+        // 描述檔損壞。
+        fs::write(versions.join("99w01a/99w01a.json"), "{").unwrap();
+        fs::create_dir_all(versions.join("empty")).unwrap();
+        let ids: Vec<_> = game.versions().into_iter().map(|v| v.id).collect();
+        assert_eq!(ids, ["98.1"]);
+        assert!(matches!(game.jar("98.2"), Err(GameError::NoVersion(_))));
+    }
+
+    #[test]
+    fn mod_loader_versions_are_not_the_latest_release() {
+        let (dir, game) = fake();
+        install(dir.path(), "loader-98.2", "release", "2032-01-01T00:00:00+00:00");
+        let info = r#"{"type":"release","releaseTime":"2032-01-01T00:00:00+00:00","inheritsFrom":"98.2"}"#;
+        fs::write(dir.path().join("versions/loader-98.2/loader-98.2.json"), info).unwrap();
+        assert_eq!(game.versions()[0].id, "loader-98.2");
+        assert_eq!(game.latest_release().unwrap().id, "98.2");
     }
 }

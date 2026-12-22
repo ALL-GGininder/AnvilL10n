@@ -12,12 +12,19 @@
 //! | `search.rs` | 用中文或英文找物品 | T1（T2、T3 只使用） |
 //! | `game.rs` | 找遊戲資料夾、讀 jar 與語言檔 | T1（S1 只使用） |
 //! | `parse.rs` | 指令 → 中介格式 | T3 |
+//! | `compare.rs` | 比對兩個物品（讀回相符） | T1（T3 只使用） |
+//! | `snbt.rs`、`text.rs`、`rules.rs` | 編譯與匯入共用：SNBT、文字元件、版本規則 | T1、T3 |
 
+mod compare;
 pub mod compile;
 pub mod data;
 pub mod game;
 pub mod item;
 pub mod parse;
+mod rules;
 pub mod search;
+mod snbt;
+mod text;
 
-pub use item::{BuildOptions, Built, FieldError, Item, Notice, ParseError, Parsed, build_item, parse_item};
+pub use compare::compare_items;
+pub use item::{BuildOptions, Built, FieldError, Issue, Item, Notice, ParseError, Parsed, build_item, parse_item};
