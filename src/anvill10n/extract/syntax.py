@@ -12,7 +12,8 @@ from dataclasses import replace
 from typing import Protocol
 
 from anvill10n.extract.content import COMPONENT, EMBEDDED, PLAIN, SIGN, STORED, find_texts
-from anvill10n.textcomp import ComponentError, Message, Unit, dumps, json_codec, snbt_codec
+from anvill10n.textcomp import CommandReader, ComponentError, Message, Unit, dumps, json_codec, snbt_codec
+from anvill10n.textcomp.markup import CLICK_EVENTS, clicked_command
 from anvill10n.textcomp.model import TextFormat, flatten
 
 COMMAND = "command"  # 指令的文字元件參數，語法依版本是 JSON 或 SNBT
@@ -31,10 +32,13 @@ class Fragment(Protocol):
     def rebuild(self, markups: Sequence[str]): ...
 
 
-def parse(syntax: str, source: str, text_format: TextFormat) -> Fragment:
+def parse(
+    syntax: str, source: str, text_format: TextFormat, commands: CommandReader | None = None
+) -> Fragment:
     """解析原文片段；格式錯誤時丟出 ComponentError。
 
-    syntax 是 COMMAND、CHAT，或「容器:形式」：容器是 json 或 snbt，形式見 content。
+    syntax 是 COMMAND、CHAT，或「容器:形式」：容器是 json 或 snbt，形式見 content。commands
+    用來讀取點擊文字後執行的指令。
     """
     if syntax == CHAT:
         return _Chat(source)
@@ -42,30 +46,32 @@ def parse(syntax: str, source: str, text_format: TextFormat) -> Fragment:
         container, form = text_format, COMPONENT
     else:
         container, form = syntax.split(":")
-    return _Text(container, form, source, text_format)
+    return _Text(container, form, source, text_format, commands)
 
 
-def open_value(form: str, value, text_format: TextFormat) -> Fragment:
+def open_value(form: str, value, text_format: TextFormat, commands: CommandReader | None = None) -> Fragment:
     """處理已解析的值；rebuild 回傳同樣形式的新值。"""
     if form == COMPONENT:
-        return Message(value, text_format)
+        return Message(value, text_format, commands=commands)
     if form == PLAIN:
         return Message(value, text_format, plain=True)
     if form == STORED:
-        return _Stored(value, text_format)
+        return _Stored(value, text_format, commands)
     if form == SIGN:
-        return _Sign(value, text_format)
+        return _Sign(value, text_format, commands)
     if form == EMBEDDED:
-        return _Embedded(value, text_format)
+        return _Embedded(value, text_format, commands)
     raise ValueError(f"未知的形式：{form}")
 
 
 class _Text:
     """文字檔裡的片段。"""
 
-    def __init__(self, container: str, form: str, source: str, text_format: TextFormat) -> None:
+    def __init__(
+        self, container: str, form: str, source: str, text_format: TextFormat, commands: CommandReader | None
+    ) -> None:
         codec = json_codec if container == "json" else snbt_codec
-        self.content = open_value(form, codec.loads(source), text_format)
+        self.content = open_value(form, codec.loads(source), text_format, commands)
         self.legacy_snbt = container == "snbt" and text_format == "json"
 
     def units(self) -> list[Unit]:
@@ -111,9 +117,9 @@ def encode_stored(component, text_format: TextFormat):
 
 
 class _Stored:
-    def __init__(self, value, text_format: TextFormat) -> None:
+    def __init__(self, value, text_format: TextFormat, commands: CommandReader | None) -> None:
         self.text_format = text_format
-        self.message = Message(decode_stored(value, text_format), text_format)
+        self.message = Message(decode_stored(value, text_format), text_format, commands=commands)
 
     def units(self) -> list[Unit]:
         return self.message.units()
@@ -125,7 +131,7 @@ class _Stored:
 class _Embedded:
     """包在字串裡的 SNBT，例如 "{display:{Name:'…'}}"；只替換其中的文字，其餘保留原文。"""
 
-    def __init__(self, source, text_format: TextFormat) -> None:
+    def __init__(self, source, text_format: TextFormat, commands: CommandReader | None) -> None:
         if not isinstance(source, str):
             raise ComponentError("這裡應該是內含 SNBT 的字串")
         self.source = source
@@ -134,7 +140,7 @@ class _Embedded:
         for found in find_texts(root.plain()):
             node = root.get(*found.path)
             text = source[node.start : node.end]
-            self.parts.append((node, found.kind, _Text("snbt", found.form, text, text_format)))
+            self.parts.append((node, found.kind, _Text("snbt", found.form, text, text_format, commands)))
         self.parts.sort(key=lambda part: part[0].start)
 
     def units(self) -> list[Unit]:
@@ -156,34 +162,82 @@ class _Embedded:
 class _Sign:
     """告示牌的一面：四行合成一則訊息，讓模型看到完整的句子，翻好再分行。
 
-    點擊告示牌時，遊戲執行的是每一行「最外層」的點擊事件，就算那一行沒有文字也算，所以
-    重建後每一行原有的點擊事件都要留在同一行的最外層。
+    點擊告示牌時，遊戲執行的是每一行「最外層」的點擊事件，就算那一行沒有文字也算。所以點擊
+    事件和文字分開處理：文字重新分行後，每一行原有的事件仍留在同一行。事件的指令裡如果有
+    文字（例如 /tellraw 顯示的對話）也要翻譯。
     """
 
-    def __init__(self, messages, text_format: TextFormat) -> None:
+    def __init__(self, messages, text_format: TextFormat, commands: CommandReader | None) -> None:
         if not isinstance(messages, list) or len(messages) > SIGN_LINES:
             raise ComponentError("告示牌的內容不是四行以內的清單")
         self.text_format = text_format
         self.messages = messages
-        self.event = "clickEvent" if text_format == "json" else "click_event"
-        self.lines = [decode_stored(message, text_format) for message in messages]
-        segments = [list(flatten(line)) for line in self.lines]
+        self.event = CLICK_EVENTS[text_format]
+        self.events: list[dict | None] = []
+        self.clicked: list[tuple[int, str, Fragment]] = []  # （行, 欄位, 指令裡的文字）
+        segments = []
+        for index, message in enumerate(messages):
+            line, event = self._take_event(decode_stored(message, text_format))
+            self.events.append(event)
+            segments.append(list(flatten(line)))
+            path = clicked_command({self.event: event}, text_format)
+            if path and commands and (texts := commands(event[path[1]])):
+                self.clicked.append((index, path[1], texts))
         # 只有空白的行是用來排版或放點擊事件的，不送翻
         segments = [line if any(s.kind != "text" or s.text.strip() for s in line) else [] for line in segments]
         used = [index for index, line in enumerate(segments) if line]
         self.first, self.last = (used[0], used[-1]) if used else (0, -1)
         parts: list = [""]
         for index in range(self.first, self.last + 1):
-            line = [segment.component() for segment in segments[index]]
-            parts += line
+            parts += [segment.component() for segment in segments[index]]
             if index < self.last:
                 _append_newline(parts)
         self.message = Message(parts, text_format)
 
+    def _take_event(self, line) -> tuple[object, dict | None]:
+        """把最外層的點擊事件拿出來。"""
+        if isinstance(line, list) and line:
+            first, event = self._take_event(line[0])
+            return [first, *line[1:]], event
+        if isinstance(line, dict) and isinstance(line.get(self.event), dict):
+            return {key: value for key, value in line.items() if key != self.event}, line[self.event]
+        return line, None
+
     def units(self) -> list[Unit]:
-        return self.message.units()
+        return self.message.units() + [unit for _, _, texts in self.clicked for unit in texts.units()]
 
     def rebuild(self, markups: Sequence[str]) -> list:
+        count = len(self.message.units())
+        own, rest = markups[:count], list(markups[count:])
+        events, changed = list(self.events), set()
+        for index, field, texts in self.clicked:
+            size = len(texts.units())
+            events[index] = {**events[index], field: texts.rebuild(rest[:size])}
+            changed.add(index)
+            rest = rest[size:]
+        if rest:
+            raise ValueError("譯文的數量過多")
+
+        lines = self._split(own)
+        first = min(self.first, SIGN_LINES - len(lines))
+        shown = range(first, first + len(lines)) if self.last >= self.first else range(0)
+        result = list(self.messages)
+        for index in range(max(len(result), shown.stop)):
+            if index >= len(result):
+                result.append(encode_stored("", self.text_format))
+            original = index in range(self.first, self.last + 1)
+            if index not in shown and not original and index not in changed:
+                continue  # 沒有要改的行，原樣保留
+            if index in shown:
+                parts = lines[index - first]
+                line = parts[0] if len(parts) == 1 else ["", *parts] if parts else ""
+            else:
+                line = "" if original else self._take_event(decode_stored(result[index], self.text_format))[0]
+            event = events[index] if index < len(events) else None
+            result[index] = encode_stored(self._with_event(line, event), self.text_format)
+        return result
+
+    def _split(self, markups: Sequence[str]) -> list[list]:
         lines: list[list] = [[]]
         for segment in flatten(self.message.rebuild(markups)):
             if segment.kind != "text":
@@ -196,27 +250,16 @@ class _Sign:
                     lines[-1].append({"text": text, **segment.style} if segment.style else text)
         if len(lines) > SIGN_LINES:
             raise ComponentError(f"告示牌最多 {SIGN_LINES} 行")
-        first = min(self.first, SIGN_LINES - len(lines))
-        result = list(self.messages) + [encode_stored("", self.text_format)] * (SIGN_LINES - len(self.messages))
-        for index in range(SIGN_LINES):
-            inside = first <= index < first + len(lines)
-            if not inside and not self.first <= index <= self.last:
-                continue  # 原本就空白的行，原樣保留
-            parts = lines[index - first] if inside else []
-            line = parts[0] if len(parts) == 1 else ["", *parts] if parts else ""
-            result[index] = encode_stored(self._with_event(index, line), self.text_format)
-        while len(result) > max(len(self.messages), first + len(lines)):
-            result.pop()
-        return result
+        return lines
 
-    def _with_event(self, index: int, line):
-        root = self.lines[index] if index < len(self.lines) else ""
-        while isinstance(root, list) and root:
-            root = root[0]
-        event = root.get(self.event) if isinstance(root, dict) else None
-        if event is None or (isinstance(line, dict) and line.get(self.event) == event):
+    def _with_event(self, line, event: dict | None):
+        if event is None:
             return line
-        return {"text": "", self.event: event, **({"extra": [line]} if line else {})}
+        if isinstance(line, dict):
+            return {**line, self.event: event}
+        if isinstance(line, str):
+            return {"text": line, self.event: event}
+        return {"text": "", self.event: event, "extra": [line]}
 
 
 def _append_newline(parts: list) -> None:

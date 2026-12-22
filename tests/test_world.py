@@ -129,8 +129,11 @@ def test_signs(patched):
     assert block(patched, 3)["back_text"]["messages"] == ["", "", "", ""]
     messages = block(patched, 4)["front_text"]["messages"]
     assert messages[0] == " " and messages[3] == ""
-    assert messages[1]["text"] == "[ 交談 ]" and messages[1]["click_event"]["command"] == "/say hi"
-    assert messages[2] == {"text": "", "click_event": {"action": "run_command", "command": "/say two"}}
+    texts = translations(patched)
+    assert messages[1]["text"] == "[ 交談 ]" and messages[1]["click_event"]["command"] == f"/say {texts['hi']}"
+    # 沒有文字的行也可能藏著點擊後顯示的對話
+    event = {"action": "run_command", "command": f"/say {texts['two']}"}
+    assert messages[2] == {"text": "", "click_event": event}
     hut = read(patched, "generated/minecraft/structures/hut.nbt")
     assert hut["blocks"][0]["nbt"]["front_text"]["messages"] == ["漁夫小屋", "", "", ""]
 
@@ -156,15 +159,13 @@ def test_same_item_has_the_same_name_everywhere(patched):
     assert f'custom_name={{"text":"{name}","italic":false}}' in shop
 
 
-def test_names_used_by_mechanisms_are_not_translated(patched):
-    """命令方塊與容器鎖拿名稱來比對；只翻一邊會讓機關失效。"""
+def test_names_used_by_mechanisms_wait_for_the_last_batch(patched):
+    """命令方塊與容器鎖拿名稱來比對；第 3 批還不能動它們，只翻一邊會讓機關失效。"""
     assert block(patched, 5)["Items"][1]["components"]["minecraft:custom_name"] == "Silver Coin"
     barrel = block(patched, 23, chunk=33)
     assert barrel["lock"]["components"]["minecraft:custom_name"] == "Vault Key"
     assert barrel["Items"][0]["components"]["minecraft:custom_name"] == "Vault Key"
     assert "Silver Coin" in block(patched, 21, chunk=33)["Command"]
-    reasons = {r.raw_text_joined: r.reason for r in records.load(patched) if r.status == records.LOGIC_BOUND}
-    assert reasons["Silver Coin"] == "item_predicate" and reasons["Vault Key"] == "container_lock"
 
 
 def test_entities_spawners_and_nested_items(patched):
@@ -320,7 +321,6 @@ def test_validate_finds_a_broken_world_file(patched):
 def test_command_line(tmp_path, capsys):
     path = scan(build("snbt_1_21_8", tmp_path / "source"), tmp_path / "workspaces", "demo").path
     assert main(["extract", str(path)]) == 0
-    assert "命令方塊裡有 1 條指令帶有文字" in capsys.readouterr().out
     assert main(["translate", str(path), "--engine", "fake"]) == 0
     assert main(["apply", str(path), "--batch", "3"]) == 0
-    assert "第 3 批：寫入 21 筆，更新 7 個檔案" in capsys.readouterr().out
+    assert "第 3 批：寫入 23 筆，更新 7 個檔案" in capsys.readouterr().out

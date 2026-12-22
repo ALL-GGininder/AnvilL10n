@@ -249,7 +249,8 @@ def test_old_folder_names_are_used_only_by_old_versions(tmp_path):
 @pytest.mark.parametrize("map_id", ["snbt_1_21_8", "json_1_21_4", "legacy_1_19_3"])
 def test_items_and_data_files_are_written_back(map_id, tmp_path):
     path = translated_workspace(map_id, tmp_path)
-    found = [r for r in records.load(path) if r.kind in ("item_name", "item_lore", "advancement") and r.translation and r.span]
+    found = [r for r in records.load(path) if r.kind in ("item_name", "item_lore", "advancement") and r.translation and r.span
+             and r.risk == "SAFE"]  # fmt: skip
     assert found
     apply(path, 2)
     assert validate(path).new_issues == []
@@ -258,7 +259,7 @@ def test_items_and_data_files_are_written_back(map_id, tmp_path):
         assert record.translation in text and record.raw_text_joined not in text
 
 
-def test_logic_bound_names_stay_in_english(tmp_path):
+def test_names_used_by_mechanisms_wait_for_the_last_batch(tmp_path):
     path = translated_workspace("snbt_1_21_8", tmp_path)
     apply(path, 2)
     shop = (path / "map/datapacks/quest.zip/data/quest/function/shop.mcfunction").read_text(encoding="utf-8")

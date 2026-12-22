@@ -134,8 +134,6 @@ def _extract(arguments: argparse.Namespace) -> None:
         print(f"  {record.status}（{record.reason}）{record.place}：{record.raw_text_joined[:60]}")
     if len(problems) > 20:
         print(f"  ……另有 {len(problems) - 20} 筆，見 {arguments.workspace / records.STRINGS}")
-    if result.command_blocks:
-        print(f"命令方塊裡有 {result.command_blocks} 條指令帶有文字，目前還不支援翻譯")
     if result.ignored:
         print(f"這個版本用不到的檔案：{len(result.ignored)}")
 

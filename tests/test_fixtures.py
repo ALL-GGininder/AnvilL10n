@@ -34,8 +34,8 @@ def test_expected_matches_the_source(map_id):
     for record in expected(map_id):
         assert record["status"] in STATUSES, record
         assert ("reason" in record) == (record["status"] != "pending"), record
-        assert record["since"] in ("M3", "M8", "M10"), record
-        if record["since"] == "M10":
+        assert record["since"] in ("M3", "M8", "M10", "M11"), record
+        if "at" in record:
             assert record["at"] and "line" not in record, record
             continue
         text = source(map_id, record["file"])

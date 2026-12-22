@@ -17,7 +17,7 @@ from anvill10n import records
 from anvill10n.engines import Engine
 from anvill10n.extract import Extractor, mcfunction
 from anvill10n.glossary import OfficialTerms
-from anvill10n.patch import apply, batch_of
+from anvill10n.patch import Patcher, apply, batch_of
 from anvill10n.records import Record, write_atomic
 from anvill10n.server import LogEntry, Server, require_eula
 from anvill10n.translate import translate
@@ -135,6 +135,7 @@ def heal(
         blamed = _blame(workspace, issues, found)
         if not blamed:
             break  # 找不到對應的譯文，無法自動修復
+        blamed, files = _with_pairs(workspace, blamed, found)
         rounds += 1
         last = rounds > MAX_ROUNDS
         progress(f"第 {rounds} 輪：{len(issues)} 個錯誤，" + ("改回原文" if last else f"重翻 {len(blamed)} 筆"))
@@ -150,12 +151,27 @@ def heal(
         if not last:
             translate(workspace, engine, official, feedback=feedback, only=set(feedback))
         for batch in sorted(batches):
-            apply(workspace, batch, files={record.file for record, _ in blamed.values()})
+            apply(workspace, batch, files=files)
         issues, before = check_server(workspace, before)
         if last:
             break
     commit(workspace, f"heal: {rounds} 輪，剩下 {len(issues)} 個錯誤")
     return HealResult(rounds, issues, reverted)
+
+
+def _with_pairs(
+    workspace: Path, blamed: dict[str, tuple[Record, ServerIssue]], found: list[Record]
+) -> tuple[dict[str, tuple[Record, ServerIssue]], set[str]]:
+    """機關使用的名稱要整組一起退回；同時回傳所有需要重新產生的檔案。"""
+    names = {r.raw_text_joined: issue for r, issue in blamed.values() if r.risk == "LOGIC_BOUND"}
+    whole = dict(blamed)
+    for record in found:
+        if record.risk == "LOGIC_BOUND" and record.raw_text_joined in names and record.translation:
+            whole.setdefault(record.uid, (record, names[record.raw_text_joined]))
+    files = {record.file for record, _ in whole.values()}
+    if names:
+        files |= {site["file"] for name, sites in Patcher(workspace).pairs.items() if name in names for site in sites}
+    return whole, files
 
 
 def _blame(workspace: Path, issues: list[ServerIssue], found: list[Record]) -> dict[str, tuple[Record, ServerIssue]]:

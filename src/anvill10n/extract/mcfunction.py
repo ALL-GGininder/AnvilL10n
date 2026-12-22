@@ -4,8 +4,9 @@
 """
 
 import re
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from importlib.resources import files as resource_files
 
@@ -14,11 +15,12 @@ from mecha import AstNode, DiagnosticError, Mecha
 from mecha.ast import AstCommand, AstMessage, AstResourceLocation
 
 from anvill10n.extract import syntax
-from anvill10n.extract.commands import ArgumentReader, selector_names, walk
-from anvill10n.profiles import RELEASES, Release
+from anvill10n.extract.commands import ArgumentReader, Condition, selector_conditions, selector_names, walk
+from anvill10n.pairs import SELECTOR
+from anvill10n.profiles import RELEASES, Release, detect
 from anvill10n.refgraph import ReferenceGraph
-from anvill10n.textcomp import ComponentError, json_codec, snbt_codec
-from anvill10n.textcomp.model import TextFormat
+from anvill10n.textcomp import ComponentError, Unit, json_codec, snbt_codec
+from anvill10n.textcomp.model import Node, TextFormat
 
 # mecha 的指令識別名稱 → 文字的類型；文字都是最後一個參數
 COMPONENTS = {
@@ -115,6 +117,10 @@ def join_lines(fragment: str) -> str:
     return _CONTINUATION.sub("", fragment)
 
 
+# 把一行指令中的範圍（起, 訖）換算成檔案裡的位置
+LocateSpan = Callable[[int, int], dict]
+
+
 class CommandParser:
     """解析單行指令，找出其中的文字。"""
 
@@ -134,6 +140,22 @@ class CommandParser:
         except (DiagnosticError, ValueError, RecursionError):
             return None
         return command
+
+    @property
+    def text_format(self) -> TextFormat:
+        return detect(self.release.data_version).text_format
+
+    def is_valid(self, command: str) -> bool:
+        """命令方塊的指令（可以有開頭的 /）能不能解析。"""
+        return self.parse(command[re.match(r"\s*/?", command).end() :]) is not None
+
+    def texts(self, command: str) -> "CommandTexts | None":
+        """一條完整指令（可以有開頭的 /）裡要翻譯的文字；沒有文字或無法解析時回傳 None。"""
+        try:
+            found = CommandTexts(self, command)
+        except ComponentError:
+            return None
+        return found if any(unit.text.strip() for unit in found.units()) else None
 
     def calls(self, text: str) -> list[str]:
         """這行指令呼叫或排程的函式，例如 quest:intro；不含函式標籤。"""
@@ -165,25 +187,81 @@ class CommandParser:
                 form = f"snbt:{found.form}" if found.form else ""
                 yield Fragment(found.kind, form, value.start, value.end)
 
-    def add_references(self, text: str, where: str, graph: ReferenceGraph, depth: int = 0) -> None:
-        """把這行指令用來比對的文字加進引用圖譜。"""
-        for name in selector_names(text):
-            graph.add(name, "selector_name", where)
+    def add_references(
+        self, text: str, where: str, graph: ReferenceGraph, locate: LocateSpan | None = None, depth: int = 0
+    ) -> None:
+        """把這行指令用來比對的文字加進引用圖譜。
+
+        locate 把 text 中的範圍換算成檔案裡的位置，之後才能改寫；沒有提供時，這行的條件都視為
+        無法改寫。
+        """
+
+        def site(form: str, node: Node) -> dict | None:
+            if locate is None:
+                return None
+            return {**locate(node.start, node.end), "form": form, "source": text[node.start : node.end]}
+
         command = None if self.is_macro(text) else self.parse(text)
+        names, tags = selector_conditions(command, text) if command else ([], [])
+        for node in names:
+            graph.add(node.value, "selector_name", where, site(SELECTOR, node))
+        for name in (Counter(selector_names(text)) - Counter(node.value for node in names)).elements():
+            graph.add(name, "selector_name", where)
         if command is None:
             graph.add_loose(text)
             return
+
+        conditions = [Condition("selector_nbt", node) for node in tags]
         for node in walk(command):
-            if not isinstance(node, AstCommand):
-                continue
-            for reason, value, item in self.arguments.conditions(node, text):
-                graph.add_value(value, reason, where, item)
-            if node.identifier in COMPONENTS and depth < 3:
-                # 點擊文字後執行的指令也可能比對名稱
-                component = node.arguments[-1]
-                source = text[component.location.pos : component.end_location.pos]
-                for inner in _clicked_commands(source, graph.text_format):
-                    self.add_references(inner, where, graph, depth + 1)
+            if isinstance(node, AstCommand):
+                conditions += self.arguments.conditions(node, text)
+                if node.identifier in COMPONENTS and depth < 3:
+                    # 點擊文字後執行的指令也可能比對名稱
+                    component = node.arguments[-1]
+                    source = text[component.location.pos : component.end_location.pos]
+                    for inner in _clicked_commands(source, graph.text_format):
+                        self.add_references(inner, where, graph, depth=depth + 1)
+        for condition in conditions:
+            graph.add_value(
+                condition.node.plain(), condition.reason, where, item=condition.item, key=condition.key,
+                locate=lambda path, node=condition.node: site("snbt", node.get(*path)),
+            )  # fmt: skip
+
+
+class CommandTexts:
+    """一條指令裡的所有文字；rebuild 回傳換上譯文的整條指令。"""
+
+    def __init__(self, parser: CommandParser, command: str) -> None:
+        self.parser = parser
+        self.command = command
+        self.offset = re.match(r"\s*/?", command).end()
+        fragments = parser.fragments(command[self.offset :])
+        if fragments is None:
+            raise ComponentError("指令無法解析")
+        self.parts = []
+        for fragment in sorted(fragments, key=lambda item: item.start):
+            start, end = fragment.start + self.offset, fragment.end + self.offset
+            if fragment.syntax:
+                text = syntax.parse(fragment.syntax, command[start:end], parser.text_format, parser.texts)
+                self.parts.append((start, end, fragment.kind, text))
+
+    def units(self) -> list[Unit]:
+        return [
+            replace(unit, kind=unit.kind or kind) for _, _, kind, text in self.parts for unit in text.units()
+        ]
+
+    def rebuild(self, markups: Sequence[str]) -> str:
+        remaining, result, position = list(markups), [], 0
+        for start, end, _, text in self.parts:
+            count = len(text.units())
+            result += [self.command[position:start], text.rebuild(remaining[:count])]
+            remaining, position = remaining[count:], end
+        if remaining:
+            raise ValueError("譯文的數量過多")
+        command = "".join([*result, self.command[position:]])
+        if self.parser.parse(command[self.offset :]) is None:
+            raise ComponentError("換上譯文後的指令無法解析")
+        return command
 
 
 def _clicked_commands(source: str, text_format: TextFormat) -> Iterator[str]:

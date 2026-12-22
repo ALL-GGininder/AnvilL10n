@@ -49,6 +49,7 @@ def summary(record: records.Record) -> dict:
         "text": record.raw_text_joined,
         "status": record.status,
         "reason": record.reason,
+        "risk": record.risk if record.risk != "SAFE" else None,
     }
     return {key: value for key, value in fields.items() if value is not None}
 

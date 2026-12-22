@@ -14,6 +14,7 @@
 | `text` | 玩家看到的文字，不含樣式；不能翻譯的部分以 `{類型}` 表示 |
 | `status` | 抽取後的狀態：`pending`、`skip`、`manual`、`unparsed`、`logic_bound` |
 | `reason` | 不是 `pending` 時的原因 |
+| `risk` | `LOGIC_BOUND` 代表機關會比對這個名稱；`pending` 時顯示與比對會一起改寫 |
 | `since` | 從哪個里程碑開始支援；在那之前的抽取測試不比對 |
 
 `world.json` 是世界存檔的內容，以 SNBT 書寫：檔案 → 區塊編號 → 內容。由 nbtlib 轉成 NBT，不使用要測試的程式。

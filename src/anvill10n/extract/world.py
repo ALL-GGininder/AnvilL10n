@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from anvill10n.extract.content import PLAIN, SIGN, STORED, Found, find_in_storage, find_texts, strings_in
 from anvill10n.nbt import Tag, to_plain
 from anvill10n.profiles import Profile
+from anvill10n.textcomp import ComponentError, json_codec
 from anvill10n.textcomp.model import Raw, TextFormat
 
 SNBT_TEXT_VERSION = 4298  # 25w02a 起，NBT 裡的文字元件不再是內含 JSON 的字串
@@ -40,12 +41,16 @@ class Condition:
     reason: str
     value: object
     where: str
+    path: tuple | None = None  # 在 NBT 裡的位置；None 代表不能改寫
 
 
 @dataclass(frozen=True)
 class CommandText:
+    """命令方塊的指令，或點擊文字後執行的指令。"""
+
     text: str
     where: str
+    path: tuple | None = None  # 命令方塊的指令在 NBT 裡的位置
 
 
 @dataclass(frozen=True)
@@ -97,7 +102,7 @@ def scan(kind: str, root: Tag) -> Iterator[WorldText | Condition | CommandText]:
         return
     for part in _parts(kind, root):
         yield from _texts(part)
-        yield from _others(part.value, part.where)
+        yield from _others(part.value, part.where, part.path)
     if kind == "level":
         yield from _level(root)
 
@@ -162,24 +167,35 @@ def get_plain(value, path: tuple):
     return value
 
 
-def _others(value, where: str) -> Iterator[Condition | CommandText]:
-    """容器鎖、冒險模式的放置條件，以及命令方塊的指令。"""
+def _others(value, where: str, path: tuple) -> Iterator[Condition | CommandText]:
+    """容器鎖、冒險模式的放置條件，以及命令方塊與點擊事件的指令。"""
     if isinstance(value, list):
-        for child in value:
-            yield from _others(child, where)
+        for index, child in enumerate(value):
+            yield from _others(child, where, (*path, index))
+    elif isinstance(value, str):
+        if "clickEvent" in value:  # 1.21.4 以前，文字元件是內含 JSON 的字串
+            try:
+                yield from _others(json_codec.loads(value), where, path)
+            except ComponentError:
+                pass
     elif isinstance(value, dict):
         name = value.get("id")
         if isinstance(name, str) and name.removeprefix("minecraft:") in _COMMAND_BLOCKS | {"commandblock_minecart"}:
             if isinstance(value.get("Command"), str) and value["Command"].strip():
-                yield CommandText(value["Command"].strip().removeprefix("/"), where)
+                yield CommandText(value["Command"], where, (*path, "Command"))
         for key, child in value.items():
+            if key in ("click_event", "clickEvent") and isinstance(child, dict):
+                command = child.get("command", child.get("value"))
+                if child.get("action") == "run_command" and isinstance(command, str):
+                    yield CommandText(command, where)
+                continue
             short = key.removeprefix("minecraft:")
             if short in ("Lock", "lock"):
-                yield Condition("container_lock", child, where)
+                yield Condition("container_lock", child, where, (*path, key))
             elif short in ("can_place_on", "can_break"):
                 yield Condition("block_predicate", child, where)
             else:
-                yield from _others(child, where)
+                yield from _others(child, where, (*path, key))
 
 
 def _level(root: Tag) -> Iterator[WorldText]:

@@ -75,15 +75,16 @@ def test_comparisons_in_older_versions(parser, command):
 
 
 @pytest.mark.parametrize(
-    "condition",
+    ("condition", "status"),
     [
-        {"items": "stone", "components": {"minecraft:custom_name": {"text": "Old Key"}}},
-        {"entity": {"nbt": "{CustomName:\"Old Key\"}"}},
-        {"match": [{"predicates": {"x": {"name": "Old Key"}}}]},
-        {"nbt": "{broken:'Old Key'"},
+        # 結構清楚、改得動的可以成對改寫，其餘保留原文
+        ({"items": "stone", "components": {"minecraft:custom_name": {"text": "Old Key"}}}, "pending"),
+        ({"entity": {"nbt": "{CustomName:\"Old Key\"}"}}, "logic_bound"),
+        ({"match": [{"predicates": {"x": {"name": "Old Key"}}}]}, "logic_bound"),
+        ({"nbt": "{broken:'Old Key'"}, "logic_bound"),
     ],
 )
-def test_comparisons_in_json_files(condition, tmp_path):
+def test_comparisons_in_json_files(condition, status, tmp_path):
     world = build("snbt_1_21_8", tmp_path / "source")
     files = {
         "function/give.mcfunction": 'give @s stone[custom_name="Old Key"]\ngive @s stone[custom_name="Free"]\n',
@@ -95,8 +96,8 @@ def test_comparisons_in_json_files(condition, tmp_path):
         target.write_text(text)
     (world / "datapacks/quest.zip").unlink()
     path = scan(world, tmp_path / "workspaces", "demo").path
-    found = {r.raw_text_joined: r.status for r in extract(path).records if "/data/a/" in r.file}
-    assert found == {"Old Key": "logic_bound", "Free": "pending"}
+    found = {r.raw_text_joined: (r.status, r.risk) for r in extract(path).records if "/data/a/" in r.file}
+    assert found == {"Old Key": (status, "LOGIC_BOUND"), "Free": ("pending", "SAFE")}
 
 
 def test_only_comparable_texts_are_marked():
@@ -107,7 +108,7 @@ def test_only_comparable_texts_are_marked():
     ]
     found.append(record("[ OPEN ]\nOld Key", "sign", line=2))
     found.append(record("Old Key", "item_name", line=3, status=records.SKIP))
-    graph.mark(found)
+    graph.mark(found, lambda record: True, complete=True)
     assert [r.status for r in found] == ["pending"] * 3 + ["logic_bound"] * 5 + ["skip"]
     assert {(r.risk, r.reason) for r in found if r.status == "logic_bound"} == {("LOGIC_BOUND", "selector_name")}
 

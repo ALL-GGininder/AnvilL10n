@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 from mecha import AstNode
 from mecha.ast import (
@@ -9,6 +10,7 @@ from mecha.ast import (
     AstCommand,
     AstItemPredicate,
     AstItemStack,
+    AstMessage,
     AstNbtCompound,
     AstNbtList,
     AstNbtPath,
@@ -16,7 +18,7 @@ from mecha.ast import (
     AstNbtPathSubscript,
     AstNbtValue,
     AstResourceLocation,
-    AstSelector,
+    AstSelectorArgument,
 )
 
 from anvill10n.extract import content
@@ -127,41 +129,63 @@ class ArgumentReader:
 
     # ------------------------------------------------------------ 拿來比對的文字
 
-    def conditions(self, command: AstCommand, text: str) -> Iterator[tuple[str, object, str]]:
-        """（原因, 值, 物品名稱）：指令用來比對的 NBT 內容。"""
+    def conditions(self, command: AstCommand, text: str) -> Iterator["Condition"]:
+        """指令用來比對的 NBT 內容；選擇器的條件另外由 selector_conditions 處理。"""
         for argument, parser in zip(command.arguments, self.parsers(command.identifier)):
             if isinstance(argument, AstItemPredicate):
                 item = _path_of(argument.identifier) if hasattr(argument, "identifier") else ""
                 for node in walk(argument):
                     key, value = getattr(node, "key", None), getattr(node, "value", None)
                     if isinstance(key, AstResourceLocation) and _is_nbt(value):
-                        yield "item_predicate", {_path_of(key): nbt_node(value, text).plain()}, item
+                        yield Condition("item_predicate", nbt_node(value, text), _path_of(key), item)
                 if argument.data_tags:
-                    yield "item_predicate", nbt_node(argument.data_tags, text).plain(), item
+                    yield Condition("item_predicate", nbt_node(argument.data_tags, text), None, item)
             elif parser == "block_predicate" and isinstance(argument, AstBlock) and argument.data_tags:
-                yield "block_predicate", nbt_node(argument.data_tags, text).plain(), ""
+                yield Condition("block_predicate", nbt_node(argument.data_tags, text))
             elif isinstance(argument, AstNbtPath):
                 for node in argument.components:
                     value = node.index if isinstance(node, AstNbtPathSubscript) else node
                     if isinstance(value, AstNbtCompound):
-                        yield "data_condition", nbt_node(value, text).plain(), ""
-            elif isinstance(argument, AstSelector):
-                for option in argument.arguments:
-                    if option.key.value == "nbt" and _is_nbt(option.value):
-                        yield "selector_nbt", nbt_node(option.value, text).plain(), ""
+                        yield Condition("data_condition", nbt_node(value, text))
             elif parser == "nbt_tag" and command.identifier.startswith("data:modify:storage") and _is_nbt(argument):
                 # 存進 storage 的字串常用來和名稱比對
                 node = nbt_node(argument, text)
                 covered = [found.path for found in content.find_in_storage(node.plain())]
                 for path, child in node.walk():
                     if isinstance(child.value, str) and not _inside(path, covered):
-                        yield "string_literal", child.value, ""
+                        yield Condition("string_literal", child)
 
 
-def selector_names(text: str) -> Iterator[str]:
-    for candidate in {text, text.replace("\\", "")}:
-        for match in _SELECTOR_NAME.finditer(candidate):
-            yield match[1].strip("\"'")
+@dataclass(frozen=True)
+class Condition:
+    reason: str
+    node: Node
+    key: str | None = None  # node 是物品的哪個元件，例如 custom_name
+    item: str = ""
+
+
+def selector_conditions(command: AstNode, text: str) -> tuple[list[Node], list[Node]]:
+    """指令裡所有選擇器的（name 條件, nbt 條件）。
+
+    聊天訊息裡的選擇器不列入：那一段會隨譯文重組，位置不固定。
+    """
+    names, tags, pending = [], [], [command]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, AstMessage):
+            continue
+        pending += node
+        if isinstance(node, AstSelectorArgument) and node.value is not None:
+            if node.key.value == "name" and isinstance(getattr(node.value, "value", None), str):
+                names.append(Node(str(node.value.value), node.value.location.pos, node.value.end_location.pos))
+            elif node.key.value == "nbt" and _is_nbt(node.value):
+                tags.append(nbt_node(node.value, text))
+    return names, tags
+
+
+def selector_names(text: str) -> list[str]:
+    """文字中所有像是 [name=…] 的條件，包括藏在文字元件裡、經過跳脫的。"""
+    return [match[1].strip("\"'") for match in _SELECTOR_NAME.finditer(text.replace("\\", ""))]
 
 
 def _path_of(node) -> str:

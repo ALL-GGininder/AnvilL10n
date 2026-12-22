@@ -18,7 +18,9 @@ from anvill10n.nbt import NbtError
 from anvill10n.nbt import parse as parse_nbt
 from anvill10n.patch import Patcher, imported_hashes
 from anvill10n.records import sha256, write_atomic
+from anvill10n.refgraph import PAIR_KINDS
 from anvill10n.textcomp import ComponentError
+from anvill10n.textcomp.markup import visible_text
 from anvill10n.workspace import baseline_file, commit
 
 REPORT = "l10n/validate_report.json"
@@ -29,7 +31,7 @@ _LANG = re.compile(r"assets/([^/]+)/lang/en_us\.json")
 
 @dataclass(frozen=True)
 class Issue:
-    kind: str  # bom、encoding、json、command、missing_key、arguments、nbt、missing
+    kind: str  # bom、encoding、json、command、missing_key、arguments、nbt、missing、pair
     file: str
     line: int
     message: str
@@ -82,6 +84,7 @@ class _Checker:
             if not pack.is_data:
                 yield from self._language_files(pack)
         yield from self._world_files()
+        yield from self._pairs()
 
     def _file(self, file: str, path: Path, *, is_function: bool) -> Iterator[Issue]:
         if not path.exists():
@@ -128,6 +131,26 @@ class _Checker:
             parse(body)
         except JsonError as error:
             yield Issue("json", file, LineIndex(body)(error.position), str(error)), "json"
+
+    def _pairs(self) -> Iterator[Issue]:
+        """機關使用的名稱：改寫後不能還有任何一處留著原文，否則比對會失敗。"""
+        names = {
+            r.raw_text_joined: visible_text(r.translation)
+            for r in self.patcher.records
+            if r.risk == "LOGIC_BOUND" and r.status == records.PATCHED
+        }
+        if not names or not all(path.exists() for path in self.extractor.files.values()):
+            return  # 少了檔案時無法完整檢查，前面已經回報
+        extractor = Extractor(self.workspace)
+        found = extractor.run()
+        for name, target in names.items():
+            shown = [r for r in found.records if r.kind in PAIR_KINDS and r.raw_text_joined == name]
+            left = [(r.file, r.line, r.place) for r in shown]
+            left += [(r.where.rpartition(":")[0] or r.where, 0, r.where) for r in extractor.references.names[name]]
+            for file, line, place in left:
+                yield Issue("pair", file, line, f"「{name}」在這裡還是原文，但其他地方已改成「{target}」：{place}")
+            if extractor.references.reason_for(target) is None:
+                yield Issue("pair", "", 0, f"找不到比對「{target}」的條件，原文是「{name}」")
 
     def _world_files(self) -> Iterator[Issue]:
         """改寫過的世界存檔：每個區塊都要能讀取。原本就損壞的區塊在抽取時已經記錄。"""

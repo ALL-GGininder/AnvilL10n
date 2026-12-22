@@ -13,14 +13,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from anvill10n import records
-from anvill10n.extract import Extractor, mcfunction, syntax
+from anvill10n.extract import GRAPH, PAIR_FORMS, Extractor, mcfunction, syntax
 from anvill10n.extract.jsonfile import parse
-from anvill10n.extract.world import get_plain
+from anvill10n.extract.world import get_plain, source_type
 from anvill10n.nbt import NbtError, Tag, from_plain, replace_at, to_plain
 from anvill10n.nbt import parse as parse_nbt
 from anvill10n.nbt import write as write_nbt
 from anvill10n.records import Record, sha256, write_atomic
+from anvill10n.refgraph import swap_site
 from anvill10n.textcomp import ComponentError, MarkupError, dumps
+from anvill10n.textcomp.markup import visible_text
 from anvill10n.workspace import RAW, WorkspaceError, baseline_file, commit, read_manifest
 
 APPLIED = "l10n/applied.json"  # 檔案 → 最後一次寫入的內容的 SHA-256
@@ -29,10 +31,19 @@ BATCHES = {
     1: "語言檔與資料包、資源包的說明",
     2: "資料包中顯示給玩家的文字",
     3: "世界存檔：告示牌、書、容器、實體、記分板",
+    4: "命令方塊的文字，以及機關使用的名稱（顯示與比對一起改）",
 }
-_WORLD = {"region", "entities", "level", "scoreboard", "playerdata", "storage", "structure"}
+MAX_COMMAND = 32_500  # 命令方塊的指令長度上限
+_WORLD = ("region", "entities", "level", "scoreboard", "playerdata", "storage", "structure")
 _BATCH_OF = {"lang": 1, "pack_mcmeta": 1, **dict.fromkeys(_WORLD, 3)}  # 其餘都是資料包的內容，屬於第 2 批
 _READY = (records.TRANSLATED, records.PATCHED)
+
+
+class _PairFailed(Exception):
+    """機關使用的名稱有一處改不動。"""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
 
 
 @dataclass
@@ -43,6 +54,8 @@ class ApplyResult:
 
 
 def batch_of(record: Record) -> int:
+    if "command" in record.anchor or record.risk == "LOGIC_BOUND":
+        return 4
     return _BATCH_OF.get(record.source_type, 2)
 
 
@@ -64,24 +77,24 @@ class Patcher:
         self.records = records.load(workspace)
         self.applied: dict[str, str] = _load_applied(workspace)
         self._imported = imported_hashes(workspace)
+        graph = workspace / GRAPH
+        self.pairs: dict[str, list[dict]] = (
+            json.loads(graph.read_text(encoding="utf-8")).get("pairs", {}) if graph.exists() else {}
+        )
+        self.names: dict[str, str] = {}
+        self.batch = 0
 
     def apply(self, batch: int, files: Collection[str] = ()) -> ApplyResult:
-        by_file: dict[str, list[Record]] = defaultdict(list)
-        for record in self.records:
-            by_file[record.file].append(record)
-
+        self.batch = batch
         result = ApplyResult()
-        outputs: dict[Path, bytes] = {}
-        for file, found in by_file.items():
-            relevant = [r for r in found if batch_of(r) == batch]
-            if not relevant or not (file in files or any(r.status in _READY for r in relevant)):
-                continue
-            wanted = [r for r in found if batch_of(r) == batch or r.status == records.PATCHED]
-            kind = found[0].source_type
-            build = self._language_file if kind == "lang" else self._world_file if kind in _WORLD else self._replaced
-            for path, data in build(file, wanted, result).items():
-                self._refuse_if_edited(path, data)
-                outputs[path] = data
+        while True:
+            try:
+                outputs = self._build(batch, files, result)
+                break
+            except _PairFailed as error:
+                # 名稱有一處改不動，整組都保留原文，重新組一次
+                self._fail(self._pair_records(error.name), result)
+                result.patched = 0
         # 全部組好、確認都沒問題後才開始寫入
         for path, data in outputs.items():
             if not path.exists() or path.read_bytes() != data:
@@ -92,6 +105,71 @@ class Patcher:
         _save_applied(self.workspace, self.applied)
         commit(self.workspace, f"apply: 第 {batch} 批，{BATCHES[batch]}（{result.patched} 筆）")
         return result
+
+    def _build(self, batch: int, files: Collection[str], result: ApplyResult) -> dict[Path, bytes]:
+        """組出這一批要寫入的所有檔案。"""
+        self.names = self._active_pairs(batch)
+        self.sites: dict[str, list[tuple[str, dict]]] = defaultdict(list)  # 檔案 → [(名稱, 比對條件的位置)]
+        for name in self.names:
+            for site in self.pairs[name]:
+                self.sites[site["file"]].append((name, site))
+
+        by_file: dict[str, list[Record]] = defaultdict(list)
+        for record in self.records:
+            by_file[record.file].append(record)
+        outputs: dict[Path, bytes] = {}
+        for file in dict.fromkeys([*by_file, *self.sites]):
+            relevant = [r for r in by_file[file] if batch_of(r) == batch]
+            changes = any(r.status in _READY for r in relevant) or (batch == 4 and file in self.sites)
+            if not changes and not (file in files and (relevant or batch == 4)):
+                continue
+            wanted = [r for r in by_file[file] if batch_of(r) == batch or r.status == records.PATCHED]
+            for path, data in self._file(file, wanted, result).items():
+                self._refuse_if_edited(path, data)
+                outputs[path] = data
+        return outputs
+
+    def _file(self, file: str, wanted: list[Record], result: ApplyResult) -> dict[Path, bytes]:
+        if wanted and wanted[0].source_type == "lang":
+            return self._language_file(file, wanted, result)
+        if source_type(file, self.extractor.profile):
+            return self._world_file(file, wanted, result)
+        return self._replaced(file, wanted, result)
+
+    # ------------------------------------------------------------ 成對改寫的名稱
+
+    def _pair_records(self, name: str) -> list[Record]:
+        return [r for r in self.records if r.risk == "LOGIC_BOUND" and r.raw_text_joined == name]
+
+    def _active_pairs(self, batch: int) -> dict[str, str]:
+        """這次要成對改寫的名稱 → 譯名。顯示的一邊全部有相同的譯文才改。"""
+        active = {}
+        for name in self.pairs:
+            found = self._pair_records(name)
+            if batch != 4 and not any(r.status == records.PATCHED for r in found):
+                continue
+            targets = {r.translation if r.status in _READY else None for r in found}
+            if len(targets) == 1 and (target := targets.pop()) is not None:
+                active[name] = visible_text(target)
+        return active
+
+    def _swap(self, record: Record, source):
+        """只替換名稱，其餘寫法不變，比對時兩邊才會一致。"""
+        name = record.raw_text_joined
+        if name not in self.names:
+            raise _PairFailed(name)
+        try:
+            return swap_site({"form": PAIR_FORMS[record.syntax]}, source, name, self.names[name])
+        except ComponentError as error:
+            raise _PairFailed(name) from error
+
+    def _swap_condition(self, name: str, site: dict, source):
+        if source != site["source"]:
+            raise WorkspaceError(f"{site['file']} 和抽取時的內容不同，請重新執行 extract")
+        try:
+            return swap_site(site, source, name, self.names[name])
+        except ComponentError as error:
+            raise _PairFailed(name) from error
 
     def _key(self, path: Path) -> str:
         return path.relative_to(self.workspace).as_posix()
@@ -104,9 +182,10 @@ class Patcher:
         if current != output and sha256(current) not in (self.applied.get(key), self._imported.get(key)):
             raise WorkspaceError(f"檔案在匯入後被其他程式改過，沒有寫入任何東西：{key}")
 
-    def _original(self, file: str, expected: str) -> bytes:
+    def _original(self, file: str, found: list[Record]) -> bytes:
         """檔案剛匯入時的內容。"""
         path = self.files[file]
+        expected = found[0].file_sha256 if found else self._imported[self._key(path)]
         data = path.read_bytes()
         if sha256(data) != expected:
             data = baseline_file(self.workspace, path)
@@ -117,15 +196,26 @@ class Patcher:
     # ------------------------------------------------------------ 原地替換
 
     def _replaced(self, file: str, found: list[Record], result: ApplyResult) -> dict[Path, bytes]:
-        text = self._original(file, found[0].file_sha256).decode("utf-8")
+        text = self._original(file, found).decode("utf-8")
         groups: dict[tuple[int, int], list[Record]] = defaultdict(list)
         for record in found:
             if record.status in _READY:
                 groups[tuple(record.span)].append(record)
+        sites = {tuple(site["span"]): (name, site) for name, site in self.sites[file]}
         starts = {}
-        if found[0].source_type == "mcfunction":
+        if file.endswith(".mcfunction"):
             starts = {line.number: line.pieces[0][1] for line in mcfunction.lines(text, self.extractor.release)}
-        for span in sorted(groups, reverse=True):  # 由後往前，前面的位置才不會跑掉
+        for span in sorted([*groups, *sites], reverse=True):  # 由後往前，前面的位置才不會跑掉
+            if span in sites:
+                name, site = sites[span]
+                source = text[slice(*span)]
+                if starts:
+                    source = mcfunction.join_lines(source)
+                changed = text[: span[0]] + self._swap_condition(name, site, source) + text[span[1] :]
+                if not self._line_is_valid(changed, starts.get(site["line"])):
+                    raise _PairFailed(name)
+                text = changed
+                continue
             group = groups[span]
             changed = self._rebuild(text, span, group, starts.get(group[0].line))
             if changed is None:
@@ -144,21 +234,29 @@ class Patcher:
         if line_start is not None:
             source = mcfunction.join_lines(source)
         try:
-            replacement = rebuild_fragment(source, group, self.extractor.profile.text_format)
+            replacement = self._rebuild_text(source, group)
         except (ComponentError, MarkupError):
             return None
         changed = text[:start] + replacement + text[end:]
-        if line_start is not None:
-            line = next(mcfunction.lines(changed[line_start:], self.extractor.release))
-            if self.extractor.commands.parse(line.text) is None:
-                return None
-        return changed
+        return changed if self._line_is_valid(changed, line_start) else None
 
-    @staticmethod
-    def _done(group: Iterable[Record], result: ApplyResult) -> None:
+    def _line_is_valid(self, text: str, line_start: int | None) -> bool:
+        if line_start is None:
+            return True
+        line = next(mcfunction.lines(text[line_start:], self.extractor.release))
+        return self.extractor.commands.parse(line.text) is not None
+
+    def _rebuild_text(self, source: str, group: list[Record]) -> str:
+        """用譯文重建指令或文字檔裡的一個片段。"""
+        if group[0].risk == "LOGIC_BOUND":
+            return self._swap(group[0], source)
+        text_format = self.extractor.profile.text_format
+        return _rebuild(syntax.parse(group[0].syntax, source, text_format, self.extractor.commands.texts), group)
+
+    def _done(self, group: Iterable[Record], result: ApplyResult) -> None:
         for record in group:
             record.status, record.reason = records.PATCHED, None
-            result.patched += 1
+            result.patched += batch_of(record) == self.batch  # 同檔案裡先前寫過的不重複計算
 
     @staticmethod
     def _fail(group: Iterable[Record], result: ApplyResult) -> None:
@@ -170,28 +268,89 @@ class Patcher:
 
     def _world_file(self, file: str, found: list[Record], result: ApplyResult) -> dict[Path, bytes]:
         """只重寫有譯文的區塊；區塊裡也只有文字所在的位置會變。"""
-        data = self._original(file, found[0].file_sha256)
+        data = self._original(file, found)
         container = self.extractor.open_container(file, data)
         chunks: dict[int, dict[str, list[Record]]] = defaultdict(lambda: defaultdict(list))
         for record in found:
             if record.status in _READY:
                 chunks[record.anchor["chunk"]][json.dumps(record.anchor["paths"])].append(record)
+        sites: dict[int, dict[str, list[tuple[str, dict]]]] = defaultdict(lambda: defaultdict(list))
+        for name, site in self.sites[file]:
+            sites[site["chunk"]][json.dumps([site["path"]])].append((name, site))
+            chunks[site["chunk"]][json.dumps([site["path"]])]  # 只有比對條件的地方也要處理
         changed = {}
         for chunk, content in container.items():
             if chunk not in chunks:
                 continue
-            name, root = parse_nbt(content)
-            for group in chunks.pop(chunk).values():
+            root_name, root = parse_nbt(content)
+            for key, group in chunks.pop(chunk).items():
+                here = sites[chunk][key]
+                if any("command" in site for _, site in here) or (group and "command" in group[0].anchor):
+                    self._replace_command(root, tuple(json.loads(key)[0]), group, here, result)
+                    continue
+                for name, site in here:  # 容器鎖
+                    path = tuple(site["path"])
+                    replace_at(root, path, self._swap_condition(name, site, _plain_at(root, path)))
+                if not group:
+                    continue
                 try:
-                    _replace_in_nbt(root, group)
+                    self._replace_in_nbt(root, group)
                 except (ComponentError, MarkupError, NbtError, LookupError):
                     self._fail(group, result)
                     continue
                 self._done(group, result)
-            changed[chunk] = write_nbt(name, root)
+            changed[chunk] = write_nbt(root_name, root)
         output, externals = container.write(changed)
         folder = self.files[file].parent
         return {self.files[file]: output, **{folder / name: extra for name, extra in externals.items()}}
+
+    def _replace_in_nbt(self, root: Tag, group: list[Record]) -> None:
+        anchor, form = group[0].anchor, group[0].syntax.removeprefix("nbt:")
+        paths = [tuple(path) for path in anchor["paths"]]
+        values = [_plain_at(root, path) for path in paths]
+        value = values[0] if len(paths) == 1 else values
+        if group[0].risk == "LOGIC_BOUND":
+            replace_at(root, paths[0], self._swap(group[0], value))
+            return
+        changed = _rebuild(syntax.open_value(form, value, anchor["format"], self.extractor.commands.texts), group)
+        outputs = [changed] if len(paths) == 1 else changed
+        for output in outputs:  # 全部轉換成功才動手，避免只改到一半
+            from_plain(output)
+        for path, output in zip(paths, outputs, strict=True):
+            replace_at(root, path, output)
+
+    def _replace_command(
+        self, root: Tag, path: tuple, found: list[Record], sites: list[tuple[str, dict]], result: ApplyResult
+    ) -> None:
+        """換掉一個命令方塊裡的文字；一段組不回去時，其他段照常處理。"""
+        command = _plain_at(root, path)
+        commands = self.extractor.commands
+        groups: dict[tuple[int, int], list[Record]] = defaultdict(list)
+        for record in found:
+            groups[tuple(record.anchor["command"])].append(record)
+        conditions = {tuple(site["command"]): (name, site) for name, site in sites}
+        for start, end in sorted([*groups, *conditions], reverse=True):
+            source, name = command[start:end], None
+            if (start, end) in conditions:
+                name, site = conditions[start, end]
+                text = self._swap_condition(name, site, source)
+            else:
+                group = groups[start, end]
+                name = group[0].raw_text_joined if group[0].risk == "LOGIC_BOUND" else None
+                try:
+                    text = self._rebuild_text(source, group)
+                except (ComponentError, MarkupError):
+                    text = None
+            changed = command[:start] + (text or "") + command[end:]
+            if text is None or len(changed) > MAX_COMMAND or not commands.is_valid(changed):
+                if name is not None:
+                    raise _PairFailed(name)
+                self._fail(group, result)
+                continue
+            command = changed
+            if (start, end) in groups:
+                self._done(groups[start, end], result)
+        replace_at(root, path, command)
 
     # ------------------------------------------------------------ 語言檔
 
@@ -201,13 +360,13 @@ class Patcher:
         沒有譯文的鍵也要寫入原文：地圖如果改掉了原版的鍵，而 zh_tw.json 沒有寫，繁體中文
         玩家看到的會是原版的翻譯，不是地圖的內容。
         """
-        english = parse(self._original(file, found[0].file_sha256).decode("utf-8").removeprefix("\ufeff"))
+        english = parse(self._original(file, found).decode("utf-8").removeprefix("\ufeff"))
         translated = {}
         for record in found:
             if record.status in _READY:
                 key = record.anchor["key"]
                 source = dumps(english.value[key].value)
-                translated[key] = json.loads(rebuild_fragment(source, [record], "json"))
+                translated[key] = json.loads(self._rebuild_text(source, [record]))
                 self._done([record], result)
         entries = {
             key: translated.get(key, node.value)
@@ -235,24 +394,6 @@ class Patcher:
                     path = self.files[chinese]
                     return path, baseline_file(self.workspace, path).decode("utf-8")
         return None
-
-
-def rebuild_fragment(source: str, group: list[Record], text_format) -> str:
-    """用譯文重建文字檔裡的一個片段。"""
-    return _rebuild(syntax.parse(group[0].syntax, source, text_format), group)
-
-
-def _replace_in_nbt(root: Tag, group: list[Record]) -> None:
-    anchor, form = group[0].anchor, group[0].syntax.removeprefix("nbt:")
-    paths = [tuple(path) for path in anchor["paths"]]
-    values = [_plain_at(root, path) for path in paths]
-    fragment = syntax.open_value(form, values[0] if len(paths) == 1 else values, anchor["format"])
-    changed = _rebuild(fragment, group)
-    # 全部轉換成功才動手，避免只改到一半
-    for path, value in zip(paths, [changed] if len(paths) == 1 else changed, strict=True):
-        from_plain(value)
-    for path, value in zip(paths, [changed] if len(paths) == 1 else changed, strict=True):
-        replace_at(root, path, value)
 
 
 def _plain_at(root: Tag, path: tuple):

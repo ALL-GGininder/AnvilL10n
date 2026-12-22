@@ -16,7 +16,7 @@ from anvill10n.nbt import parse as parse_nbt
 from anvill10n.nbt.container import NbtFile, RegionFile, open_container
 from anvill10n.profiles import PROFILES, Profile, Release, release_for
 from anvill10n.records import PLACEHOLDER, Record
-from anvill10n.refgraph import ReferenceGraph
+from anvill10n.refgraph import PAIR_KINDS, ReferenceGraph, swap_site
 from anvill10n.textcomp import ComponentError
 from anvill10n.textcomp.model import TextFormat
 from anvill10n.workspace import WorkspaceError, changed_since_baseline, commit, map_files, read_manifest
@@ -41,15 +41,23 @@ _LANG = re.compile(r"assets/([^/]+)/lang/en_us\.json")
 
 
 GRAPH = "l10n/graph.json"  # 函式之間的呼叫關係，以及被機關拿來比對的文字
+# 可以只替換名稱的語法 → pairs.swap 使用的容器
+PAIR_FORMS = {
+    "snbt:stored": "snbt",
+    "snbt:component": "snbt",
+    "json:component": "json",
+    "json:stored": "json",
+    "nbt:stored": "value",
+}
 
 
 @dataclass
 class ExtractResult:
     records: list[Record]
     ignored: list[str] = field(default_factory=list)  # 這個版本用不到的檔案
-    command_blocks: int = 0  # 命令方塊裡帶有文字、但還不支援翻譯的指令
     calls: dict[str, list[str]] = field(default_factory=dict)  # 函式檔 → 它呼叫的函式檔
     references: dict[str, list[dict]] = field(default_factory=dict)  # 被比對的文字 → 原因與位置
+    pairs: dict[str, list[dict]] = field(default_factory=dict)  # 要成對改寫的名稱 → 比對條件的位置
 
 
 def extract(workspace: Path) -> ExtractResult:
@@ -62,7 +70,8 @@ def extract(workspace: Path) -> ExtractResult:
     if (workspace / records.STRINGS).exists():
         _keep_translations(result.records, records.load(workspace))
     records.save(workspace, result.records)
-    graph = json.dumps({"calls": result.calls, "references": result.references}, ensure_ascii=False, indent=1)
+    content = {"calls": result.calls, "references": result.references, "pairs": result.pairs}
+    graph = json.dumps(content, ensure_ascii=False, indent=1)
     records.write_atomic(workspace / GRAPH, f"{graph}\n".encode())
     commit(workspace, f"extract: {len(result.records)} 筆文字")
     return result
@@ -95,6 +104,7 @@ class Extractor:
         self._functions_by_id: dict[str, str] = {}  # quest:intro → 檔案
         self._calls: dict[str, list[str]] = {}  # 檔案 → 呼叫的函式
         self.references = ReferenceGraph(self.profile.text_format)
+        self.sources: dict[str, tuple[str, object]] = {}  # 名稱類紀錄的 uid →（語法, 原文）
 
     def run(self) -> ExtractResult:
         result = ExtractResult([])
@@ -107,7 +117,8 @@ class Extractor:
             else:
                 result.records += self._lang(pack)
         result.records += self._world(result)
-        self.references.mark(result.records)
+        complete = not any(r.reason in ("damaged_chunk", "not_utf8") for r in result.records)
+        self.references.mark(result.records, self._can_swap, complete)
         for file, targets in sorted(self._calls.items()):
             found = [self._functions_by_id[name] for name in targets if name in self._functions_by_id]
             if found:
@@ -116,9 +127,19 @@ class Extractor:
         result.records.sort(key=lambda r: (r.file, r.span or [0, 0]))
         result.ignored.sort()
         result.references = self.references.as_json()
+        result.pairs = dict(sorted(self.references.pairs.items()))
         # 同一行有兩段都無法解析時，會記到同一個位置；留一筆就夠
         result.records = list({record.uid: record for record in reversed(result.records)}.values())[::-1]
         return result
+
+    def _can_swap(self, record: Record) -> bool:
+        """顯示的名稱能不能只替換文字、其餘不變。"""
+        form, source = self.sources.get(record.uid, ("", None))
+        try:
+            swap_site({"form": form}, source, record.raw_text_joined, "名")
+        except (ComponentError, KeyError, TypeError):
+            return False
+        return True
 
     def read(self, file: str) -> str:
         return self.files[file].read_bytes().decode("utf-8")
@@ -153,11 +174,13 @@ class Extractor:
                 continue
             source = _Source(self, file, registry, f"{registry} {match[1]}:{match[3]}")
 
-            def fields(root: Node, registry=registry, file=file):
-                value = root.plain()
-                for condition in [value] if registry == "predicate" else content.conditions_in(value):
-                    self.references.add_value(condition, "json_predicate", file)
-                for found in content.find_in_registry(registry, value):
+            def fields(root: Node, registry=registry, file=file, source=source):
+                for condition in [root] if registry == "predicate" else content.conditions_in(root):
+                    self.references.add_value(
+                        condition.plain(), "json_predicate", file,
+                        locate=lambda path, node=condition: source.json_site(node.get(*path)),
+                    )  # fmt: skip
+                for found in content.find_in_registry(registry, root.plain()):
                     yield found.kind, f"json:{found.form}", None, root.get(*found.path)
 
             yield from source.json_fields(fields)
@@ -169,7 +192,12 @@ class Extractor:
             return
         for line in mcfunction.lines(source.text, self.release):
             where = f"{file}:{line.number}"
-            self.commands.add_references(line.text, where, self.references)
+            self.commands.add_references(
+                line.text, where, self.references,
+                lambda start, end, line=line: {
+                    "file": file, "line": line.number, "span": list(line.source_span(start, end)),
+                },
+            )  # fmt: skip
             if self.commands.is_macro(line.text):
                 if text := mcfunction.loose_text(line.text):
                     span = line.source_span(0, len(line.text))
@@ -214,7 +242,7 @@ class Extractor:
             for chunk, data in container.items():
                 if kind in ("region", "entities") and not world.may_have_text(data):
                     continue
-                yield from self._nbt(source, kind, chunk, data, result)
+                yield from self._nbt(source, kind, chunk, data)
             for chunk, message in container.problems:
                 yield source.damaged(chunk, message)
 
@@ -224,7 +252,7 @@ class Extractor:
             Path(file).name, data, lambda name: self.files[f"{folder}/{name}"].read_bytes()
         )
 
-    def _nbt(self, source: "_Source", kind: str, chunk: int, data: bytes, result: ExtractResult) -> Iterator[Record]:
+    def _nbt(self, source: "_Source", kind: str, chunk: int, data: bytes) -> Iterator[Record]:
         try:
             _, root = parse_nbt(data)
             text_format = world.text_format(root, self.profile.text_format)
@@ -234,23 +262,28 @@ class Extractor:
             return
         for item in found:
             if isinstance(item, world.Condition):
-                self.references.add_value(item.value, item.reason, item.where, text_format=text_format)
+                place = {"file": source.file, "chunk": chunk, "form": "value"}
+                if isinstance(item.value, str):  # 1.21.1 以前的容器鎖是純字串，內容就是物品名稱
+                    site = item.path and {**place, "path": list(item.path), "source": item.value}
+                    self.references.add(item.value, item.reason, item.where, site)
+                    continue
+                self.references.add_value(
+                    item.value, item.reason, item.where, text_format=text_format,
+                    locate=lambda path, item=item: item.path and {
+                        **place, "path": [*item.path, *path], "source": world.get_plain(item.value, path),
+                    },
+                )  # fmt: skip
             elif isinstance(item, world.CommandText):
-                self.commands.add_references(item.text, item.where, self.references)
-                result.command_blocks += self._shows_text(item.text)
+                offset = re.match(r"\s*/?", item.text).end()
+                locate = None
+                if item.path is not None:
+                    place = {"file": source.file, "chunk": chunk, "path": list(item.path)}
+                    locate = lambda start, end, place=place: {**place, "command": [start + offset, end + offset]}
+                self.commands.add_references(item.text[offset:], item.where, self.references, locate)
+                if item.path is not None:
+                    yield from source.command_block(chunk, item, offset)
             else:
                 yield from source.world_text(chunk, item, text_format)
-
-    def _shows_text(self, command: str) -> bool:
-        for fragment in self.commands.fragments(command) or ():
-            source = command[fragment.start : fragment.end]
-            try:
-                units = syntax.parse(fragment.syntax, source, self.profile.text_format).units() if fragment.syntax else ()
-            except ComponentError:
-                continue
-            if any(unit.text.strip() and not skip_reason(unit.text) for unit in units):
-                return True
-        return False
 
     def _lang(self, pack: Pack) -> Iterator[Record]:
         for name, file in pack.files.items():
@@ -324,8 +357,15 @@ class _Source:
         self, line: int, span: tuple[int, int], kind: str, form: str, text: str, key: str | None = None
     ) -> list[Record]:
         extra = {} if key is None else {"key": key}
-        fragment = syntax.parse(form, text, self.extractor.profile.text_format)
-        return self._units(fragment, kind, form, span, {"line": line}, extra)
+        commands = self.extractor.commands
+        fragment = syntax.parse(form, text, self.extractor.profile.text_format, commands.texts)
+        return self._units(fragment, kind, form, span, {"line": line}, extra, text)
+
+    def json_site(self, node: Node) -> dict:
+        """JSON 檔裡一個值的位置。"""
+        offset = 1 if self.text.startswith("\ufeff") else 0
+        start, end = node.start + offset, node.end + offset
+        return {"file": self.file, "line": 0, "span": [start, end], "form": "json", "source": self.text[start:end]}
 
     def world_text(self, chunk: int, item: world.WorldText, text_format: TextFormat) -> list[Record]:
         """世界存檔裡的一段文字。沒有行號，改用區塊編號與 NBT 路徑定位。"""
@@ -333,31 +373,60 @@ class _Source:
         paths = [list(path) for path in item.paths]
         place = {"line": 0, "at": item.where, "chunk": chunk, "paths": paths, "format": text_format}
         try:
-            fragment = syntax.open_value(item.form, item.value, text_format)
-            return self._units(fragment, item.kind, f"nbt:{item.form}", None, place, {})
+            fragment = syntax.open_value(item.form, item.value, text_format, self.extractor.commands.texts)
+            return self._units(fragment, item.kind, f"nbt:{item.form}", None, place, {}, item.value)
         except ComponentError:
             anchor = {**place, "kind": "unparsed", "unit": 0}
             text = " ".join(content.strings_in(item.value))
             return [self._record(anchor, None, "", text, "", status=records.UNPARSED, reason="syntax_error")]
+
+    def command_block(self, chunk: int, item: world.CommandText, offset: int) -> Iterator[Record]:
+        """命令方塊的指令；語法依地圖的版本，遊戲不會升級命令方塊裡的指令。"""
+        self.hint = item.where
+        commands = self.extractor.commands
+        place = {"line": 0, "at": item.where, "chunk": chunk, "paths": [list(item.path)], "format": commands.text_format}
+        body = item.text[offset:]
+
+        def note(kind: str, status: str, reason: str, text: str, start: int = 0, end: int = len(body)) -> Record:
+            anchor = {**place, "command": [start + offset, end + offset], "kind": kind, "unit": 0}
+            return self._record(anchor, None, "", text, "", status=status, reason=reason)
+
+        fragments = commands.fragments(body)
+        if fragments is None:
+            text = mcfunction.loose_text(body) or body[:200]
+            yield note("unparsed", records.UNPARSED, "syntax_error", text)
+            return
+        for fragment in fragments:
+            text = body[fragment.start : fragment.end]
+            if not fragment.syntax:
+                yield note(fragment.kind, records.MANUAL, "unknown_use", text, fragment.start, fragment.end)
+                continue
+            here = {**place, "command": [fragment.start + offset, fragment.end + offset]}
+            try:
+                texts = syntax.parse(fragment.syntax, text, commands.text_format, commands.texts)
+                yield from self._units(texts, fragment.kind, fragment.syntax, None, here, {}, text)
+            except ComponentError:
+                yield note("unparsed", records.UNPARSED, "syntax_error", text, fragment.start, fragment.end)
 
     def damaged(self, chunk: int, message: str) -> Record:
         """無法讀取的區塊；內容原樣保留。"""
         anchor = {"line": 0, "at": f"區塊 {chunk}", "chunk": chunk, "kind": "unparsed", "unit": 0}
         return self._record(anchor, None, "", message, "", status=records.UNPARSED, reason="damaged_chunk")
 
-    def _units(self, fragment, kind: str, form: str, span, place: dict, extra: dict) -> list[Record]:
+    def _units(self, fragment, kind: str, form: str, span, place: dict, extra: dict, source) -> list[Record]:
         found = []
         for index, unit in enumerate(fragment.units()):
             if not unit.text.strip():
                 continue
             anchor = {**place, "kind": unit.kind or kind, "unit": index, **extra}
             reason = skip_reason(unit.text)
-            found.append(
-                self._record(
-                    anchor, span, form, unit.text, unit.markup,
-                    status=records.SKIP if reason else records.PENDING, reason=reason,
-                )  # fmt: skip
-            )
+            record = self._record(
+                anchor, span, form, unit.text, unit.markup,
+                status=records.SKIP if reason else records.PENDING, reason=reason,
+            )  # fmt: skip
+            found.append(record)
+            if index == 0 and record.kind in PAIR_KINDS and form in PAIR_FORMS:
+                self.extractor.sources[record.uid] = PAIR_FORMS[form], source
         return found
 
     def unparsed_line(self, line: mcfunction.Line) -> Record:
@@ -375,7 +444,7 @@ class _Source:
         return self.note(line, None, "unparsed", records.UNPARSED, reason, "")
 
     def _record(self, anchor: dict, span, form: str, text: str, markup: str, **fields) -> Record:
-        place = span or (anchor.get("chunk"), anchor.get("paths"))
+        place = span or (anchor.get("chunk"), anchor.get("paths"), *anchor.get("command", ()))
         identity = "\0".join(map(str, (self.file, anchor["kind"], place, anchor["unit"])))
         return Record(
             uid=f"{self.source_type}_{hashlib.sha256(identity.encode()).hexdigest()[:12]}",

@@ -57,8 +57,8 @@ def test_batches_are_separate_commits(tmp_path):
     first, second = apply(path, 1), apply(path, 2)
     assert all(name.endswith(("zh_tw.json", "pack.mcmeta")) for name in first.files)
     assert all("/data/" in name and "datapacks/" in name for name in second.files)
-    assert (first.patched, second.patched, first.failed, second.failed) == (7, 30, [], [])
-    assert {r.status for r in records.load(path) if r.span} == {"patched", "skip", "manual", "unparsed", "logic_bound"}
+    assert (first.patched, second.patched, first.failed, second.failed) == (7, 31, [], [])
+    assert {r.status for r in records.load(path) if r.span} == {"patched", "skip", "manual", "unparsed", "logic_bound", "translated"}
     assert [line.split("，")[0] for line in git(path, "log", "--format=%s", "-2").splitlines()] == ["apply: 第 2 批", "apply: 第 1 批"]
     with pytest.raises(WorkspaceError):
         apply(path, 9)
@@ -146,7 +146,7 @@ def test_an_interrupted_apply_can_be_repeated(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         apply(path, 2)
     monkeypatch.undo()
-    assert apply(path, 2).patched == 30
+    assert apply(path, 2).patched == 31
 
 
 # ---------------------------------------------------------------- 語言檔

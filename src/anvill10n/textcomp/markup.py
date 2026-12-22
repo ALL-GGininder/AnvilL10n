@@ -13,8 +13,9 @@ Message.rebuild 依標記放回去。原文裡剛好長得像標記的文字，�
 """
 
 import re
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
+from typing import Protocol
 
 from anvill10n.textcomp import json_codec, snbt_codec
 from anvill10n.textcomp.model import ComponentError, Segment, TextFormat, dumps, flatten
@@ -27,6 +28,7 @@ _PRIVATE_USE = re.compile("([\ue000-\uf8ff\U000f0000-\U000ffffd\U00100000-\U0010
 _READABLE_FONTS = {"default", "minecraft:default", "uniform", "minecraft:uniform"}
 
 _EVENTS = {"json": "hoverEvent", "snbt": "hover_event"}
+CLICK_EVENTS = {"json": "clickEvent", "snbt": "click_event"}
 
 
 class MarkupError(ValueError):
@@ -49,53 +51,70 @@ class _Run:
     label: str = ""  # 有值時是不能翻譯的內容
 
 
+class Texts(Protocol):
+    """裡面有文字要翻譯的東西。"""
+
+    def units(self) -> list[Unit]: ...
+
+    def rebuild(self, markups: Sequence[str]): ...
+
+
+# 讀取點擊後執行的指令；沒有文字時回傳 None
+CommandReader = Callable[[str], Texts | None]
+
+
 class Message:
     """一則文字訊息。units() 列出要翻譯的文字，rebuild() 用譯文組回元件。"""
 
-    def __init__(self, value, text_format: TextFormat, *, plain: bool = False) -> None:
+    def __init__(
+        self,
+        value,
+        text_format: TextFormat,
+        *,
+        plain: bool = False,
+        commands: CommandReader | None = None,
+    ) -> None:
         """value 是解析後的元件。
 
         text_format 決定事件欄位的名稱（hoverEvent 或 hover_event），依地圖版本而定，與 value
-        原本存成 JSON 或 SNBT 無關。plain 表示這裡只能放純字串，例如語言檔的內容。
+        原本存成 JSON 或 SNBT 無關。plain 表示這裡只能放純字串，例如語言檔的內容。commands 用來
+        讀取點擊後執行的指令，沒有提供時不處理。
         """
         if plain and not isinstance(value, str):
             raise ComponentError("這裡只能是純字串")
         try:
             segments = list(flatten(value))
             self._runs = _tagged([(segment, "") for segment in segments] if plain else _split(segments))
-            self._nested = [] if plain else list(_Nested.find(self._runs, text_format))
+            self._nested = [] if plain else list(_Nested.find(self._runs, text_format, commands))
         except RecursionError as error:
             raise ComponentError("文字元件巢狀太深") from error
         self._base = next((run.segment.style for run in self._runs if run.tag is None), {})
 
     @classmethod
-    def loads(cls, text: str, text_format: TextFormat) -> "Message":
+    def loads(cls, text: str, text_format: TextFormat, commands: CommandReader | None = None) -> "Message":
         """解析指令中的元件，語法與欄位名稱都依 text_format。"""
         codec = json_codec if text_format == "json" else snbt_codec
-        return cls(codec.loads(text), text_format)
+        return cls(codec.loads(text), text_format, commands=commands)
 
     def units(self) -> list[Unit]:
         """訊息本身，接著是滑鼠提示等附屬的文字。"""
         units = [Unit("", self._markup(), self._text())]
         for nested in self._nested:
             [own, *deeper] = nested.message.units()
-            units += [Unit(nested.kind, own.markup, own.text), *deeper]
+            units += [replace(own, kind=own.kind or nested.kind), *deeper]
         return units
 
     def rebuild(self, markups: Sequence[str]):
         """用譯文重建元件；markups 的順序與數量要和 units() 相同。"""
-        remaining = iter(markups)
-        try:
-            value = self._rebuild(remaining)
-        except StopIteration:
-            raise ValueError("譯文的數量不足") from None
-        if next(remaining, None) is not None:
-            raise ValueError("譯文的數量過多")
-        return value
-
-    def _rebuild(self, markups: Iterator[str]):
-        segments = self._parse(next(markups))
-        translated = [(nested, nested.message._rebuild(markups)) for nested in self._nested]
+        own, *remaining = markups or [None]
+        counts = [len(nested.message.units()) for nested in self._nested]
+        if own is None or len(remaining) != sum(counts):
+            raise ValueError(f"譯文的數量不對：需要 {1 + sum(counts)} 個，得到 {len(markups)} 個")
+        segments = self._parse(own)
+        translated = []
+        for nested, count in zip(self._nested, counts):
+            translated.append((nested, nested.message.rebuild(remaining[:count])))
+            remaining = remaining[count:]
         parts = [_translate_nested(segment, translated).component() for segment in segments]
         if len(parts) == 1:
             return parts[0]
@@ -227,21 +246,27 @@ class _Nested:
     """訊息裡另外顯示的文字。相同位置的相同內容只算一個，翻譯後全部替換。"""
 
     kind: str
-    message: Message
+    message: Texts
     owner: str  # "style" 或 "content"
     path: tuple  # 從 owner 到這個值的位置
     original: str
 
     @classmethod
-    def find(cls, runs: list[_Run], text_format: TextFormat) -> Iterator["_Nested"]:
+    def find(
+        cls, runs: list[_Run], text_format: TextFormat, commands: CommandReader | None
+    ) -> Iterator["_Nested"]:
         seen = set()
         for run in runs:
             for kind, owner, path in _nested_paths(run.segment, text_format):
                 value = _get(getattr(run.segment, owner), path)
                 key = (owner, path, dumps(value))
-                if key not in seen:
-                    seen.add(key)
-                    yield cls(kind, Message(value, text_format, plain=kind == "fallback"), *key)
+                if key in seen:
+                    continue
+                seen.add(key)
+                if kind != "command":
+                    yield cls(kind, Message(value, text_format, plain=kind == "fallback", commands=commands), *key)
+                elif commands and (texts := commands(value)):
+                    yield cls(kind, texts, *key)
 
     def matches(self, segment: Segment) -> bool:
         fields = getattr(segment, self.owner)
@@ -270,6 +295,9 @@ def _nested_paths(segment: Segment, text_format: TextFormat) -> Iterator[tuple[s
     if isinstance(content.get("separator"), (str, dict, list)):
         yield "separator", "content", ("separator",)
 
+    if path := clicked_command(segment.style, text_format):
+        yield "command", "style", path
+
     event = _EVENTS[text_format]
     hover = segment.style.get(event)
     if not isinstance(hover, dict):
@@ -281,6 +309,16 @@ def _nested_paths(segment: Segment, text_format: TextFormat) -> Iterator[tuple[s
         path = (event, "contents", "name") if isinstance(hover.get("contents"), dict) else (event, "name")
         if _has(segment.style, path):
             yield "hover", "style", path
+
+
+def clicked_command(style: dict, text_format: TextFormat) -> tuple | None:
+    """點擊後執行的指令在樣式中的位置；沒有時回傳 None。"""
+    event = CLICK_EVENTS[text_format]
+    click = style.get(event)
+    if not isinstance(click, dict) or click.get("action") != "run_command":
+        return None
+    field = "command" if "command" in click else "value"
+    return (event, field) if isinstance(click.get(field), str) else None
 
 
 def _has(fields: dict, path: tuple) -> bool:

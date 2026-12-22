@@ -111,5 +111,5 @@ def test_untranslated_texts_are_listed(workspace):
     texts = {item["text"]: (item["status"], item["reason"]) for item in report.untranslated}
     assert texts["Welcome back, $(name)!"] == (records.MANUAL, "macro")
     assert texts["1.0"] == (records.SKIP, "no_letters")
-    assert texts["Old Key"] == (records.LOGIC_BOUND, "item_predicate")
-    assert report.counts == {"logic_bound": 4, "manual": 1, "patched": 58, "skip": 5, "unparsed": 1}
+    assert texts["Town Guard"] == (records.LOGIC_BOUND, "selector_name")
+    assert report.counts == {"logic_bound": 1, "manual": 1, "patched": 66, "skip": 5, "unparsed": 1}

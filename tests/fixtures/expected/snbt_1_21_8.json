@@ -21,10 +21,10 @@
 
   {"since": "M8", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 1, "kind": "item_name", "status": "pending", "text": "Rusty Sword"},
   {"since": "M8", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 1, "kind": "item_lore", "status": "pending", "text": "Still sharp enough."},
-  {"since": "M8", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 2, "kind": "entity_name", "status": "logic_bound", "reason": "selector_name", "text": "Blacksmith"},
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 2, "kind": "entity_name", "status": "pending", "risk": "LOGIC_BOUND", "text": "Blacksmith"},
   {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 3, "kind": "tellraw", "status": "pending", "text": "The blacksmith nods."},
   {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 4, "kind": "say", "status": "pending", "text": "The door opens"},
-  {"since": "M8", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 5, "kind": "item_name", "status": "logic_bound", "reason": "item_predicate", "text": "Old Key"},
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 5, "kind": "item_name", "status": "pending", "risk": "LOGIC_BOUND", "text": "Old Key"},
 
   {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/macro.mcfunction", "line": 1, "kind": "macro", "status": "manual", "reason": "macro", "text": "Welcome back, $(name)!"},
 
@@ -59,14 +59,14 @@
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（5 64 -510）", "kind": "entity_name", "status": "pending", "text": "Supply Box"},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（5 64 -510）", "kind": "item_name", "status": "pending", "text": "Rusty Sword"},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（5 64 -510）", "kind": "item_lore", "status": "pending", "text": "Found in a cave."},
-  {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（5 64 -510）", "kind": "item_name", "status": "logic_bound", "reason": "item_predicate", "text": "Silver Coin"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（5 64 -510）", "kind": "item_name", "status": "pending", "risk": "LOGIC_BOUND", "text": "Silver Coin"},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（5 64 -510）", "kind": "item_name", "status": "pending", "text": "Deep Stone"},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "lectern（6 64 -510）", "kind": "book", "status": "pending", "text": "Dear diary,\nthe well ran dry."},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "lectern（7 64 -510）", "kind": "book_title", "status": "pending", "text": "Old Tales"},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "lectern（7 64 -510）", "kind": "book", "status": "pending", "text": "Once upon a time"},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "mob_spawner（20 60 -490）", "kind": "entity_name", "status": "pending", "text": "Tomb Keeper"},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "mob_spawner（20 60 -490）", "kind": "entity_name", "status": "pending", "text": "Tomb Keeper"},
-  {"since": "M10", "file": "region/r.0.-1.mca", "at": "barrel（23 60 -490）", "kind": "item_name", "status": "logic_bound", "reason": "container_lock", "text": "Vault Key"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "barrel（23 60 -490）", "kind": "item_name", "status": "pending", "risk": "LOGIC_BOUND", "text": "Vault Key"},
   {"since": "M10", "file": "entities/r.0.-1.mca", "at": "villager（2 64 -509）", "kind": "entity_name", "status": "pending", "text": "Trader Joe"},
   {"since": "M10", "file": "entities/r.0.-1.mca", "at": "villager（2 64 -509）", "kind": "item_name", "status": "pending", "text": "Vigor Potion"},
   {"since": "M10", "file": "entities/r.0.-1.mca", "at": "text_display（8 66 -509）", "kind": "text_display", "status": "pending", "text": "Welcome to town"},
@@ -75,5 +75,11 @@
   {"since": "M10", "file": "data/scoreboard.dat", "at": "記分板 guards", "kind": "team", "status": "pending", "text": "[Guard] "},
   {"since": "M10", "file": "data/command_storage_quest.dat", "at": "storage text", "kind": "storage_text", "status": "pending", "text": "Ask the elder."},
   {"since": "M10", "file": "playerdata/00000000-0000-0000-0000-000000000001.dat", "at": "玩家資料", "kind": "item_name", "status": "pending", "text": "Rusty Sword"},
-  {"since": "M10", "file": "generated/minecraft/structures/hut.nbt", "at": "oak_sign", "kind": "sign", "status": "pending", "text": "Fisher's\nHut"}
+  {"since": "M10", "file": "generated/minecraft/structures/hut.nbt", "at": "oak_sign", "kind": "sign", "status": "pending", "text": "Fisher's\nHut"},
+
+  {"since": "M11", "file": "region/r.0.-1.mca", "at": "oak_sign（4 64 -510）", "kind": "say", "status": "pending", "text": "hi"},
+  {"since": "M11", "file": "region/r.0.-1.mca", "at": "oak_sign（4 64 -510）", "kind": "say", "status": "pending", "text": "two"},
+  {"since": "M11", "file": "region/r.0.-1.mca", "at": "command_block（22 60 -490）", "kind": "tellraw", "status": "pending", "text": "The gate opens"},
+  {"since": "M11", "file": "datapacks/quest.zip/data/quest/function/guard.mcfunction", "line": 1, "kind": "entity_name", "status": "logic_bound", "reason": "selector_name", "risk": "LOGIC_BOUND", "text": "Town Guard"},
+  {"since": "M11", "file": "datapacks/quest.zip/data/quest/function/guard.mcfunction", "line": 2, "kind": "tellraw", "status": "pending", "text": "The guard waves."}
 ]

@@ -16,5 +16,5 @@
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（2 70 -500）", "kind": "book_title", "status": "pending", "text": "Well Log"},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（2 70 -500）", "kind": "book", "status": "pending", "text": "Day one"},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（2 70 -500）", "kind": "item_name", "status": "pending", "text": "Magic Wand"},
-  {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（2 70 -500）", "kind": "item_name", "status": "logic_bound", "reason": "container_lock", "text": "Well Key"}
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（2 70 -500）", "kind": "item_name", "status": "pending", "risk": "LOGIC_BOUND", "text": "Well Key"}
 ]

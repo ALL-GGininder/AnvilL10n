@@ -7,7 +7,7 @@ str），再用同一套規則尋找，所以三種來源的判斷方式一致�
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from anvill10n.textcomp.model import Raw
+from anvill10n.textcomp.model import Node, Raw
 
 # 文字存放的形式
 COMPONENT = "component"  # 文字元件
@@ -177,13 +177,13 @@ def _dialog(value, path: tuple) -> Iterator[Found]:
                 yield from _dialog(child, here)
 
 
-def conditions_in(value) -> Iterator[object]:
+def conditions_in(node: Node) -> Iterator[Node]:
     """JSON 檔裡所有的比對條件。"""
-    if isinstance(value, list):
-        for child in value:
+    if isinstance(node.value, list):
+        for child in node.value:
             yield from conditions_in(child)
-    elif isinstance(value, dict):
-        for key, child in value.items():
+    elif isinstance(node.value, dict):
+        for key, child in node.value.items():
             if key in _CONDITIONS:
                 yield child
             else:
