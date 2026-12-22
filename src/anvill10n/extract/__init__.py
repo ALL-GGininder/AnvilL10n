@@ -419,6 +419,8 @@ class _Source:
             if not unit.text.strip():
                 continue
             anchor = {**place, "kind": unit.kind or kind, "unit": index, **extra}
+            if unit.fonts:
+                anchor["fonts"] = [list(item) for item in unit.fonts]
             reason = skip_reason(unit.text)
             record = self._record(
                 anchor, span, form, unit.text, unit.markup,

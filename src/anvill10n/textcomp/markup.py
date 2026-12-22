@@ -42,6 +42,7 @@ class Unit:
     kind: str
     markup: str
     text: str  # 玩家看到的文字；不能翻譯的部分以 {類型} 表示
+    fonts: tuple[tuple[str, str], ...] = ()  # 使用自訂字型而沒有送翻的部分：（字型, 文字）
 
 
 @dataclass(frozen=True)
@@ -98,7 +99,8 @@ class Message:
 
     def units(self) -> list[Unit]:
         """訊息本身，接著是滑鼠提示等附屬的文字。"""
-        units = [Unit("", self._markup(), self._text())]
+        fonts = tuple((str(r.segment.style["font"]), r.segment.text) for r in self._runs if r.label == "font")
+        units = [Unit("", self._markup(), self._text(), fonts)]
         for nested in self._nested:
             [own, *deeper] = nested.message.units()
             units += [replace(own, kind=own.kind or nested.kind), *deeper]

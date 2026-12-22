@@ -48,6 +48,12 @@
 .venv\Scripts\python.exe -m anvill10n validate workspaces\my_map
 ```
 
+列出需要人工看過的地方：可能放不下的譯文、字型缺字、圖片裡的英文，以及可能的配音。圖片用 Windows 內建的 OCR 檢查，不會離開你的電腦：
+
+```powershell
+.venv\Scripts\python.exe -m anvill10n visual workspaces\my_map
+```
+
 也可以用測試伺服器實際載入，比對漢化前後的記錄檔。第一次使用前，請先閱讀 [Minecraft EULA](https://aka.ms/MinecraftEULA)，同意的話建立 `server\eula.txt` 並寫入 `eula=true`：
 
 ```powershell

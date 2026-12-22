@@ -7,9 +7,10 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
-from anvill10n import __version__, glossary, records
+from anvill10n import __version__, glossary, records, visual
 from anvill10n.engines import CONFIG, Engine, EngineError, FakeEngine, GeminiEngine
 from anvill10n.extract import extract
+from anvill10n.media.ocr import OcrUnavailable, WindowsOcr
 from anvill10n.patch import BATCHES, apply, sync_after_rollback
 from anvill10n.profiles import UnsupportedVersion, release_for
 from anvill10n.server import MinecraftNotFound, ServerError
@@ -66,6 +67,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     _engine_options(command)
     command.set_defaults(run=_validate)
 
+    command = commands.add_parser("visual", help="列出需要人工看過的排版、字型、圖片與音訊")
+    command.add_argument("workspace", type=Path)
+    command.add_argument("--no-images", action="store_true", help="不檢查圖片裡的英文")
+    command.set_defaults(run=_visual)
+
     command = commands.add_parser("export", help="把工作區匯出成原本的形式")
     command.add_argument("workspace", type=Path)
     command.add_argument("--out", type=Path, help="匯出位置；預設在工作區的 out 資料夾")
@@ -86,7 +92,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         arguments.run(arguments)
-    except (WorkspaceError, UnsupportedVersion, EngineError, ServerError, MinecraftNotFound) as error:
+    except (WorkspaceError, UnsupportedVersion, EngineError, ServerError, MinecraftNotFound, OcrUnavailable) as error:
         print(f"錯誤：{error}", file=sys.stderr)
         return 1
     return 0
@@ -209,6 +215,22 @@ def _validate_on_server(arguments: argparse.Namespace) -> None:
         print(f"  {place}{issue.message}")
     if issues:
         raise WorkspaceError("伺服器檢查沒有通過")
+
+
+def _visual(arguments: argparse.Namespace) -> None:
+    ocr = None
+    if not arguments.no_images:
+        try:
+            ocr = WindowsOcr()
+        except OcrUnavailable as error:
+            print(f"警告：{error}，略過圖片")
+    todo = visual.find(arguments.workspace, ocr, print)
+    print(f"可能放不下的譯文：{len(todo.overflow)}")
+    print(f"字型缺字：{len(todo.missing_characters)}")
+    print(f"自訂字型的英文：{len(todo.custom_fonts)}")
+    print(f"有英文的貼圖：{len(todo.textures)}，地圖畫：{len(todo.maps)}（檢查了 {todo.checked_images} 張）")
+    print(f"可能是配音的音檔：{len(todo.sounds)}")
+    print(f"清單：{arguments.workspace / visual.TODO}")
 
 
 def _export(arguments: argparse.Namespace) -> None:
