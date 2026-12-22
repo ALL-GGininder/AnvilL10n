@@ -7,9 +7,11 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from anvill10n import __version__, glossary, records
+from anvill10n.engines import CONFIG, Engine, EngineError, FakeEngine, GeminiEngine
 from anvill10n.extract import extract
 from anvill10n.profiles import UnsupportedVersion, release_for
 from anvill10n.server import MinecraftNotFound
+from anvill10n.translate import suggest_terms, translate
 from anvill10n.workspace import BASELINE, WorkspaceError, commit, export, read_manifest, rollback, scan
 
 
@@ -36,7 +38,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     command.add_argument("workspace", type=Path)
     command.add_argument("--set", nargs=2, action="append", default=[], metavar=("原文", "譯名"), help="填入譯名")
     command.add_argument("--lock", action="store_true", help="確認並鎖定所有已填的譯名")
+    command.add_argument("--suggest", action="store_true", help="請模型建議還沒填的譯名")
+    _engine_options(command)
     command.set_defaults(run=_glossary)
+
+    command = commands.add_parser("translate", help="翻譯抽取出來的文字")
+    command.add_argument("workspace", type=Path)
+    command.add_argument("--limit", type=int, help="最多翻譯幾筆，用來試翻")
+    command.add_argument("--retry-failed", action="store_true", help="連同先前不合格的一起重翻")
+    _engine_options(command)
+    command.set_defaults(run=_translate)
 
     command = commands.add_parser("export", help="把工作區匯出成原本的形式")
     command.add_argument("workspace", type=Path)
@@ -54,10 +65,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         arguments.run(arguments)
-    except (WorkspaceError, UnsupportedVersion) as error:
+    except (WorkspaceError, UnsupportedVersion, EngineError) as error:
         print(f"錯誤：{error}", file=sys.stderr)
         return 1
     return 0
+
+
+def _engine_options(command: argparse.ArgumentParser) -> None:
+    command.add_argument("--engine", choices=["gemini", "fake"], default="gemini", help="fake 只供離線測試")
+    command.add_argument("--model", help=f"模型名稱；預設寫在 {CONFIG}")
+
+
+def _engine(arguments: argparse.Namespace) -> Engine:
+    if arguments.engine == "fake":
+        return FakeEngine()
+    return GeminiEngine((arguments.workspace / "translate").resolve(), arguments.model)
+
+
+def _official(workspace: Path) -> glossary.OfficialTerms | None:
+    try:
+        return glossary.official_terms(release_for(read_manifest(workspace)["data_version"]))
+    except MinecraftNotFound as error:
+        print(f"警告：{error}")
+        return None
 
 
 def _scan(arguments: argparse.Namespace) -> None:
@@ -89,13 +119,9 @@ def _extract(arguments: argparse.Namespace) -> None:
 
 def _glossary(arguments: argparse.Namespace) -> None:
     workspace = arguments.workspace
-    release = release_for(read_manifest(workspace)["data_version"])
-    try:
-        official = glossary.official_terms(release)
-        print(f"官方譯名：{official.version}")
-    except MinecraftNotFound as error:
-        official = None
-        print(f"警告：{error}")
+    official = _official(workspace)
+    if arguments.suggest:
+        suggest_terms(workspace, _engine(arguments), official)
     terms = {term.source: term for term in glossary.update(workspace, official)}
     for source, target in arguments.set:
         term = terms.setdefault(source, glossary.Term(source))
@@ -109,6 +135,18 @@ def _glossary(arguments: argparse.Namespace) -> None:
         state = "已鎖定" if term.locked else "未確認" if term.target else "未填"
         print(f"  {term.count:4}  {term.source} → {term.target or '？'}（{state}）")
     print(f"名詞表：{workspace / glossary.GLOSSARY}")
+
+
+def _translate(arguments: argparse.Namespace) -> None:
+    report = translate(
+        arguments.workspace, _engine(arguments), _official(arguments.workspace),
+        limit=arguments.limit, retry_failed=arguments.retry_failed, progress=print,
+    )  # fmt: skip
+    print(f"共 {report.requested} 筆：" + "、".join(f"{k} {v}" for k, v in report.counts.items()))
+    for failure in report.failures[:10]:
+        print(f"  不合格 {failure['file']}:{failure['line']}：{failure['reason']}")
+    if report.quota_exhausted:
+        raise EngineError("額度用完，已完成的部分都已存檔；額度重置後重跑同一個指令會接續")
 
 
 def _export(arguments: argparse.Namespace) -> None:

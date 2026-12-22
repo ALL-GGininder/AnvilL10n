@@ -1,0 +1,249 @@
+"""翻譯流程：分批送出、檢查譯文、退回不合格的，最後寫回 strings.jsonl。
+
+名稱先翻，再翻其他文字；這樣對話裡提到的名稱可以沿用已決定的譯名。
+"""
+
+import json
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from anvill10n import glossary, guardrail, records
+from anvill10n.chunking import Chunk, Task, chunk, load_calls
+from anvill10n.engines import Batch, Engine
+from anvill10n.glossary import NAME_KINDS, OfficialTerms, occurs
+from anvill10n.records import Record, write_atomic
+from anvill10n.textcomp.markup import visible_text
+from anvill10n.workspace import commit
+
+MAX_ATTEMPTS = 3
+MAX_REFERENCES = 60  # 一批最多附上的官方譯名
+MAX_CONTEXT = 200
+REPORT = "l10n/translate_report.json"
+
+
+@dataclass
+class Outcome:
+    status: str
+    text: str | None = None
+    problems: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Report:
+    engine: str
+    requested: int  # 要翻譯的紀錄數
+    counts: dict[str, int]
+    failures: list[dict]
+    quota_exhausted: bool
+
+
+def translate(
+    workspace: Path,
+    engine: Engine,
+    official: OfficialTerms | None,
+    *,
+    limit: int | None = None,
+    retry_failed: bool = False,
+    progress: Callable[[str], None] = lambda message: None,
+) -> Report:
+    """翻譯所有 pending 的文字。每一輪結束就存檔，中斷後重跑會接續。"""
+    found = records.load(workspace)
+    if retry_failed:
+        for record in found:
+            if record.status == records.GUARD_FAILED:
+                record.status, record.reason, record.translation = records.PENDING, None, None
+    chunks, too_long = chunk(found, load_calls(workspace))
+    for record in too_long:
+        record.status, record.reason = records.MANUAL, "too_long"
+    if limit is not None:
+        chunks = _limited(chunks, limit)
+
+    by_uid = {record.uid: record for record in found}
+    wanted = [by_uid[uid] for part in chunks for task in part.tasks for uid in task.uids]
+    engine.prepare()
+
+    def save(finished: Mapping[str, Outcome]) -> None:
+        for part in chunks:
+            for task in part.tasks:
+                if outcome := finished.get(task.uid):
+                    _apply(outcome, (by_uid[uid] for uid in task.uids))
+        records.save(workspace, found)
+
+    session = Session(engine, glossary.locked(glossary.load(workspace)), official, found, progress)
+    quota = session.run(chunks, save)
+    save(session.outcomes)
+
+    report = Report(
+        engine=engine.name,
+        requested=len(wanted),
+        counts=dict(Counter(record.status for record in wanted)),
+        failures=[
+            {"uid": r.uid, "file": r.file, "line": r.line, "source": r.markup, "reason": r.reason,
+             "translation": r.translation}
+            for r in wanted if r.status == records.GUARD_FAILED
+        ],
+        quota_exhausted=quota,
+    )  # fmt: skip
+    text = json.dumps(report.__dict__, ensure_ascii=False, indent=1)
+    write_atomic(workspace / REPORT, f"{text}\n".encode("utf-8", "replace"))
+    commit(workspace, f"translate: {len(wanted)} 筆（{engine.name}）")
+    return report
+
+
+def _limited(chunks: list[Chunk], limit: int) -> list[Chunk]:
+    """只取前面幾筆；相依的名稱要一起取。"""
+    result, room = [], limit
+    for part in chunks:
+        tasks = part.tasks[:room]
+        room -= len(tasks)
+        if tasks:
+            result.append(Chunk(tasks))
+    return result
+
+
+def _apply(outcome: Outcome, targets: Iterable[Record]) -> None:
+    for record in targets:
+        record.status = outcome.status
+        record.translation = outcome.text
+        record.reason = "；".join(outcome.problems) or None
+
+
+class Session:
+    """一次翻譯工作：記住每一筆的嘗試次數與結果。"""
+
+    def __init__(
+        self,
+        engine: Engine,
+        locked: Mapping[str, str],
+        official: OfficialTerms | None,
+        found: Iterable[Record],
+        progress: Callable[[str], None],
+    ) -> None:
+        self.engine = engine
+        self.locked = dict(locked)
+        self.official = official
+        self.progress = progress
+        self.outcomes: dict[str, Outcome] = {}
+        self._attempts: Counter[str] = Counter()
+        self._rejected: dict[str, tuple[str, list[str]]] = {}  # uid → 上次的譯文與問題
+        self._sentences = [r.raw_text_joined for r in found if r.kind not in NAME_KINDS]
+        # 名稱原文 → 譯名；包含先前已經翻好的
+        self.names = {
+            r.raw_text_joined.strip(): visible_text(r.translation).strip()
+            for r in found
+            if r.kind in NAME_KINDS and r.translation and r.status in (records.TRANSLATED, records.PATCHED)
+        }
+
+    def run(self, chunks: list[Chunk], after_round: Callable[[Mapping[str, Outcome]], None]) -> bool:
+        """處理完所有 Task 為止；回傳是否因為額度用完而中斷。"""
+        tasks = {task.uid: task for part in chunks for task in part.tasks}
+        self._reuse_known_names(tasks.values())
+        for names_first in (True, False):
+            while ready := self._ready(chunks, tasks, names_first):
+                count = sum(len(part) for part in ready)
+                self.progress(f"送出 {count} 筆，分成 {len(ready)} 批")
+                replies = self.engine.translate([self._batch(part) for part in ready])
+                for part in ready:
+                    for task in part:
+                        if reply := replies.by_uid.get(task.uid):
+                            self._judge(task, reply.skip, reply.text, tasks)
+                        elif not replies.quota_exhausted:
+                            self._reject(task, None, ["模型沒有回傳這一筆"])
+                after_round(self.outcomes)
+                if replies.quota_exhausted:
+                    return True
+        return False
+
+    def _reuse_known_names(self, tasks: Iterable[Task]) -> None:
+        for task in tasks:
+            if task.kind in NAME_KINDS and "<" not in task.text and (known := self.names.get(task.text.strip())):
+                text = guardrail.normalize(task.text, known)
+                if not guardrail.check(task.text, text, task.kind, self.locked):
+                    self.outcomes[task.uid] = Outcome(records.TRANSLATED, text)
+
+    def _ready(self, chunks: list[Chunk], tasks: Mapping[str, Task], names: bool) -> list[list[Task]]:
+        ready = []
+        for part in chunks:
+            waiting = [
+                task
+                for task in part.tasks
+                if task.uid not in self.outcomes
+                and (task.kind in NAME_KINDS or not names)
+                # 同名但標記不同的，等主要的譯名決定後再翻
+                and (task.same_as is None or task.same_as not in tasks or task.same_as in self.outcomes)
+            ]
+            if waiting:
+                ready.append(waiting)
+        return ready
+
+    def _batch(self, tasks: list[Task]) -> Batch:
+        strings = []
+        for task in tasks:
+            item = task.payload()
+            if task.kind in NAME_KINDS and (context := self._mention(visible_text(task.text).strip())):
+                item["context"] = context
+            if rejected := self._rejected.get(task.uid):
+                previous, item["problems"] = rejected
+                if previous is not None:
+                    item["previous"] = previous
+            strings.append(item)
+        text = "\n".join(visible_text(task.text) for task in tasks)
+        must_use = {term: target for term, target in self.locked.items() if occurs(term, text)}
+        for name, target in self.names.items():
+            if name not in must_use and occurs(name, text):
+                must_use[name] = target
+        reference = self.official.found_in(text) if self.official else {}
+        reference = {name: targets for name, targets in reference.items() if name not in must_use}
+        return Batch(strings, must_use, dict(list(reference.items())[:MAX_REFERENCES]))
+
+    def _mention(self, name: str) -> str | None:
+        """提到這個名稱的句子，讓模型知道它是什麼。"""
+        return next((s[:MAX_CONTEXT] for s in self._sentences if occurs(name, s) and s.strip() != name), None)
+
+    def _judge(self, task: Task, skip: bool, text: str, tasks: Mapping[str, Task]) -> None:
+        if skip:
+            self.outcomes[task.uid] = Outcome(records.SKIP, None, ["model_skip"])
+            return
+        name = visible_text(task.text).strip()
+        text = guardrail.normalize(task.text, text)
+        exact = self.names.get(name) if task.same_as else None
+        problems = guardrail.check(task.text, text, task.kind, self.locked, exact)
+        if problems:
+            self._reject(task, text, problems)
+            return
+        self.outcomes[task.uid] = Outcome(records.TRANSLATED, text)
+        if task.kind in NAME_KINDS:
+            self.names.setdefault(name, visible_text(text).strip())
+
+    def _reject(self, task: Task, text: str | None, problems: list[str]) -> None:
+        self._attempts[task.uid] += 1
+        if self._attempts[task.uid] >= MAX_ATTEMPTS:
+            self.outcomes[task.uid] = Outcome(records.GUARD_FAILED, text, problems)
+        else:
+            self._rejected[task.uid] = text, problems
+
+
+# ---------------------------------------------------------------- 名詞表的建議譯名
+
+
+def suggest_terms(workspace: Path, engine: Engine, official: OfficialTerms | None) -> int:
+    """請模型替還沒有譯名的名詞提出建議；只填入，不鎖定。回傳填入的數量。"""
+    terms = glossary.update(workspace, official)
+    empty = {f"term_{index}": term for index, term in enumerate(terms) if not term.target}
+    if not empty:
+        return 0
+    tasks = [Task(uid, "entity_name", "地圖的專有名詞", term.source, [uid]) for uid, term in empty.items()]
+    engine.prepare()
+    session = Session(engine, glossary.locked(terms), official, records.load(workspace), lambda message: None)
+    session.run([Chunk(tasks[start : start + 50]) for start in range(0, len(tasks), 50)], lambda outcomes: None)
+    filled = 0
+    for uid, term in empty.items():
+        outcome = session.outcomes.get(uid)
+        if outcome and outcome.status == records.TRANSLATED:
+            term.target = outcome.text
+            filled += 1
+    glossary.save(workspace, terms)
+    commit(workspace, f"glossary: 模型建議 {filled} 個譯名")
+    return filled

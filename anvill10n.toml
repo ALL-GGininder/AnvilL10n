@@ -1,0 +1,9 @@
+# AnvilL10n 設定
+
+[translate]
+# 翻譯用的模型；名稱以 agy models 列出的為準
+model = "gemini-4-hydrogen-medium"
+# 同時進行的呼叫數
+workers = 4
+# 批次翻譯工具的位置；~ 代表使用者資料夾
+batch_tool = "~/.claude/skills/rgs-core/scripts/batch.py"

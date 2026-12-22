@@ -118,55 +118,105 @@ class Message:
     def _parse(self, markup: str) -> list[Segment]:
         """把譯文拆成 Segment，並檢查標記。"""
         runs = {run.tag: run for run in self._runs if run.tag is not None}
-        segments: list[Segment] = []
-        waiting = set(runs)
-        opened: list[int] = []
+        tags = Tags(
+            frozenset(tag for tag, run in runs.items() if not run.label),
+            frozenset(tag for tag, run in runs.items() if run.label),
+        )
+        segments = []
+        for piece in split_markup(markup, tags):
+            if piece.single:
+                segments.append(runs[piece.tag].segment)
+            else:
+                style = self._base if piece.tag is None else runs[piece.tag].segment.style
+                segments.append(Segment("text", {"text": piece.text}, style))
+        return segments
+
+
+# ---------------------------------------------------------------- 讀取標記
+
+
+@dataclass(frozen=True)
+class Tags:
+    """一則標記文字中應該出現的標記。"""
+
+    pairs: frozenset[int]  # <1>…</1>
+    singles: frozenset[int]  # <2/>
+
+
+@dataclass(frozen=True)
+class Piece:
+    """標記文字的一段：一個 <2/>，或在 tag（None 代表不在標記內）裡的文字。"""
+
+    tag: int | None
+    text: str = ""
+    single: bool = False
+
+
+def tags_of(markup: str) -> Tags:
+    """原文的標記；只能用在程式產生的標記文字。"""
+    pairs, singles = set(), set()
+    for match in _TOKEN.finditer(markup):
+        slashes, closing, number, single = match.groups()
+        if len(slashes) % 2 == 0 and not closing:
+            (singles if single else pairs).add(int(number))
+    return Tags(frozenset(pairs), frozenset(singles))
+
+
+def split_markup(markup: str, tags: Tags) -> list[Piece]:
+    """拆開標記文字；標記有缺少、重複、交錯或多餘時丟出 MarkupError。"""
+    pieces: list[Piece] = []
+    waiting = tags.pairs | tags.singles
+    filled: set[int] = set()
+    opened: list[int] = []
+    text = ""
+    end = 0
+
+    def flush() -> None:
+        nonlocal text
+        if text:
+            pieces.append(Piece(opened[-1] if opened else None, text))
+            filled.update(opened[-1:])
         text = ""
 
-        def flush() -> None:
-            nonlocal text
-            if text:
-                style = runs[opened[-1]].segment.style if opened else self._base
-                segments.append(Segment("text", {"text": text}, style))
-                filled.update(opened[-1:])
-            text = ""
-
-        filled: set[int] = set()
-        end = 0
-        for match in _TOKEN.finditer(markup):
-            slashes, closing, number, single = match.groups()
-            text += markup[end : match.start()] + "\\" * (len(slashes) // 2)
-            end = match.end()
-            if len(slashes) % 2:
-                text += match[0][len(slashes) :]
-                continue
-            flush()
-            tag = int(number) if len(number) < 10 else -1
-            if closing:
-                if single or not opened or opened[-1] != tag:
-                    raise MarkupError(f"標記 {match[0]} 沒有對應的開頭")
-                if tag not in filled:
-                    raise MarkupError(f"標記 <{tag}> 裡面沒有文字")
-                opened.pop()
-                continue
-            if tag not in runs:
-                raise MarkupError(f"原文沒有標記 <{tag}>")
-            if tag not in waiting:
-                raise MarkupError(f"標記 <{tag}> 重複")
-            if bool(single) != bool(runs[tag].label):
-                raise MarkupError(f"標記 {match[0]} 的形式與原文不同")
-            waiting.remove(tag)
-            if single:
-                segments.append(runs[tag].segment)
-            else:
-                opened.append(tag)
-        text += markup[end:]
+    for match in _TOKEN.finditer(markup):
+        slashes, closing, number, single = match.groups()
+        text += markup[end : match.start()] + "\\" * (len(slashes) // 2)
+        end = match.end()
+        if len(slashes) % 2:
+            text += match[0][len(slashes) :]
+            continue
         flush()
-        if opened:
-            raise MarkupError(f"標記 <{opened[-1]}> 沒有結束")
-        if waiting:
-            raise MarkupError(f"缺少標記 <{min(waiting)}>")
-        return segments
+        tag = int(number) if len(number) < 10 else -1
+        if closing:
+            if single or not opened or opened[-1] != tag:
+                raise MarkupError(f"標記 {match[0]} 沒有對應的開頭")
+            if tag not in filled:
+                raise MarkupError(f"標記 <{tag}> 裡面沒有文字")
+            opened.pop()
+            continue
+        if tag not in tags.pairs | tags.singles:
+            raise MarkupError(f"原文沒有標記 {match[0][:20]}")
+        if tag not in waiting:
+            raise MarkupError(f"標記 <{tag}> 重複")
+        if bool(single) != (tag in tags.singles):
+            raise MarkupError(f"標記 {match[0]} 的形式與原文不同")
+        waiting -= {tag}
+        if single:
+            pieces.append(Piece(tag, single=True))
+        else:
+            opened.append(tag)
+    text += markup[end:]
+    flush()
+    if opened:
+        raise MarkupError(f"標記 <{opened[-1]}> 沒有結束")
+    if waiting:
+        raise MarkupError(f"缺少標記 <{min(waiting)}>")
+    return pieces
+
+
+def visible_text(markup: str) -> str:
+    """去掉標記後的文字。"""
+    return "".join(piece.text for piece in split_markup(markup, tags_of(markup)))
 
 
 # ---------------------------------------------------------------- 附屬的文字
