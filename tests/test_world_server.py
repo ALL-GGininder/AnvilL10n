@@ -16,28 +16,28 @@ from anvill10n.workspace import export_world, scan
 
 COMMANDS = {
     "legacy_1_19_3": [
-        """setblock 1 100 1 oak_sign{Text2:'{"text":"Hidden Library"}'}""",
+        """setblock 1 100 1 oak_sign{Text2:'{"text":"Silent Archive"}'}""",
         """setblock 2 100 1 chest{Items:[{Slot:0b,id:"stick",Count:1b,tag:{display:{Name:'{"text":"Magic Wand"}'}}}]}""",
         """setblock 3 100 1 chest{Items:[{Slot:0b,id:"written_book",Count:1b,tag:{title:"Log",author:"Tom",pages:['{"text":"Day one"}']}}]}""",
         """summon armor_stand 4.5 100 1.5 {NoGravity:1b,CustomName:'{"text":"Statue"}',Tags:["seen"]}""",
     ],
     "json_1_21_4": [
-        """setblock 1 100 1 oak_sign{front_text:{messages:['""','{"text":"Hidden Library","color":"red"}','""','""']}}""",
+        """setblock 1 100 1 oak_sign{front_text:{messages:['""','{"text":"Silent Archive","color":"red"}','""','""']}}""",
         """setblock 2 100 1 chest{Items:[{Slot:0b,id:"stick",count:1,components:{"minecraft:custom_name":'{"text":"Magic Wand"}'}}]}""",
         """setblock 3 100 1 chest{Items:[{Slot:0b,id:"writable_book",count:1,components:{"minecraft:writable_book_content":{pages:["Dear diary"]}}}]}""",
         """summon text_display 4.5 100 1.5 {text:'{"text":"Welcome"}',alignment:"center",Tags:["seen"]}""",
     ],
     "snbt_1_21_8": [
-        """setblock 1 100 1 oak_sign{front_text:{messages:["",{text:"Hidden Library",color:"red"},"",""]}}""",
+        """setblock 1 100 1 oak_sign{front_text:{messages:["",{text:"Silent Archive",color:"red"},"",""]}}""",
         """setblock 2 100 1 chest{Items:[{Slot:0b,id:"stick",count:1,components:{"minecraft:custom_name":{text:"Magic Wand",italic:false}}}]}""",
         """setblock 3 100 1 chest{Items:[{Slot:0b,id:"writable_book",count:1,components:{"minecraft:writable_book_content":{pages:["Dear diary"]}}}]}""",
         """summon text_display 4.5 100 1.5 {text:{text:"Welcome"},Tags:["seen"]}""",
     ],
 }  # fmt: skip
 TEXTS = {
-    "legacy_1_19_3": ["Hidden Library", "Magic Wand", "Day one", "Statue"],
-    "json_1_21_4": ["Hidden Library", "Magic Wand", "Dear diary", "Welcome"],
-    "snbt_1_21_8": ["Hidden Library", "Magic Wand", "Dear diary", "Welcome"],
+    "legacy_1_19_3": ["Silent Archive", "Magic Wand", "Day one", "Statue"],
+    "json_1_21_4": ["Silent Archive", "Magic Wand", "Dear diary", "Welcome"],
+    "snbt_1_21_8": ["Silent Archive", "Magic Wand", "Dear diary", "Welcome"],
 }
 CASES = [(map_id, None) for map_id in VERSION_OF] + [("snbt_1_21_8", "lz4"), ("snbt_1_21_8", "none")]
 

@@ -54,7 +54,7 @@
   {"since": "M3", "file": "resources.zip/assets/minecraft/lang/en_us.json", "line": 1, "kind": "lang", "key": "item.minecraft.lantern", "status": "pending", "text": "Ever-burning Lantern"},
 
   {"since": "M10", "file": "level.dat", "at": "世界名稱", "kind": "level_name", "status": "pending", "text": "§6The Lost Lantern"},
-  {"since": "M10", "file": "region/r.0.-1.mca", "at": "oak_sign（3 64 -510）", "kind": "sign", "status": "pending", "text": "Hidden Library\nof Cosmos"},
+  {"since": "M10", "file": "region/r.0.-1.mca", "at": "oak_sign（3 64 -510）", "kind": "sign", "status": "pending", "text": "Silent Archive\nof Tides"},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "oak_sign（4 64 -510）", "kind": "sign", "status": "pending", "text": "[ TALK ]"},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（5 64 -510）", "kind": "entity_name", "status": "pending", "text": "Supply Box"},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "chest（5 64 -510）", "kind": "item_name", "status": "pending", "text": "Rusty Sword"},
@@ -68,7 +68,7 @@
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "mob_spawner（20 60 -490）", "kind": "entity_name", "status": "pending", "text": "Tomb Keeper"},
   {"since": "M10", "file": "region/r.0.-1.mca", "at": "barrel（23 60 -490）", "kind": "item_name", "status": "pending", "risk": "LOGIC_BOUND", "text": "Vault Key"},
   {"since": "M10", "file": "entities/r.0.-1.mca", "at": "villager（2 64 -509）", "kind": "entity_name", "status": "pending", "text": "Trader Joe"},
-  {"since": "M10", "file": "entities/r.0.-1.mca", "at": "villager（2 64 -509）", "kind": "item_name", "status": "pending", "text": "Vigor Potion"},
+  {"since": "M10", "file": "entities/r.0.-1.mca", "at": "villager（2 64 -509）", "kind": "item_name", "status": "pending", "text": "Brisk Tonic"},
   {"since": "M10", "file": "entities/r.0.-1.mca", "at": "text_display（8 66 -509）", "kind": "text_display", "status": "pending", "text": "Welcome to town"},
   {"since": "M10", "file": "data/scoreboard.dat", "at": "記分板 coins", "kind": "objective", "status": "pending", "text": "Gold Coins"},
   {"since": "M10", "file": "data/scoreboard.dat", "at": "記分板 guards", "kind": "team", "status": "pending", "text": "Village Guards"},

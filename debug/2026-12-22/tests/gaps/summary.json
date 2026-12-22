@@ -1,0 +1,719 @@
+[
+ {
+  "id": "control_chest",
+  "text": "Control Compass",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "control_entity",
+  "text": "Control Ferryman",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "control_function",
+  "text": "Control tellraw text",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "control_loot",
+  "text": "Control Trinket",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "control_lang",
+  "text": "Control language entry",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "control_data_modify_components",
+  "text": "Control Sabre",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "control_nested_item",
+  "text": "Control Pebble",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "trial_spawner_entity",
+  "text": "Ember Jailer",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/trial_spawner/a.json"
+  ],
+  "sure": true
+ },
+ {
+  "id": "trial_spawner_equipment",
+  "text": "Ashen Halberd",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/trial_spawner/b.json"
+  ],
+  "sure": true
+ },
+ {
+  "id": "processor_block_entity_modifier",
+  "text": "Dusty Strongbox",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/worldgen/processor_list/a.json"
+  ],
+  "sure": true
+ },
+ {
+  "id": "structure_in_folder_pack",
+  "text": "Folder Barrel",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "structure_in_zip_pack",
+  "text": "Zipped Barrel",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "map_banner_name",
+  "text": "Lone Watchtower",
+  "records": [],
+  "left_in": [
+   "data/map_1.dat"
+  ],
+  "sure": true
+ },
+ {
+  "id": "splashes",
+  "text": "Now with extra lanterns",
+  "records": [],
+  "left_in": [
+   "resources.zip/assets/minecraft/texts/splashes.txt"
+  ],
+  "sure": true
+ },
+ {
+  "id": "end_poem",
+  "text": "The lantern keeper sleeps at last",
+  "records": [],
+  "left_in": [
+   "resources.zip/assets/minecraft/texts/end.txt"
+  ],
+  "sure": true
+ },
+ {
+  "id": "credits",
+  "text": "Lantern Builders Guild",
+  "records": [],
+  "left_in": [
+   "resources.zip/assets/minecraft/texts/credits.json"
+  ],
+  "sure": true
+ },
+ {
+  "id": "sounds_subtitle",
+  "text": "Gears grind slowly",
+  "records": [],
+  "left_in": [
+   "resources.zip/assets/q/sounds.json"
+  ],
+  "sure": true
+ },
+ {
+  "id": "painting_entity_variant",
+  "text": "Harbor at Dusk",
+  "records": [],
+  "left_in": [
+   "entities/r.0.0.mca"
+  ],
+  "sure": false
+ },
+ {
+  "id": "painting_entity_variant",
+  "text": "Ilse Marrow",
+  "records": [],
+  "left_in": [
+   "entities/r.0.0.mca"
+  ],
+  "sure": false
+ },
+ {
+  "id": "item_jukebox_playable",
+  "text": "Waltz of Tides",
+  "records": [],
+  "left_in": [
+   "region/r.0.0.mca"
+  ],
+  "sure": true
+ },
+ {
+  "id": "item_instrument",
+  "text": "Horn of the Dawn",
+  "records": [],
+  "left_in": [
+   "region/r.0.0.mca"
+  ],
+  "sure": true
+ },
+ {
+  "id": "item_trim",
+  "text": "Gilded Seafoam",
+  "records": [],
+  "left_in": [
+   "region/r.0.0.mca"
+  ],
+  "sure": true
+ },
+ {
+  "id": "item_trim",
+  "text": "Tidewalker Etching",
+  "records": [],
+  "left_in": [
+   "region/r.0.0.mca"
+  ],
+  "sure": true
+ },
+ {
+  "id": "item_attribute_display",
+  "text": "Blessed by the tide",
+  "records": [],
+  "left_in": [
+   "region/r.0.0.mca"
+  ],
+  "sure": true
+ },
+ {
+  "id": "book_filtered",
+  "text": "Filtered page text",
+  "records": [],
+  "left_in": [
+   "region/r.0.0.mca"
+  ],
+  "sure": true
+ },
+ {
+  "id": "book_filtered",
+  "text": "Filtered Title",
+  "records": [],
+  "left_in": [
+   "region/r.0.0.mca"
+  ],
+  "sure": true
+ },
+ {
+  "id": "loot_inline_table",
+  "text": "Inline Loot Relic",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/loot_inline_table.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "give_jukebox_playable",
+  "text": "Ballad of Salt",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/give_jukebox_playable.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "give_instrument",
+  "text": "Horn of the Marsh",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/give_instrument.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "give_attribute_display",
+  "text": "Heavier than it looks",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/give_attribute_display.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "item_replace_trim",
+  "text": "Copper Gleam",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/item_replace_trim.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "item_replace_trim",
+  "text": "Marsh Etching",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/item_replace_trim.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "summon_painting",
+  "text": "Harbor at Dawn",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/summon_painting.mcfunction"
+  ],
+  "sure": false
+ },
+ {
+  "id": "summon_painting",
+  "text": "Odo Fenwick",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/summon_painting.mcfunction"
+  ],
+  "sure": false
+ },
+ {
+  "id": "setblock_jukebox_item",
+  "text": "Song of the Quarry",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/setblock_jukebox_item.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "data_merge_attribute_display",
+  "text": "Glows near water",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/data_merge_attribute_display.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "hover_show_item_name",
+  "text": "Torn Ledger",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/hover_show_item_name.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "hover_show_item_lore",
+  "text": "Pages are missing here",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/hover_show_item_lore.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "translate_key_is_english",
+  "text": "Welcome to the sunken keep",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/translate_key_is_english.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "translate_key_is_english_sign",
+  "text": "Ferry leaves at dawn",
+  "records": [],
+  "left_in": [
+   "region/r.0.0.mca"
+  ],
+  "sure": true
+ },
+ {
+  "id": "fake_player_scoreboard",
+  "text": "Relics Found:",
+  "records": [],
+  "left_in": [
+   "data/scoreboard.dat"
+  ],
+  "sure": true
+ },
+ {
+  "id": "fake_player_command",
+  "text": "Relics_Remaining:",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/fake_player_command.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "score_display_dat",
+  "text": "Gates opened so far",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "score_display_command",
+  "text": "Shards left to find",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "macro_tellraw",
+  "text": "Welcome back $(name), hero",
+  "records": [
+   "manual/macro"
+  ],
+  "left_in": [
+   "datapacks/gap/data/q/function/macro_tellraw.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "macro_tellraw_list",
+  "text": "You have earned",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/macro_tellraw_list.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "macro_tellraw_list",
+  "text": "for your trouble",
+  "records": [
+   "manual/macro"
+  ],
+  "left_in": [
+   "datapacks/gap/data/q/function/macro_tellraw_list.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "macro_tellraw_plain_list",
+  "text": "The baker owes",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/macro_tellraw_plain_list.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "macro_tellraw_plain_list",
+  "text": "silver by morning",
+  "records": [
+   "manual/macro"
+  ],
+  "left_in": [
+   "datapacks/gap/data/q/function/macro_tellraw_plain_list.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "macro_lore",
+  "text": "Forged in the marsh",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/macro_lore.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "macro_storage",
+  "text": "The bridge is out",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/macro_storage.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "macro_sign",
+  "text": "Dock number",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/macro_sign.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "objective_number_format",
+  "text": "Objective fixed text",
+  "records": [],
+  "left_in": [
+   "data/scoreboard.dat"
+  ],
+  "sure": true
+ },
+ {
+  "id": "score_number_format",
+  "text": "Score fixed text",
+  "records": [],
+  "left_in": [
+   "data/scoreboard.dat"
+  ],
+  "sure": true
+ },
+ {
+  "id": "click_show_dialog",
+  "text": "Harbor notice title",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/click_show_dialog.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "click_show_dialog",
+  "text": "No fires on the pier",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/click_show_dialog.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "dialog_basic",
+  "text": "Harbor Office",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "dialog_basic",
+  "text": "Choose a berth",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "dialog_basic",
+  "text": "Northern berth",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "dialog_basic",
+  "text": "Ask about ships",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "dialog_body_click",
+  "text": "Body click answer",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "dialog_button_run_command",
+  "text": "Button click answer",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/dialog/menu.json"
+  ],
+  "sure": true
+ },
+ {
+  "id": "dialog_button_show_dialog",
+  "text": "Inner ledger title",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/dialog/menu.json"
+  ],
+  "sure": true
+ },
+ {
+  "id": "dialog_button_template",
+  "text": "Macro answer for",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/dialog/menu.json"
+  ],
+  "sure": true
+ },
+ {
+  "id": "dialog_label_format",
+  "text": "is now",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/dialog/menu.json"
+  ],
+  "sure": true
+ },
+ {
+  "id": "dialog_text_initial",
+  "text": "Write it here",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/dialog/menu.json"
+  ],
+  "sure": true
+ },
+ {
+  "id": "dialog_list_inline",
+  "text": "First inline dialog",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/dialog/list.json"
+  ],
+  "sure": false
+ },
+ {
+  "id": "storage_single_words",
+  "text": "Blacksmith",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/storage_single_words.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "storage_single_words",
+  "text": "Innkeeper",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/storage_single_words.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "storage_dat_single_word",
+  "text": "Lighthouse",
+  "records": [],
+  "left_in": [
+   "data/command_storage_q.dat"
+  ],
+  "sure": true
+ },
+ {
+  "id": "storage_nested_dialogue",
+  "text": "Who goes there now",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "storage_nested_dialogue",
+  "text": "Answer him politely",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/storage_nested_dialogue.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "summon_passenger_text",
+  "text": "Floating sign text",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "macro_argument_single_word",
+  "text": "Victory!",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/function/macro_argument_single_word.mcfunction"
+  ],
+  "sure": true
+ },
+ {
+  "id": "chat_type_text",
+  "text": "whispers from beyond",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/chat_type/ghost.json"
+  ],
+  "sure": false
+ },
+ {
+  "id": "loot_attribute_display",
+  "text": "Warm to the touch",
+  "records": [],
+  "left_in": [
+   "datapacks/gap/data/q/loot_table/warm.json"
+  ],
+  "sure": true
+ },
+ {
+  "id": "other_english_locale",
+  "text": "British harbour entry",
+  "records": [],
+  "left_in": [
+   "resources.zip/assets/gb/lang/en_gb.json"
+  ],
+  "sure": true
+ },
+ {
+  "id": "advancement_and_enchant",
+  "text": "Night Fisher",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ },
+ {
+  "id": "advancement_and_enchant",
+  "text": "Tidebound Edge",
+  "records": [
+   "patched/-"
+  ],
+  "left_in": [],
+  "sure": true
+ }
+]

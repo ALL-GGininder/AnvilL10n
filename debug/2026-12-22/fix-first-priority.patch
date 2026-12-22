@@ -1,0 +1,1656 @@
+diff --git a/docs/usage.md b/docs/usage.md
+index 9dd30e0..05dd242 100644
+--- a/docs/usage.md
++++ b/docs/usage.md
+@@ -69,7 +69,11 @@ l10n translate workspaces\some_map --limit 20
+ l10n translate workspaces\some_map
+ ```
+ 
+-想修改某一句時，編輯 `strings.jsonl` 裡那一筆的 `translation`，再重新執行第 5 步。
++網路或翻譯工具出錯時會直接說明原因，還沒翻的文字維持 `pending`；修正後重跑同一個指令即可。
++
++想修改某一句時，編輯 `strings.jsonl` 裡那一筆的 `translation`，再重新執行第 5 步。物品的名稱要把同名的每一筆都改成一樣，否則不能堆疊，也可能無法交易或開啟寶庫；漏改時第 7 步會指出來。
++
++想把某一句改回英文時，把 `status` 改成 `skip`，再重新執行第 5 步。
+ 
+ ### 5. 寫入地圖
+ 
+@@ -86,6 +90,10 @@ l10n translate workspaces\some_map
+ 1..4 | ForEach-Object { l10n apply workspaces\some_map --batch $_ }
+ ```
+ 
++同一個工作區一次只能執行一個指令，例如翻譯還沒結束時不能寫入。寫入途中中斷的話，重新執行同一批就會補完；補完之前不能匯出。
++
++資源包如果依物品的名稱決定外觀（`assets/*/items/*.json`），條件會自動加上譯名。
++
+ ### 6. 圖片裡的英文（可以略過）
+ 
+ ```powershell
+@@ -155,9 +163,9 @@ l10n rollback workspaces\some_map
+ | `pending` | 還沒翻譯 | 執行 `translate` |
+ | `translated` | 有譯文，還沒寫入 | 執行 `apply` |
+ | `patched` | 已寫入地圖 | |
+-| `skip` | 不需要翻譯：沒有英文、已經是中文，或模型判斷不是給玩家看的 | 不同意時，手動填入 `translation` 並把 `status` 改成 `translated` |
++| `skip` | 不需要翻譯：沒有英文、已經是中文，或模型判斷不是給玩家看的 | 不同意時，手動填入 `translation` 並把 `status` 改成 `translated`；重新抽取時會保留 |
+ | `guard_failed` | 三次都沒通過檢查 | 看 `reason`，手動修改，或用 `translate --retry-failed` |
+-| `logic_bound` | 機關會比對這個名稱，而且有地方無法一起改 | 保留英文；硬翻會讓機關失效 |
++| `logic_bound` | 機關或資源包會比對這段文字，而且有地方無法一起改 | 保留英文；硬翻會讓機關失效 |
+ | `manual` | 用途不明、巨集，或譯文組不回去 | 需要時自己修改 |
+ | `unparsed` | 指令或區塊無法解析 | 可能是原圖本來就有的錯誤，或遊戲接受、但工具看不懂的寫法；看一下裡面有沒有玩家看得到的文字 |
+ 
+diff --git a/src/anvill10n/cli.py b/src/anvill10n/cli.py
+index db044d8..4b29c66 100644
+--- a/src/anvill10n/cli.py
++++ b/src/anvill10n/cli.py
+@@ -5,6 +5,7 @@ import io
+ import sys
+ from collections import Counter
+ from collections.abc import Sequence
++from contextlib import nullcontext
+ from pathlib import Path
+ 
+ from anvill10n import __version__, glossary, records, visual
+@@ -18,7 +19,7 @@ from anvill10n.server import MinecraftNotFound, ServerError
+ from anvill10n.servercheck import check_server, heal
+ from anvill10n.translate import suggest_terms, translate
+ from anvill10n.validate import REPORT, validate
+-from anvill10n.workspace import BASELINE, WorkspaceError, commit, export, read_manifest, rollback, scan
++from anvill10n.workspace import BASELINE, WorkspaceError, commit, export, lock, read_manifest, rollback, scan
+ 
+ 
+ def main(argv: Sequence[str] | None = None) -> int:
+@@ -108,8 +109,10 @@ def main(argv: Sequence[str] | None = None) -> int:
+     if arguments.command is None:
+         parser.print_help()
+         return 0
++    workspace = getattr(arguments, "workspace", None)
+     try:
+-        arguments.run(arguments)
++        with lock(workspace) if workspace else nullcontext():
++            arguments.run(arguments)
+     except (WorkspaceError, UnsupportedVersion, EngineError, ServerError, MinecraftNotFound, OcrUnavailable) as error:
+         print(f"錯誤：{error}", file=sys.stderr)
+         return 1
+@@ -210,6 +213,8 @@ def _validate(arguments: argparse.Namespace) -> None:
+         print("  （原圖就有的，也包括遊戲接受、但這個工具看不懂的指令寫法）")
+     for issue in report.new_issues[:20]:
+         print(f"  {issue.file}:{issue.line}：{issue.message}")
++    for notice in report.notices:
++        print(f"注意：{notice}")
+     reasons = Counter((item["status"], item["reason"]) for item in report.untranslated)
+     for (status, reason), count in reasons.most_common():
+         print(f"  未寫入譯文 {count} 筆：{status}" + (f"（{reason}）" if reason else ""))
+diff --git a/src/anvill10n/engines.py b/src/anvill10n/engines.py
+index f239571..c45a233 100644
+--- a/src/anvill10n/engines.py
++++ b/src/anvill10n/engines.py
+@@ -5,6 +5,7 @@ import json
+ import re
+ import subprocess
+ import sys
++import time
+ import tomllib
+ from collections.abc import Sequence
+ from dataclasses import dataclass, field
+@@ -14,6 +15,8 @@ from typing import Protocol
+ CONFIG = "anvill10n.toml"
+ EXIT_QUOTA = 3  # batch.py：額度用完
+ EXIT_MISSING = 5  # batch.py：有些項目沒有結果
++_ANSWERED = ("ok", "empty")  # batch.py 記錄的呼叫結果中，模型有回應的
++_RESUME = "；修正後重跑同一個指令會接續"
+ 
+ _REPLIES = {
+     "type": "object",
+@@ -56,10 +59,13 @@ class Batch:
+     strings: list[dict]  # uid、kind、where、text，重試時另有 previous 與 problems
+     must_use: dict[str, str] = field(default_factory=dict)  # 一定要遵守的譯名
+     reference: dict[str, list[str]] = field(default_factory=dict)  # 參考用的官方譯名
++    attempt: int = 0  # 第幾次重送；只用來產生新的編號，不送給模型
+ 
+     def payload(self) -> dict:
+         content = {"must_use": self.must_use, "reference": self.reference, "strings": self.strings}
+-        digest = hashlib.sha256(json.dumps(content, ensure_ascii=False).encode("utf-8", "surrogatepass"))
++        # 重送時內容可能和上次一樣（例如模型又回傳同一句），編號不同才不會拿到上次的回覆
++        identity = [content, self.attempt] if self.attempt else content
++        digest = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8", "surrogatepass"))
+         return {"id": digest.hexdigest()[:16], **content}
+ 
+ 
+@@ -83,6 +89,9 @@ class Engine(Protocol):
+ 
+     def translate(self, batches: Sequence[Batch]) -> Replies: ...
+ 
++    def forget(self) -> None:
++        """之後不再沿用先前收到的回覆；重翻不合格的文字之前呼叫。"""
++
+ 
+ # ---------------------------------------------------------------- 離線測試用
+ 
+@@ -97,6 +106,9 @@ class FakeEngine:
+     def prepare(self) -> None:
+         pass
+ 
++    def forget(self) -> None:
++        pass
++
+     def translate(self, batches: Sequence[Batch]) -> Replies:
+         return Replies(
+             {
+@@ -156,14 +168,21 @@ class GeminiEngine:
+         prompt.write_text(PROMPT, encoding="utf-8", newline="\n")
+         schema.write_text(json.dumps(_REPLIES), encoding="utf-8")
+         out = self.work / "out"
++        earlier = set((out / "raw").glob("*.json"))
+         result = self._run(
+             [self.tool, "--input", items, "--prompt", prompt, "--schema", schema, "--out", out,
+              "--batch", "1", "--workers", self.workers, "--model", self.model, "--retries", "2"]
+         )  # fmt: skip
+         if result.returncode not in (0, EXIT_QUOTA, EXIT_MISSING):
+             raise EngineError(f"批次翻譯工具失敗：{(result.stdout + result.stderr).strip()[-500:]}")
++        if result.returncode == EXIT_MISSING:
++            _refuse_if_broken(out, earlier)
+         return Replies(read_results(out / "results.jsonl", payloads), result.returncode == EXIT_QUOTA)
+ 
++    def forget(self) -> None:
++        if (out := self.work / "out").is_dir():
++            out.rename(self.work / f"out-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000:06}")
++
+     def _run(self, command: list) -> subprocess.CompletedProcess:
+         return subprocess.run(
+             [sys.executable, "-I", *map(str, command)],
+@@ -172,6 +191,26 @@ class GeminiEngine:
+         )  # fmt: skip
+ 
+ 
++def _refuse_if_broken(out: Path, earlier: set[Path]) -> None:
++    """缺少回覆時，分辨是模型漏掉幾筆（重送就好），還是工具或網路出錯（重送也沒用）。
++
++    出錯時不能當成譯文不合格，否則網路一斷，整張地圖都會標成 guard_failed。earlier 是這次
++    執行之前就有的回覆檔。
++    """
++    log = out / "run.log"
++    try:
++        summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
++        paths = [path for path in (out / "raw").glob("*.json") if path not in earlier]
++        calls = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
++    except (OSError, ValueError) as error:
++        raise EngineError(f"批次翻譯工具沒有留下完整的結果，請看 {log}") from error
++    if reasons := [*summary.get("guard_failed", []), *summary.get("stop_reasons", [])]:
++        raise EngineError(f"批次翻譯工具提前停止：{str(reasons[0])[:300]}（紀錄在 {log}）{_RESUME}")
++    if not any(call.get("kind") in _ANSWERED for call in calls):
++        detail = next((str(call["detail"])[:300] for call in calls if call.get("detail")), "沒有收到任何回應")
++        raise EngineError(f"連不上模型：{detail}（紀錄在 {log}）{_RESUME}")
++
++
+ def load_settings(section: str = "translate") -> dict:
+     path = Path(CONFIG)
+     if not path.is_file():
+diff --git a/src/anvill10n/extract/__init__.py b/src/anvill10n/extract/__init__.py
+index 9ddc072..4792ec6 100644
+--- a/src/anvill10n/extract/__init__.py
++++ b/src/anvill10n/extract/__init__.py
+@@ -3,12 +3,12 @@
+ import hashlib
+ import json
+ import re
+-from collections.abc import Iterator
++from collections.abc import Callable, Iterator
+ from dataclasses import dataclass, field
+ from pathlib import Path
+ 
+ from anvill10n import records
+-from anvill10n.extract import content, mcfunction, syntax, world
++from anvill10n.extract import content, itemmodel, mcfunction, syntax, world
+ from anvill10n.extract.jsonfile import JsonError, LineIndex, Node, parse
+ from anvill10n.extract.packs import Pack, find_packs
+ from anvill10n.nbt import NbtError
+@@ -19,7 +19,9 @@ from anvill10n.records import PLACEHOLDER, Record
+ from anvill10n.refgraph import PAIR_KINDS, ReferenceGraph, swap_site
+ from anvill10n.textcomp import ComponentError
+ from anvill10n.textcomp.model import TextFormat
+-from anvill10n.workspace import WorkspaceError, changed_since_baseline, commit, map_files, read_manifest
++from anvill10n.workspace import (
++    WorkspaceError, changed_since_baseline, commit, finish_change, map_files, read_manifest,
++)  # fmt: skip
+ 
+ _CHINESE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]")
+ _LETTERS = re.compile(r"[A-Za-z\u00c0-\u024f]+")
+@@ -75,6 +77,7 @@ def extract(workspace: Path) -> ExtractResult:
+     graph = json.dumps(content, ensure_ascii=False, indent=1)
+     records.write_atomic(workspace / GRAPH, f"{graph}\n".encode())
+     commit(workspace, f"extract: {len(result.records)} 筆文字")
++    finish_change(workspace)  # 地圖和匯入時相同，沒有寫到一半的內容
+     return result
+ 
+ 
+@@ -82,11 +85,20 @@ def extract(workspace: Path) -> ExtractResult:
+ _SETTLED = {"model_skip", "server_error", "rebuild_failed"}
+ 
+ 
++# 抽取時由程式決定不翻的原因；其他的 skip 是使用者自己標的
++_AUTOMATIC_SKIP = {"already_chinese", "no_letters", "custom_font", "has_zh_tw"}
++
++
+ def _keep_translations(new: list[Record], old: list[Record]) -> None:
+-    done = {record.uid: record for record in old if record.translation is not None or record.reason in _SETTLED}
++    def is_settled(record: Record) -> bool:
++        by_hand = record.status == records.SKIP and record.reason not in _AUTOMATIC_SKIP
++        return record.translation is not None or record.reason in _SETTLED or by_hand
++
++    done = {record.uid: record for record in old if is_settled(record)}
+     for record in new:
+         previous = done.get(record.uid)
+-        if previous and previous.markup == record.markup and record.status == records.PENDING:
++        # skip 的文字使用者可以自己填譯文；其他狀態（例如 logic_bound）改了也寫不進去
++        if previous and previous.markup == record.markup and record.status in (records.PENDING, records.SKIP):
+             record.translation = previous.translation
+             # 地圖已經還原成原文，所以先前寫入過的也要重新寫入
+             patched = previous.status == records.PATCHED
+@@ -117,6 +129,7 @@ class Extractor:
+                 result.records += self._data_files(pack, result.ignored)
+             else:
+                 result.records += self._lang(pack)
++                self._item_models(pack)
+         result.records += self._world(result)
+         complete = not any(r.reason in ("damaged_chunk", "not_utf8") for r in result.records)
+         self.references.mark(result.records, self._can_swap, complete)
+@@ -186,6 +199,21 @@ class Extractor:
+ 
+             yield from source.json_fields(fields)
+ 
++    def _item_models(self, pack: Pack) -> None:
++        """依物品的說明等內容選擇模型的條件。依名稱選擇的不用處理，寫入時會加上譯名。"""
++        for file in self.model_files(pack):
++            try:
++                root = parse(self.read(file).removeprefix("\ufeff"))
++            except (ComponentError, UnicodeDecodeError):
++                continue  # validate 會列出格式錯誤的檔案
++            for condition in itemmodel.other_conditions(root):
++                self.references.add_value(condition.plain(), "item_model", file)
++
++    def model_files(self, pack: Pack) -> list[str]:
++        """資源包裡依物品內容選擇模型的檔案。"""
++        files = [file for name, file in pack.files.items() if itemmodel.FILE.fullmatch(name)]
++        return [file for file in files if self.files[file].exists() and b"component" in self.files[file].read_bytes()]
++
+     def _function(self, file: str, function: str) -> Iterator[Record]:
+         source = _Source(self, file, "mcfunction", f"函式 {function}")
+         if source.text is None:
+@@ -247,11 +275,13 @@ class Extractor:
+             for chunk, message in container.problems:
+                 yield source.damaged(chunk, message)
+ 
+-    def open_container(self, file: str, data: bytes) -> NbtFile | RegionFile:
++    def open_container(
++        self, file: str, data: bytes, read: Callable[[str], bytes] | None = None
++    ) -> NbtFile | RegionFile:
++        """read 讀取同資料夾的 .mcc 檔，參數是工作區裡的檔案；省略時讀目前的內容。"""
+         folder = file.rpartition("/")[0]
+-        return open_container(
+-            Path(file).name, data, lambda name: self.files[f"{folder}/{name}"].read_bytes()
+-        )
++        read = read or (lambda external: self.files[external].read_bytes())
++        return open_container(Path(file).name, data, lambda name: read(f"{folder}/{name}"))
+ 
+     def _nbt(self, source: "_Source", kind: str, chunk: int, data: bytes) -> Iterator[Record]:
+         try:
+diff --git a/src/anvill10n/extract/itemmodel.py b/src/anvill10n/extract/itemmodel.py
+new file mode 100644
+index 0000000..f86c758
+--- /dev/null
++++ b/src/anvill10n/extract/itemmodel.py
+@@ -0,0 +1,133 @@
++"""資源包的物品模型：有些地圖用物品的名稱決定外觀。
++
++assets/*/items/*.json 的 minecraft:select 可以依 custom_name 選擇模型，例如名稱是 Frost Blade
++的鐵劍顯示成冰劍。名稱翻譯之後，條件要加上譯名，否則會變回普通的鐵劍。原本的英文保留在條件
++裡，還沒翻譯或沒有寫入的物品才不會失去外觀。
++"""
++
++import re
++from collections.abc import Collection, Iterator, Mapping
++from dataclasses import dataclass
++
++from anvill10n.extract.content import COMPONENT
++from anvill10n.extract.jsonfile import parse
++from anvill10n.extract.syntax import open_value
++from anvill10n.textcomp import ComponentError, dumps
++from anvill10n.textcomp.model import Node, TextFormat
++
++FILE = re.compile(r"assets/[^/]+/items/.+\.json")
++_NAMES = ("custom_name", "item_name")
++
++
++@dataclass(frozen=True)
++class Clash:
++    """兩個物品翻譯後同名，無法再用名稱分辨。"""
++
++    position: int
++    name: str
++    other: str
++    target: str
++
++
++def add_names(text: str, names: Mapping[str, Collection[str]], text_format: TextFormat) -> tuple[str, list[Clash]]:
++    """在條件裡加上譯名。names 是名稱的標記文字 → 用到的譯文（也是標記文字）。
++
++    格式錯誤時丟出 ComponentError。
++    """
++    offset = 1 if text.startswith("\ufeff") else 0
++    edits, clashes = [], []
++    for select in _selects(parse(text[offset:])):
++        cases = [(case.get("when"), _options(case.get("when"))) for case in select.get("cases").value if case.get("when")]
++        # 同一個值不能出現在兩個條件裡，遊戲會分不出要用哪一個模型
++        taken = {_key(value): (index, value) for index, (_, options) in enumerate(cases) for value in options}
++        for index, (when, options) in enumerate(cases):
++            added = []
++            for value in options:
++                for new in _translated(value, names, text_format):
++                    owner, other = taken.setdefault(_key(new), (index, value))
++                    if owner != index:
++                        clashes.append(Clash(when.start + offset, _shown(value), _shown(other), _shown(new)))
++                    elif new not in options and new not in added:
++                        added.append(new)
++            if added:
++                edits.append((when.start + offset, when.end + offset, dumps([*options, *added])))
++    for start, end, replacement in sorted(edits, reverse=True):
++        text = text[:start] + replacement + text[end:]
++    return text, clashes
++
++
++def names_in(text: str) -> dict[str, str]:
++    """條件裡的所有名稱：比對用的鍵 → 顯示用的文字。"""
++    selects = _selects(parse(text.removeprefix("\ufeff")))
++    values = [v for select in selects for case in select.get("cases").value for v in _options(case.get("when"))]
++    return {_key(value): _shown(value) for value in values}
++
++
++def other_conditions(root: Node) -> Iterator[Node]:
++    """依物品的其他內容（例如說明文字）選擇模型的條件；這些不會改寫，所以用到的文字不能翻譯。"""
++    for node in _component_nodes(root):
++        if node.get("cases") is None:
++            yield from filter(None, [node.get("value")])
++        elif not _by_name(node):
++            yield from filter(None, (case.get("when") for case in _items(node.get("cases"))))
++
++
++def _selects(root: Node) -> Iterator[Node]:
++    return (node for node in _component_nodes(root) if _by_name(node))
++
++
++def _component_nodes(root: Node) -> Iterator[Node]:
++    for _, node in root.walk():
++        if (name := node.get("property")) and _plain_id(name) == "component":
++            yield node
++
++
++def _by_name(node: Node) -> bool:
++    component = node.get("component")
++    return component is not None and _plain_id(component) in _NAMES and isinstance(_items(node.get("cases")), list)
++
++
++def _items(node: Node | None) -> list[Node]:
++    return node.value if node is not None and isinstance(node.value, list) else []
++
++
++def _plain_id(node: Node) -> str | None:
++    return node.value.removeprefix("minecraft:") if isinstance(node.value, str) else None
++
++
++def _options(when: Node | None) -> list:
++    """when 可以是一個值，或一串值；符合其中一個就算。"""
++    if when is None:
++        return []
++    value = when.plain()
++    return value if isinstance(value, list) else [value]
++
++
++def _translated(value, names: Mapping[str, Collection[str]], text_format: TextFormat) -> Iterator:
++    try:
++        fragment = open_value(COMPONENT, value, text_format)
++        units = fragment.units()
++    except ComponentError:
++        return
++    if len(units) == 1:
++        for target in sorted(names.get(units[0].markup, ())):
++            yield fragment.rebuild([target])
++
++
++def _key(value) -> str:
++    """遊戲裡相等的值要得到相同的鍵："名稱" 等於 {"text": "名稱"}，欄位的順序也沒有影響。"""
++    if isinstance(value, dict):
++        if value.keys() == {"text"}:
++            return _key(value["text"])
++        return "{" + ",".join(f"{dumps(name)}:{_key(value[name])}" for name in sorted(value)) + "}"
++    if isinstance(value, list):
++        return "[" + ",".join(map(_key, value)) + "]"
++    return dumps(value)
++
++
++def _shown(value) -> str:
++    if isinstance(value, dict):
++        return _shown(value.get("text", "")) + _shown(value.get("extra", []))
++    if isinstance(value, list):
++        return "".join(map(_shown, value))
++    return value if isinstance(value, str) else ""
+diff --git a/src/anvill10n/mcp_server.py b/src/anvill10n/mcp_server.py
+index 977bddd..22a5fda 100644
+--- a/src/anvill10n/mcp_server.py
++++ b/src/anvill10n/mcp_server.py
+@@ -8,7 +8,8 @@ import functools
+ import re
+ import threading
+ from collections import Counter
+-from collections.abc import Sequence
++from collections.abc import Iterator, Sequence
++from contextlib import contextmanager
+ from pathlib import Path
+ from typing import Any
+ 
+@@ -48,14 +49,14 @@ def create_server(root: Path, maps: Sequence[Path] = ()) -> MCPServer:
+     root = root.resolve()
+     allowed = [root, *(folder.resolve() for folder in maps)]
+ 
+-    lock = threading.Lock()  # 一次只做一件事，避免同時修改同一個工作區
++    one_at_a_time = threading.Lock()  # 這個程序裡一次只做一件事；其他程序由 workspaces.lock 擋下
+ 
+     def tool(function):
+         """登記成工具；預期中的錯誤把原因告訴助理，讓它能自己修正。"""
+ 
+         @functools.wraps(function)
+         def run(*arguments, **options):
+-            with lock:
++            with one_at_a_time:
+                 try:
+                     return function(*arguments, **options)
+                 except (WorkspaceError, UnsupportedVersion, ServerError, MinecraftNotFound) as error:
+@@ -70,6 +71,13 @@ def create_server(root: Path, maps: Sequence[Path] = ()) -> MCPServer:
+         workspaces.read_manifest(path)
+         return path
+ 
++    @contextmanager
++    def locked_workspace(name: str) -> Iterator[Path]:
++        """要修改工作區時使用；命令列同時在使用時會丟出 WorkspaceError。"""
++        path = open_workspace(name)
++        with workspaces.lock(path):
++            yield path
++
+     def official(path: Path) -> glossary.OfficialTerms | None:
+         try:
+             return glossary.official_terms(release_for(workspaces.read_manifest(path)["data_version"]))
+@@ -106,25 +114,25 @@ def create_server(root: Path, maps: Sequence[Path] = ()) -> MCPServer:
+ 
+         refresh 重新抽取（已有的譯文會保留）；images 另外檢查圖片裡的英文，寫入視覺待辦。
+         """
+-        path = open_workspace(workspace)
+-        if refresh or not (path / records.STRINGS).exists():
+-            extraction.extract(path)
+-        found = records.load(path)
+-        waiting = pending_strings(path, official(path))
+-        start, size = max(0, offset), max(1, min(limit, MAX_PAGE))
+-        answer = {
+-            "counts": dict(Counter(record.status for record in found)),
+-            "logic_bound": sorted({r.raw_text_joined for r in found if r.risk == "LOGIC_BOUND"}),
+-            "strings": waiting[start : start + size],
+-            "remaining": max(0, len(waiting) - start - size),
+-        }
+-        if images:
+-            try:
+-                todo = visual.find(path, WindowsOcr())
+-                answer["pictures_with_english"] = [picture.file for picture in [*todo.textures, *todo.maps]]
+-            except OcrUnavailable as error:
+-                answer["pictures_with_english"] = str(error)
+-        return answer
++        with locked_workspace(workspace) as path:
++            if refresh or not (path / records.STRINGS).exists():
++                extraction.extract(path)
++            found = records.load(path)
++            waiting = pending_strings(path, official(path))
++            start, size = max(0, offset), max(1, min(limit, MAX_PAGE))
++            answer = {
++                "counts": dict(Counter(record.status for record in found)),
++                "logic_bound": sorted({r.raw_text_joined for r in found if r.risk == "LOGIC_BOUND"}),
++                "strings": waiting[start : start + size],
++                "remaining": max(0, len(waiting) - start - size),
++            }
++            if images:
++                try:
++                    todo = visual.find(path, WindowsOcr())
++                    answer["pictures_with_english"] = [picture.file for picture in [*todo.textures, *todo.maps]]
++                except OcrUnavailable as error:
++                    answer["pictures_with_english"] = str(error)
++            return answer
+ 
+     @tool
+     def lookup_glossary(terms: list[str], workspace: str | None = None) -> dict[str, Any]:
+@@ -152,48 +160,49 @@ def create_server(root: Path, maps: Sequence[Path] = ()) -> MCPServer:
+         translations 的每一項是 {"uid": …, "text": 譯文}，不需要翻譯時用
+         {"uid": …, "action": "SKIP"}。batch 是 1～4，省略時只檢查並儲存譯文。
+         """
+-        path = open_workspace(workspace)
+-        answer: dict[str, Any] = {}
+-        if translations:
+-            replies = {
+-                str(item.get("uid", "")): Reply(item.get("action") == "SKIP", str(item.get("text", "")))
+-                for item in translations
+-            }
+-            accepted, rejected = submit(path, official(path), replies)
+-            answer |= {"accepted": accepted, "rejected": rejected}
+-        if batch is not None:
+-            result = patch.apply(path, batch)
+-            answer |= {
+-                "written": result.patched,
+-                "files": result.files,
+-                "failed": [{"place": r.place, "text": r.raw_text_joined} for r in result.failed],
+-                "diff": workspaces.last_change(path) if result.files else "",
+-            }
+-        return answer
++        with locked_workspace(workspace) as path:
++            answer: dict[str, Any] = {}
++            if translations:
++                replies = {
++                    str(item.get("uid", "")): Reply(item.get("action") == "SKIP", str(item.get("text", "")))
++                    for item in translations
++                }
++                accepted, rejected = submit(path, official(path), replies)
++                answer |= {"accepted": accepted, "rejected": rejected}
++            if batch is not None:
++                result = patch.apply(path, batch)
++                answer |= {
++                    "written": result.patched,
++                    "files": result.files,
++                    "failed": [{"place": r.place, "text": r.raw_text_joined} for r in result.failed],
++                    "diff": workspaces.last_change(path) if result.files else "",
++                }
++            return answer
+ 
+     @tool
+     def validate_map(workspace: str, server_check: bool = False) -> dict[str, Any]:
+         """檢查漢化後的地圖；server_check 另外用測試伺服器實際載入（需要幾分鐘）。"""
+-        path = open_workspace(workspace)
+-        report = validate(path)
+-        problems = [{"place": f"{i.file}:{i.line}", "kind": i.kind, "message": i.message} for i in report.new_issues]
+-        if server_check and not problems:
+-            issues, _ = check_server(path)
+-            problems += [{"place": f"{i.file}:{i.line}", "kind": "server", "message": i.message} for i in issues]
+-        return {
+-            "result": "FAIL" if problems else "PASS",
+-            "problems": problems,
+-            "counts": report.counts,
+-            "already_in_original": sum(issue.existing for issue in report.issues),
+-        }
++        with locked_workspace(workspace) as path:
++            report = validate(path)
++            problems = [{"place": f"{i.file}:{i.line}", "kind": i.kind, "message": i.message} for i in report.new_issues]
++            if server_check and not problems:
++                issues, _ = check_server(path)
++                problems += [{"place": f"{i.file}:{i.line}", "kind": "server", "message": i.message} for i in issues]
++            return {
++                "result": "FAIL" if problems else "PASS",
++                "problems": problems,
++                "notices": report.notices,
++                "counts": report.counts,
++                "already_in_original": sum(issue.existing for issue in report.issues),
++            }
+ 
+     @tool
+     def rollback(workspace: str, revision: str = workspaces.BASELINE) -> dict[str, Any]:
+         """把地圖內容還原到指定的 commit；預設是剛匯入時的狀態。譯文會保留。"""
+-        path = open_workspace(workspace)
+-        commit = workspaces.rollback(path, revision)
+-        patch.sync_after_rollback(path)
+-        return {"changed": commit is not None, "revision": revision}
++        with locked_workspace(workspace) as path:
++            commit = workspaces.rollback(path, revision)
++            patch.sync_after_rollback(path)
++            return {"changed": commit is not None, "revision": revision}
+ 
+     return server
+ 
+diff --git a/src/anvill10n/nbt/container.py b/src/anvill10n/nbt/container.py
+index b654aba..1392e48 100644
+--- a/src/anvill10n/nbt/container.py
++++ b/src/anvill10n/nbt/container.py
+@@ -17,6 +17,7 @@ class NbtFile:
+         self.data = data
+         self.problems: list[tuple[int, str]] = []
+         self._compressed = data[:2] == b"\x1f\x8b"
++        self.externals: dict[str, bytes] = {}
+ 
+     def items(self) -> Iterator[tuple[int, bytes]]:
+         if not self._compressed:
+@@ -47,6 +48,11 @@ class RegionFile:
+     def problems(self) -> list[tuple[int, str]]:
+         return [(problem.chunk, problem.message) for problem in self._region.problems]
+ 
++    @property
++    def externals(self) -> dict[str, bytes]:
++        """讀入的 .mcc 檔：檔名 → 內容。"""
++        return self._region.externals()
++
+     def items(self) -> Iterator[tuple[int, bytes]]:
+         return self._region.chunks()
+ 
+diff --git a/src/anvill10n/nbt/region.py b/src/anvill10n/nbt/region.py
+index f8046c0..1da82c6 100644
+--- a/src/anvill10n/nbt/region.py
++++ b/src/anvill10n/nbt/region.py
+@@ -88,6 +88,10 @@ class Region:
+             raise RegionError(f"檔名不是 r.X.Z.mca：{self.name}")
+         return f"c.{int(match[1]) * 32 + index % 32}.{int(match[2]) * 32 + index // 32}.mcc"
+ 
++    def externals(self) -> dict[str, bytes]:
++        """讀入的 .mcc 檔：檔名 → 內容。"""
++        return {self.external_name(index): slot.data for index, slot in self._slots.items() if slot.external}
++
+     def chunks(self) -> Iterator[tuple[int, bytes]]:
+         """（區塊編號, 解壓後的 NBT）；損壞或不支援的區塊記在 problems 並略過。"""
+         for index, slot in self._slots.items():
+diff --git a/src/anvill10n/patch.py b/src/anvill10n/patch.py
+index 77c9746..5e0f0de 100644
+--- a/src/anvill10n/patch.py
++++ b/src/anvill10n/patch.py
+@@ -7,23 +7,26 @@
+ """
+ 
+ import json
++import re
+ from collections import defaultdict
+ from collections.abc import Collection, Iterable, Mapping
+ from dataclasses import dataclass, field
+ from pathlib import Path
+ 
+ from anvill10n import records
+-from anvill10n.extract import GRAPH, PAIR_FORMS, Extractor, mcfunction, syntax
++from anvill10n.extract import GRAPH, PAIR_FORMS, Extractor, itemmodel, mcfunction, syntax
+ from anvill10n.extract.jsonfile import parse
+ from anvill10n.extract.world import get_plain, source_type
+ from anvill10n.nbt import NbtError, Tag, from_plain, replace_at, to_plain
+ from anvill10n.nbt import parse as parse_nbt
+ from anvill10n.nbt import write as write_nbt
+ from anvill10n.records import Record, sha256, write_atomic
+-from anvill10n.refgraph import swap_site
++from anvill10n.refgraph import PAIR_KINDS, swap_site
+ from anvill10n.textcomp import ComponentError, MarkupError, dumps
+ from anvill10n.textcomp.markup import visible_text
+-from anvill10n.workspace import RAW, WorkspaceError, baseline_file, commit, read_manifest
++from anvill10n.workspace import (
++    RAW, WorkspaceError, baseline_file, begin_change, commit, finish_change, read_manifest, unfinished,
++)  # fmt: skip
+ 
+ APPLIED = "l10n/applied.json"  # 檔案 → 最後一次寫入的內容的 SHA-256
+ 
+@@ -37,6 +40,7 @@ MAX_COMMAND = 32_500  # 命令方塊的指令長度上限
+ _WORLD = ("region", "entities", "level", "scoreboard", "playerdata", "storage", "structure")
+ _BATCH_OF = {"lang": 1, "pack_mcmeta": 1, **dict.fromkeys(_WORLD, 3)}  # 其餘都是資料包的內容，屬於第 2 批
+ _READY = (records.TRANSLATED, records.PATCHED)
++_LANG = re.compile(r".*assets/[^/]+/lang/en_us\.json")
+ 
+ 
+ class _PairFailed(Exception):
+@@ -77,6 +81,7 @@ class Patcher:
+         self.records = records.load(workspace)
+         self.applied: dict[str, str] = _load_applied(workspace)
+         self._imported = imported_hashes(workspace)
++        self._interrupted = list(unfinished(workspace).values())  # 寫到一半中斷的檔案
+         graph = workspace / GRAPH
+         self.pairs: dict[str, list[dict]] = (
+             json.loads(graph.read_text(encoding="utf-8")).get("pairs", {}) if graph.exists() else {}
+@@ -87,20 +92,27 @@ class Patcher:
+     def apply(self, batch: int, files: Collection[str] = ()) -> ApplyResult:
+         self.batch = batch
+         result = ApplyResult()
++        files = set(files)
+         while True:
+             try:
+                 outputs = self._build(batch, files, result)
+                 break
+             except _PairFailed as error:
+                 # 名稱有一處改不動，整組都保留原文，重新組一次
+-                self._fail(self._pair_records(error.name), result)
++                group = self._pair_records(error.name)
++                self._fail(group, result)
++                # 先前可能已經寫進別的檔案，也要一起改回原文，機關的兩邊才會一致
++                files |= {record.file for record in group} | {site["file"] for site in self.pairs.get(error.name, ())}
+                 result.patched = 0
+         # 全部組好、確認都沒問題後才開始寫入
+-        records.save(self.workspace, self.records)
+-        result.files = self._write(outputs, f"apply: 第 {batch} 批，{BATCHES[batch]}（{result.patched} 筆）")
++        message = f"apply: 第 {batch} 批，{BATCHES[batch]}（{result.patched} 筆）"
++        result.files = self._write(outputs, f"apply --batch {batch}", message)
+         return result
+ 
+-    def _write(self, outputs: Mapping[Path, bytes], message: str) -> list[str]:
++    def _write(self, outputs: Mapping[Path, bytes], command: str, message: str) -> list[str]:
++        """寫入檔案與紀錄；中途中斷時，重新執行 command 就能完成。"""
++        begin_change(self.workspace, command, {self._key(path): sha256(data) for path, data in outputs.items()})
++        records.save(self.workspace, self.records)
+         changed = []
+         for path, data in outputs.items():
+             if not path.exists() or path.read_bytes() != data:
+@@ -109,6 +121,7 @@ class Patcher:
+             self.applied[self._key(path)] = sha256(data)
+         _save_applied(self.workspace, self.applied)
+         commit(self.workspace, message)
++        finish_change(self.workspace, command)
+         return changed
+ 
+     def write_files(self, contents: Mapping[str, bytes], message: str) -> list[str]:
+@@ -116,7 +129,7 @@ class Patcher:
+         outputs = {self.files[file]: data for file, data in contents.items()}
+         for path, data in outputs.items():
+             self._refuse_if_edited(path, data)
+-        return self._write(outputs, message)
++        return self._write(outputs, "media apply", message)
+ 
+     def _build(self, batch: int, files: Collection[str], result: ApplyResult) -> dict[Path, bytes]:
+         """組出這一批要寫入的所有檔案。"""
+@@ -125,22 +138,63 @@ class Patcher:
+         for name in self.names:
+             for site in self.pairs[name]:
+                 self.sites[site["file"]].append((name, site))
++        conditions = {site["file"] for sites in self.pairs.values() for site in sites}
+ 
+         by_file: dict[str, list[Record]] = defaultdict(list)
+         for record in self.records:
+             by_file[record.file].append(record)
+         outputs: dict[Path, bytes] = {}
+-        for file in dict.fromkeys([*by_file, *self.sites]):
++        for file in dict.fromkeys([*by_file, *sorted(conditions)]):
+             relevant = [r for r in by_file[file] if batch_of(r) == batch]
+             changes = any(r.status in _READY for r in relevant) or (batch == 4 and file in self.sites)
+-            if not changes and not (file in files and (relevant or batch == 4)):
++            # 寫入過、但譯文後來拿掉了，也要重新產生，地圖才會回到原文
++            outdated = self._is_written(file) and (relevant or (batch == 4 and file in conditions) or file in files)
++            if not changes and not outdated:
+                 continue
+             wanted = [r for r in by_file[file] if batch_of(r) == batch or r.status == records.PATCHED]
+             for path, data in self._file(file, wanted, result).items():
+                 self._refuse_if_edited(path, data)
+                 outputs[path] = data
++        for file in self.model_files():
++            path, data = self.files[file], self.item_model(file)[0].encode("utf-8")
++            if self._is_written(file) or data != path.read_bytes():
++                self._refuse_if_edited(path, data)
++                outputs[path] = data
+         return outputs
+ 
++    def model_files(self) -> list[str]:
++        """資源包裡依名稱選擇模型的檔案；格式錯誤的留給 validate 回報。"""
++        found = []
++        for file in (f for pack in self.extractor.packs if not pack.is_data for f in self.extractor.model_files(pack)):
++            try:
++                if itemmodel.names_in(self._original(file, []).decode("utf-8")):
++                    found.append(file)
++            except (ComponentError, UnicodeDecodeError):
++                continue
++        return found
++
++    def item_model(self, file: str) -> tuple[str, list[itemmodel.Clash]]:
++        """依目前寫進地圖的名稱，組出模型檔的內容。"""
++        names: dict[str, set[str]] = defaultdict(set)
++        for record in self.records:
++            if record.status == records.PATCHED and record.kind in PAIR_KINDS:
++                names[record.markup].add(record.translation)
++        original = self._original(file, []).decode("utf-8")
++        return itemmodel.add_names(original, names, self.extractor.profile.text_format)
++
++    def _is_written(self, file: str) -> bool:
++        """這個工具寫入過這個檔案（語言檔則是它的 zh_tw.json）。"""
++        key = self._key(self.output_path(file))
++        return key in self.applied or any(key in interrupted for interrupted in self._interrupted)
++
++    def output_path(self, file: str) -> Path:
++        """這個檔案的譯文寫在哪裡；語言檔寫在旁邊的 zh_tw.json，其他都是原檔。"""
++        path = self.files[file]
++        if not _LANG.fullmatch(file):
++            return path
++        chinese = self._chinese_name(file)
++        return self.files[chinese] if chinese else path.with_name("zh_tw.json")
++
+     def _file(self, file: str, wanted: list[Record], result: ApplyResult) -> dict[Path, bytes]:
+         if wanted and wanted[0].source_type == "lang":
+             return self._language_file(file, wanted, result)
+@@ -190,8 +244,8 @@ class Patcher:
+         if not path.exists():
+             return
+         key, current = self._key(path), path.read_bytes()
+-        # 內容已經和要寫入的相同：上次寫到一半中斷，可以繼續
+-        if current != output and sha256(current) not in (self.applied.get(key), self._imported.get(key)):
++        known = [self.applied.get(key), self._imported.get(key), *(files.get(key) for files in self._interrupted)]
++        if current != output and sha256(current) not in known:
+             raise WorkspaceError(f"檔案在匯入後被其他程式改過，沒有寫入任何東西：{key}")
+ 
+     def _original(self, file: str, found: list[Record]) -> bytes:
+@@ -281,7 +335,8 @@ class Patcher:
+     def _world_file(self, file: str, found: list[Record], result: ApplyResult) -> dict[Path, bytes]:
+         """只重寫有譯文的區塊；區塊裡也只有文字所在的位置會變。"""
+         data = self._original(file, found)
+-        container = self.extractor.open_container(file, data)
++        # .mcc 和 .mca 是同一份內容，兩個都要用匯入時的樣子
++        container = self.extractor.open_container(file, data, lambda external: self._original(external, []))
+         chunks: dict[int, dict[str, list[Record]]] = defaultdict(lambda: defaultdict(list))
+         for record in found:
+             if record.status in _READY:
+@@ -314,6 +369,9 @@ class Patcher:
+             changed[chunk] = write_nbt(root_name, root)
+         output, externals = container.write(changed)
+         folder = self.files[file].parent
++        for name, original in container.externals.items():  # 譯文都拿掉的大型區塊也要回到原樣
++            if name not in externals and (folder / name).read_bytes() != original:
++                externals[name] = original
+         return {self.files[file]: output, **{folder / name: extra for name, extra in externals.items()}}
+ 
+     def _replace_in_nbt(self, root: Tag, group: list[Record]) -> None:
+@@ -397,14 +455,16 @@ class Patcher:
+ 
+     def existing_chinese(self, file: str) -> tuple[Path, str] | None:
+         """地圖原本就有的 zh_tw.json。"""
++        if (chinese := self._chinese_name(file)) is None:
++            return None
++        path = self.files[chinese]
++        return path, baseline_file(self.workspace, path).decode("utf-8")
++
++    def _chinese_name(self, file: str) -> str | None:
+         for pack in self.extractor.packs:
+             for name, effective in pack.files.items():
+                 if effective == file:
+-                    chinese = pack.files.get(name.replace("en_us.json", "zh_tw.json"))
+-                    if chinese is None:
+-                        return None
+-                    path = self.files[chinese]
+-                    return path, baseline_file(self.workspace, path).decode("utf-8")
++                    return pack.files.get(name.replace("en_us.json", "zh_tw.json"))
+         return None
+ 
+ 
+@@ -481,23 +541,23 @@ def _save_applied(workspace: Path, applied: dict[str, str]) -> None:
+ 
+ def sync_after_rollback(workspace: Path) -> None:
+     """地圖還原後，讓紀錄的狀態和地圖的實際內容一致。"""
+-    if not (workspace / APPLIED).exists():
++    if not (workspace / APPLIED).exists() and not unfinished(workspace):
+         return
+-    applied = {
+-        name: digest
+-        for name, digest in _load_applied(workspace).items()
+-        if (workspace / name).exists() and sha256((workspace / name).read_bytes()) == digest
+-    }
+     patcher = Patcher(workspace)
++    with_records = {patcher._key(patcher.output_path(record.file)) for record in patcher.records}
++    applied = {}
++    for name, digest in _load_applied(workspace).items():
++        if (workspace / name).exists():
++            current = sha256((workspace / name).read_bytes())
++            # 沒有對應紀錄的檔案（例如物品模型、圖片）不影響狀態，內容就是還原後的樣子
++            if current == digest or name not in with_records:
++                applied[name] = current
+     for record in patcher.records:
+         if record.status != records.PATCHED:
+             continue
+-        path = patcher.files[record.file]
+-        if record.source_type == "lang":
+-            existing = patcher.existing_chinese(record.file)
+-            path = existing[0] if existing else path.with_name("zh_tw.json")
+-        if patcher._key(path) not in applied:
++        if patcher._key(patcher.output_path(record.file)) not in applied:
+             record.status = records.TRANSLATED
+     records.save(workspace, patcher.records)
+     _save_applied(workspace, applied)
+     commit(workspace, "rollback: 更新紀錄")
++    finish_change(workspace)
+diff --git a/src/anvill10n/translate.py b/src/anvill10n/translate.py
+index 9d17fa8..fb9bcca 100644
+--- a/src/anvill10n/translate.py
++++ b/src/anvill10n/translate.py
+@@ -55,32 +55,37 @@ def translate(
+     feedback 是先前已知不能用的譯文與原因（uid → 譯文, 問題）；only 限制只翻這些 uid。
+     """
+     found = records.load(workspace)
+-    if retry_failed:
+-        for record in found:
+-            if record.status == records.GUARD_FAILED:
+-                record.status, record.reason, record.translation = records.PENDING, None, None
++    failed = [record for record in found if record.status == records.GUARD_FAILED] if retry_failed else []
++    if failed:
++        engine.forget()
++        for record in failed:
++            record.status, record.reason, record.translation = records.PENDING, None, None
+     selected = [record for record in found if only is None or record.uid in only]
+     chunks, too_long = chunk(selected, load_calls(workspace))
+     for record in too_long:
+         record.status, record.reason = records.MANUAL, "too_long"
++    if failed or too_long:
++        records.save(workspace, found)  # 先存檔：中斷後重跑時，這次已經收到的回覆可以沿用
+     if limit is not None:
+         chunks = _limited(chunks, limit)
+ 
+-    by_uid = {record.uid: record for record in found}
+-    wanted = [by_uid[uid] for part in chunks for task in part.tasks for uid in task.uids]
++    main = {uid: task.uid for part in chunks for task in part.tasks for uid in task.uids}  # 重複的文字 → 送出的那一筆
+     engine.prepare()
+ 
+     def save(finished: Mapping[str, Outcome]) -> None:
+-        for part in chunks:
+-            for task in part.tasks:
+-                if outcome := finished.get(task.uid):
+-                    _apply(outcome, (by_uid[uid] for uid in task.uids))
+-        records.save(workspace, found)
++        """只填入這次的譯文；等待模型的期間，使用者可能手動改過 strings.jsonl。"""
++        current = records.load(workspace)
++        for record in current:
++            if record.status == records.PENDING and (outcome := finished.get(main.get(record.uid))):
++                _apply(outcome, [record])
++        records.save(workspace, current)
+ 
+     session = Session(engine, glossary.locked(glossary.load(workspace)), official, found, progress)
+     session.rejected |= feedback or {}
+     quota = session.run(chunks, save)
+     save(session.outcomes)
++    by_uid = {record.uid: record for record in records.load(workspace)}
++    wanted = [by_uid[uid] for uid in main if uid in by_uid]
+ 
+     report = Report(
+         engine=engine.name,
+@@ -213,7 +218,8 @@ class Session:
+                 must_use[name] = target
+         reference = self.official.found_in(text) if self.official else {}
+         reference = {name: targets for name, targets in reference.items() if name not in must_use}
+-        return Batch(strings, must_use, dict(list(reference.items())[:MAX_REFERENCES]))
++        attempt = max(self._attempts[task.uid] for task in tasks)
++        return Batch(strings, must_use, dict(list(reference.items())[:MAX_REFERENCES]), attempt)
+ 
+     def _mention(self, name: str) -> str | None:
+         """提到這個名稱的句子，讓模型知道它是什麼。"""
+diff --git a/src/anvill10n/validate.py b/src/anvill10n/validate.py
+index ff6e298..222a440 100644
+--- a/src/anvill10n/validate.py
++++ b/src/anvill10n/validate.py
+@@ -5,23 +5,23 @@
+ 
+ import json
+ import re
+-from collections import Counter
++from collections import Counter, defaultdict
+ from collections.abc import Iterator
+ from dataclasses import asdict, dataclass
+ from pathlib import Path
+ 
+ from anvill10n import guardrail, records
+-from anvill10n.extract import Extractor, mcfunction, world
++from anvill10n.extract import Extractor, itemmodel, mcfunction, world
+ from anvill10n.extract.jsonfile import JsonError, LineIndex, parse
+ from anvill10n.extract.packs import Pack
+ from anvill10n.nbt import NbtError
+ from anvill10n.nbt import parse as parse_nbt
+-from anvill10n.patch import Patcher, imported_hashes
++from anvill10n.patch import Patcher, batch_of, imported_hashes
+ from anvill10n.records import sha256, write_atomic
+ from anvill10n.refgraph import PAIR_KINDS
+ from anvill10n.textcomp import ComponentError
+ from anvill10n.textcomp.markup import visible_text
+-from anvill10n.workspace import baseline_file, commit
++from anvill10n.workspace import baseline_file, commit, unfinished_problem
+ 
+ REPORT = "l10n/validate_report.json"
+ 
+@@ -31,7 +31,7 @@ _LANG = re.compile(r"assets/([^/]+)/lang/en_us\.json")
+ 
+ @dataclass(frozen=True)
+ class Issue:
+-    kind: str  # bom、encoding、json、command、missing_key、arguments、nbt、missing、pair
++    kind: str  # bom、encoding、json、command、missing_key、arguments、nbt、missing、pair、name、model、unfinished
+     file: str
+     line: int
+     message: str
+@@ -43,6 +43,7 @@ class Report:
+     issues: list[Issue]
+     counts: dict[str, int]  # 狀態 → 筆數
+     untranslated: list[dict]  # 沒有寫入譯文的文字與原因
++    notices: list[str]  # 不算錯誤，但匯出前要知道的事
+ 
+     @property
+     def new_issues(self) -> list[Issue]:
+@@ -61,6 +62,7 @@ def validate(workspace: Path) -> Report:
+              "status": r.status, "reason": r.reason}
+             for r in found if r.status != records.PATCHED
+         ],
++        checker.notices,
+     )  # fmt: skip
+     text = json.dumps(asdict(report), ensure_ascii=False, indent=1)
+     write_atomic(workspace / REPORT, f"{text}\n".encode("utf-8", "replace"))
+@@ -74,8 +76,11 @@ class _Checker:
+         self.extractor = Extractor(workspace)
+         self.patcher = Patcher(workspace)
+         self.imported = imported_hashes(workspace)
++        self.notices: list[str] = []
+ 
+     def run(self) -> Iterator[Issue]:
++        if problem := unfinished_problem(self.workspace):
++            yield Issue("unfinished", "", 0, problem)
+         for pack in self.extractor.packs:
+             for name, file in {"pack.mcmeta": f"{pack.prefix}pack.mcmeta", **pack.files}.items():
+                 path = self.extractor.files[file]
+@@ -85,6 +90,8 @@ class _Checker:
+                 yield from self._language_files(pack)
+         yield from self._world_files()
+         yield from self._pairs()
++        yield from self._item_names()
++        yield from self._item_models()
+ 
+     def _file(self, file: str, path: Path, *, is_function: bool) -> Iterator[Issue]:
+         if not path.exists():
+@@ -152,6 +159,49 @@ class _Checker:
+             if extractor.references.reason_for(target) is None:
+                 yield Issue("pair", "", 0, f"找不到比對「{target}」的條件，原文是「{name}」")
+ 
++    def _item_names(self) -> Iterator[Issue]:
++        """同名的物品要用同一個譯名，否則不能堆疊，交易與寶庫也認不出來。"""
++        places: dict[str, dict[str, list[records.Record]]] = defaultdict(lambda: defaultdict(list))
++        waiting: dict[str, set[int]] = defaultdict(set)  # 名稱 → 還沒寫入的批次
++        for record in self.patcher.records:
++            if record.kind != "item_name" or not record.markup:
++                continue
++            name = record.raw_text_joined.strip()
++            if record.status == records.TRANSLATED:
++                waiting[name].add(batch_of(record))
++            else:
++                shown = visible_text(record.translation).strip() if record.status == records.PATCHED else name
++                places[name][shown].append(record)
++        for name, found in sorted(places.items()):
++            if len(found) > 1:
++                rare = min(found.values(), key=len)[0]  # 最少的那一種多半就是漏改的
++                variants = "、".join(f"「{shown}」{len(group)} 處" for shown, group in found.items())
++                message = f"物品「{name}」在地圖裡有不同的名稱：{variants}（例如 {rare.place}）"
++                yield Issue("name", rare.file, rare.line, message)
++        # 只寫入部分批次時，同一種物品會有的是中文、有的還是英文
++        mixed = {name for name in waiting if any(shown != name for shown in places.get(name, ()))}
++        if mixed:
++            batches = "、".join(map(str, sorted(set().union(*(waiting[name] for name in mixed)))))
++            self.notices.append(f"第 {batches} 批還沒寫入，有 {len(mixed)} 種同名的物品名稱不一致，寫完再匯出")
++
++    def _item_models(self) -> Iterator[Issue]:
++        """資源包依名稱選擇模型的條件，要包含地圖裡用到的譯名。"""
++        for file in self.patcher.model_files():
++            expected, clashes = self.patcher.item_model(file)
++            line = LineIndex(expected)
++            for clash in clashes:
++                message = f"「{clash.name}」和「{clash.other}」都翻成「{clash.target}」，資源包無法用名稱分辨；請改成不同的譯名"
++                yield Issue("model", file, line(clash.position), message)
++            try:
++                current = itemmodel.names_in(self.extractor.read(file))
++            except (ComponentError, UnicodeDecodeError, OSError):
++                continue  # 前面已經回報
++            missing = [shown for key, shown in itemmodel.names_in(expected).items() if key not in current]
++            if missing:
++                names = "、".join(f"「{shown}」" for shown in missing[:5])
++                message = f"選擇模型的條件少了 {len(missing)} 個名稱：{names}；這些物品會失去自訂的外觀"
++                yield Issue("model", file, 1, message)
++
+     def _world_files(self) -> Iterator[Issue]:
+         """改寫過的世界存檔：每個區塊都要能讀取。原本就損壞的區塊在抽取時已經記錄。"""
+         for file, path in self.extractor.files.items():
+diff --git a/src/anvill10n/workspace.py b/src/anvill10n/workspace.py
+index 1fca59c..258f29d 100644
+--- a/src/anvill10n/workspace.py
++++ b/src/anvill10n/workspace.py
+@@ -8,6 +8,8 @@
+       packs/        不在存檔裡、另外指定的資源包
+       l10n/map.json 還原成原本形式需要的資訊
+       out/          匯出結果（不進 git）
++      .lock         正在使用這個工作區的程序會鎖住它（不進 git）
++      unfinished.json  寫到一半、還沒完成的指令；平常不存在（不進 git）
+       .git          這張地圖自己的版本紀錄，標籤 baseline 是匯入時的狀態
+ 
+ 原始地圖只讀取，不寫入。
+@@ -28,7 +30,7 @@ import time
+ import warnings
+ import zipfile
+ import zlib
+-from collections.abc import Iterator, Sequence
++from collections.abc import Iterator, Mapping, Sequence
+ from contextlib import contextmanager
+ from dataclasses import dataclass, field
+ from pathlib import Path, PurePosixPath
+@@ -44,6 +46,8 @@ MAX_PATH = 240  # Windows 傳統路徑上限是 260，保留餘裕給暫存檔
+ BASELINE = "baseline"
+ RAW = "__raw__"  # 檔名無法直接放在磁碟上的檔案，改以編號存放
+ MANIFEST = "l10n/map.json"
++LOCK = ".lock"
++UNFINISHED = "unfinished.json"
+ 
+ _CHUNK = 1024 * 1024
+ _RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?", re.IGNORECASE)
+@@ -478,6 +482,8 @@ def _usable(part: str) -> bool:
+ def export(workspace: Path, out: Path | None = None) -> Path:
+     """把工作區還原成原本的形式（資料夾或 zip）。不會覆蓋已存在的檔案。"""
+     manifest = read_manifest(workspace)
++    if problem := unfinished_problem(workspace):
++        raise WorkspaceError(problem)
+     source = manifest["source"]
+     out = Path(out) if out is not None else workspace / "out" / source["name"]
+     if out.exists():
+@@ -625,6 +631,78 @@ def _zip_info(record: dict) -> zipfile.ZipInfo:
+     return info
+ 
+ 
++# ---------------------------------------------------------------- 同時執行與中斷
++
++
++@contextmanager
++def lock(workspace: Path) -> Iterator[None]:
++    """同一個工作區一次只讓一個程序使用；已經有人在用時丟出 WorkspaceError。
++
++    每個步驟都是讀入整份 strings.jsonl、處理、再存回去，兩個指令同時執行時，後存的會蓋掉
++    先存的。使用作業系統的檔案鎖，所以程式當掉時會自動解除。
++    """
++    read_manifest(workspace)
++    with (workspace / LOCK).open("a+b") as file:
++        try:
++            _lock(file)
++        except OSError as error:
++            raise WorkspaceError(f"另一個指令正在使用這個工作區，請等它完成再執行：{workspace}") from error
++        try:
++            yield
++        finally:
++            _lock(file, release=True)
++
++
++def _lock(file, *, release: bool = False) -> None:
++    if os.name == "nt":
++        import msvcrt
++
++        file.seek(0)
++        msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK if release else msvcrt.LK_NBLCK, 1)
++    else:
++        import fcntl
++
++        fcntl.flock(file, fcntl.LOCK_UN if release else fcntl.LOCK_EX | fcntl.LOCK_NB)
++
++
++def begin_change(workspace: Path, command: str, hashes: Mapping[str, str]) -> None:
++    """開始寫入地圖之前留下記號；到 finish_change 為止如果中斷，地圖可能只改了一半。
++
++    command 是重新執行就能完成的指令；hashes 是打算寫入的檔案與內容的 SHA-256，之後才認得
++    出哪些檔案是自己寫的。
++    """
++    _save_unfinished(workspace, {**unfinished(workspace), command: dict(hashes)})
++
++
++def finish_change(workspace: Path, command: str | None = None) -> None:
++    """command 已經完成；省略時代表地圖已經還原，先前沒做完的都不必再做。"""
++    left = {} if command is None else unfinished(workspace)
++    left.pop(command, None)
++    _save_unfinished(workspace, left)
++
++
++def unfinished(workspace: Path) -> dict[str, dict[str, str]]:
++    """中斷而沒有完成的指令 → 它打算寫入的檔案。"""
++    path = workspace / UNFINISHED
++    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
++
++
++def unfinished_problem(workspace: Path) -> str | None:
++    if commands := "、".join(sorted(unfinished(workspace))):
++        return f"先前的寫入中斷了，地圖可能只改了一半；請重新執行 {commands}，或用 rollback 還原"
++    return None
++
++
++def _save_unfinished(workspace: Path, content: dict) -> None:
++    path = workspace / UNFINISHED
++    if not content:
++        path.unlink(missing_ok=True)
++        return
++    temporary = path.with_suffix(".tmp")
++    temporary.write_text(json.dumps(content, ensure_ascii=False, indent=1), encoding="utf-8")
++    os.replace(temporary, path)
++
++
+ # ---------------------------------------------------------------- 工作區紀錄
+ 
+ 
+@@ -737,7 +815,7 @@ def _init_git(workspace: Path) -> None:
+     # info/attributes 優先於地圖自帶的 .gitattributes，確保 git 不改動任何位元組
+     attributes = "* -text -ident -filter -working-tree-encoding\n"
+     (info / "attributes").write_text(attributes, encoding="utf-8", newline="\n")
+-    (info / "exclude").write_text("/out/\n", encoding="utf-8", newline="\n")
++    (info / "exclude").write_text(f"/out/\n/{LOCK}\n/{UNFINISHED}\n", encoding="utf-8", newline="\n")
+     commit(workspace, "baseline: 匯入原始地圖")
+     _git(workspace, "tag", BASELINE)
+ 
+diff --git a/tests/test_item_models.py b/tests/test_item_models.py
+new file mode 100644
+index 0000000..6e8d271
+--- /dev/null
++++ b/tests/test_item_models.py
+@@ -0,0 +1,122 @@
++"""資源包依物品名稱選擇模型：名稱翻譯後，自訂的外觀不能消失。"""
++
++import json
++import zipfile
++
++import pytest
++from helpers import contents, edit_zip, translated_workspace
++
++from anvill10n import records
++from anvill10n.extract import extract, itemmodel
++from anvill10n.extract.jsonfile import parse
++from anvill10n.patch import BATCHES, apply, sync_after_rollback
++from anvill10n.validate import validate
++from anvill10n.workspace import export, rollback
++
++META = b'{"pack":{"pack_format":64,"description":"Pack"}}'
++SWORD = "map/resources.zip/assets/quest/items/sword.json"
++RUSTY = {"text": "Rusty Sword", "italic": False}  # 和 shop.mcfunction、箱子裡的物品相同
++
++
++def model(*whens, component="minecraft:custom_name") -> str:
++    """外面多包一層，條件不一定在最上層。"""
++    cases = [{"when": when, "model": {"type": "minecraft:model", "model": f"quest:item/{index}"}} for index, when in enumerate(whens)]
++    select = {"type": "minecraft:select", "property": "minecraft:component", "component": component, "cases": cases}
++    return json.dumps({"model": {"type": "minecraft:composite", "models": [select]}}, ensure_ascii=False)
++
++
++def whens(text: str) -> list:
++    return [case["when"] for case in json.loads(text)["model"]["models"][0]["cases"]]
++
++
++def test_translated_names_are_added_to_the_conditions():
++    names = {"Frost Blade": {"冰霜之刃"}, "Old Key": {"舊鑰匙"}}
++    text, clashes = itemmodel.add_names(
++        model("Frost Blade", ["Old Key", "Key"], {"text": "Frost Blade", "color": "aqua"}, "Untouched"), names, "snbt"
++    )
++    assert whens(text) == [
++        ["Frost Blade", "冰霜之刃"],
++        ["Old Key", "Key", "舊鑰匙"],
++        [{"text": "Frost Blade", "color": "aqua"}, {"text": "冰霜之刃", "color": "aqua"}],
++        "Untouched",
++    ]
++    assert clashes == []
++
++
++def test_nothing_else_in_the_file_changes():
++    source = "\ufeff" + json.dumps(json.loads(model("Frost Blade", "Other")), indent=4)
++    text, _ = itemmodel.add_names(source, {"Frost Blade": {"冰霜之刃"}}, "snbt")
++    assert text == source.replace('"Frost Blade"', '["Frost Blade","冰霜之刃"]')
++    assert itemmodel.add_names(source, {"Elsewhere": {"別處"}}, "snbt") == (source, [])
++
++
++def test_two_items_with_the_same_translation_are_reported():
++    """同一個值不能出現在兩個條件裡。"""
++    names = {"Old Key": {"舊鑰匙"}, "Ancient Key": {"舊鑰匙"}}
++    text, [clash] = itemmodel.add_names(model("Old Key", "Ancient Key"), names, "snbt")
++    assert whens(text) == [["Old Key", "舊鑰匙"], "Ancient Key"]
++    assert (clash.name, clash.other, clash.target) == ("Ancient Key", "Old Key", "舊鑰匙")
++
++
++def test_conditions_on_other_components():
++    lore = parse(model(["Still sharp enough."], component="minecraft:lore"))
++    assert [node.plain() for node in itemmodel.other_conditions(lore)] == [["Still sharp enough."]]
++    assert list(itemmodel.other_conditions(parse(model("Frost Blade")))) == []
++
++
++@pytest.fixture
++def workspace(tmp_path):
++    files = {"pack.mcmeta": META, "assets/quest/items/sword.json": model(RUSTY, "Never Given").encode()}
++    return translated_workspace("snbt_1_21_8", tmp_path, lambda world: edit_zip(world / "resources.zip", files))
++
++
++def translation(path, name: str) -> str:
++    [text] = {r.translation for r in records.load(path) if r.raw_text_joined == name and r.kind == "item_name"}
++    return text
++
++
++def test_items_keep_their_model(workspace, tmp_path):
++    for batch in BATCHES:
++        apply(workspace, batch)
++        assert not [i for i in validate(workspace).new_issues if i.kind == "model"]
++    expected = [[RUSTY, {**RUSTY, "text": translation(workspace, "Rusty Sword")}], "Never Given"]
++    assert whens((workspace / SWORD).read_text(encoding="utf-8")) == expected
++    with zipfile.ZipFile(export(workspace) / "resources.zip") as pack:
++        assert whens(pack.read("assets/quest/items/sword.json").decode()) == expected
++    assert [apply(workspace, batch).files for batch in BATCHES] == [[], [], [], []]
++
++
++def test_conditions_follow_a_changed_translation_and_a_rollback(workspace, tmp_path):
++    for batch in BATCHES:
++        apply(workspace, batch)
++    found = records.load(workspace)
++    for record in found:
++        if record.raw_text_joined == "Rusty Sword":
++            record.translation = "生鏽的劍"
++    records.save(workspace, found)
++    apply(workspace, 2), apply(workspace, 3)
++    assert whens((workspace / SWORD).read_text(encoding="utf-8"))[0] == [RUSTY, {**RUSTY, "text": "生鏽的劍"}]
++    rollback(workspace)
++    sync_after_rollback(workspace)
++    [source] = (tmp_path / "source").iterdir()
++    assert contents(export(workspace)) == contents(source)
++
++
++def test_validate_reports_a_missing_condition(workspace):
++    for batch in BATCHES:
++        apply(workspace, batch)
++    (workspace / SWORD).write_text(model(RUSTY, "Never Given"), encoding="utf-8")
++    [issue] = validate(workspace).new_issues
++    assert issue.kind == "model" and translation(workspace, "Rusty Sword") in issue.message
++
++
++def test_text_used_by_other_conditions_stays_in_english(tmp_path):
++    """依說明文字選擇模型的條件不會改寫，所以說明文字也不能翻譯。"""
++    files = {
++        "pack.mcmeta": META,
++        "assets/quest/items/sword.json": model(["Still sharp enough."], component="minecraft:lore").encode(),
++    }
++    path = translated_workspace("snbt_1_21_8", tmp_path, lambda world: edit_zip(world / "resources.zip", files))
++    [lore] = [r for r in records.load(path) if r.raw_text_joined == "Still sharp enough."]
++    assert (lore.status, lore.reason) == ("logic_bound", "item_model")
++    assert extract(path).references["Still sharp enough."][0]["reason"] == "item_model"
+diff --git a/tests/test_recovery.py b/tests/test_recovery.py
+new file mode 100644
+index 0000000..856171e
+--- /dev/null
++++ b/tests/test_recovery.py
+@@ -0,0 +1,211 @@
++"""同時執行、中途中斷、改回原文，以及人工修改：譯文不能遺失，地圖不能只改一半。"""
++
++import struct
++
++import pytest
++from build_maps import nbt_bytes, region_bytes
++from helpers import contents, git, translated_workspace
++
++from anvill10n import patch, records
++from anvill10n.cli import main
++from anvill10n.engines import FakeEngine
++from anvill10n.extract import extract
++from anvill10n.patch import BATCHES, apply, sync_after_rollback
++from anvill10n.translate import translate
++from anvill10n.validate import validate
++from anvill10n.workspace import WorkspaceError, export, lock, rollback, unfinished
++
++FUNCTIONS = "map/datapacks/quest.zip/data/quest/function"
++TALK = f"{FUNCTIONS}/talk/1.mcfunction"
++
++
++@pytest.fixture
++def workspace(tmp_path):
++    return translated_workspace("snbt_1_21_8", tmp_path)
++
++
++def edit(path, change) -> list[records.Record]:
++    """change 修改紀錄並回傳真；回傳改過的紀錄。"""
++    found = records.load(path)
++    changed = [record for record in found if change(record)]
++    records.save(path, found)
++    return changed
++
++
++# ---------------------------------------------------------------- 同時執行
++
++
++@pytest.mark.parametrize("command", [["apply", "--batch", "2"], ["translate", "--engine", "fake"], ["export"], ["extract"]])
++def test_only_one_command_at_a_time(command, workspace, capsys):
++    before = contents(workspace / "map"), records.load(workspace)
++    name, *options = command
++    with lock(workspace):
++        assert main([name, str(workspace), *options]) == 1
++    assert "另一個指令正在使用" in capsys.readouterr().err
++    assert (contents(workspace / "map"), records.load(workspace)) == before
++    assert main(["apply", str(workspace), "--batch", "2"]) == 0  # 用完就解除
++    assert git(workspace, "status", "--porcelain") == ""
++
++
++def test_edits_made_while_waiting_for_the_model_are_kept(workspace):
++    edit(workspace, lambda r: r.status == "translated" and (setattr(r, "status", "pending"), setattr(r, "translation", None)))
++
++    class Slow(FakeEngine):
++        def translate(self, batches):
++            def by_hand(record):
++                if record.raw_text_joined == "Chapter One":
++                    record.status, record.translation = "translated", "人工譯文"
++
++            edit(workspace, by_hand)
++            return super().translate(batches)
++
++    translate(workspace, Slow(), None)
++    found = {r.raw_text_joined: r for r in records.load(workspace)}
++    assert found["Chapter One"].translation == "人工譯文"
++    assert not [r for r in found.values() if r.status == "pending"]
++
++
++# ---------------------------------------------------------------- 中途中斷
++
++
++def interrupted_apply(path, batch, monkeypatch, after: int) -> None:
++    """寫了 after 個檔案後中斷。"""
++    original, count = patch.write_atomic, iter(range(after))
++
++    def write(target, data):
++        if next(count, None) is None:
++            raise KeyboardInterrupt
++        original(target, data)
++
++    with monkeypatch.context() as context, pytest.raises(KeyboardInterrupt):
++        context.setattr(patch, "write_atomic", write)
++        apply(path, batch)
++
++
++@pytest.mark.parametrize("after", [0, 1, 3])
++def test_a_half_written_map_is_not_exported(after, workspace, tmp_path, monkeypatch):
++    interrupted_apply(workspace, 2, monkeypatch, after)
++    with pytest.raises(WorkspaceError, match="重新執行 apply --batch 2"):
++        export(workspace)
++    assert [issue.kind for issue in validate(workspace).new_issues].count("unfinished") == 1
++    apply(workspace, 3)  # 先做別的批次也沒關係，但第 2 批還是要補完
++    assert list(unfinished(workspace)) == ["apply --batch 2"]
++    edit(workspace, lambda r: r.raw_text_joined == "Chapter One" and (setattr(r, "translation", "第一章"), True))
++    apply(workspace, 2)
++    assert "第一章" in (workspace / FUNCTIONS / "intro.mcfunction").read_text(encoding="utf-8")
++    assert validate(workspace).new_issues == [] and export(workspace).exists()
++
++
++def test_rollback_after_an_interruption(workspace, tmp_path, monkeypatch):
++    interrupted_apply(workspace, 2, monkeypatch, 1)
++    rollback(workspace)
++    sync_after_rollback(workspace)
++    [source] = (tmp_path / "source").iterdir()
++    assert contents(export(workspace)) == contents(source)
++    assert "patched" not in {r.status for r in records.load(workspace)}
++
++
++# ---------------------------------------------------------------- 改回原文
++
++
++@pytest.mark.parametrize("status", ["skip", "pending"])
++def test_removed_translations_leave_the_map(status, workspace):
++    """檔案裡唯一的譯文拿掉之後，也要重新產生。"""
++    original = (workspace / TALK).read_bytes()
++    apply(workspace, 2)
++    assert (workspace / TALK).read_bytes() != original
++    assert edit(workspace, lambda r: f"map/{r.file}" == TALK and (setattr(r, "status", status), setattr(r, "translation", None)))
++    assert apply(workspace, 2).files == [TALK]
++    assert (workspace / TALK).read_bytes() == original
++
++
++@pytest.mark.parametrize("change", ["skip", "different"])
++def test_both_sides_of_a_mechanism_go_back_together(change, workspace):
++    """拿掉其中一筆，或同名的兩筆改成不同的譯名：顯示與比對都要回到原文。"""
++    shop = workspace / FUNCTIONS / "shop.mcfunction"
++    for batch in BATCHES:
++        apply(workspace, batch)
++    assert "Old Key" not in shop.read_text(encoding="utf-8")
++
++    def remove(record):
++        if record.raw_text_joined == "Old Key" and record.source_type == "mcfunction":
++            if change == "skip":
++                record.status, record.translation = "skip", None
++            else:
++                record.translation = "另一把鑰匙"
++            return True
++
++    assert edit(workspace, remove)
++    for batch in BATCHES:
++        apply(workspace, batch)
++    text = shop.read_text(encoding="utf-8")
++    kept = "Old Key" if change == "skip" or text.count("Old Key") else "另一把鑰匙"
++    assert text.count(kept) == 2
++    assert not [issue for issue in validate(workspace).new_issues if issue.kind == "pair"]
++
++
++def large_chunk(world) -> None:
++    """超過 1 MB 的區塊，內容在另外的 c.0.-32.mcc。"""
++    size = 1_100_000
++    raw = nbt_bytes('{DataVersion:4440,block_entities:[{id:"minecraft:chest",x:1,y:1,z:-500,CustomName:"Huge Vault"}],pad:[B;1b]}')
++    start = raw.index(b"\x07\x00\x03pad") + 6
++    raw = raw[:start] + struct.pack(">i", size) + bytes(size) + raw[start + 5 :]
++    (world / "region/r.0.-1.mca").write_bytes(region_bytes({0: b""}, 3 | 128))  # 3 是不壓縮，128 是另外存放
++    (world / "region/c.0.-32.mcc").write_bytes(raw)
++
++
++def test_large_chunks_are_rebuilt_from_the_original(tmp_path):
++    path = translated_workspace("snbt_1_21_8", tmp_path, large_chunk)
++    large = path / "map/region/c.0.-32.mcc"
++    original = large.read_bytes()
++    apply(path, 3)
++    translated = large.read_bytes()
++    assert b"Huge Vault" not in translated
++    assert (apply(path, 3).files, large.read_bytes()) == ([], translated)
++    assert edit(path, lambda r: r.raw_text_joined == "Huge Vault" and (setattr(r, "status", "skip"), setattr(r, "translation", None)))
++    assert apply(path, 3).files == ["map/region/c.0.-32.mcc"]
++    assert large.read_bytes() == original
++
++
++# ---------------------------------------------------------------- 人工決定
++
++
++def test_extracting_again_keeps_decisions_made_by_hand(workspace):
++    def decide(record):
++        if record.raw_text_joined == "Chapter One":
++            record.status, record.translation = "skip", None
++            return True
++        if record.raw_text_joined == "=== 100% ===":  # 程式認為沒有文字，使用者不同意
++            assert record.status == "skip"
++            record.status, record.translation = "translated", "＝＝＝ 100% ＝＝＝"
++            return True
++
++    decided = {r.uid: (r.status, r.translation) for r in edit(workspace, decide)}
++    assert len(decided) == 2
++    extract(workspace)
++    after = {r.uid: (r.status, r.translation) for r in records.load(workspace)}
++    assert {uid: after[uid] for uid in decided} == decided
++
++
++# ---------------------------------------------------------------- 同名物品
++
++
++def test_one_item_with_two_names_is_reported(workspace):
++    apply(workspace, 2)
++    report = validate(workspace)
++    assert report.new_issues == []  # 只寫入部分批次不算錯誤，但要提醒
++    assert "第 3 批還沒寫入" in " ".join(report.notices)
++    for batch in BATCHES:
++        apply(workspace, batch)
++    report = validate(workspace)
++    assert (report.new_issues, report.notices) == ([], [])
++
++    def rename(record):
++        if record.raw_text_joined == "Rusty Sword" and record.source_type == "mcfunction":
++            record.translation = "生鏽的劍"
++            return True
++
++    assert edit(workspace, rename)
++    apply(workspace, 2)
++    [issue] = validate(workspace).new_issues
++    assert issue.kind == "name" and "Rusty Sword" in issue.message and "生鏽的劍" in issue.message
+diff --git a/tests/test_translate.py b/tests/test_translate.py
+index 8f6011d..7ade6a2 100644
+--- a/tests/test_translate.py
++++ b/tests/test_translate.py
+@@ -228,18 +228,29 @@ def test_command_line(tmp_path, capsys):
+ # ---------------------------------------------------------------- Gemini（不連網）
+ 
+ FAKE_AGY = '''
+-import json, pathlib, re, sys
++import json, os, pathlib, sys, uuid
++here = pathlib.Path(__file__).parent
+ prompt = sys.argv[sys.argv.index("-p") + 1]
+-state = pathlib.Path(__file__).with_name("calls.txt")
++state = here / "calls.txt"
+ calls = state.read_text().split() if state.exists() else []
+-limit = int(pathlib.Path(__file__).with_name("limit.txt").read_text())
+-if len(calls) >= limit:
++if len(calls) >= int((here / "limit.txt").read_text()):
+     print("RESOURCE_EXHAUSTED: quota exceeded (429)", file=sys.stderr); sys.exit(1)
+ items = [json.loads(line) for line in prompt.split("\\n") if line.startswith('{"id"')]
+ state.write_text(" ".join([*calls, *(item["id"] for item in items)]))
++mode = (here / "mode.txt").read_text()
++if mode == "offline":
++    print("network unreachable", file=sys.stderr); sys.exit(1)
++name = f"conversation-{uuid.uuid4().hex}"
++if mode != "unguarded":  # 批次工具會核對對話紀錄，確認模型沒有動用工具
++    logs = pathlib.Path(os.environ["RGS_AGY_BRAIN"], name, ".system_generated", "logs")
++    logs.mkdir(parents=True)
++    step = {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": []}
++    (logs / "transcript_full.jsonl").write_text(json.dumps(step))
++text = "still English" if mode == "bad" else "譯文"
+ answer = [{"id": item["id"], "strings": [
+-    {"uid": s["uid"], "action": "TRANSLATE", "text": "譯文"} for s in item["strings"]]} for item in items]
+-print(json.dumps({"status": "SUCCESS", "structured_output": {"items": answer}}))
++    {"uid": s["uid"], "action": "TRANSLATE", "text": text} for s in item["strings"]]} for item in items]
++output = {"items": [] if mode == "silent" else answer}
++print(json.dumps({"conversation_id": name, "status": "SUCCESS", "structured_output": output}))
+ '''
+ 
+ 
+@@ -251,7 +262,10 @@ def agy(tmp_path, monkeypatch):
+     folder = tmp_path / "agy"
+     folder.mkdir()
+     (folder / "agy.py").write_text(FAKE_AGY, encoding="utf-8")
++    (folder / "limit.txt").write_text("99")
++    (folder / "mode.txt").write_text("")
+     monkeypatch.setenv("RGS_AGY", str(folder / "agy.py"))
++    monkeypatch.setenv("RGS_AGY_BRAIN", str(folder / "brain"))
+     monkeypatch.setattr(GeminiEngine, "prepare", lambda self: None)
+     return folder
+ 
+@@ -285,6 +299,39 @@ def test_replies_survive_an_interrupted_run(workspace, agy, tmp_path):
+         assert states(path) == [("translated", "譯文")]
+ 
+ 
++@pytest.mark.parametrize("mode, reason", [("offline", "連不上模型"), ("unguarded", "提前停止")])
++def test_tool_failure_is_not_a_bad_translation(workspace, agy, tmp_path, mode, reason):
++    """網路或工具出錯時要說出來；文字維持待翻譯，修好後重跑就能完成。"""
++    path = workspace(record("Text"))
++    (agy / "mode.txt").write_text(mode)
++    with pytest.raises(EngineError, match=reason):
++        translate(path, GeminiEngine(tmp_path / "work"), None)
++    assert states(path) == [("pending", None)]
++    (agy / "mode.txt").write_text("")
++    translate(path, GeminiEngine(tmp_path / "work"), None)
++    assert states(path) == [("translated", "譯文")]
++
++
++def test_a_text_the_model_never_answers_does_not_block_the_rest(workspace, agy, tmp_path):
++    path = workspace(record("Text"))
++    (agy / "mode.txt").write_text("silent")
++    translate(path, GeminiEngine(tmp_path / "work"), None)
++    assert states(path) == [("guard_failed", None)]
++
++
++def test_retry_asks_the_model_again(workspace, agy, tmp_path):
++    """重翻不合格的文字時，不能拿到上次留下的回覆。"""
++    path = workspace(record("Text"))
++    (agy / "mode.txt").write_text("bad")
++    translate(path, GeminiEngine(tmp_path / "work"), None)
++    assert states(path)[0][0] == "guard_failed"
++    calls = (agy / "calls.txt").read_text().split()
++    assert len(calls) == len(set(calls)) == 3  # 每次重送都真的問了模型
++    (agy / "mode.txt").write_text("")
++    translate(path, GeminiEngine(tmp_path / "work"), None, retry_failed=True)
++    assert states(path) == [("translated", "譯文")]
++
++
+ def test_missing_tool_is_explained(tmp_path, monkeypatch):
+     monkeypatch.chdir(tmp_path)
+     with pytest.raises(EngineError, match="設定檔"):

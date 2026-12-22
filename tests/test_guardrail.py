@@ -20,7 +20,7 @@ GOOD = [
     ("Press X", "按 X 鍵", "tellraw"),
     ("One\u2028Two", "一\u2028二", "tellraw"),  # 原文就有的特殊字元可以保留
     ("Taiwan 台湾 text", "台湾文字", "tellraw"),  # 原文就有的字不算
-    ("Hidden Library\nof Cosmos", "宇宙隱藏圖書館", "sign"),  # 告示牌可以重新分行
+    ("Silent Archive\nof Tides", "潮汐寂靜檔案館", "sign"),  # 告示牌可以重新分行
     ("Gate", "通往\n大門", "sign"),
     ("x" * 1000, "字" * 21_845, "book"),
 ]

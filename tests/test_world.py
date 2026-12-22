@@ -111,7 +111,7 @@ def patched(tmp_path):
     path = translated_workspace("snbt_1_21_8", tmp_path)
     found = records.load(path)
     chosen = {
-        "Hidden Library\nof Cosmos": "宇宙的\n隱藏圖書館",
+        "Silent Archive\nof Tides": "潮汐的\n寂靜檔案館",
         "[ TALK ]": "[ 交談 ]",
         "Fisher's\nHut": "漁夫小屋",
         "Dear diary,\nthe well ran dry.": "親愛的日記，\n井乾了。",
@@ -125,7 +125,7 @@ def patched(tmp_path):
 
 
 def test_signs(patched):
-    assert block(patched, 3)["front_text"]["messages"] == ["", "宇宙的", "隱藏圖書館", ""]
+    assert block(patched, 3)["front_text"]["messages"] == ["", "潮汐的", "寂靜檔案館", ""]
     assert block(patched, 3)["back_text"]["messages"] == ["", "", "", ""]
     messages = block(patched, 4)["front_text"]["messages"]
     assert messages[0] == " " and messages[3] == ""
@@ -172,7 +172,7 @@ def test_entities_spawners_and_nested_items(patched):
     texts = translations(patched)
     villager, display, pig = read(patched, ENTITIES, 0)["Entities"]
     assert villager["CustomName"] == texts["Trader Joe"]
-    assert villager["Offers"]["Recipes"][0]["sell"]["components"]["minecraft:custom_name"] == texts["Vigor Potion"]
+    assert villager["Offers"]["Recipes"][0]["sell"]["components"]["minecraft:custom_name"] == texts["Brisk Tonic"]
     assert display["text"] == {"text": texts["Welcome to town"], "color": "gold"}
     assert pig["text"] == "not shown"
     spawner = block(patched, 20, chunk=33)

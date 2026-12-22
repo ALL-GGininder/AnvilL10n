@@ -140,8 +140,8 @@ def sign(messages, text_format="snbt"):
 @pytest.mark.parametrize(
     ("before", "markup", "after"),
     [
-        (["", "Hidden Library", "of Cosmos", ""], "宇宙的\n隱藏圖書館", ["", "宇宙的", "隱藏圖書館", ""]),
-        (["", "Hidden Library", "of Cosmos", ""], "宇宙隱藏圖書館", ["", "宇宙隱藏圖書館", "", ""]),
+        (["", "Silent Archive", "of Tides", ""], "潮汐的\n寂靜檔案館", ["", "潮汐的", "寂靜檔案館", ""]),
+        (["", "Silent Archive", "of Tides", ""], "潮汐寂靜檔案館", ["", "潮汐寂靜檔案館", "", ""]),
         (["", "", "Two", "lines"], "一\n二\n三", ["", "一", "二", "三"]),
         (["", "", "", "End"], "一\n二", ["", "", "一", "二"]),
         (["One"], "一", ["一"]),

@@ -6,3 +6,12 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .hypothesis/
+
+# 含官方材質的樣張與中間檔，只留在本機
+/design/S0/out/
+/design/S0/build/
+/debug/**/*.png
+/cache/
+node_modules/
+target/
+/dist/

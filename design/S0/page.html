@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<meta charset="utf-8">
+<title>S0 樣張</title>
+<!-- 尺寸寫成「20g」＝20 個 GUI 像素，由 make_samples.py 換算。文字全部自編。 -->
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:#000}
+body{image-rendering:pixelated;-webkit-user-select:none}
+i{font-style:normal}u{text-decoration:none}
+
+/* 字型方案：A 遊戲字型，B 俐方體 11 號。.mc 固定用遊戲字型（說明框） */
+.fA{--fs:8;--lh:10;--face:Game}
+.fB{--fs:12;--lh:14;--face:Cubic}
+.mc{--fs:8;--lh:10;--face:Game}
+.uni,.mc.uni{--face:Uni}
+.t{font:calc(var(--fs)*var(--g))/calc(var(--lh)*var(--g)) var(--face),"Microsoft JhengHei UI";color:var(--c,#fff);white-space:nowrap;font-synthesis:none}
+/* 濾鏡去掉 ClearType 和灰階毛邊，並畫出遊戲的陰影（文字顏色÷4）：英數位移 1 個 GUI 像素，中文半個 */
+.t u{filter:url(#s1)}.t i{filter:url(#s5)}
+.wrap{white-space:normal}.mc{white-space:pre}
+.gray{--c:#a0a0a0}.soft{--c:#d0d0d0}.yel{--c:#ffff55}.red{--c:#ff5555}.grn{--c:#80ff20}
+.ink{--c:var(--panel-ink)}.row-ink{--c:var(--ench-ink)}
+.flat u,.flat i,.ink u,.ink i,.row-ink u,.row-ink i{filter:url(#s0)}
+.vanilla{--panel-ink:#404040;--ench-ink:#231a08;--line:#ffffff2e;--accent:#fff}
+.builtin{--panel-ink:#1b202a;--ench-ink:#11141b;--line:#66748f66;--accent:#ffa63d}
+
+/* 材質：畫在 ::before，不影響內容排版 */
+[class*="s-"]{position:relative;isolation:isolate}
+[class*="s-"]::before{content:"";position:absolute;inset:0;z-index:-1}
+
+/* 外框一定要指定字級與行高，否則瀏覽器會用預設行高，縮放後行距不同 */
+#w{position:relative;font:calc(var(--fs)*var(--g))/calc(var(--lh)*var(--g)) var(--face);display:flex;flex-direction:column;overflow:hidden}
+#bg{position:absolute;inset:0;z-index:-2}
+#bg::after{content:"";position:absolute;inset:0;background:var(--dim)}
+#w{isolation:isolate}
+.sep{height:2g;flex:none}
+.top{display:flex;align-items:flex-end;gap:1g;height:27g;padding:0 6g;flex:none}
+.top .tools{margin-left:auto;display:flex;gap:4g;align-self:center}
+.tab{height:24g;width:92g;display:flex;align-items:center;justify-content:center}
+.load{display:flex;flex-direction:column;align-items:center;gap:1g}.load .xp{width:76g;overflow:hidden}.load .s-xp{width:182g;height:5g}
+.btn{height:20g;padding:0 8g;display:flex;align-items:center;justify-content:center;gap:4g;flex:none}
+.body{flex:1;min-height:0;display:flex;gap:4g}
+.left{width:150g;padding:7g 8g;display:flex;flex-direction:column;gap:4g;flex:none;overflow:hidden}
+.mid{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14g}
+.right{width:134g;padding:7g 7g 7g 8g;margin:4g 4g 4g 0;flex:none;display:flex;flex-direction:column;gap:4g;min-height:0}
+.foot{padding:5g 6g 5g;flex:none}
+.foot .line{display:flex;gap:4g;margin-top:3g}
+.fld{height:20g;padding:0 5g;display:flex;align-items:center;min-width:0;overflow:hidden}
+/* 「…」由瀏覽器加上，不在 u、i 裡，所以外層也要套濾鏡 */
+.fld .t{overflow:hidden;text-overflow:ellipsis;filter:url(#s0)}
+.pair{display:flex;gap:4g}.grow{flex:1;min-width:0}
+.swatch{width:20g;height:20g;flex:none;padding:3g}.swatch b{display:block;height:100%;background:#ffaa00}
+.sld{height:20g;display:flex;align-items:center;justify-content:center}
+.sld .knob{position:absolute;top:0;width:8g;height:20g;z-index:-1}
+.chkrow{display:flex;align-items:center;gap:6g}.chk{width:20g;height:20g;flex:none}
+.ico{width:9g;height:9g;flex:none}
+.small .item{width:80g;height:80g}.small .mid{gap:6g}
+
+/* 物品與說明框 */
+.item{width:112g;height:112g;position:relative;flex:none}
+.item>b{position:absolute;inset:0}
+.glint{position:absolute;inset:0;-webkit-mask:var(--m) 0 0/100% 100%;mix-blend-mode:screen;opacity:.5}
+.glint::before{content:"";position:absolute;inset:0;background-size:256g;image-rendering:auto}
+.tipbox{position:relative;padding:12g}
+.tipbox>.skin{position:absolute;inset:0}
+.tipbox .t{display:block}.tipbox .t:first-of-type{margin-bottom:2g}
+.tipbox .gap{height:10g}
+
+/* 附魔清單 */
+.list{flex:1;min-height:0;display:flex;gap:3g}
+.rows{width:108g;overflow:hidden;display:flex;flex-direction:column;gap:1g}
+.ench{height:19g;flex:none;display:flex;align-items:center;gap:5g;padding:0 6g 0 2g}
+.ench .i-book{width:16g;height:16g;flex:none}
+.ench .lv{margin-left:auto;display:flex}
+.other{height:14g;display:flex;align-items:flex-end;flex:none}
+.scr{width:6g;flex:none}.scr>div{height:46%}
+.dark .ench{padding-left:3g}
+.dark .ench.on{background:#000;box-shadow:inset 0 0 0 1g #fff}
+
+/* 彈窗 */
+.shade{position:absolute;inset:0;background:#000000a8;display:flex;align-items:center;justify-content:center}
+.pop{width:236g;padding:11g 12g;display:flex;flex-direction:column;gap:7g}
+.msg{display:flex;gap:6g;align-items:flex-start}.msg .ico{margin-top:calc((var(--lh) - 9)*var(--g)/2)}
+.bad::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 1g #ff5555}
+.ends{display:flex;gap:6g;margin-top:3g}.ends .btn{flex:1}
+.head{display:flex;align-items:center;gap:6g}.head .i-book{width:16g;height:16g}
+
+/* 元件總表 */
+.sheet{flex:1;display:grid;grid-template-columns:repeat(4,1fr);gap:8g 12g;padding:8g 10g;align-content:start;background:#0008}
+.sheet section{display:flex;flex-direction:column;gap:4g;min-width:0}
+.sheet .tab{width:auto}.sheet .pair .tab{flex:1}.sheet .toast{position:relative;width:auto}
+.menu{padding:7g;display:flex;flex-direction:column}
+.menu div{display:flex;justify-content:space-between;padding:3g 4g}.menu .on{background:#000;box-shadow:inset 0 0 0 1g var(--accent)}
+.cols{display:grid;grid-template-columns:repeat(8,1fr);gap:1g}.cols b{height:14g;border:1g solid #000}.cols .on{border-color:#fff;outline:1g solid #fff}
+.cellbox{width:18g;height:18g;padding:1g;flex:none}.cellbox>b{display:block;width:16g;height:16g}
+.hot{position:relative}.hot .hb,.hot .hf{position:absolute;inset:-3g}
+.drop{position:relative;width:74g;height:74g;padding:5g}.drop>b{display:block;width:64g;height:64g}
+.drop>b.drag{position:absolute;left:58g;top:52g;width:24g;height:24g}
+
+/* 譯文表格 */
+.xp{position:relative;width:182g;height:5g}.xp>div{position:absolute;inset:0;height:5g}
+.stage{display:flex;align-items:center;gap:10g;padding:6g 8g 5g;flex:none}
+.filter{height:20g;display:flex;align-items:center;justify-content:space-between;padding:0 8g;flex:none}
+.table{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+.tablebox{flex:1;min-width:0;display:flex}.tablebox .scr>div{height:12%}
+.tr{display:grid;grid-template-columns:86g round(down,calc((100% - 102g)/2),1g) 1fr;gap:8g;padding:5g 8g;border-bottom:1g solid var(--line);align-items:start;flex:none}
+.tr.th{padding:5g 8g 4g}
+.tr.sel{background:#000000b0}
+.note{margin-top:3g}
+.edit{min-height:calc((var(--lh)*2 + 6)*var(--g));padding:3g 5g;margin:-3g 0}
+.caret{display:inline-block;width:1g;height:calc(var(--lh)*var(--g));background:#d0d0d0;vertical-align:top}
+.sys .cell,.sys .cell .t{font:14px/21px "Microsoft JhengHei UI"}.sys .cell .t,.sys .cell .t *{filter:none}
+.sys .edit{min-height:52px}
+
+.toast{position:absolute;top:0;right:0;width:172g;padding:7g 9g 8g 18g;display:flex;flex-direction:column;gap:2g}
+</style>
+<body>
+<script>
+const q = new URLSearchParams(location.search), P = (k, d) => q.get(k) || d;
+const S = P('s', '1'), F = P('f', 'A'), BG = P('bg', 'deepslate'), EN = P('en', 'row'), SYS = P('sys', '');
+const own = S === '4' || P('th', '') === 'builtin', theme = own ? 'builtin' : 'vanilla';
+
+// 依遊戲規則把英數（u）和中文（i）分開，兩者陰影的位移不同；俐方體一律用 u，沒有遊戲時全部是 Unifont，一律用 i
+const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const game = s => own ? `<i>${esc(s)}</i>` : s.replace(/[^\x00-\x7f]+|[\x00-\x7f]+/g, m => m.charCodeAt(0) > 127 ? `<i>${esc(m)}</i>` : `<u>${esc(m)}</u>`);
+const T = (s, c = '') => `<span class="t ${c}">${F === 'A' ? game(s) : `<u>${esc(s)}</u>`}</span>`;
+const M = (s, col) => `<span class="t mc${own ? ' uni' : ''}" style="--c:${col}">${game(s)}</span>`;
+const TESTS = [['鋒利 V 攻擊傷害：7', '#ffffff', 1], ['/give @p iron_sword[max_damage=250]', '#ffffff', 1], ['在慣用手時：「舊港口鑰匙」，第 3 頁。', '#ffaa00', 1], [' 1.6 攻擊速度 灣龜鬱籲', '#00aa00', 1], ['附魔 橫掃之刃 V 灣龜鬱籲', '#404040', 0], ['鋒利 擊退 攻擊傷害 舊寶鑰', '#231a08', 0], ['少了「%s」。請放回句子裡', '#ff5555', 1]];
+const ico = n => `<b class="ico i-${n}"></b>`;
+const btn = (s, k = 'btn', c = '', extra = '') => `<div class="btn s-${k} ${extra}">${T(s, k === 'btn-off' ? 'gray' : c)}</div>`;
+
+// 計畫 5.2 的範例指令，已在 26.4.1 執行過
+const CMD = '/give @p iron_sword[custom_name={text:"王者之劍",color:"gold",italic:false},enchantments={sharpness:5},attribute_modifiers=[{type:"attack_damage",id:"base_attack_damage",amount:6,operation:"add_value",slot:"mainhand"},{type:"attack_speed",id:"base_attack_speed",amount:-2.4,operation:"add_value",slot:"mainhand"}]]';
+
+const top_ = (on, tools, pct) => `<div class="top">
+  <div class="tab s-${on === 0 ? 'tab-on' : 'tab'}">${T('物品產生器', on === 0 ? '' : 'soft')}</div>
+  <div class="tab s-${on === 1 ? 'tab-on' : 'tab'}">${pct ? `<div class="load">${T(`正在下載 ${pct}%`, 'soft')}<div class="xp"><div class="s-xp-bg"></div><div style="width:${pct}%;overflow:hidden"><div class="s-xp"></div></div></div></div>` : T('地圖翻譯', on === 1 ? '' : 'soft')}</div>
+  <div class="tools">${tools}</div></div><div class="sep x-head"></div>`;
+
+const slider = (s, pos) => `<div class="sld s-sld"><div class="knob s-sld-h" style="left:${pos}g"></div>${T(s)}</div>`.replace(/left:(\d+)g/, (m, n) => `left:calc(${n}*var(--g))`);
+
+const left = () => `<div class="left x-list">
+  ${T('名稱', 'soft')}
+  <div class="pair"><div class="fld s-fld grow">${T('王者之劍')}</div><div class="swatch s-fld"><b></b></div></div>
+  ${T('敘述', 'soft')}
+  <div class="fld s-fld">${T('每行一段，可留空', 'gray')}</div>
+  ${slider('攻擊傷害：7', 44)}${slider('攻擊速度：1.6', 52)}${slider('耐久上限：250', 20)}
+  <div class="chkrow"><div class="chk s-chk"></div>${T('無法破壞')}</div></div>`;
+
+const tip = () => `<div class="tipbox"><div class="skin s-tip-bg"></div><div class="skin s-tip-fr"></div><div style="position:relative">
+  ${M('王者之劍', '#ffaa00')}${M('鋒利 V', '#aaaaaa')}<div class="gap"></div>
+  ${M('在慣用手時：', '#aaaaaa')}${M(' 7 攻擊傷害', '#00aa00')}${M(' 1.6 攻擊速度', '#00aa00')}</div></div>`;
+
+const middle = () => `<div class="mid"><div class="item"><b class="i-${own ? 'none' : 'sword'}">${own ? '' : '<b class="glint"></b>'}</b></div>${tip()}</div>`;
+
+const ENCH = [['鋒利', 'V', 'on'], ['橫掃之刃'], ['掠奪'], ['擊退'], ['燃燒'], ['耐久'], ['修補'], ['不死剋星', '', 'warn'], ['節肢剋星', '', 'warn'], ['消失詛咒'], 0, ['保護'], ['效率'], ['輕盈']];
+const right = () => {
+  const dark = EN === 'dark';
+  const rows = ENCH.map(e => !e ? `<div class="other">${T('其他附魔', dark ? 'gray' : 'ink')}</div>` :
+    `<div class="ench ${dark ? '' : e[2] === 'on' ? 's-ench-hi' : 's-ench'} ${e[2] || ''}"><b class="i-${own ? 'ownbook' : 'book'}" style="width:calc(16*var(--g));height:calc(16*var(--g));flex:none"></b>${T(e[0], dark ? '' : 'row-ink')}<span class="lv">${e[2] === 'warn' ? ico(dark ? 'warn' : 'warnink') : T(e[1] || '', dark ? '' : 'row-ink')}</span></div>`).join('');
+  return `<div class="right ${dark ? 'dark x-list' : 's-pan'}">${T('附魔', dark ? '' : 'ink')}<div class="list"><div class="rows">${rows}</div><div class="scr s-scr-bg"><div class="s-scr"></div></div></div></div>`;
+};
+
+const foot = () => `<div class="sep x-foot"></div><div class="foot">
+  <div class="msg">${ico('warn')}${T(`指令有 ${CMD.length} 字，超過聊天欄的 256 字，請貼進指令方塊。`, 'yel')}</div>
+  <div class="line"><div class="fld s-fld grow" data-clip>${T(CMD, 'soft')}</div>${btn('複製指令', 'btn-hi')}</div></div>`;
+
+const maker = () => top_(0, btn('指令版本：26.4') + btn('重置')) + `<div class="body">${left()}${middle()}${right()}</div>` + foot();
+
+const popup = () => `<div class="shade"><div class="pop s-pop">
+  <div class="head"><b class="i-book"></b>${T('不死剋星')}</div>
+  <div class="pair">${btn('−')}<div class="fld s-fld-hi bad grow">${T('300')}</div>${btn('+')}</div>
+  ${T('原生最高 V，指令最高 255。', 'gray')}
+  <div class="msg">${ico('error')}${T('等級超過 255，遊戲會拒絕這道指令。', 'red wrap')}</div>
+  <div class="msg">${ico('warn')}${T('原版不能和「鋒利」並存，但用指令仍可套用。', 'yel wrap')}</div>
+  <div class="ends">${btn('取消')}${btn('套用', 'btn-off')}</div></div></div>`;
+
+const ROWS = [
+  ['書本，第 3 頁', 'The lighthouse has been dark for eleven nights. If you can read this, light it again before the fleet returns.', '燈塔已經熄滅十一個晚上了。如果你讀到這段話，請在船隊回來之前重新點亮它。'],
+  ['告示牌', 'Fresh bread, two emeralds a loaf', '現烤麵包，一條兩顆綠寶石', 'sel'],
+  ['物品名稱', 'Old Harbor Key', '舊港口鑰匙'],
+  ['對話', 'Meet %s at the north pier after sunset.', '日落後到北碼頭會合。', 'err', '少了「%s」。請把它放回句子裡。'],
+  ['任務說明', 'Bring the Old Harbor Key to the keeper.', '把港口舊鑰匙交給看守人。', 'warn', '名稱已改成「舊港口鑰匙」，請確認這一句。'],
+  ['告示牌', 'Mind the third step', '小心第三階'],
+  ['村民對話', 'The tide took my nets again. Third time this month!', '潮水又把我的漁網捲走了，這個月第三次！'],
+  ['書本，第 4 頁', 'Oil is stored below the stairs. Do not let the rain in.', '燈油放在樓梯下面，別讓雨水滲進去。'],
+  ['物品說明', 'Smells faintly of salt', '帶著淡淡的海鹽味'],
+];
+const cell = (s, c) => `<div class="cell">${T(s, c + ' wrap')}</div>`;
+const table = () => `<div class="table x-list">
+  <div class="tr th">${T('位置', 'gray')}${T('原文', 'gray')}${T('譯文', 'gray')}</div>
+  ${ROWS.map(r => `<div class="tr ${r[3] === 'sel' ? 'sel' : ''}">${cell(r[0], 'gray')}${cell(r[1], 'soft')}
+    ${r[3] === 'sel' ? `<div class="edit s-fld-hi cell">${T(r[2], 'wrap')}<b class="caret"></b></div>` : `<div class="cell">${T(r[2], 'wrap')}${r[4] ? `<div class="note msg">${ico(r[3] === 'err' ? 'error' : 'warn')}${T(r[4], (r[3] === 'err' ? 'red' : 'yel') + ' wrap')}</div>` : ''}</div>`}</div>`).join('')}</div>`;
+const filt = (s, n, on) => `<div class="filter s-${on ? 'btn-hi' : 'btn'}">${T(s)}${T(String(n), on ? '' : 'soft')}</div>`;
+const translate = () => top_(1, '') + `
+  <div class="stage"><div>${T('海風小鎮')}</div><div style="display:flex;flex-direction:column;align-items:center;gap:calc(2*var(--g))">${T('已翻好 412／640', 'grn')}<div class="xp"><div class="s-xp-bg"></div><div style="overflow:hidden;width:calc(117*var(--g))"><div class="s-xp" style="width:calc(182*var(--g));height:calc(5*var(--g))"></div></div></div></div></div>
+  <div class="body"><div class="left x-list" style="width:calc(122*var(--g))">
+    ${filt('全部', 640, 1)}${filt('待翻', 214)}${filt('待你確認', 9)}${filt('不合格', 5)}
+    <div style="flex:1"></div>${btn('匯出表格')}${btn('匯入表格')}${btn('還原')}</div><div class="tablebox">${table()}<div class="scr s-scr-bg"><div class="s-scr"></div></div></div></div>
+  <div class="sep x-foot"></div><div class="foot"><div class="line" style="margin:0">${btn('連接 Agent')}${btn('測試連線')}<div class="grow"></div>${btn('退回重翻')}${btn('建立中文地圖', 'btn-hi')}</div></div>
+  <div class="toast s-toast">${T('Claude Code 交回 40 筆', 'yel')}${T('38 筆合格，2 筆要修改')}</div>`;
+
+const nogame = () => top_(0, btn('指令版本：26.4') + btn('重置'), 43) + `<div class="body">
+  <div class="left x-list" style="width:calc(172*var(--g))"><div class="msg">${ico('warn')}${T('找不到 Minecraft', 'yel')}</div>
+    ${T('物品圖示和中文搜尋需要讀取你電腦上的遊戲。現在可以用英文 ID 搜尋，指令照常產生。', 'soft wrap')}
+    ${btn('選擇遊戲資料夾', 'btn-hi')}
+    ${T('用英文 ID 搜尋', 'soft')}<div class="fld s-fld-hi">${T('iron_sword')}<b class="caret"></b></div>
+    ${slider('攻擊傷害：7', 44)}${slider('攻擊速度：1.6', 52)}</div>${middle()}${right()}</div>` + foot();
+
+// 3.5 的每個元件與狀態
+const it = own ? 'none' : 'sword', bk = own ? 'ownbook' : 'book';
+const ench1 = (s, k, n = '') => `<div class="ench s-${k}"><b class="i-${bk}" style="width:calc(16*var(--g));height:calc(16*var(--g));flex:none"></b>${T(s, 'row-ink')}<span class="lv">${n}</span></div>`;
+const sec = (name, body) => `<section>${T(name, 'gray')}${body}</section>`;
+const COLS = '#000000 #0000AA #00AA00 #00AAAA #AA0000 #AA00AA #FFAA00 #AAAAAA #555555 #5555FF #55FF55 #55FFFF #FF5555 #FF55FF #FFFF55 #FFFFFF'.split(' ');
+const sheet = () => `<div class="sheet">
+  ${sec('按鈕：一般、滑過或焦點、停用', btn('複製指令') + btn('複製指令', 'btn-hi') + btn('複製指令', 'btn-off'))}
+  ${sec('頁籤：未選、已選、下載中', `<div class="pair"><div class="tab s-tab">${T('未選', 'soft')}</div><div class="tab s-tab-on">${T('已選')}</div></div><div class="tab s-tab"><div class="load">${T('正在下載 43%', 'soft')}<div class="xp"><div class="s-xp-bg"></div><div style="width:43%;overflow:hidden"><div class="s-xp"></div></div></div></div></div>`)}
+  ${sec('文字欄：一般、焦點、錯誤', `<div class="fld s-fld">${T('王者之劍')}</div><div class="fld s-fld-hi">${T('王者之劍')}<b class="caret"></b></div><div class="fld s-fld bad">${T('300')}</div>`)}
+  ${sec('數值與開關', slider('攻擊傷害：7', 44) + `<div class="chkrow"><div class="chk s-chk"></div>${T('關')}<div class="chk s-chk-on"></div>${T('開')}</div>`)}
+  ${sec('附魔列：一般、已套用、互斥', ench1('掠奪', 'ench') + ench1('鋒利', 'ench-hi', T('V', 'row-ink')) + ench1('不死剋星', 'ench', ico('warnink')))}
+  ${sec('物品格：一般、有物品、滑過', `<div class="pair" style="padding:calc(3*var(--g))"><div class="cellbox s-slot"></div><div class="cellbox s-slot"><b class="i-${it}"></b></div><div class="cellbox s-slot hot"><div class="hb s-slot-b"></div><b class="i-${bk}" style="position:relative"></b><div class="hf s-slot-f"></div></div></div>`)}
+  ${sec('進度與捲軸', `<div class="pair"><div class="grow"><div class="xp" style="width:auto;overflow:hidden;margin-top:calc(6*var(--g))"><div class="s-xp-bg" style="width:calc(182*var(--g))"></div><div style="width:64%;overflow:hidden"><div class="s-xp" style="width:calc(182*var(--g));height:calc(5*var(--g))"></div></div></div></div><div class="scr s-scr-bg" style="height:calc(48*var(--g))"><div class="s-scr"></div></div></div>`)}
+  ${sec('提醒、錯誤、完成', `<div class="msg">${ico('warn')}${T('仍可套用', 'yel')}</div><div class="msg">${ico('error')}${T('不能輸出', 'red')}</div><div class="msg">${ico('ok')}${T('已複製', 'grn')}</div>`)}
+  ${sec('自製：版本選單', btn('指令版本：26.4', 'btn-hi') + `<div class="menu s-pop"><div class="on">${T('26.4')}${T('已驗證', 'grn')}</div><div>${T('26.3')}${T('推定', 'gray')}</div><div>${T('26.1')}${T('已驗證', 'grn')}</div></div>`)}
+  ${sec('自製：選色器', `<div class="s-pop menu" style="gap:calc(5*var(--g))"><p class="cols">${COLS.map(c => `<b class="${c === '#FFAA00' ? 'on' : ''}" style="background:${c}"></b>`).join('')}</p><p class="fld s-fld">${T('#FFAA00')}</p></div>`)}
+  ${sec('自製：拖放目標', `<div class="drop s-slot-b"><b class="i-${it}"></b><b class="drag i-${bk}"></b></div>${T('放開以加上附魔', 'soft')}`)}
+  ${sec('通知：5 秒後消失', `<div class="toast s-toast">${T('Claude Code', 'yel')}${T('交回 40 筆')}</div>`)}
+  </div>`;
+
+// 文字測試：和依遊戲規則畫的標準圖比對
+const type = () => `<div style="position:absolute;inset:0;background:#6f6f6f"></div>` + TESTS.map(([s, c, k], n) => `<div style="position:absolute;left:calc(10*var(--g));top:calc(${9 + 16 * n}*var(--g))" class="${k ? '' : 'flat'}">${M(s, c)}</div>`).join('');
+
+const g = 2 / devicePixelRatio, root = document.createElement('div');
+document.documentElement.style.setProperty('--g', g + 'px');
+// 門檻：第 k 格代表不透明度 k/20 以上。由文字標準圖實測決定
+const cut = +P('cut', 13), CUT = Array.from({ length: 20 }, (_, k) => +(k >= cut)).join(' ');
+const flt = (id, o) => `<filter id="${id}" x="-1" y="-1" width="3" height="3" color-interpolation-filters="sRGB"><feComponentTransfer result="a"><feFuncA type="discrete" tableValues="${CUT}"/></feComponentTransfer>${o ? `<feColorMatrix values=".25 0 0 0 0 0 .25 0 0 0 0 0 .25 0 0 0 0 0 1 0"/><feOffset dx="${o * g}" dy="${o * g}" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="a"/></feMerge>` : ''}</filter>`;
+document.body.insertAdjacentHTML('beforeend', `<svg width="0" height="0" style="position:absolute">${flt('s0', 0)}${flt('s1', 1)}${flt('s5', .5)}</svg>`);
+root.id = 'w'; root.className = `${theme} f${F} ${own && F === 'A' ? 'uni' : ''} ${SYS ? 'sys' : ''} ${P('h', innerHeight * devicePixelRatio) / 2 < 320 ? 'small' : ''}`;
+root.style.width = Math.floor(P('w', innerWidth * devicePixelRatio) / 2) * g + 'px';
+root.style.height = Math.floor(P('h', innerHeight * devicePixelRatio) / 2) * g + 'px';
+root.style.setProperty('--dim', own ? '#0000' : { deepslate: '#0009', dirt: '#000000bf', plain: '#0000' }[BG]);
+root.innerHTML = `<div id="bg" class="${BG === 'plain' ? '' : 'x-' + BG}" style="${BG === 'plain' ? 'background:#262626' : ''}"></div>` + ({ 1: maker, 2: () => maker() + popup(), 3: translate, 4: nogame, 5: sheet, 6: type })[S]();
+
+const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = theme + '.css';
+link.onload = async () => {
+  document.body.append(root);
+  await Promise.all(['Game', 'Uni', 'Cubic'].map(f => document.fonts.load(`20px ${f}`, 'A中'))); await document.fonts.ready;
+  // 檢查文字有沒有被切掉或超出上層
+  const bad = [];
+  for (const e of root.querySelectorAll('.t')) {
+    if (e.closest('[data-clip]') || e.closest('.rows') || e.closest('.table')) continue;
+    const r = e.getBoundingClientRect(), p = e.parentElement.getBoundingClientRect();
+    if (e.scrollWidth > e.clientWidth + 1 && e.clientWidth || r.right > p.right + 1 || r.left < p.left - 1 || r.bottom > p.bottom + 1 || r.top < p.top - 1) bad.push(e.textContent);
+  }
+  for (const c of root.querySelectorAll('.left,.mid')) if (c.scrollHeight > c.clientHeight + 1) bad.push(`[${c.className.split(' ')[0]}] 內容 ${Math.round(c.scrollHeight / g)} 高於 ${Math.round(c.clientHeight / g)}`);
+  // 檢查結果寫成樣張範圍外的一列像素（紅色值＝UTF-8 位元組），由 make_samples.py 讀回
+  const data = new TextEncoder().encode(JSON.stringify({ gui: [root.clientWidth / g, root.clientHeight / g].map(Math.round), cmd: CMD.length, bad }));
+  const cv = document.createElement('canvas'), W = 600; cv.width = W; cv.height = 6;
+  const cx = cv.getContext('2d'), im = cx.createImageData(W, 6);
+  for (let k = 0; k < W * 6; k++) { im.data[k * 4] = data[k] || 0; im.data[k * 4 + 3] = 255; }
+  cx.putImageData(im, 0, 0);
+  cv.style.cssText = `position:absolute;left:0;top:${(+P('h', 720) + 8) / devicePixelRatio}px;width:${W / devicePixelRatio}px;height:${6 / devicePixelRatio}px`;
+  document.body.append(cv);
+};
+document.head.append(link);
+</script>
+</body>
+</html>
