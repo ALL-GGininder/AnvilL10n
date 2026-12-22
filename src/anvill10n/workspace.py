@@ -689,6 +689,11 @@ def commit(workspace: Path, message: str) -> str | None:
     return _git(workspace, "rev-parse", "HEAD")
 
 
+def last_change(workspace: Path) -> str:
+    """最近一個 commit 對地圖的修改摘要。"""
+    return _git(workspace, "-c", "core.quotePath=false", "show", "--stat=120", "--format=", "HEAD", "--", "map", "packs")
+
+
 def rollback(workspace: Path, revision: str = BASELINE) -> str | None:
     """把 map 與 packs 還原到指定的 commit 或標籤，並另外建立一個 commit。
 

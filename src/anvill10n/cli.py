@@ -82,6 +82,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     command.add_argument("--to", default=BASELINE, help="commit 或標籤；預設是剛匯入時的狀態")
     command.set_defaults(run=_rollback)
 
+    command = commands.add_parser("mcp", help="啟動 MCP 伺服器，讓 AI 助理使用（透過標準輸入輸出）")
+    command.add_argument("--workspaces", type=Path, default=Path("workspaces"), help="工作區的上層資料夾")
+    command.add_argument(
+        "--maps", type=Path, action="append", default=[], metavar="FOLDER", help="允許助理讀取地圖的資料夾，可重複指定"
+    )
+    command.set_defaults(run=_mcp)
+
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(errors="replace")  # 輸出到檔案時，系統編碼沒有的字不要讓程式中斷
@@ -231,6 +238,12 @@ def _visual(arguments: argparse.Namespace) -> None:
     print(f"有英文的貼圖：{len(todo.textures)}，地圖畫：{len(todo.maps)}（檢查了 {todo.checked_images} 張）")
     print(f"可能是配音的音檔：{len(todo.sounds)}")
     print(f"清單：{arguments.workspace / visual.TODO}")
+
+
+def _mcp(arguments: argparse.Namespace) -> None:
+    from anvill10n.mcp_server import create_server  # 只有這個指令需要，載入較慢
+
+    create_server(arguments.workspaces, arguments.maps).run("stdio")
 
 
 def _export(arguments: argparse.Namespace) -> None:

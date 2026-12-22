@@ -11,7 +11,7 @@ from pathlib import Path
 
 from anvill10n import glossary, guardrail, records
 from anvill10n.chunking import Chunk, Task, chunk, load_calls
-from anvill10n.engines import Batch, Engine
+from anvill10n.engines import Batch, Engine, Reply
 from anvill10n.glossary import NAME_KINDS, SHARED_KINDS, OfficialTerms, occurs
 from anvill10n.records import Record, write_atomic
 from anvill10n.textcomp.markup import visible_text
@@ -122,7 +122,7 @@ class Session:
 
     def __init__(
         self,
-        engine: Engine,
+        engine: Engine | None,
         locked: Mapping[str, str],
         official: OfficialTerms | None,
         found: Collection[Record],
@@ -154,11 +154,11 @@ class Session:
             while ready := self._ready(chunks, tasks, names_first):
                 count = sum(len(part) for part in ready)
                 self.progress(f"送出 {count} 筆，分成 {len(ready)} 批")
-                replies = self.engine.translate([self._batch(part) for part in ready])
+                replies = self.engine.translate([self.batch(part) for part in ready])
                 for part in ready:
                     for task in part:
                         if reply := replies.by_uid.get(task.uid):
-                            self._judge(task, reply.skip, reply.text, tasks)
+                            self.judge(task, reply.skip, reply.text)
                         elif not replies.quota_exhausted:
                             self._reject(task, None, ["模型沒有回傳這一筆"])
                 after_round(self.outcomes)
@@ -194,7 +194,8 @@ class Session:
                 ready.append(waiting)
         return ready
 
-    def _batch(self, tasks: list[Task]) -> Batch:
+    def batch(self, tasks: list[Task]) -> Batch:
+        """交給模型的內容，附上相關的譯名。"""
         strings = []
         for task in tasks:
             item = task.payload()
@@ -218,7 +219,8 @@ class Session:
         """提到這個名稱的句子，讓模型知道它是什麼。"""
         return next((s[:MAX_CONTEXT] for s in self._sentences if occurs(name, s) and s.strip() != name), None)
 
-    def _judge(self, task: Task, skip: bool, text: str, tasks: Mapping[str, Task]) -> None:
+    def judge(self, task: Task, skip: bool, text: str) -> None:
+        """檢查一筆譯文，記到 outcomes（通過）或 rejected（要重翻）。"""
         if skip:
             self.outcomes[task.uid] = Outcome(records.SKIP, None, ["model_skip"])
             return
@@ -239,6 +241,45 @@ class Session:
             self.outcomes[task.uid] = Outcome(records.GUARD_FAILED, text, problems)
         else:
             self.rejected[task.uid] = text, problems
+
+
+# ---------------------------------------------------------------- 由外部（例如 MCP）提供譯文
+
+
+def pending_strings(workspace: Path, official: OfficialTerms | None) -> list[dict]:
+    """待翻譯的文字，名稱在前；重複的只列一次。每一筆附上相關的譯名。"""
+    found = records.load(workspace)
+    session = Session(None, glossary.locked(glossary.load(workspace)), official, found, lambda message: None)
+    tasks = [task for part in chunk(found, load_calls(workspace))[0] for task in part.tasks]
+    result = []
+    for task in sorted(tasks, key=lambda task: task.kind not in NAME_KINDS):
+        batch = session.batch([task])
+        result.append({**batch.strings[0], "must_use": batch.must_use, "reference": batch.reference})
+    return result
+
+
+def submit(
+    workspace: Path, official: OfficialTerms | None, replies: Mapping[str, Reply]
+) -> tuple[int, list[dict]]:
+    """檢查並儲存譯文；回傳（通過的筆數, 不合格的項目與原因）。"""
+    found = records.load(workspace)
+    session = Session(None, glossary.locked(glossary.load(workspace)), official, found, lambda message: None)
+    tasks = {task.uid: task for part in chunk(found, load_calls(workspace))[0] for task in part.tasks}
+    by_uid = {record.uid: record for record in found}
+    problems = {uid: ["沒有這一筆，或已經翻譯過"] for uid in replies if uid not in tasks}
+    for uid in sorted(replies.keys() & tasks.keys(), key=lambda uid: tasks[uid].kind not in NAME_KINDS):
+        task, reply = tasks[uid], replies[uid]
+        if task.same_as in tasks and task.same_as not in session.outcomes:
+            problems[uid] = [f"請先提交相同名稱的主要項目 {task.same_as}"]
+            continue
+        session.judge(task, reply.skip, reply.text)
+        if outcome := session.outcomes.get(uid):
+            _apply(outcome, (by_uid[target] for target in task.uids))
+        else:
+            problems[uid] = session.rejected[uid][1]
+    records.save(workspace, found)
+    commit(workspace, f"translate: 收到 {len(session.outcomes)} 筆譯文")
+    return len(session.outcomes), [{"uid": uid, "problems": reasons} for uid, reasons in problems.items()]
 
 
 # ---------------------------------------------------------------- 名詞表的建議譯名

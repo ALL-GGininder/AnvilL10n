@@ -74,6 +74,21 @@
 
 支援 1.19.3～1.21.11；26.1～26.4.1 是實驗性支援。其他版本會拒絕匯入。
 
+### 讓 AI 助理操作（MCP）
+
+`mcp` 指令會啟動 MCP 伺服器，提供 `scan_map`、`extract_strings`、`lookup_glossary`、`apply_patch`、`validate_map`、`rollback` 六個工具。助理只能碰 `workspaces` 和用 `--maps` 指定的資料夾，譯文一樣要通過檢查才會寫入。設定範例：
+
+```json
+{
+  "mcpServers": {
+    "anvill10n": {
+      "command": "C:\\path\\to\\AnvilL10n\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "anvill10n", "mcp", "--workspaces", "C:\\path\\to\\AnvilL10n\\workspaces", "--maps", "C:\\path\\to\\maps"]
+    }
+  }
+}
+```
+
 ## 開發環境
 
 需要 Python 3.14 以上與 Git。部分測試會用到本機已安裝的 Minecraft（1.19.3、1.21.4、1.21.8），沒有安裝時會自動略過。
