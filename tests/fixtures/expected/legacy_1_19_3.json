@@ -1,0 +1,13 @@
+[
+  {"since": "M3", "file": "datapacks/quest.zip/pack.mcmeta", "line": 1, "kind": "pack_description", "status": "pending", "text": "Dry Well quests"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/functions/start.mcfunction", "line": 1, "kind": "tellraw", "status": "pending", "text": "Old Tom: Mind the well, traveler."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/functions/start.mcfunction", "line": 2, "kind": "tellraw", "status": "pending", "text": "Open the gate"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/functions/start.mcfunction", "line": 2, "kind": "hover", "status": "pending", "text": "Costs one key"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/functions/start.mcfunction", "line": 3, "kind": "title", "status": "pending", "text": "Chapter Two"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/functions/start.mcfunction", "line": 4, "kind": "objective", "status": "pending", "text": "Keys Found"},
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/functions/start.mcfunction", "line": 5, "kind": "item_name", "status": "pending", "text": "Magic Wand"},
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/functions/start.mcfunction", "line": 5, "kind": "item_lore", "status": "pending", "text": "Hums quietly."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/functions/start.mcfunction", "line": 6, "kind": "tellraw", "status": "pending", "text": "It’s dark & cold."},
+  {"since": "M3", "file": "resources.zip/pack.mcmeta", "line": 1, "kind": "pack_description", "status": "pending", "text": "Dry Well textures"},
+  {"since": "M3", "file": "resources.zip/assets/quest/lang/en_us.json", "line": 2, "kind": "lang", "key": "quest.bucket", "status": "pending", "text": "Empty Bucket"}
+]

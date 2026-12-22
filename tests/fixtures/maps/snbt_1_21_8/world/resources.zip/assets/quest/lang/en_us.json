@@ -1,0 +1,6 @@
+{
+  "quest.hint": "Follow the smoke to the north.",
+  "quest.reward": "You received %s coins from %s.",
+  "quest.count": "%1$s of %2$s lanterns lit",
+  "quest.version": "1.0"
+}

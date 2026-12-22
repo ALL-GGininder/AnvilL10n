@@ -1,0 +1,6 @@
+[
+  {"since": "M3", "file": "datapacks/quest.zip/pack.mcmeta", "line": 1, "kind": "pack_description", "status": "pending", "text": "New Shore quests"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/start.mcfunction", "line": 1, "kind": "tellraw", "status": "pending", "text": "Welcome to the new shore."},
+  {"since": "M3", "file": "resourcepacks/resources.zip/pack.mcmeta", "line": 1, "kind": "pack_description", "status": "pending", "text": "New Shore textures"},
+  {"since": "M3", "file": "resourcepacks/resources.zip/assets/quest/lang/en_us.json", "line": 2, "kind": "lang", "key": "quest.boat", "status": "pending", "text": "Repair the boat"}
+]

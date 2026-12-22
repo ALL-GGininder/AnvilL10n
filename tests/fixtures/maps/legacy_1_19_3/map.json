@@ -1,0 +1,9 @@
+{
+  "folder": "Dry Well",
+  "level_name": "The Dry Well",
+  "version": "1.19.3",
+  "data_version": 3218,
+  "scoreboard": "data/scoreboard.dat",
+  "region": "region/r.0.0.mca",
+  "empty": []
+}

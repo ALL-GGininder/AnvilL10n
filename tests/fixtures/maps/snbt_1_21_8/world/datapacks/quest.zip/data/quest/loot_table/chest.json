@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:chest",
+  "pools": [
+    {
+      "rolls": 1,
+      "entries": [{"type": "minecraft:item", "name": "minecraft:lantern"}],
+      "functions": [
+        {"function": "minecraft:set_name", "target": "item_name", "name": "Dim Lantern"},
+        {"function": "minecraft:set_lore", "mode": "append", "lore": ["It needs oil."]}
+      ]
+    }
+  ]
+}

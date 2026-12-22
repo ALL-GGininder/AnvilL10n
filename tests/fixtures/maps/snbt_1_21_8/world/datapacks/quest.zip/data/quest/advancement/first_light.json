@@ -1,0 +1,8 @@
+{
+  "display": {
+    "icon": {"id": "minecraft:lantern"},
+    "title": "First Light",
+    "description": {"text": "Light the first lantern"}
+  },
+  "criteria": {"done": {"trigger": "minecraft:impossible"}}
+}

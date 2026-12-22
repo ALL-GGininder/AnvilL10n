@@ -1,0 +1,13 @@
+[
+  {"since": "M3", "file": "datapacks/quest.zip/pack.mcmeta", "line": 1, "kind": "pack_description", "status": "pending", "text": "Broken Bridge quests"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/start.mcfunction", "line": 1, "kind": "tellraw", "status": "pending", "text": "The bridge is out."},
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/function/start.mcfunction", "line": 2, "kind": "item_name", "status": "pending", "text": "Torn Letter"},
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/function/start.mcfunction", "line": 2, "kind": "item_lore", "status": "pending", "text": "The ink has faded."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/start.mcfunction", "line": 3, "kind": "bossbar", "status": "pending", "text": "Bridge Troll"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/start.mcfunction", "line": 4, "kind": "bossbar", "status": "pending", "text": "Angry Bridge Troll"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/start.mcfunction", "line": 5, "kind": "tellraw", "status": "skip", "reason": "no_letters", "text": "{nbt}"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/start.mcfunction", "line": 6, "kind": "tellraw", "status": "pending", "text": "Read the letter"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/start.mcfunction", "line": 6, "kind": "hover", "status": "pending", "text": "It smells of smoke"},
+  {"since": "M3", "file": "resources.zip/pack.mcmeta", "line": 1, "kind": "pack_description", "status": "pending", "text": "Broken Bridge textures"},
+  {"since": "M3", "file": "resources.zip/assets/quest/lang/en_us.json", "line": 2, "kind": "lang", "key": "quest.toll", "status": "pending", "text": "Pay the toll"}
+]

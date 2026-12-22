@@ -1,0 +1,9 @@
+{
+  "folder": "Broken Bridge",
+  "level_name": "Broken Bridge",
+  "version": "1.21.4",
+  "data_version": 4189,
+  "scoreboard": "data/scoreboard.dat",
+  "region": "region/r.0.0.mca",
+  "empty": []
+}

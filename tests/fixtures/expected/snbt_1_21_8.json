@@ -1,0 +1,50 @@
+[
+  {"since": "M3", "file": "datapacks/quest.zip/pack.mcmeta", "line": 4, "kind": "pack_description", "status": "pending", "text": "Main quest of the Lost Lantern"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/load.mcfunction", "line": 2, "kind": "objective", "status": "pending", "text": "Gold Coins"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/load.mcfunction", "line": 4, "kind": "team", "status": "pending", "text": "Village Guards"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/load.mcfunction", "line": 5, "kind": "team", "status": "pending", "text": "[Guard] "},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/load.mcfunction", "line": 6, "kind": "bossbar", "status": "pending", "text": "Ancient Golem"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/load.mcfunction", "line": 7, "kind": "say", "status": "pending", "text": "The Lost Lantern has loaded"},
+
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/intro.mcfunction", "line": 2, "kind": "title", "status": "pending", "text": "The Lost Lantern"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/intro.mcfunction", "line": 3, "kind": "title", "status": "pending", "text": "Chapter One"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/intro.mcfunction", "line": 4, "kind": "actionbar", "status": "pending", "text": "Press Q to drop your torch"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/intro.mcfunction", "line": 5, "kind": "tellraw", "status": "pending", "text": "Mara: The lantern went out last night."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/intro.mcfunction", "line": 6, "kind": "tellraw", "status": "pending", "text": "Click here to help her."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/intro.mcfunction", "line": 6, "kind": "hover", "status": "pending", "text": "Starts the quest"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/intro.mcfunction", "line": 7, "kind": "tellraw", "status": "pending", "text": "You can afford the lantern."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/intro.mcfunction", "line": 8, "kind": "tellraw", "status": "pending", "text": "This long line is split across two lines."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/intro.mcfunction", "line": 10, "kind": "tellraw", "status": "pending", "text": "{selector} has {score} coins."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/intro.mcfunction", "line": 11, "kind": "tellraw", "status": "skip", "reason": "no_letters", "text": "{translate}"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/intro.mcfunction", "line": 11, "kind": "fallback", "status": "pending", "text": "Follow the smoke."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/intro.mcfunction", "line": 12, "kind": "tellraw", "status": "skip", "reason": "no_letters", "text": "{translate}"},
+
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 1, "kind": "item_name", "status": "pending", "text": "Rusty Sword"},
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 1, "kind": "item_lore", "status": "pending", "text": "Still sharp enough."},
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 2, "kind": "entity_name", "status": "logic_bound", "reason": "selector_name", "text": "Blacksmith"},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 3, "kind": "tellraw", "status": "pending", "text": "The blacksmith nods."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 4, "kind": "say", "status": "pending", "text": "The door opens"},
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/function/shop.mcfunction", "line": 5, "kind": "item_name", "status": "logic_bound", "reason": "item_predicate", "text": "Old Key"},
+
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/macro.mcfunction", "line": 1, "kind": "macro", "status": "manual", "reason": "macro", "text": "Welcome back, $(name)!"},
+
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/advancement/first_light.json", "line": 4, "kind": "advancement", "status": "pending", "text": "First Light"},
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/advancement/first_light.json", "line": 5, "kind": "advancement", "status": "pending", "text": "Light the first lantern"},
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/loot_table/chest.json", "line": 8, "kind": "item_name", "status": "pending", "text": "Dim Lantern"},
+  {"since": "M8", "file": "datapacks/quest.zip/data/quest/loot_table/chest.json", "line": 9, "kind": "item_lore", "status": "pending", "text": "It needs oil."},
+
+  {"since": "M3", "file": "datapacks/extras/pack.mcmeta", "line": 4, "kind": "pack_description", "status": "pending", "text": "Extra rooms"},
+  {"since": "M3", "file": "datapacks/extras/data/extras/function/broken.mcfunction", "line": 1, "kind": "tellraw", "status": "pending", "text": "Before the broken line"},
+  {"since": "M3", "file": "datapacks/extras/data/extras/function/broken.mcfunction", "line": 2, "kind": "unparsed", "status": "unparsed", "reason": "syntax_error", "text": "Missing brace"},
+  {"since": "M3", "file": "datapacks/extras/data/extras/function/broken.mcfunction", "line": 3, "kind": "tellraw", "status": "pending", "text": "After the broken line"},
+  {"since": "M3", "file": "datapacks/extras/data/extras/function/notes.mcfunction", "line": 1, "kind": "tellraw", "status": "skip", "reason": "already_chinese", "text": "已經是中文了"},
+  {"since": "M3", "file": "datapacks/extras/data/extras/function/notes.mcfunction", "line": 2, "kind": "tellraw", "status": "skip", "reason": "no_letters", "text": "=== 100% ==="},
+  {"since": "M3", "file": "datapacks/extras/data/extras/function/notes.mcfunction", "line": 3, "kind": "tellraw", "status": "pending", "text": "Stored with Windows line endings"},
+
+  {"since": "M3", "file": "resources.zip/pack.mcmeta", "line": 1, "kind": "pack_description", "status": "pending", "text": "Lost Lantern textures"},
+  {"since": "M3", "file": "resources.zip/assets/quest/lang/en_us.json", "line": 2, "kind": "lang", "key": "quest.hint", "status": "pending", "text": "Follow the smoke to the north."},
+  {"since": "M3", "file": "resources.zip/assets/quest/lang/en_us.json", "line": 3, "kind": "lang", "key": "quest.reward", "status": "pending", "text": "You received %s coins from %s."},
+  {"since": "M3", "file": "resources.zip/assets/quest/lang/en_us.json", "line": 4, "kind": "lang", "key": "quest.count", "status": "pending", "text": "%1$s of %2$s lanterns lit"},
+  {"since": "M3", "file": "resources.zip/assets/quest/lang/en_us.json", "line": 5, "kind": "lang", "key": "quest.version", "status": "skip", "reason": "no_letters", "text": "1.0"},
+  {"since": "M3", "file": "resources.zip/assets/minecraft/lang/en_us.json", "line": 1, "kind": "lang", "key": "item.minecraft.lantern", "status": "pending", "text": "Ever-burning Lantern"}
+]

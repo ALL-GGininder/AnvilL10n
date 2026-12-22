@@ -1,0 +1,9 @@
+{
+  "folder": "Lost Lantern",
+  "level_name": "§6The Lost Lantern",
+  "version": "1.21.8",
+  "data_version": 4440,
+  "scoreboard": "data/scoreboard.dat",
+  "region": "region/r.0.0.mca",
+  "empty": ["entities/r.0.0.mca"]
+}
