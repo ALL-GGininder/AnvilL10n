@@ -1,0 +1,318 @@
+// 計畫 S1：只用鍵盤可以操作每個元件，焦點看得見，文字對比 4.5 以上。在真的瀏覽器裡測。
+import { PNG } from "pngjs";
+import { afterAll, beforeAll, describe, expect, inject, test } from "vitest";
+import { type Browser, type Page, openEdge } from "./browser";
+
+const { url, kinds } = inject("gallery");
+/** 假遊戲的材質是雜訊，量對比沒有意義。 */
+const styles = kinds.filter((kind) => kind !== "fake");
+
+type Rect = { x: number; y: number; width: number; height: number };
+const luminance = (rgb: ArrayLike<number>) => {
+  const [r, g, b] = [0, 1, 2].map((i) => (rgb[i] / 255 <= 0.04045 ? rgb[i] / 255 / 12.92 : ((rgb[i] / 255 + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+
+/** 矩形裡每個像素的位置。 */
+function* pixels(image: PNG, rect: Rect): Generator<number> {
+  for (let y = Math.max(0, Math.floor(rect.y)); y < Math.min(image.height, rect.y + rect.height); y++) {
+    for (let x = Math.max(0, Math.floor(rect.x)); x < Math.min(image.width, rect.x + rect.width); x++) yield (y * image.width + x) * 4;
+  }
+}
+
+let edge: Browser;
+let page: Page;
+beforeAll(async () => {
+  edge = await openEdge(1.25);
+  page = edge.page;
+});
+afterAll(() => edge.stop());
+
+/** 目前有焦點的元素：名稱和它在畫面上的位置（實體像素）。 */
+const focused = () => page.eval<{ name: string; index: number; rect: Rect } | null>(`(() => {
+  const node = document.activeElement;
+  if (!node || node === document.body) return null;
+  const shown = node.closest(".kit-text, .kit-slider, .kit-checkbox") ?? node;
+  const { x, y, width, height } = shown.getBoundingClientRect();
+  const d = devicePixelRatio;
+  return { name: node.tagName + " " + (node.ariaLabel || node.textContent || node.className).slice(0, 20), index: [...document.querySelectorAll("*")].indexOf(node),
+    rect: { x: x * d, y: y * d, width: width * d, height: height * d } };
+})()`);
+const blur = () => page.eval("document.activeElement.blur()").then(() => page.settle());
+
+describe.each(kinds)("%s", (kind) => {
+  test("Tab 走得到每個可以操作的元件，而且看得出焦點在哪裡", async () => {
+    await page.open(`${url}?theme=${kind}&page=sheet`, 1280, 1000);
+    // 每組單選、頁籤只占一個停留點，其他成員的 tabindex 是 -1，用方向鍵走。
+    const expected = await page.eval<number[]>(`(() => {
+      const all = [...document.querySelectorAll("*")];
+      return all.flatMap((node, i) => (node.matches("button, input, textarea, [tabindex]") && node.tabIndex >= 0 && !node.disabled && node.checkVisibility() ? [i] : []));
+    })()`);
+    expect(expected.length).toBeGreaterThan(25);
+    const visited = new Set<number>();
+    const weak: string[] = [];
+    for (let i = 0; i < expected.length; i++) {
+      await page.key("Tab");
+      const now = await focused();
+      if (!now) break;
+      visited.add(now.index);
+      const on = await page.screenshot();
+      await blur();
+      const off = await page.screenshot();
+      // 下一次 Tab 從同一個元素繼續。
+      await page.eval(`document.querySelectorAll("*")[${now.index}].focus({ focusVisible: true })`);
+      // 焦點框畫在元件外面一點點。假遊戲的材質是雜訊，只要求看得出不同。
+      const area = { x: now.rect.x - 6, y: now.rect.y - 6, width: now.rect.width + 12, height: now.rect.height + 12 };
+      const enough = kind === "fake" ? 1.5 : 2;
+      let changed = 0;
+      for (const at of pixels(on, area)) if (contrast(luminance(on.data.subarray(at)), luminance(off.data.subarray(at))) >= enough) changed++;
+      // 相當於沿著元件畫一圈 1 個 GUI 像素（2 個實體像素）的框的一半以上。
+      if (changed < now.rect.width + now.rect.height) weak.push(`${now.name}：只有 ${changed} 個像素變了，元件大小 ${Math.round(now.rect.width)}×${Math.round(now.rect.height)}`);
+    }
+    expect(expected.filter((i) => !visited.has(i)), "Tab 走不到的元素").toEqual([]);
+    expect(weak).toEqual([]);
+  });
+});
+
+describe("只用鍵盤操作", () => {
+  const open = (name: string) => page.open(`${url}?theme=builtin&page=${name}`);
+  const focus = (selector: string) => page.eval(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+
+  test("滑桿、開關、選單", async () => {
+    await open("items");
+    const slider = () => page.eval<string>(`document.querySelector(".kit-slider .t").textContent`);
+    await focus(".kit-slider input");
+    await page.key("ArrowRight");
+    expect(await slider()).toBe("攻擊傷害：7.5");
+    await page.key("End");
+    expect(await slider()).toBe("攻擊傷害：20");
+    await page.key("3");
+    await page.type("5");
+    await page.key("Enter");
+    expect(await slider()).toBe("攻擊傷害：35");
+
+    await focus(".kit-checkbox input");
+    await page.key(" ");
+    expect(await page.eval("document.activeElement.checked")).toBe(true);
+
+    await focus(".kit-dropdown");
+    await page.key("Enter");
+    await page.key("ArrowDown");
+    await page.key("Enter");
+    expect(await page.eval(`document.querySelector(".kit-dropdown").textContent`)).toBe("指令版本：26.3");
+  });
+
+  test("彈窗開著時焦點不會跑出去，Esc 關閉", async () => {
+    await open("dialog");
+    for (let i = 0; i < 8; i++) {
+      await page.key("Tab");
+      // 走到底時焦點會先回到網頁外框（body），但不能到彈窗後面的元件。
+      expect(await page.eval(`document.activeElement === document.body || document.activeElement.closest("dialog") !== null`)).toBe(true);
+    }
+    await page.key("Escape");
+    expect(await page.eval(`document.querySelector("dialog")`)).toBeNull();
+  });
+
+  test("譯文表格：選列、修改、存檔、翻頁，用輸入法打字也看得到", async () => {
+    await open("table");
+    await focus("[role=grid]");
+    const selected = () => page.eval<string>(`document.querySelector("[role=row][aria-selected=true]").id`);
+    await page.key("ArrowDown");
+    await page.key("Enter");
+    await page.send("Input.imeSetComposition", { text: "ㄍㄞˇ", selectionStart: 3, selectionEnd: 3 });
+    await page.settle();
+    expect(await page.eval("document.activeElement.value")).toContain("ㄍㄞˇ");
+    await page.type("改");
+    await page.key("Enter");
+    expect(await selected()).toBe("kit-row-2");
+    expect(await page.eval(`document.querySelector("#kit-row-1").textContent`)).toContain("現烤麵包，一條兩顆綠寶石改");
+    await page.key("End");
+    expect(await selected()).toBe("kit-row-823");
+    expect(page.errors).toEqual([]);
+    const inside = await page.eval(`(() => {
+      const [row, list] = ["#kit-row-823", "[role=grid]"].map((s) => document.querySelector(s).getBoundingClientRect());
+      return row.top >= list.top - 1 && row.bottom <= list.bottom + 1;
+    })()`);
+    expect(inside, "選取的列要完整看得到").toBe(true);
+    expect(await page.eval(`document.querySelectorAll("[role=row]").length`)).toBeLessThan(80);
+  });
+
+  // 長短不一的資料，元件放在 window.t。
+  const make = (count: number) => page.eval(`(() => {
+    const rows = Array.from({ length: ${count} }, (_, i) => ({ id: "r" + i, where: "告示牌", text: "Text " + i + (i % 3 ? "" : " some longer words that need several lines".repeat(8)), translation: "譯文 " + i }));
+    Object.assign(window, { src: { rows }, edits: [] });
+    window.t = kit.translationTable({ label: "譯文", count: rows.length, row: (i) => src.rows[i], onEdit: (...edit) => edits.push(edit) });
+    window.list = t.querySelector("[role=grid]");
+    window.spot = (id) => {
+      const top = list.getBoundingClientRect().top, bottom = list.getBoundingClientRect().bottom;
+      const shown = [...list.querySelectorAll("[role=row]")].filter((r) => r.getBoundingClientRect().bottom > top + 1 && r.getBoundingClientRect().top < bottom - 1);
+      const row = id === undefined ? shown[0] : shown.find((r) => r.children[1].textContent.split(" ")[1] === String(id));
+      return row ? { id: Number(row.children[1].textContent.split(" ")[1]), top: row.getBoundingClientRect().top - top } : null;
+    };
+    document.querySelector("#app").replaceChildren(t);
+  })()`);
+  type Spot = { id: number; top: number } | null;
+  const spot = (id?: number) => page.eval<Spot>(`spot(${id ?? ""})`);
+  const scroll = (times: number) => page.eval(`(async () => { for (let i = 0; i < ${times}; i++) { list.scrollTop += 300; await new Promise(requestAnimationFrame); } })()`);
+  const settle = async () => { for (let i = 0; i < 4; i++) await page.settle(); };
+  /** 同一筆還在同一個位置，容許一個像素的進位。 */
+  const stays = (now: Spot, before: Spot) => {
+    expect(now?.id).toBe(before!.id);
+    expect(Math.abs(now!.top - before!.top)).toBeLessThanOrEqual(1);
+  };
+
+  test("譯文表格：重新整理時，正在看的內容留在原處", async () => {
+    await open("text");
+    await make(824);
+    await settle();
+    await scroll(60);
+    await settle();
+    const before = await spot();
+    expect(before!.id).toBeGreaterThan(100);
+    for (let i = 0; i < 5; i++) {
+      await page.eval("t.refresh()");
+      await settle();
+      stays(await spot(), before);
+    }
+    // 前面少了 50 筆、多了 3 筆。
+    await page.eval(`src.rows.splice(10, 50); src.rows.unshift(...["a", "b", "c"].map((id) => ({ id, where: "書本", text: "Text -1", translation: "" }))); t.refresh(src.rows.length)`);
+    await settle();
+    stays(await spot(), before);
+    // 最上面那一筆不見了，看下一筆。
+    const next = await spot(before!.id + 1);
+    await page.eval(`src.rows = src.rows.filter((row) => row.id !== "r${before!.id}"); t.refresh(src.rows.length)`);
+    await settle();
+    stays(await spot(next!.id), next);
+    // 還能正常往下捲到底。
+    // 沒顯示過的列只有估計的高度，所以要捲兩次。
+    for (let i = 0; i < 2; i++) {
+      await page.eval(`list.scrollTop = list.scrollHeight`);
+      await settle();
+    }
+    expect(await page.eval(`(() => { const row = list.querySelector("[role=row]:nth-last-child(2)"); return [row.children[1].textContent, Math.abs(row.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom) < 2]; })()`)).toEqual(["Text 823", true]);
+    expect(page.errors).toEqual([]);
+  });
+
+  test("譯文表格：視窗變寬、變窄，或在別的頁籤時重新整理，選取的列都留在原處", async () => {
+    await open("text");
+    await make(824);
+    await settle();
+    await page.eval(`(async () => { for (let i = 300; i < 320; i++) { t.select(i); await new Promise(requestAnimationFrame); } })()`);
+    await settle();
+    const before = await spot(319);
+    expect(before).not.toBeNull();
+    for (const width of [1300, 1024, 800, 1024]) {
+      await page.send("Emulation.setDeviceMetricsOverride", { width, height: 576, deviceScaleFactor: 0, mobile: false });
+      await settle();
+      stays(await spot(319), before);
+    }
+    await page.eval(`t.hidden = true`);
+    await settle();
+    await page.eval(`src.rows.splice(0, 20); t.refresh(src.rows.length)`);
+    await settle();
+    await page.eval(`t.hidden = false`);
+    await settle();
+    stays(await spot(319), before);
+  });
+
+  test("譯文表格：用注音選字時重新整理，選字不中斷，輸入框不移動", async () => {
+    await open("text");
+    await make(200);
+    await settle();
+    await page.eval(`t.select(100); t.edit()`);
+    await settle();
+    await page.send("Input.imeSetComposition", { text: "ㄍㄞ", selectionStart: 2, selectionEnd: 2 });
+    await settle();
+    const before = await spot(100);
+    await page.eval(`src.rows.splice(0, 30); t.refresh(170)`);
+    await settle();
+    stays(await spot(100), before);
+    await page.type("改");
+    expect(await page.eval("document.activeElement.value")).toBe("譯文 100改");
+    await page.key("Enter");
+    expect(await page.eval("[edits, t.selected]")).toEqual([[["r100", "譯文 100改", null]], 71]);
+  });
+
+  test("選色器：用 Tab 離開就關閉", async () => {
+    await open("text");
+    await page.eval(`document.querySelector("#app").replaceChildren(kit.colorButton("顏色", "gold", () => {}), kit.button("後面", () => {}))`);
+    await focus(".kit-color");
+    await page.key("Enter");
+    expect(await page.eval(`document.activeElement.ariaLabel`)).toBe("金色");
+    let where = "";
+    for (let i = 0; i < 8 && where !== "後面"; i++) {
+      await page.key("Tab");
+      where = await page.eval<string>("document.activeElement.textContent");
+    }
+    expect([where, await page.eval(`document.querySelector(".kit-popup")`)]).toEqual(["後面", null]);
+  });
+
+  test("拖曳附魔到物品上", async () => {
+    await open("items");
+    const [from, to] = await page.eval<{ x: number; y: number }[]>(`[".kit-enchant", ".kit-drop"].map((s) => {
+      const { x, y, width, height } = document.querySelector(s).getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2 };
+    })`);
+    await page.mouse("mousePressed", from.x, from.y);
+    for (const part of [0.3, 0.7, 1]) await page.mouse("mouseMoved", from.x + (to.x - from.x) * part, from.y + (to.y - from.y) * part);
+    expect(await page.eval(`document.querySelector(".kit-drop").classList.contains("kit-over")`)).toBe(true);
+    await page.mouse("mouseReleased", to.x, to.y);
+    await page.settle();
+    expect(await page.eval(`document.querySelector(".kit-toast")?.textContent`)).toBe("已加上附魔鋒利");
+  });
+});
+
+test("內建字型沒有的字改用系統字型，不會是方框", async () => {
+  await page.open(`${url}?theme=builtin&page=text`);
+  await page.eval(`document.querySelector("#app").append(Object.assign(kit.text("鑰匙 ไทย 😀 한"), { id: "odd" }))`);
+  await page.settle();
+  await page.send("DOM.enable");
+  await page.send("CSS.enable");
+  const { root } = await page.send("DOM.getDocument");
+  const { nodeId } = await page.send("DOM.querySelector", { nodeId: root.nodeId, selector: "#odd" });
+  const { fonts } = await page.send("CSS.getPlatformFontsForNode", { nodeId }) as { fonts: { familyName: string; glyphCount: number; isCustomFont: boolean }[] };
+  const own = fonts.filter((font) => font.isCustomFont).reduce((sum, font) => sum + font.glyphCount, 0);
+  const system = fonts.filter((font) => !font.isCustomFont).reduce((sum, font) => sum + font.glyphCount, 0);
+  // 「鑰匙」和三個空白由內建字型畫；泰文 3 個、表情 1 個、韓文 1 個由系統字型畫。
+  expect([own, system], JSON.stringify(fonts)).toEqual([5, 5]);
+});
+
+// ---------- 對比 ----------
+
+describe.each(styles)("%s：文字與背景的對比", (kind) => {
+  test.each(["sheet", "items", "nogame", "dialog", "table"])("%s", async (name) => {
+    await page.open(`${url}?theme=${kind}&page=${name}`, 1280, 1000);
+    const found = await page.eval<{ words: string; color: string; rect: Rect }[]>(`(() => {
+      const d = devicePixelRatio;
+      const top = document.querySelector("dialog[open]") ?? document;
+      return [...top.querySelectorAll(".t")].flatMap((node) => {
+        // 停用的按鈕和說明框（顏色由使用者決定，計畫 3.5）不算。
+        if (!node.textContent.trim() || !node.checkVisibility() || node.closest(":disabled, .kit-tooltip, .kit-drop-hint")) return [];
+        const range = document.createRange();
+        range.selectNodeContents(node);
+        const { x, y, width, height } = range.getBoundingClientRect();
+        const clip = node.closest(".kit-scroll, .kit-mirror, .sheet")?.getBoundingClientRect();
+        if (clip && (y < clip.top || y + height > clip.bottom)) return [];
+        const right = Math.min(x + width, clip?.right ?? Infinity);
+        return [{ words: node.textContent.slice(0, 16), color: getComputedStyle(node).color, rect: { x: x * d, y: y * d, width: (right - x) * d, height: height * d } }];
+      });
+    })()`);
+    expect(found.length).toBeGreaterThan(3);
+    await page.eval(`document.head.insertAdjacentHTML("beforeend", "<style>.t { visibility: hidden !important; }</style>")`);
+    await page.settle();
+    const image = await page.screenshot();
+    let lowest = { value: Infinity, words: "" };
+    for (const { words, color, rect } of found) {
+      const ink = luminance(color.match(/[\d.]+/g)!.map(Number));
+      // 背景有花紋，取字後面全部像素的平均亮度。
+      let [sum, count] = [0, 0];
+      for (const at of pixels(image, rect)) { sum += luminance(image.data.subarray(at)); count++; }
+      if (count === 0) continue;
+      const value = contrast(ink, sum / count);
+      if (value < lowest.value) lowest = { value, words };
+    }
+    console.log(`${kind} ${name}：${found.length} 段文字，最低對比 ${lowest.value.toFixed(2)}（${lowest.words}）`);
+    expect(lowest.value, lowest.words).toBeGreaterThanOrEqual(4.5);
+  });
+});

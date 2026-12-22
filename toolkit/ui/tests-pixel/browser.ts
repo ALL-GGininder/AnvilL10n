@@ -1,0 +1,164 @@
+// 用遠端偵錯協定（CDP）操作 Edge 或主程式的 WebView2 視窗。只用 Node 內建的 WebSocket。
+import { type ChildProcess, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PNG } from "pngjs";
+
+const EDGE = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles]
+  .map((folder) => join(folder ?? "", "Microsoft/Edge/Application/msedge.exe"))
+  .find(existsSync);
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export class Page {
+  #id = 0;
+  #socket: WebSocket;
+  #waiting = new Map<number, (message: any) => void>();
+  /** 主控台的錯誤與沒有接住的例外。 */
+  readonly errors: string[] = [];
+
+  private constructor(socket: WebSocket) {
+    this.#socket = socket;
+    socket.onmessage = ({ data }) => {
+      const message = JSON.parse(data);
+      if (message.id) this.#waiting.get(message.id)?.(message);
+      else if (message.method === "Runtime.exceptionThrown") this.errors.push(message.params.exceptionDetails.exception?.description ?? "例外");
+      else if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error") this.errors.push(JSON.stringify(message.params.args[0]));
+      else if (message.method === "Log.entryAdded" && message.params.entry.level === "error") this.errors.push(message.params.entry.text);
+    };
+  }
+
+  /** `portFile` 是瀏覽器寫下連接埠的檔案。 */
+  static async connect(portFile: string): Promise<Page> {
+    for (let left = 200; left > 0; left--, await sleep(100)) {
+      try {
+        const port = readFileSync(portFile, "utf8").split("\n")[0];
+        const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type: string; webSocketDebuggerUrl: string }[];
+        const found = list.find((page) => page.type === "page");
+        if (!found) continue;
+        const socket = new WebSocket(found.webSocketDebuggerUrl);
+        await new Promise((resolve, reject) => { socket.onopen = resolve; socket.onerror = reject; });
+        const page = new Page(socket);
+        for (const domain of ["Runtime", "Log", "Page"]) await page.send(`${domain}.enable`);
+        return page;
+      } catch { /* 還沒準備好 */ }
+    }
+    throw new Error("20 秒內連不上瀏覽器的偵錯連線");
+  }
+
+  send(method: string, params: object = {}): Promise<any> {
+    const id = ++this.#id;
+    return new Promise((resolve, reject) => {
+      const late = setTimeout(() => {
+        this.#waiting.delete(id);
+        reject(new Error(`瀏覽器 20 秒沒有回應：${method} ${JSON.stringify(params).slice(0, 120)}`));
+      }, 20_000);
+      this.#waiting.set(id, (message) => {
+        clearTimeout(late);
+        this.#waiting.delete(id);
+        if (message.error) reject(new Error(`${method}：${message.error.message}`));
+        else resolve(message.result);
+      });
+      this.#socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async eval<T = unknown>(script: string): Promise<T> {
+    const { result, exceptionDetails } = await this.send("Runtime.evaluate", { expression: script, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  }
+
+  /** 等兩次畫面更新。 */
+  async settle(): Promise<void> {
+    await this.eval("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(0))))");
+  }
+
+  /**
+   * 開啟元件總表的一頁，`width`、`height` 是實體像素。縮放在啟動瀏覽器時指定：
+   * 用 CDP 模擬的縮放，排版的進位方式和真的 Windows 縮放不同，量出來不準。
+   */
+  async open(url: string, width = 1280, height = 720): Promise<void> {
+    const zoom = await this.eval<number>("devicePixelRatio");
+    await this.send("Emulation.setDeviceMetricsOverride", { width: Math.ceil(width / zoom), height: Math.ceil(height / zoom), deviceScaleFactor: 0, mobile: false });
+    await this.navigate(url);
+  }
+
+  /** 開啟元件總表的一頁，等它準備好。視窗大小不變。 */
+  async navigate(url: string): Promise<void> {
+    await this.send("Page.bringToFront");
+    await this.eval("window.ready = false").catch(() => {});
+    await this.send("Page.navigate", { url });
+    for (let left = 400; left > 0; left--, await sleep(50)) {
+      if (await this.eval("window.ready === true").catch(() => false)) return this.settle();
+    }
+    throw new Error(`20 秒內沒有準備好：${url}\n${this.errors.join("\n")}`);
+  }
+
+  async screenshot(): Promise<PNG> {
+    const { data } = await this.send("Page.captureScreenshot", { format: "png" });
+    return PNG.sync.read(Buffer.from(data, "base64"));
+  }
+
+  async key(key: string, shift = false): Promise<void> {
+    const codes: Record<string, number> = { Tab: 9, Enter: 13, Escape: 27, " ": 32, PageUp: 33, PageDown: 34, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, F2: 113, Backspace: 8 };
+    const text = key === "Enter" ? "\r" : key.length === 1 ? key : undefined;
+    const common = { key, code: key === " " ? "Space" : key, windowsVirtualKeyCode: codes[key] ?? key.toUpperCase().charCodeAt(0), modifiers: shift ? 8 : 0 };
+    await this.send("Input.dispatchKeyEvent", { type: text ? "keyDown" : "rawKeyDown", text, ...common });
+    await this.send("Input.dispatchKeyEvent", { type: "keyUp", ...common });
+    await this.settle();
+  }
+
+  /** 一次輸入一段字，和輸入法送出的方式相同。 */
+  async type(text: string): Promise<void> {
+    await this.send("Input.insertText", { text });
+    await this.settle();
+  }
+
+  async mouse(type: "mousePressed" | "mouseMoved" | "mouseReleased", x: number, y: number): Promise<void> {
+    const button = type === "mouseMoved" ? "none" : "left";
+    await this.send("Input.dispatchMouseEvent", { type, x, y, button, buttons: type === "mouseReleased" ? 0 : 1, clickCount: type === "mouseMoved" ? 0 : 1 });
+  }
+
+  close(): void {
+    this.#socket.close();
+  }
+}
+
+export interface Browser { page: Page; stop(): Promise<void> }
+
+/** 關閉自己開的瀏覽器，並刪掉它的暫存資料夾。 */
+async function stop(child: ChildProcess, page: Page, folder: string): Promise<void> {
+  const exited = new Promise((done) => (child.exitCode === null ? child.once("exit", done) : done(0)));
+  page.send("Browser.close").catch(() => {});
+  await Promise.race([exited, sleep(5000)]);
+  page.close();
+  if (child.exitCode === null) child.kill();
+  // 子程序晚一點才放開檔案。
+  for (let left = 20; left > 0; left--, await sleep(250)) {
+    try { return rmSync(folder, { recursive: true, force: true }); } catch { /* 再試 */ }
+  }
+}
+
+/** 在背景開一個乾淨的 Edge。`zoom` 是 Windows 縮放（1.25＝125%）。 */
+export async function openEdge(zoom = 1): Promise<Browser> {
+  if (!EDGE) throw new Error("找不到 Microsoft Edge");
+  const folder = mkdtempSync(join(tmpdir(), "anvilkit-edge-"));
+  const child = spawn(EDGE, [
+    "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-sync",
+    // 電腦上預先安裝的擴充功能會自己開歡迎分頁，把測試的分頁蓋到背景，畫面就不再更新。
+    "--disable-extensions", "--disable-component-extensions-with-background-pages",
+    "--remote-debugging-port=0", `--force-device-scale-factor=${zoom}`, `--user-data-dir=${folder}`, "about:blank",
+  ], { stdio: "ignore" });
+  const page = await Page.connect(join(folder, "DevToolsActivePort"));
+  return { page, stop: () => stop(child, page, folder) };
+}
+
+/** 開啟主程式的視窗。沒有打包介面的開發版會連到開發伺服器。 */
+export async function openApp(exe: string, env: Record<string, string> = {}): Promise<Browser> {
+  const folder = mkdtempSync(join(tmpdir(), "anvilkit-app-"));
+  const child = spawn(exe, [], { stdio: "ignore", env: { ...process.env, ANVILKIT_HOME: folder, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0", ...env } });
+  const page = await Page.connect(join(folder, "webview/EBWebView/DevToolsActivePort"));
+  return { page, stop: () => stop(child, page, folder) };
+}

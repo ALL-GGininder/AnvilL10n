@@ -1,3 +1,12 @@
-#app { display: flex; flex-direction: column; min-height: 100vh; padding: 12px; }
-.kit-tabs { flex: 1; }
-.shell-footer { border-top: 1px solid var(--line); padding-top: 6px; color: var(--muted); }
+/* 最下面的一條：遊戲狀態和非官方聲明。聲明很長，用小的系統字型，窄視窗時換行。 */
+.shell-footer {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1g 8g;
+  padding: 1g 6g 2g;
+  background: #0009;
+}
+.shell-footer small { color: #a8a8a8; font: calc(11px * var(--system)) / 10g "Segoe UI", sans-serif; }

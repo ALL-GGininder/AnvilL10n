@@ -1,40 +1,302 @@
-/* 簡單樣式，S1 會換成像素材質。顏色與字型都用變數，方便一次替換。 */
+/* 像素樣式。「20g」＝20 個 GUI 像素，由 vite.config.ts 換成 calc(20 * var(--g))。
+   材質來自 crates/theme 產生的變數：--u-* 圖片、--s-* border-image、--w-* border-width。 */
 :root {
-  --bg: #1e1e20;
-  --panel: #2a2a2d;
-  --line: #55555a;
-  --text: #f2f2f2;
-  --muted: #b8b8bc;
-  --focus: #ffffff;
-  font: 14px/1.6 system-ui, "Microsoft JhengHei UI", sans-serif;
-  color: var(--text);
-  background: var(--bg);
+  --g: 2px;
+  --fs: 8;
+  --lh: 10;
+  color-scheme: dark;
+  background: #000;
 }
 
-* { box-sizing: border-box; }
-body { margin: 0; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
 [hidden] { display: none !important; }
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+body { overflow: hidden; image-rendering: pixelated; -webkit-user-select: none; user-select: none; }
 
-.kit-button, .kit-tab, .kit-text, .kit-dropdown {
-  font: inherit;
-  color: inherit;
-  background: var(--panel);
-  border: 1px solid var(--line);
-  padding: 4px 10px;
+/* 最外層一定要指定字級與行高，否則不同縮放的行距會不同；大小取整數個 GUI 像素。 */
+#app, .kit-dialog, .kit-popup {
+  font: calc(var(--fs) * var(--g)) / calc(var(--lh) * var(--g)) Game, "Microsoft JhengHei UI", sans-serif;
+  color: #fff;
 }
-.kit-button:hover:enabled, .kit-tab:hover { border-color: var(--text); }
-.kit-button:disabled { color: #8a8a8e; }
-.kit-field { display: grid; gap: 2px; }
-.kit-field > span { color: var(--muted); }
-.kit-checkbox { display: flex; gap: 6px; align-items: center; }
-.kit-tablist { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
-.kit-tab { border-bottom: 0; }
-.kit-tab[aria-selected="true"] { background: var(--text); color: var(--bg); }
-.kit-panel { padding: 12px 0; }
-.kit-message { display: flex; gap: 8px; margin: 4px 0; }
-.kit-mark { flex: none; width: 1.6em; text-align: center; border: 1px solid currentColor; }
-.kit-warning { color: #ffd75e; }
-.kit-error { color: #ff9a9a; }
-.kit-done { color: #8fe08f; }
-.kit-progress { width: 100%; }
+#app {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  width: calc(var(--gui-width) * var(--g));
+  height: calc(var(--gui-height) * var(--g));
+}
+#app::before, #app::after { content: ""; position: absolute; inset: 0; z-index: -2; }
+#app::before { background: #262626 var(--u-background, none) 0 0 / auto; background-size: var(--background-size, 16g); }
+#app::after { background: var(--dim); }
+
+/* ---------- 文字 ---------- */
+.t { color: var(--c, #fff); white-space: nowrap; font-synthesis: none; }
+.t i { font-style: inherit; }
+.t u { text-decoration: none; }
+.kit-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
+.kit-tone-normal { --c: #fff; }
+.kit-tone-soft { --c: #d0d0d0; }
+.kit-tone-muted { --c: #a8a8a8; }
+.kit-tone-warning { --c: #ffff55; }
+.kit-tone-error { --c: #ff6b6b; }
+.kit-tone-done { --c: #80ff20; }
+.kit-tone-ink { --c: var(--panel-ink, #404040); }
+/* 去毛邊與陰影的濾鏡，見 base.ts 的 updateFilters。淺色面板上的字沒有陰影。 */
+.t u { filter: url(#kit-shadow-1); }
+.t i { filter: url(#kit-shadow-half); }
+.kit-tone-ink u, .kit-tone-ink i { filter: url(#kit-flat); }
+.kit-bold u { filter: url(#kit-bold-1); letter-spacing: 1g; }
+.kit-bold i { filter: url(#kit-bold-half); letter-spacing: 0.5g; }
+.kit-italic { font-style: italic; }
+/* 斜體字型整個往右移了 1 個 GUI 像素，這裡移回來。 */
+.kit-italic u, .kit-italic i { position: relative; left: -1g; }
+/* 底線與刪除線從前一個 GUI 像素開始，陰影一律位移 1 個；線在字的上面，線的陰影在字的下面。 */
+.kit-underlined, .kit-strikethrough { position: relative; isolation: isolate; }
+.kit-underlined { --under: linear-gradient(currentColor, currentColor); }
+.kit-strikethrough { --strike: linear-gradient(currentColor, currentColor); }
+:is(.kit-underlined, .kit-strikethrough)::before, :is(.kit-underlined, .kit-strikethrough)::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto -1g;
+  height: 9g;
+  background: var(--under, none) 0 8g / 100% 1g no-repeat, var(--strike, none) 0 3.5g / 100% 1g no-repeat;
+}
+:is(.kit-underlined, .kit-strikethrough)::before { color: color-mix(in srgb, var(--c) 25%, #000); translate: 1g 1g; z-index: -1; }
+.kit-system .t, .kit-system.kit-text > :is(input, textarea), .kit-system .kit-text > :is(input, textarea) {
+  font: calc(14px * var(--system)) / round(calc(21px * var(--system)), var(--g)) "Microsoft JhengHei UI", sans-serif;
+}
+.kit-system .t :is(u, i) { filter: none; }
+
+/* ---------- 材質：畫在 ::before，不影響內容排版 ---------- */
+.skin { position: relative; isolation: isolate; }
+.skin::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border: 0 solid transparent;
+  border-width: var(--w);
+  border-image: var(--s);
+}
+
+/* 焦點：白框外面再加一圈黑，放在深色和淺色背景都看得見。 */
+:focus { outline: none; }
+:is(.kit-slider:has(input:focus-visible), .kit-checkbox input:focus-visible + .kit-check, .kit-enchant:focus-visible, .kit-tab:focus-visible,
+    .kit-slot:focus-visible, .kit-swatch:focus-visible, .kit-color:focus-visible, .kit-scroll:focus-visible, .kit-invalid:focus-within,
+    .kit-button:is(.kit-primary, [aria-pressed="true"], [aria-expanded="true"]):focus-visible) {
+  outline: 1g solid var(--accent, #fff);
+  box-shadow: 0 0 0 2g #000;
+  z-index: 1;
+}
+:is(.kit-scroll, .kit-tab):focus-visible { outline-offset: -1g; box-shadow: none; }
+/* 平常就已經有亮框的，焦點框再往外一格，才看得出來。 */
+:is(.kit-button, .kit-swatch[aria-checked="true"]):focus-visible, .kit-invalid:focus-within { outline-offset: 1g; }
+
+/* ---------- 按鈕 ---------- */
+button { appearance: none; border: 0; background: none; font: inherit; color: inherit; text-align: inherit; }
+.kit-button {
+  --s: var(--s-button); --w: var(--w-button);
+  flex: none;
+  height: 20g;
+  padding: 0 8g;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4g;
+}
+.kit-button:is(:hover, :focus-visible, [aria-pressed="true"], [aria-expanded="true"]), .kit-primary { --s: var(--s-button-hover); --w: var(--w-button-hover); }
+.kit-button:disabled { --s: var(--s-button-disabled); --w: var(--w-button-disabled); }
+.kit-button:disabled .t { --c: #a0a0a0; }
+.kit-square { width: 20g; padding: 0; }
+.kit-filter { justify-content: space-between; }
+.kit-arrow { width: 7g; height: 4g; background: conic-gradient(from 135deg at 50% 100%, #fff 0 0); clip-path: polygon(0 0, 7g 0, 7g 1g, 6g 1g, 6g 2g, 5g 2g, 5g 3g, 4g 3g, 4g 4g, 3g 4g, 3g 3g, 2g 3g, 2g 2g, 1g 2g, 1g 1g, 0 1g); }
+
+/* ---------- 文字欄 ---------- */
+.kit-field { display: flex; flex-direction: column; gap: 4g; min-width: 0; }
+.kit-label { display: block; height: 10g; }
+.kit-text { --s: var(--s-field); --w: var(--w-field); height: 20g; min-width: 0; }
+.kit-text:focus-within { --s: var(--s-field-focus); --w: var(--w-field-focus); }
+.kit-text > input, .kit-text > textarea {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 5g;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: transparent;
+  caret-color: #d0d0d0;
+  resize: none;
+  white-space: pre;
+  user-select: text;
+}
+.kit-text > :is(input, textarea)::placeholder { color: transparent; }
+.kit-text ::selection { background: #3a5fcd; color: transparent; }
+.kit-mirror { position: absolute; inset: 5g; overflow: hidden; pointer-events: none; }
+.kit-mirror .t { --c: #e0e0e0; white-space: pre; }
+.kit-mirror .kit-tone-muted { --c: #a0a0a0; }
+/* 沒有在編輯時，過長的內容顯示「…」。它是瀏覽器加上的，不在 u、i 裡，所以外層也要套濾鏡。 */
+.kit-text:not(:focus-within, .kit-area) .kit-mirror .t { display: block; overflow: hidden; text-overflow: ellipsis; filter: url(#kit-flat); }
+.kit-area { height: auto; }
+.kit-area > textarea { height: auto; min-height: calc((var(--rows) * var(--lh) + 10) * var(--g)); field-sizing: content; white-space: pre-wrap; overflow: hidden; overflow-wrap: anywhere; }
+.kit-area .kit-mirror .t { white-space: pre-wrap; overflow-wrap: anywhere; }
+.kit-invalid::after { content: ""; position: absolute; inset: 0; pointer-events: none; border: 1g solid #ff5555; }
+/* 很長的內容和系統字型：直接顯示輸入框自己的字。 */
+.kit-long > :is(input, textarea) { color: #e0e0e0; filter: url(#kit-shadow-half); }
+.kit-text.kit-system > :is(input, textarea), .kit-system .kit-text > :is(input, textarea) { color: #fff; filter: none; }
+.kit-text.kit-system > ::placeholder, .kit-system .kit-text > ::placeholder { color: #a0a0a0; }
+.kit-text.kit-system > .kit-mirror, .kit-system .kit-text > .kit-mirror { display: none; }
+.kit-text.kit-system ::selection, .kit-system .kit-text ::selection, .kit-long ::selection { color: #fff; }
+.kit-text.kit-system > input { padding-block: 0; }
+.kit-number > .kit-text { flex: 1; }
+
+/* ---------- 滑桿與開關 ---------- */
+.kit-slider {
+  --s: var(--s-slider); --w: var(--w-slider);
+  flex: none;
+  height: 20g;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.kit-slider > input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; }
+.kit-knob { --s: var(--s-slider-handle); --w: var(--w-slider-handle); position: absolute; top: 0; left: round(down, calc((100% - 8g) * var(--part)), var(--g)); width: 8g; height: 20g; z-index: -1; }
+.kit-typing > :not(.kit-text) { visibility: hidden; }
+.kit-typing > .kit-text { position: absolute; inset: 0; cursor: auto; }
+.kit-checkbox { display: flex; align-items: center; gap: 6g; }
+.kit-checkbox > input { position: absolute; opacity: 0; pointer-events: none; }
+.kit-check { --s: var(--s-checkbox); --w: var(--w-checkbox); flex: none; width: 20g; height: 20g; }
+input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on); }
+
+/* ---------- 彈出選單、選色器 ---------- */
+.kit-popup { position: fixed; z-index: 10; overflow: auto; }
+.kit-menu { --s: var(--s-popup); --w: var(--w-popup); padding: 7g; display: flex; flex-direction: column; }
+.kit-option { flex: none; display: flex; justify-content: space-between; gap: 12g; padding: 3g 4g; }
+.kit-option.kit-on { background: #000; box-shadow: inset 0 0 0 1g var(--accent, #fff); }
+.kit-colors { display: flex; flex-direction: column; gap: 5g; }
+.kit-swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 1g; }
+.kit-swatch { min-width: 15g; height: 14g; border: 1g solid #000; }
+.kit-swatch[aria-checked="true"] { border-color: #fff; outline: 1g solid #fff; z-index: 1; }
+.kit-color { --s: var(--s-field); --w: var(--w-field); flex: none; width: 20g; height: 20g; padding: 3g; }
+.kit-color:is(:hover, [aria-expanded="true"]) { --s: var(--s-field-focus); --w: var(--w-field-focus); }
+.kit-color > b { display: block; height: 100%; }
+
+/* ---------- 圖示、訊息、進度 ---------- */
+.kit-icon { flex: none; width: 9g; height: 9g; background: var(--image) 0 0 / 100% 100%; }
+.kit-message { display: flex; align-items: flex-start; gap: 6g; }
+.kit-message > .kit-icon { margin-top: 0.5g; }
+.kit-system .kit-message > .kit-icon { margin-top: calc((round(calc(21px * var(--system)), var(--g)) - 9g) / 2); }
+.kit-progress { appearance: none; display: block; width: 182g; max-width: 100%; height: 5g; border: 0; background: none; }
+.kit-progress::-webkit-progress-inner-element { background: none; }
+.kit-progress::-webkit-progress-bar { background: var(--u-bar-back) 0 0 / 182g 5g no-repeat; }
+.kit-progress::-webkit-progress-value { background: var(--u-bar) 0 0 / 182g 5g no-repeat; }
+
+/* ---------- 物品與說明框 ---------- */
+.kit-item { --size: 16; flex: none; display: block; position: relative; isolation: isolate; width: calc(var(--size) * var(--g)); height: calc(var(--size) * var(--g)); background: var(--image) 0 0 / 100% auto no-repeat; }
+.kit-short .kit-item[style*="--size"] { width: calc(var(--size) * 0.7 * var(--g)); height: calc(var(--size) * 0.7 * var(--g)); }
+.kit-glint::before { content: ""; position: absolute; inset: 0; background: var(--u-glint) 0 0 / 256g; -webkit-mask: var(--image) 0 0 / 100% auto no-repeat; mask: var(--image) 0 0 / 100% auto no-repeat; mix-blend-mode: screen; opacity: .5; image-rendering: auto; }
+.kit-tooltip { position: relative; flex: none; width: max-content; padding: 12g; }
+.kit-tip-back, .kit-tip-frame { position: absolute; inset: 0; }
+.kit-tip-back { --s: var(--s-tooltip-back); --w: var(--w-tooltip-back); }
+.kit-tip-frame { --s: var(--s-tooltip-frame); --w: var(--w-tooltip-frame); }
+/* 遊戲把第一行字的頂端貼齊內框，而行高上方有 1 個 GUI 像素的空隙，所以往外收回。 */
+.kit-tip-lines { position: relative; margin: -1g 0; }
+.kit-tip-line { min-height: 10g; }
+.kit-tip-line .t { white-space: pre; }
+.kit-tip-line:first-child:not(:only-child) { margin-bottom: 2g; }
+
+/* ---------- 附魔列與物品格 ---------- */
+.kit-enchant { --s: var(--s-enchant); --w: var(--w-enchant); flex: none; min-width: 108g; height: 19g; display: flex; align-items: center; gap: 5g; padding: 0 6g 0 2g; touch-action: none; }
+.kit-enchant[aria-pressed="true"] { --s: var(--s-enchant-on); --w: var(--w-enchant-on); }
+.kit-enchant:disabled { --s: var(--s-enchant-disabled); --w: var(--w-enchant-disabled); }
+.kit-enchant .t { --c: var(--enchant-ink); }
+.kit-enchant:hover { outline: 1g solid var(--accent, #fff); outline-offset: -1g; }
+.kit-level { margin-left: auto; display: flex; align-items: center; gap: 3g; }
+.kit-slots { display: flex; flex-wrap: wrap; }
+.kit-slot { --s: var(--s-slot); --w: var(--w-slot); flex: none; width: 18g; height: 18g; padding: 1g; }
+.kit-slot-back, .kit-slot-front { position: absolute; inset: -3g; display: none; pointer-events: none; }
+.kit-slot-back { --s: var(--s-slot-back); --w: var(--w-slot-back); }
+.kit-slot-front { --s: var(--s-slot-front); --w: var(--w-slot-front); }
+.kit-slot:is(:hover, :focus-visible, [aria-pressed="true"]) { z-index: 1; }
+.kit-slot:is(:hover, :focus-visible, [aria-pressed="true"]) > :is(.kit-slot-back, .kit-slot-front) { display: block; }
+
+/* ---------- 拖放 ---------- */
+.kit-drop::before { inset: -5g; }
+.kit-dragging .kit-drop { outline: 1g dashed #a0a0a0; outline-offset: 4g; }
+.kit-dragging .kit-over { --s: var(--s-slot-back); --w: var(--w-slot-back); outline: none; }
+.kit-drop-hint { display: none; position: absolute; top: 100%; left: 0; margin-top: 8g; }
+.kit-over .kit-drop-hint { display: block; }
+.kit-ghost { position: fixed; z-index: 20; pointer-events: none; --size: 24; }
+.kit-ghost > .kit-item { --size: 24; }
+.kit-dragging, .kit-dragging * { cursor: grabbing !important; }
+
+/* ---------- 捲動 ---------- */
+.kit-scroll { overflow: hidden auto; min-height: 0; min-width: 0; flex: 1; scrollbar-gutter: stable; }
+::-webkit-scrollbar { width: 6g; height: 6g; }
+::-webkit-scrollbar-track { border: 0 solid transparent; border-width: var(--w-scroller-back); border-image: var(--s-scroller-back); image-rendering: pixelated; }
+::-webkit-scrollbar-thumb { min-height: 16g; border: 0 solid transparent; border-width: var(--w-scroller); border-image: var(--s-scroller); image-rendering: pixelated; }
+
+/* ---------- 頁籤與版面 ---------- */
+.kit-tabs { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.kit-top { flex: none; display: flex; align-items: flex-end; height: 27g; padding: 0 6g; }
+.kit-tablist { display: flex; gap: 1g; }
+.kit-tab { --s: var(--s-tab); --w: var(--w-tab); width: 92g; height: 24g; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1g; }
+.kit-tab[aria-selected="true"] { --s: var(--s-tab-on); --w: var(--w-tab-on); }
+.kit-tab[aria-selected="false"] .t { --c: #d0d0d0; }
+.kit-tab:hover .t { --c: #fff; }
+.kit-tab .kit-progress { width: 76g; }
+.kit-tools { margin-left: auto; align-self: center; display: flex; gap: 4g; }
+.kit-line-top, .kit-line-bottom { flex: none; height: 2g; background: var(--u-header) 0 0 / auto 2g; }
+.kit-line-bottom { background-image: var(--u-footer); }
+.kit-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.kit-stack { display: flex; flex-direction: column; gap: 4g; min-width: 0; }
+.kit-row { display: flex; align-items: center; gap: 4g; min-width: 0; }
+.kit-row > .kit-text, .kit-spacer { flex: 1; min-width: 0; }
+.kit-menu-panel { display: flex; flex-direction: column; gap: 4g; padding: 7g 8g; min-height: 0; background: var(--u-list) 0 0 / 16g; }
+.kit-container { --s: var(--s-panel); --w: var(--w-panel); display: flex; flex-direction: column; gap: 4g; padding: 7g 7g 7g 8g; min-height: 0; }
+/* 往外留 2 個 GUI 像素，焦點框才不會被切掉。 */
+.kit-container .kit-scroll { padding: 2g 3g 2g 2g; margin: -2g 2g -2g -2g; }
+.kit-container .kit-scroll > * { scroll-margin: 2g; }
+.kit-container .kit-scroll > .t { display: flex; align-items: flex-end; height: 14g; }
+.kit-container .kit-scroll > * + * { margin-top: 1g; }
+.kit-screen { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.kit-at-header { flex: none; padding: 6g 8g 5g; }
+.kit-body { flex: 1; min-height: 0; display: flex; gap: 4g; }
+.kit-at-left { flex: none; width: 150g; min-height: 0; display: flex; flex-direction: column; }
+.kit-at-left > * { flex: 1; overflow: hidden auto; }
+.kit-at-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14g; }
+.kit-short .kit-at-main { gap: 6g; }
+.kit-at-main > .kit-table { align-self: stretch; }
+.kit-at-right { flex: none; width: 134g; margin: 4g 4g 4g 0; min-height: 0; display: flex; flex-direction: column; }
+.kit-at-right > * { flex: 1; }
+.kit-at-footer { flex: none; padding: 5g 6g; display: flex; flex-direction: column; gap: 3g; }
+
+/* ---------- 彈窗與通知 ---------- */
+.kit-dialog { position: fixed; inset: 0; width: calc(var(--gui-width) * var(--g)); height: calc(var(--gui-height) * var(--g)); max-width: none; max-height: none; border: 0; background: #000000a8; overflow: hidden; }
+.kit-dialog[open] { display: flex; align-items: center; justify-content: center; }
+.kit-dialog::backdrop { background: none; }
+.kit-dialog-box { --s: var(--s-popup); --w: var(--w-popup); width: 236g; max-height: calc(100% - 8g); overflow: hidden auto; padding: 11g 12g; display: flex; flex-direction: column; gap: 7g; }
+.kit-actions { display: flex; gap: 6g; margin-top: 3g; }
+/* 每顆一樣寬，取整數個 GUI 像素，否則置中的字會落在半個像素上。 */
+.kit-actions > * { width: round(down, calc((100% - (var(--count) - 1) * 6g) / var(--count)), 1g); }
+.kit-toasts { position: absolute; top: 0; right: 0; z-index: 15; display: flex; flex-direction: column; pointer-events: none; }
+.kit-toast { --s: var(--s-toast); --w: var(--w-toast); width: 172g; min-height: 32g; padding: 7g 9g 8g 18g; display: flex; flex-direction: column; gap: 2g; }
+
+/* ---------- 譯文表格 ---------- */
+.kit-table { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; background: var(--u-list) 0 0 / 16g; }
+/* 前兩欄取整數個 GUI 像素，不同縮放的換行才會相同。 */
+.kit-tr { display: grid; grid-template-columns: 86g round(down, calc((100% - 102g) / 2), 1g) 1fr; gap: 8g; padding: 5g 8g; border-bottom: 1g solid var(--line, #555); align-items: start; }
+.kit-th { flex: none; padding-right: 14g; }
+.kit-tr[aria-selected="true"] { background: #000000b0; }
+.kit-list:focus-visible .kit-tr[aria-selected="true"] { box-shadow: inset 0 0 0 1g var(--accent, #fff); }
+.kit-list:has(.kit-tr):focus-visible { outline: none; }
+.kit-cell { min-width: 0; }
+.kit-cell .kit-text { margin: -3g 0; }
+.kit-cell .kit-text > textarea { padding: 3g 5g; min-height: calc(var(--rows) * 1lh + 6g); }
+.kit-cell .kit-mirror { inset: 3g 5g; }
+.kit-cell .kit-message { margin-top: 3g; }
+.kit-empty { padding: 8g; }

@@ -3,18 +3,21 @@
 //! 網址是 `http://mcasset.localhost/<版本>/<jar 裡的路徑>`（WebView2 的寫法），例如
 //! `http://mcasset.localhost/latest/assets/minecraft/textures/item/apple.png`。
 //! `latest` 是已安裝的最新正式版。只提供 `assets/` 底下的檔案；沒有時回 404，由介面改用內建材質。
+//! `/theme/…` 是介面自己的材質與字型，見 `theme.rs`。
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
-use anvilkit_core::game::{Game, GameError, Jar};
+use anvilkit_core::game::{GameError, Jar};
 use tauri::http::{Request, Response, StatusCode, header};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
+
+use crate::theme::{self, Themes};
 
 pub const SCHEME: &str = "mcasset";
 
 /// 留著上一次開啟的 jar，連續讀取同一個版本時不必重開。
-#[derive(Default, Clone)]
-pub struct Assets(Arc<Mutex<Option<Open>>>);
+#[derive(Default)]
+pub struct Assets(Mutex<Option<Open>>);
 
 struct Open {
     requested: String,
@@ -32,7 +35,7 @@ impl Assets {
         let mut open = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if open.as_ref().is_none_or(|o| o.requested != version) {
             *open = None;
-            let game = Game::locate(None)?;
+            let game = theme::game()?;
             let jar = if version == "latest" {
                 let latest = game.latest_release().ok_or_else(|| GameError::NoVersion("任何正式版".into()))?;
                 game.jar(&latest.id)?
@@ -46,11 +49,15 @@ impl Assets {
 }
 
 pub fn handle<R: Runtime>(context: UriSchemeContext<'_, R>, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
-    let assets = context.app_handle().state::<Assets>().inner().clone();
+    let app = context.app_handle().clone();
     // 讀 jar 不能擋住視窗的執行緒。
     tauri::async_runtime::spawn_blocking(move || {
         let path = request.uri().path();
-        let (status, kind, body) = match assets.read(path) {
+        let found = match path.strip_prefix("/theme/") {
+            Some(name) => app.state::<Themes>().read(name).ok_or_else(|| GameError::NoFile(path.into())),
+            None => app.state::<Assets>().read(path),
+        };
+        let (status, kind, body) = match found {
             Ok(bytes) => (StatusCode::OK, content_type(path), bytes),
             Err(e) => (StatusCode::NOT_FOUND, "text/plain; charset=utf-8", e.to_string().into_bytes()),
         };
@@ -59,6 +66,8 @@ pub fn handle<R: Runtime>(context: UriSchemeContext<'_, R>, request: Request<Vec
             .header(header::CONTENT_TYPE, kind)
             // 圖片要當 WebGL 貼圖就必須允許跨來源；這個協定只有自己的視窗連得到。
             .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            // 使用者可能更新遊戲或換資料夾，不能用上一次的。
+            .header(header::CACHE_CONTROL, "no-store")
             .body(body)
             .expect("固定的標頭");
         responder.respond(response);
@@ -69,6 +78,8 @@ fn content_type(path: &str) -> &'static str {
     match path.rsplit_once('.').map(|(_, extension)| extension) {
         Some("png") => "image/png",
         Some("json" | "mcmeta") => "application/json",
+        Some("css") => "text/css; charset=utf-8",
+        Some("ttf") => "font/ttf",
         _ => "application/octet-stream",
     }
 }

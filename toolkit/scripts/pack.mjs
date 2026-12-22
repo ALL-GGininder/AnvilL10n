@@ -52,4 +52,7 @@ for (const name of files) {
   copyFileSync(join(release, name), join(output, name));
   console.log(`${name}  ${statSync(join(output, name)).size.toLocaleString("en-US")} 位元組`);
 }
+// 內建字型包在 anvilkit.exe 裡，授權條款要求一起附上。
+mkdirSync(join(output, "licenses"));
+copyFileSync(join(root, "crates/theme/font/OFL.txt"), join(output, "licenses", "Unifont-OFL.txt"));
 console.log(`已放到 ${output}`);

@@ -7,6 +7,7 @@ mod cdp;
 mod data;
 mod fake;
 mod proc;
+mod s1;
 mod t0;
 mod t1;
 
@@ -24,12 +25,14 @@ fn main() -> ExitCode {
         .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../dist/AnvilKit/anvilkit.exe")));
     let mut report = Report::default();
     match args.first().map(String::as_str) {
+        Some("S1") => s1::run(&exe, &mut report),
         Some("T0") => t0::run(&exe, args.iter().any(|a| a == "--claude"), &mut report),
         Some("T1") => t1::run(&args, &mut report),
         Some("data") => data::run(&args, &mut report),
         _ => {
             eprintln!("用法：");
             eprintln!("  cargo run -p accept -- T0 [--exe <anvilkit.exe>] [--claude]");
+            eprintln!("  cargo run -p accept -- S1 [--exe <anvilkit.exe>]");
             eprintln!(
                 "  cargo run -p accept -- T1 --server --servers <資料夾> --java21 <java> --java25 <java> [--run <資料夾>] [--only <版本,…>]"
             );

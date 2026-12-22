@@ -8,6 +8,7 @@ version = "1.0.0"
 dependencies = [
  "anvilkit-component",
  "anvilkit-core",
+ "anvilkit-theme",
  "png",
  "rmcp",
  "serde",
@@ -57,6 +58,7 @@ dependencies = [
  "anvilkit-component",
  "anvilkit-core",
  "anvilkit-mcp",
+ "anvilkit-theme",
  "serde",
  "serde_json",
  "tauri",
@@ -93,6 +95,18 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "anvilkit-theme"
+version = "1.0.0"
+dependencies = [
+ "anvilkit-core",
+ "png",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zip",
 ]
 
 [[package]]

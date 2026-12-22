@@ -5,9 +5,10 @@
 pub mod items;
 
 use anvilkit_component::Home;
-use anvilkit_core::game::Game;
 use serde::Serialize;
 use tauri::State;
+
+use crate::theme;
 
 #[derive(Serialize)]
 pub struct AppInfo {
@@ -28,7 +29,7 @@ enum GameInfo {
 
 #[tauri::command(async)]
 pub fn app_info(home: State<'_, Home>) -> AppInfo {
-    let game = match Game::locate(None) {
+    let game = match theme::game() {
         Ok(game) => match game.latest_release() {
             Some(latest) => GameInfo::Found { version: latest.id },
             None => GameInfo::Missing {

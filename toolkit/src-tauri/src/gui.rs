@@ -5,13 +5,14 @@ use std::path::PathBuf;
 use anvilkit_component::Home;
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 
-use crate::{commands, mcasset};
+use crate::{commands, mcasset, theme};
 
 pub fn run() -> tauri::Result<()> {
     let home = Home::locate();
     let webview: PathBuf = home.webview();
     tauri::Builder::default()
         .manage(mcasset::Assets::default())
+        .manage(theme::Themes::default())
         .manage(home)
         .register_asynchronous_uri_scheme_protocol(mcasset::SCHEME, mcasset::handle)
         .invoke_handler(tauri::generate_handler![

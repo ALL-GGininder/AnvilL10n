@@ -1,0 +1,10 @@
+/* 只有元件總表用的排版。尺寸直接乘 --g，因為這個檔案不經過「20g」的換算。 */
+.sheet { flex: 1; min-height: 0; overflow: hidden auto; display: grid; grid-template-columns: repeat(4, round(down, calc((100% - 36 * var(--g)) / 4), var(--g))); gap: calc(8 * var(--g)) calc(12 * var(--g)); padding: calc(8 * var(--g)) calc(10 * var(--g)); align-content: start; background: #0008; }
+.sheet section { display: flex; flex-direction: column; gap: calc(4 * var(--g)); min-width: 0; align-items: stretch; }
+.sheet .kit-tabs { flex: none; }
+.sheet .kit-top { padding: 0; }
+.sheet .kit-tab { width: calc(24 * var(--g)); }
+.sheet .kit-tab:last-child { width: calc(92 * var(--g)); }
+.sheet .kit-container { height: calc(74 * var(--g)); }
+.plain { position: absolute; inset: 0; background: #6f6f6f; }
+.plain > :is(div, span, .skin) { position: absolute; }

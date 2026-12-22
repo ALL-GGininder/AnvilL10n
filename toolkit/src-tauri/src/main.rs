@@ -5,6 +5,7 @@
 mod commands;
 mod gui;
 mod mcasset;
+mod theme;
 
 use std::process::ExitCode;
 

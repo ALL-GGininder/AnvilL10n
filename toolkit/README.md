@@ -2,7 +2,7 @@
 
 Minecraft Java 版的工具包：物品產生器和地圖翻譯的圖形介面，以及給 Agent 用的 MCP 入口。目前是骨架，兩個工具都還不能用。
 
-約定在 [介面規格](../docs/介面規格.md)，T0 的量測結果在 [docs/acceptance/T0.md](../docs/acceptance/T0.md)。
+約定在 [介面規格](../docs/介面規格.md)，各里程碑的驗收結果在 [docs/acceptance/](../docs/acceptance/)。
 
 ## 需要的工具
 
@@ -28,8 +28,12 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `npm run dev` | 開發模式，改介面會立即更新 |
 | `cargo test --workspace` | Rust 測試 |
 | `npm test` | 型別檢查與介面測試 |
+| `npm run gallery` | 元件總表：開啟印出的網址，看得到每個元件和樣板畫面 |
+| `npm run test:pixels` | 用 Edge 逐像素比對元件與文字，並測鍵盤、焦點、對比，約 2 分鐘 |
+| `npm run test:app` | 在主程式的視窗裡測材質載入與表格捲動，約 1 分鐘；會開視窗，要先 `npm run pack` |
 | `npm run pack` | 建置 release 版，放到 `dist/AnvilKit/` |
 | `cargo run -p accept -- T0` | 對 `dist/AnvilKit/` 做〔機〕驗收，約 2 分鐘，會開啟視窗 |
+| `cargo run -p accept -- S1` | 確認本機遊戲的材質都讀得到，要公開的檔案裡沒有官方材質與字型 |
 | `cargo run -p accept -- T1 --server …` | 用真正的伺服器核對指令，見下方「伺服器驗收」 |
 | `cargo run -p accept -- data …` | 重新產生內附的版本資料，見下方「版本資料」 |
 | `cargo run -p accept -- T0 --claude` | 再加上用 Claude Code 實際呼叫一次；要先登入 `claude`，會用掉一點額度 |
@@ -76,15 +80,41 @@ cargo run -p accept -- T1 --server --servers ../cache/servers \
 | 位置 | 內容 | 負責 |
 |---|---|---|
 | `crates/core/` | 中介格式、版本資料、編譯器、讀取遊戲檔案（各檔案的分工寫在 `src/lib.rs`） | T1；`parse.rs` 是 T3 |
+| `crates/theme/` | 介面的材質與字型：讀遊戲的，缺少的用自製的補上；內建字型在 `font/` | S1 |
 | `crates/mcp/` | `items.rs`、`map.rs`、`link.rs` | T3；後兩個是 J1 |
 | `crates/component/` | 元件的位置、核對、啟動 | J1 |
 | `component.lock.json` | 固定的元件版本；網址與雜湊在 J4 填入 | J1、J4 |
 | `crates/accept/` | 〔機〕驗收，一個里程碑一個檔案；`cdp.rs` 可以操作 release 版的視窗 | 各里程碑 |
 | `src-tauri/src/commands/` | 介面呼叫的 command；`items.rs` 是 T2，`map.rs` 由 J1 新增 | T2、J1 |
-| `src-tauri/src/mcasset.rs` | 提供遊戲 jar 裡的圖片 | S1 |
+| `src-tauri/src/mcasset.rs`、`theme.rs` | 提供遊戲 jar 裡的圖片，以及介面的材質與字型 | S1 |
 | `ui/src/kit/` | 介面元件，工具只從這裡取用 | S1 |
+| `ui/gallery/`、`ui/tests-pixel/` | 元件總表；像素、鍵盤、對比與捲動測試 | S1 |
 | `ui/src/tools/items/`、`map/` | 各工具的畫面 | T2、J1 |
 | `ui/src/api.ts` | 呼叫 Rust 的唯一通道，型別要和 `crates/core` 一致 | 跟著 Rust 一起改 |
+
+## 介面元件
+
+工具的畫面只用 `ui/src/kit`，不自己寫樣式。用法看各函式的說明，實例看 `ui/gallery/gallery.ts`。
+
+- **尺寸用 GUI 像素**：樣式表寫 `20g`，程式裡寫 `calc(20 * var(--g))`。寬度與位置要是整數個 GUI 像素，否則像素字會破。
+- **文字都用 `text()`**，不直接放字串，才有像素字和陰影。長文字與譯文用系統字型（`font: "system"`）。
+- 黃、紅、綠的字只放在深色背景；淺灰面板（`panel("container")`）上的字用 `ink`。
+- 倍率只有 2 倍和 4 倍（`setScale`）。
+- **譯文表格存檔**：`onEdit(id, 譯文, version)` 的 `version` 是開始編輯時的版本，直接當成 `edit_text` 的 `base_version`。資料變了就呼叫 `refresh(筆數)`，捲動位置、選取的列和正在打的字都會保留。
+
+新增材質時，`crates/theme/src/lib.rs` 和 `crates/theme/tests/textures.json` 都要填路徑；後者是測試用的另一份對照表，用來發現取錯圖。
+
+改了元件的外觀，要一起改 `ui/gallery/cases.ts` 裡「應該長什麼樣子」的說明，再跑 `npm run test:pixels`。不同時，兩張圖會留在 cargo 的 `target/gallery/failed/`。
+
+**`target/gallery/game/` 含官方材質，只能留在本機。**
+
+### 內建字型
+
+GNU Unifont 17.0.05 的子集（SIL OFL 1.1，授權檔在 `crates/theme/font/OFL.txt`，`npm run pack` 會一起放進下載包）。測試說缺字時，從 unifoundry.com 下載 `unifont-17.0.05.bdf.gz`，再執行：
+
+```bash
+python -I scripts/make_font.py <unifont-17.0.05.bdf.gz>
+```
 
 ## 指令產生器的標準答案
 

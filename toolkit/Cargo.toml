@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/mcp", "crates/component", "crates/accept", "src-tauri"]
+members = ["crates/core", "crates/theme", "crates/mcp", "crates/component", "crates/accept", "src-tauri"]
 
 [workspace.package]
 version = "1.0.0"
@@ -13,6 +13,7 @@ publish = false
 anvilkit-core = { path = "crates/core" }
 anvilkit-mcp = { path = "crates/mcp" }
 anvilkit-component = { path = "crates/component" }
+anvilkit-theme = { path = "crates/theme" }
 png = "=0.18.1"
 rmcp = { version = "=3.17.0", default-features = false }
 schemars = "=1.2.3"

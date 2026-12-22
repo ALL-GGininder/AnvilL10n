@@ -17,6 +17,7 @@ tauri-build.workspace = true
 anvilkit-component.workspace = true
 anvilkit-core.workspace = true
 anvilkit-mcp.workspace = true
+anvilkit-theme.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
