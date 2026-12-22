@@ -25,7 +25,7 @@ BATCHES = {
     1: "語言檔與資料包、資源包的說明",
     2: "資料包中顯示給玩家的文字",
 }
-_BATCH_OF = {"lang": 1, "pack_mcmeta": 1, "mcfunction": 2}
+_BATCH_OF = {"lang": 1, "pack_mcmeta": 1}  # 其餘都是資料包的內容，屬於第 2 批
 _READY = (records.TRANSLATED, records.PATCHED)
 
 
@@ -37,7 +37,7 @@ class ApplyResult:
 
 
 def batch_of(record: Record) -> int:
-    return _BATCH_OF[record.source_type]
+    return _BATCH_OF.get(record.source_type, 2)
 
 
 def apply(workspace: Path, batch: int, *, files: Collection[str] = ()) -> ApplyResult:

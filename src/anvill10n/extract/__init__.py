@@ -8,11 +8,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from anvill10n import records
-from anvill10n.extract import mcfunction, syntax
+from anvill10n.extract import content, mcfunction, syntax
 from anvill10n.extract.jsonfile import JsonError, LineIndex, Node, parse
 from anvill10n.extract.packs import Pack, find_packs
 from anvill10n.profiles import PROFILES, Profile, Release, release_for
 from anvill10n.records import PLACEHOLDER, Record
+from anvill10n.refgraph import ReferenceGraph
 from anvill10n.textcomp import ComponentError
 from anvill10n.workspace import WorkspaceError, changed_since_baseline, commit, map_files, read_manifest
 
@@ -20,10 +21,21 @@ _CHINESE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]")
 _LETTERS = re.compile(r"[A-Za-z\u00c0-\u024f]+")
 _UNTRANSLATABLE = re.compile(r"\{(?:selector|score|keybind|nbt|translate|sprite|player|font|icon)\}")
 _FUNCTION = re.compile(r"data/([^/]+)/(functions?)/(.+)\.mcfunction")
+_REGISTRY = re.compile(r"data/([^/]+)/([a-z_]+)/(.+)\.json")
+# 24w21a（資料包格式 45）起，這些資料夾的名稱由複數改成單數
+_RENAMED = {
+    "functions": "function",
+    "advancements": "advancement",
+    "loot_tables": "loot_table",
+    "item_modifiers": "item_modifier",
+    "predicates": "predicate",
+    "recipes": "recipe",
+}
+_SINGULAR_FORMAT = 45
 _LANG = re.compile(r"assets/([^/]+)/lang/en_us\.json")
 
 
-GRAPH = "l10n/graph.json"  # 檔案之間的關係，供分批使用
+GRAPH = "l10n/graph.json"  # 函式之間的呼叫關係，以及被機關拿來比對的文字
 
 
 @dataclass
@@ -31,6 +43,7 @@ class ExtractResult:
     records: list[Record]
     ignored: list[str] = field(default_factory=list)  # 這個版本用不到的檔案
     calls: dict[str, list[str]] = field(default_factory=dict)  # 函式檔 → 它呼叫的函式檔
+    references: dict[str, list[dict]] = field(default_factory=dict)  # 被比對的文字 → 原因與位置
 
 
 def extract(workspace: Path) -> ExtractResult:
@@ -43,7 +56,7 @@ def extract(workspace: Path) -> ExtractResult:
     if (workspace / records.STRINGS).exists():
         _keep_translations(result.records, records.load(workspace))
     records.save(workspace, result.records)
-    graph = json.dumps({"calls": result.calls}, ensure_ascii=False, indent=1)
+    graph = json.dumps({"calls": result.calls, "references": result.references}, ensure_ascii=False, indent=1)
     records.write_atomic(workspace / GRAPH, f"{graph}\n".encode())
     commit(workspace, f"extract: {len(result.records)} 筆文字")
     return result
@@ -71,19 +84,26 @@ class Extractor:
         self.packs = find_packs(self.files, self.profile, self.release, self.read)
         self._functions_by_id: dict[str, str] = {}  # quest:intro → 檔案
         self._calls: dict[str, list[str]] = {}  # 檔案 → 呼叫的函式
+        self.references = ReferenceGraph(self.profile.text_format)
 
     def run(self) -> ExtractResult:
         result = ExtractResult([])
         for pack in self.packs:
             result.ignored += pack.ignored
             result.records += self._pack_meta(f"{pack.prefix}pack.mcmeta")
-            result.records += self._functions(pack, result.ignored) if pack.is_data else self._lang(pack)
+            if pack.is_data:
+                result.records += self._functions(pack, result.ignored)
+                result.records += self._data_files(pack, result.ignored)
+            else:
+                result.records += self._lang(pack)
+        self.references.mark(result.records)
         for file, targets in sorted(self._calls.items()):
             found = [self._functions_by_id[name] for name in targets if name in self._functions_by_id]
             if found:
                 result.calls[file] = list(dict.fromkeys(found))
         result.records.sort(key=lambda r: (r.file, r.span or [0, 0], r.anchor["unit"]))
         result.ignored.sort()
+        result.references = self.references.as_json()
         uids = [record.uid for record in result.records]
         assert len(set(uids)) == len(uids), "uid 重複"
         return result
@@ -94,15 +114,41 @@ class Extractor:
     # ------------------------------------------------------------ 各種來源
 
     def _functions(self, pack: Pack, ignored: list[str]) -> Iterator[Record]:
-        folder = "function" if self.release.data_format[0] >= 45 else "functions"  # 24w21a 改名
         for name, file in pack.files.items():
             if not (match := _FUNCTION.fullmatch(name)):
                 continue
-            if match[2] != folder:
+            if self._registry(match[2]) is None:
                 ignored.append(file)
                 continue
             self._functions_by_id[f"{match[1]}:{match[3]}"] = file
             yield from self._function(file, f"{match[1]}:{match[3]}")
+
+    def _registry(self, folder: str) -> str | None:
+        """資料夾對應的類型（單數）；這個版本不會讀取的資料夾回傳 None。"""
+        plural = self.release.data_format[0] < _SINGULAR_FORMAT
+        if folder in _RENAMED:
+            return _RENAMED[folder] if plural else None
+        return None if plural and folder in _RENAMED.values() else folder
+
+    def _data_files(self, pack: Pack, ignored: list[str]) -> Iterator[Record]:
+        """進度、戰利品表等 JSON 檔。"""
+        for name, file in pack.files.items():
+            if not (match := _REGISTRY.fullmatch(name)) or match[2] == "tags":
+                continue
+            registry = self._registry(match[2])
+            if registry is None:
+                ignored.append(file)
+                continue
+            source = _Source(self, file, registry, f"{registry} {match[1]}:{match[3]}")
+
+            def fields(root: Node, registry=registry, file=file):
+                value = root.plain()
+                for condition in [value] if registry == "predicate" else content.conditions_in(value):
+                    self.references.add_value(condition, "json_predicate", file)
+                for found in content.find_in_registry(registry, value):
+                    yield found.kind, f"json:{found.form}", None, root.get(*found.path)
+
+            yield from source.json_fields(fields)
 
     def _function(self, file: str, function: str) -> Iterator[Record]:
         source = _Source(self, file, "mcfunction", f"函式 {function}")
@@ -110,6 +156,8 @@ class Extractor:
             yield source.failure(1, "not_utf8")
             return
         for line in mcfunction.lines(source.text, self.release):
+            where = f"{file}:{line.number}"
+            self.commands.add_references(line.text, where, self.references)
             if self.commands.is_macro(line.text):
                 if text := mcfunction.loose_text(line.text):
                     span = line.source_span(0, len(line.text))
@@ -123,6 +171,9 @@ class Extractor:
             for fragment in fragments:
                 span = line.source_span(fragment.start, fragment.end)
                 text = line.text[fragment.start : fragment.end]
+                if not fragment.syntax:
+                    yield source.note(line.number, span, fragment.kind, records.MANUAL, "unknown_use", text)
+                    continue
                 try:
                     yield from source.fragment(line.number, span, fragment.kind, fragment.syntax, text)
                 except ComponentError:

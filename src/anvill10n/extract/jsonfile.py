@@ -3,10 +3,8 @@
 import json
 import re
 from bisect import bisect_right
-from collections.abc import Iterator
-from dataclasses import dataclass
 
-from anvill10n.textcomp.model import ComponentError, Raw
+from anvill10n.textcomp.model import ComponentError, Node, Raw
 
 MAX_DEPTH = 256
 
@@ -22,46 +20,6 @@ class JsonError(ComponentError):
     def __init__(self, reason: str, position: int) -> None:
         super().__init__(reason)
         self.position = position
-
-
-@dataclass(frozen=True)
-class Node:
-    """value 是 str、Raw、bool、None、list[Node] 或 dict[str, Node]。"""
-
-    value: object
-    start: int
-    end: int
-
-    def get(self, *path) -> "Node | None":
-        """依序往下取值，中途不存在就回傳 None。"""
-        node = self
-        for key in path:
-            value = node.value
-            if isinstance(value, dict) and key in value:
-                node = value[key]
-            elif isinstance(value, list) and isinstance(key, int) and key < len(value):
-                node = value[key]
-            else:
-                return None
-        return node
-
-    def plain(self):
-        """去掉位置，變成和 json_codec 相同的值。"""
-        if isinstance(self.value, dict):
-            return {key: node.plain() for key, node in self.value.items()}
-        if isinstance(self.value, list):
-            return [node.plain() for node in self.value]
-        return self.value
-
-    def walk(self, path: tuple = ()) -> Iterator[tuple[tuple, "Node"]]:
-        """自己與底下所有的值，以及各自的路徑。"""
-        yield path, self
-        if isinstance(self.value, dict):
-            for key, node in self.value.items():
-                yield from node.walk((*path, key))
-        elif isinstance(self.value, list):
-            for index, node in enumerate(self.value):
-                yield from node.walk((*path, index))
 
 
 def parse(text: str) -> Node:

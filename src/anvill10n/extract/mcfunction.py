@@ -14,7 +14,11 @@ from mecha import AstNode, DiagnosticError, Mecha
 from mecha.ast import AstCommand, AstMessage, AstResourceLocation
 
 from anvill10n.extract import syntax
+from anvill10n.extract.commands import ArgumentReader, selector_names, walk
 from anvill10n.profiles import RELEASES, Release
+from anvill10n.refgraph import ReferenceGraph
+from anvill10n.textcomp import ComponentError, json_codec, snbt_codec
+from anvill10n.textcomp.model import TextFormat
 
 # mecha 的指令識別名稱 → 文字的類型；文字都是最後一個參數
 COMPONENTS = {
@@ -70,7 +74,10 @@ class Line:
 
 @dataclass(frozen=True)
 class Fragment:
-    """指令中的一段文字。start、end 是在 Line.text 中的位置。"""
+    """指令中的一段文字。start、end 是在 Line.text 中的位置。
+
+    syntax 是空字串時代表用途不明，只記錄、不翻譯。
+    """
 
     kind: str
     syntax: str
@@ -114,6 +121,7 @@ class CommandParser:
     def __init__(self, release: Release) -> None:
         self.release = release
         self._mecha = Mecha(version=_mecha_version(release))
+        self.arguments = ArgumentReader(self._mecha)
         self.parse = lru_cache(maxsize=50_000)(self._parse)
 
     def is_macro(self, text: str) -> bool:
@@ -141,25 +149,58 @@ class CommandParser:
     def fragments(self, text: str) -> list[Fragment] | None:
         """這行指令裡的文字；解析失敗時回傳 None。"""
         command = self.parse(text)
-        return None if command is None else list(_fragments(command))
+        return None if command is None else list(self._fragments(command, text))
+
+    def _fragments(self, command: AstNode, text: str) -> Iterator[Fragment]:
+        for node in walk(command):
+            if not isinstance(node, AstCommand):
+                continue
+            if kind := COMPONENTS.get(node.identifier):
+                component = node.arguments[-1]
+                yield Fragment(kind, syntax.COMMAND, component.location.pos, component.end_location.pos)
+            elif node.identifier in MESSAGES and isinstance(node.arguments[-1], AstMessage):
+                message = node.arguments[-1]
+                yield Fragment("say", syntax.CHAT, message.location.pos, message.end_location.pos)
+            for value, found in self.arguments.texts(node, text):
+                form = f"snbt:{found.form}" if found.form else ""
+                yield Fragment(found.kind, form, value.start, value.end)
+
+    def add_references(self, text: str, where: str, graph: ReferenceGraph, depth: int = 0) -> None:
+        """把這行指令用來比對的文字加進引用圖譜。"""
+        for name in selector_names(text):
+            graph.add(name, "selector_name", where)
+        command = None if self.is_macro(text) else self.parse(text)
+        if command is None:
+            graph.add_loose(text, where)
+            return
+        for node in walk(command):
+            if not isinstance(node, AstCommand):
+                continue
+            for reason, value, item in self.arguments.conditions(node, text):
+                graph.add_value(value, reason, where, item)
+            if node.identifier in COMPONENTS and depth < 3:
+                # 點擊文字後執行的指令也可能比對名稱
+                component = node.arguments[-1]
+                source = text[component.location.pos : component.end_location.pos]
+                for inner in _clicked_commands(source, graph.text_format):
+                    self.add_references(inner, where, graph, depth + 1)
 
 
-def _fragments(command: AstNode) -> Iterator[Fragment]:
-    for node in walk(command):
-        if not isinstance(node, AstCommand):
-            continue
-        if kind := COMPONENTS.get(node.identifier):
-            component = node.arguments[-1]
-            yield Fragment(kind, syntax.COMMAND, component.location.pos, component.end_location.pos)
-        elif node.identifier in MESSAGES and isinstance(node.arguments[-1], AstMessage):
-            message = node.arguments[-1]
-            yield Fragment("say", syntax.CHAT, message.location.pos, message.end_location.pos)
-
-
-def walk(node: AstNode) -> Iterator[AstNode]:
-    yield node
-    for child in node:
-        yield from walk(child)
+def _clicked_commands(source: str, text_format: TextFormat) -> Iterator[str]:
+    codec = json_codec if text_format == "json" else snbt_codec
+    try:
+        pending = [codec.loads(source)]
+    except ComponentError:
+        return
+    while pending:
+        value = pending.pop()
+        if isinstance(value, list):
+            pending += value
+        elif isinstance(value, dict):
+            pending += value.values()
+            command = value.get("command", value.get("value"))
+            if value.get("action") == "run_command" and isinstance(command, str):
+                yield command.removeprefix("/")
 
 
 def _mecha_version(release: Release) -> str:

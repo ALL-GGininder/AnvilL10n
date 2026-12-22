@@ -192,7 +192,7 @@ def test_command_line(tmp_path, capsys):
     path = scan(build("json_1_21_4", tmp_path / "source"), tmp_path / "workspaces", "demo").path
     extract(path)
     assert main(["translate", str(path), "--engine", "fake"]) == 0
-    assert "translated 8" in capsys.readouterr().out
+    assert "translated 10" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------- Gemini（不連網）

@@ -49,17 +49,16 @@ def test_everything_else_in_the_map_is_untouched(map_id, tmp_path):
     touched = set(apply(path, 1).files) | set(apply(path, 2).files)
     changed = set(git(path, "-c", "core.quotePath=false", "diff", "--name-only", "baseline", "--", "map").splitlines())
     assert changed == touched
-    allowed = {"mcfunction", "mcmeta"}
-    assert all(name.rsplit(".")[-1] in allowed or name.endswith("/zh_tw.json") for name in changed)
+    assert all(name.endswith((".mcfunction", ".mcmeta", "/zh_tw.json")) or "/data/" in name for name in changed)
 
 
 def test_batches_are_separate_commits(tmp_path):
     path = translated_workspace("snbt_1_21_8", tmp_path)
     first, second = apply(path, 1), apply(path, 2)
     assert all(name.endswith(("zh_tw.json", "pack.mcmeta")) for name in first.files)
-    assert all(name.endswith(".mcfunction") for name in second.files)
-    assert (first.patched, second.patched, first.failed, second.failed) == (7, 24, [], [])
-    assert {r.status for r in records.load(path)} == {"patched", "skip", "manual", "unparsed"}
+    assert all("/data/" in name and "datapacks/" in name for name in second.files)
+    assert (first.patched, second.patched, first.failed, second.failed) == (7, 30, [], [])
+    assert {r.status for r in records.load(path)} == {"patched", "skip", "manual", "unparsed", "logic_bound"}
     assert [line.split("，")[0] for line in git(path, "log", "--format=%s", "-2").splitlines()] == ["apply: 第 2 批", "apply: 第 1 批"]
     with pytest.raises(WorkspaceError):
         apply(path, 9)
@@ -147,7 +146,7 @@ def test_an_interrupted_apply_can_be_repeated(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         apply(path, 2)
     monkeypatch.undo()
-    assert apply(path, 2).patched == 24
+    assert apply(path, 2).patched == 30
 
 
 # ---------------------------------------------------------------- 語言檔
@@ -224,4 +223,5 @@ def test_rollback_to_the_first_batch(tmp_path):
     rollback(path, first)
     sync_after_rollback(path)
     states = {r.source_type: r.status for r in records.load(path) if r.translation}
-    assert states == {"lang": "patched", "pack_mcmeta": "patched", "mcfunction": "translated"}
+    assert states.pop("lang") == states.pop("pack_mcmeta") == "patched"
+    assert set(states) == {"mcfunction", "advancement", "loot_table"} and set(states.values()) == {"translated"}

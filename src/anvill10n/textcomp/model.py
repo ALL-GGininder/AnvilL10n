@@ -24,6 +24,46 @@ class Raw:
     text: str
 
 
+@dataclass(frozen=True)
+class Node:
+    """帶有位置的值；value 是 str、Raw、bool、None、list[Node] 或 dict[str, Node]。"""
+
+    value: object
+    start: int
+    end: int
+
+    def get(self, *path) -> "Node | None":
+        """依序往下取值，中途不存在就回傳 None。"""
+        node = self
+        for key in path:
+            value = node.value
+            if isinstance(value, dict) and key in value:
+                node = value[key]
+            elif isinstance(value, list) and isinstance(key, int) and key < len(value):
+                node = value[key]
+            else:
+                return None
+        return node
+
+    def plain(self):
+        """去掉位置，變成一般的值。"""
+        if isinstance(self.value, dict):
+            return {key: node.plain() for key, node in self.value.items()}
+        if isinstance(self.value, list):
+            return [node.plain() for node in self.value]
+        return self.value
+
+    def walk(self, path: tuple = ()) -> Iterator[tuple[tuple, "Node"]]:
+        """自己與底下所有的值，以及各自的路徑。"""
+        yield path, self
+        if isinstance(self.value, dict):
+            for key, node in self.value.items():
+                yield from node.walk((*path, key))
+        elif isinstance(self.value, list):
+            for index, node in enumerate(self.value):
+                yield from node.walk((*path, index))
+
+
 # 內容類型 → 屬於內容的欄位；順序是遊戲判斷類型的優先順序。其餘欄位都視為樣式。
 _CONTENTS = {
     "text": ("text",),

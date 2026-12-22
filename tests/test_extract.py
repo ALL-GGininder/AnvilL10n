@@ -65,7 +65,7 @@ def test_matches_the_expected_list(map_id, tmp_path):
     wanted = [
         {key: value for key, value in record.items() if key != "since"}
         for record in expected(map_id)
-        if record["since"] == "M3"
+        if record["since"] in ("M3", "M8")
     ]
 
     def order(record):

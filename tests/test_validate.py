@@ -48,7 +48,7 @@ def test_problems_of_the_original_map_are_marked(workspace):
     [
         ("function/intro.mcfunction", lambda t: "\ufeff" + t, [("bom", 1), ("command", 1)][:1]),
         ("function/intro.mcfunction", lambda t: t.replace("title @a subtitle", "titel @a subtitle"), [("command", 3)]),
-        ("advancement/first_light.json", lambda t: t.replace('"First Light",', '"First Light"'), [("json", 5)]),
+        ("advancement/first_light.json", lambda t: t.replace('",\n    "desc', '"\n    "desc'), [("json", 5)]),
         ("loot_table/chest.json", lambda t: "\ufeff" + t, [("bom", 1)]),
         ("function/shop.mcfunction", lambda t: t.encode("utf-16").decode("latin-1"), None),
     ],
@@ -109,4 +109,5 @@ def test_untranslated_texts_are_listed(workspace):
     texts = {item["text"]: (item["status"], item["reason"]) for item in report.untranslated}
     assert texts["Welcome back, $(name)!"] == (records.MANUAL, "macro")
     assert texts["1.0"] == (records.SKIP, "no_letters")
-    assert report.counts == {"manual": 1, "patched": 31, "skip": 5, "unparsed": 1}
+    assert texts["Old Key"] == (records.LOGIC_BOUND, "item_predicate")
+    assert report.counts == {"logic_bound": 2, "manual": 1, "patched": 37, "skip": 5, "unparsed": 1}

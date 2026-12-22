@@ -3,7 +3,7 @@
 import re
 import unicodedata
 
-from anvill10n.textcomp.model import ComponentError, Raw
+from anvill10n.textcomp.model import ComponentError, Node, Raw
 
 MAX_DEPTH = 256
 
@@ -21,7 +21,16 @@ _HEX_ESCAPES = {"x": 2, "u": 4, "U": 8}
 
 
 def loads(text: str):
-    parser = _Parser(text)
+    return _parse(text, positions=False)
+
+
+def loads_node(text: str) -> Node:
+    """解析並保留每個值的位置。"""
+    return _parse(text, positions=True)
+
+
+def _parse(text: str, *, positions: bool):
+    parser = _Parser(text, positions)
     value = parser.value(0)
     parser.skip_space()
     if parser.pos != len(text):
@@ -30,9 +39,10 @@ def loads(text: str):
 
 
 class _Parser:
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, positions: bool) -> None:
         self.text = text
         self.pos = 0
+        self.positions = positions
 
     def fail(self, reason: str):
         raise ComponentError(f"SNBT 格式錯誤（第 {self.pos + 1} 個字元）：{reason}")
@@ -51,6 +61,12 @@ class _Parser:
         return True
 
     def value(self, depth: int):
+        self.skip_space()
+        start = self.pos
+        value = self._value(depth)
+        return Node(value, start, self.pos) if self.positions else value
+
+    def _value(self, depth: int):
         if depth > MAX_DEPTH:
             self.fail("巢狀太深")
         character = self.peek()
