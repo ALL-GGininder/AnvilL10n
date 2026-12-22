@@ -1,0 +1,208 @@
+"""名詞表：Minecraft 官方台灣譯名，以及每張地圖自己的專有名詞。
+
+官方譯名由本機安裝的 Minecraft 讀取，不存進工作區。地圖的專有名詞存在
+l10n/glossary.json：程式先找出候選，由模型或使用者填入譯名（target），使用者確認後鎖定
+（locked）。只有鎖定的譯名會強制要求譯文遵守。
+"""
+
+import json
+import re
+import zipfile
+from collections import Counter, defaultdict
+from collections.abc import Iterable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from anvill10n import records
+from anvill10n.profiles import RELEASES, Release
+from anvill10n.records import Record, write_atomic
+from anvill10n.server import MinecraftNotFound, minecraft_dir
+
+GLOSSARY = "l10n/glossary.json"
+
+# 整張地圖裡同樣的原文必須有相同譯名的類型：物品要能堆疊，名稱比對也不能斷
+NAME_KINDS = {"item_name", "entity_name", "bossbar", "objective", "team"}
+
+_CATEGORIES = {"item", "block", "entity", "biome", "effect", "enchantment"}
+_NAME = r"[A-Z][A-Za-z\u00c0-\u024f'’\-]*"
+_PHRASE = re.compile(rf"{_NAME}(?: (?:of (?:the )?)?{_NAME})*")
+_SPEAKER = re.compile(rf"^\W*({_NAME}(?: {_NAME}){{0,3}})\W{{0,2}}:\s")
+_SENTENCE_START = re.compile(r"(?:^|[.!?:…\n]|\]|\})\W*$")
+_COMMON = set(
+    "a an the i i'm i'll i've you your he she it we they this that these those my his her our their its "
+    "who what when where why how yes no not and or but if then so as at by for from in into of on to up "
+    "with is are was were be been do does did can could will would shall should may might must have has "
+    "had go get take use click press open now here there welcome hello hi ok okay please thanks default".split()
+)
+
+
+# ---------------------------------------------------------------- 官方譯名
+
+
+class OfficialTerms:
+    """英文名稱 → 官方台灣譯名。同名但意思不同時有多個譯名，例如 Wither。"""
+
+    def __init__(self, terms: dict[str, list[str]], version: str) -> None:
+        self.version = version
+        self._terms = terms
+        self._by_lower = {source.lower(): source for source in terms}
+        self._longest = max((source.count(" ") + 1 for source in terms), default=0)
+
+    def lookup(self, name: str) -> list[str]:
+        """查一個名稱，不分大小寫，也接受英文複數。"""
+        for candidate in _singulars(name.lower()):
+            if candidate in self._by_lower:
+                return self._terms[self._by_lower[candidate]]
+        return []
+
+    def found_in(self, text: str) -> dict[str, list[str]]:
+        """文字中出現的官方名稱；較長的名稱優先，例如 Diamond Sword 不會再列出 Diamond。
+
+        單字的名稱常常只是一般用語（stone、map），所以只在首字母大寫時才算。
+        """
+        words = [(match[0], match.start(), match.end()) for match in re.finditer(r"[A-Za-z][A-Za-z'’\-]*", text)]
+        found: dict[str, list[str]] = {}
+        index = 0
+        while index < len(words):
+            for size in range(min(self._longest, len(words) - index), 0, -1):
+                phrase = text[words[index][1] : words[index + size - 1][2]]
+                if (size > 1 or phrase[0].isupper()) and (targets := self.lookup(phrase)):
+                    found[phrase] = targets
+                    index += size - 1
+                    break
+            index += 1
+        return found
+
+
+def _singulars(name: str) -> Iterable[str]:
+    yield name
+    if name.endswith("ies"):
+        yield name[:-3] + "y"
+    if name.endswith("ves"):
+        yield name[:-3] + "f"
+    if name.endswith("men"):
+        yield name[:-3] + "man"
+    if name.endswith("es"):
+        yield name[:-2]
+    if name.endswith("s"):
+        yield name[:-1]
+
+
+def official_terms(release: Release) -> OfficialTerms:
+    """讀取本機 Minecraft 的語言檔；沒有同版本時用最接近的版本。"""
+    position = RELEASES.index(release)
+    for candidate in sorted(RELEASES, key=lambda r: abs(RELEASES.index(r) - position)):
+        try:
+            english, chinese = _language_files(candidate.name)
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+            continue
+        return OfficialTerms(_pair(english, chinese), candidate.name)
+    raise MinecraftNotFound("本機沒有可用的 Minecraft 語言檔，請先用啟動器安裝並執行任一支援的版本")
+
+
+def _language_files(version: str) -> tuple[dict, dict]:
+    game = minecraft_dir()
+    folder = game / "versions" / version
+    index_id = json.loads((folder / f"{version}.json").read_text(encoding="utf-8"))["assetIndex"]["id"]
+    index = json.loads((game / f"assets/indexes/{index_id}.json").read_text(encoding="utf-8"))
+    digest = index["objects"]["minecraft/lang/zh_tw.json"]["hash"]
+    chinese = json.loads((game / "assets/objects" / digest[:2] / digest).read_text(encoding="utf-8"))
+    with zipfile.ZipFile(folder / f"{version}.jar") as jar:
+        english = json.loads(jar.read("assets/minecraft/lang/en_us.json"))
+    return english, chinese
+
+
+def _pair(english: dict, chinese: dict) -> dict[str, list[str]]:
+    terms: dict[str, list[str]] = defaultdict(list)
+    for key, source in english.items():
+        parts = key.split(".")
+        if len(parts) == 3 and parts[0] in _CATEGORIES and key in chinese:
+            if chinese[key] not in terms[source]:
+                terms[source].append(chinese[key])
+    return dict(terms)
+
+
+# ---------------------------------------------------------------- 地圖的專有名詞
+
+
+@dataclass
+class Term:
+    source: str
+    target: str | None = None
+    locked: bool = False
+    count: int = 0  # 在待翻文字中出現的次數
+
+
+def load(workspace: Path) -> list[Term]:
+    path = workspace / GLOSSARY
+    if not path.exists():
+        return []
+    return [Term(**term) for term in json.loads(path.read_text(encoding="utf-8"))["terms"]]
+
+
+def save(workspace: Path, terms: list[Term]) -> None:
+    text = json.dumps({"terms": [asdict(term) for term in terms]}, ensure_ascii=False, indent=1)
+    write_atomic(workspace / GLOSSARY, f"{text}\n".encode())
+
+
+def locked(terms: Iterable[Term]) -> dict[str, str]:
+    return {term.source: term.target for term in terms if term.locked and term.target}
+
+
+def update(workspace: Path, official: OfficialTerms | None) -> list[Term]:
+    """重新統計候選名詞；已填的譯名與使用者自己加的名詞都保留。"""
+    old = {term.source: term for term in load(workspace)}
+    counts = candidates(records.load(workspace), official)
+    terms = [
+        Term(source, old[source].target, old[source].locked, count) if source in old else Term(source, count=count)
+        for source, count in counts.items()
+    ]
+    terms += [term for source, term in old.items() if source not in counts and term.target]
+    save(workspace, terms)
+    return terms
+
+
+def candidates(found: Iterable[Record], official: OfficialTerms | None) -> dict[str, int]:
+    """可能是專有名詞的詞與出現次數，由多到少排列。
+
+    名稱類的文字與說話者的名字一律列入；內文裡首字母大寫的詞要出現兩次以上，而且至少
+    有一次不在句首。官方已有譯名的不列。
+    """
+    counts: Counter[str] = Counter()
+    certain, middle = set(), set()
+    for record in found:
+        if record.status not in (records.PENDING, records.TRANSLATED, records.PATCHED, records.GUARD_FAILED):
+            continue
+        text = records.PLACEHOLDER.sub(" ", record.raw_text_joined)
+        if record.kind in NAME_KINDS and _PHRASE.fullmatch(name := text.strip()):
+            certain.add(name)
+        if speaker := _SPEAKER.match(text):
+            certain.add(speaker[1])
+        for match in _PHRASE.finditer(text):
+            at_start = bool(_SENTENCE_START.search(text[: match.start()]))
+            phrase = _trim(match[0], at_start)
+            if phrase:
+                counts[phrase] += 1
+                if not at_start or " " in phrase:
+                    middle.add(phrase)
+    chosen = {
+        phrase: count
+        for phrase, count in counts.items()
+        if (phrase in certain or (count >= 2 and phrase in middle)) and not (official and official.lookup(phrase))
+    }
+    return dict(sorted(chosen.items(), key=lambda item: (-item[1], item[0])))
+
+
+def _trim(phrase: str, at_start: bool) -> str:
+    """去掉開頭的一般用語，例如 The Lost Lantern → Lost Lantern。"""
+    words = phrase.split(" ")
+    while words and words[0].lower().replace("’", "'") in _COMMON:
+        words.pop(0)
+    while words and words[-1].lower().replace("’", "'") in _COMMON:
+        words.pop()
+    return " ".join(words)
+
+
+def occurs(term: str, text: str) -> bool:
+    """名詞是否以完整的詞出現在文字中；接受所有格與複數。"""
+    return re.search(rf"(?<![A-Za-z]){re.escape(term)}(?:s|es|'s|’s)?(?![A-Za-z])", text) is not None

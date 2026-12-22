@@ -11,7 +11,7 @@ from importlib.resources import files as resource_files
 
 from beet import Function
 from mecha import AstNode, DiagnosticError, Mecha
-from mecha.ast import AstCommand, AstMessage
+from mecha.ast import AstCommand, AstMessage, AstResourceLocation
 
 from anvill10n.extract import syntax
 from anvill10n.profiles import RELEASES, Release
@@ -118,6 +118,17 @@ class CommandParser:
         except (DiagnosticError, ValueError):
             return None
         return command
+
+    def calls(self, text: str) -> list[str]:
+        """這行指令呼叫或排程的函式，例如 quest:intro；不含函式標籤。"""
+        command = self.parse(text)
+        found = []
+        for node in walk(command) if command else ():
+            if isinstance(node, AstCommand) and node.identifier.startswith(("function:", "schedule:function:")):
+                target = node.arguments[0]
+                if isinstance(target, AstResourceLocation) and not target.is_tag:
+                    found.append(target.get_canonical_value())
+        return found
 
     def fragments(self, text: str) -> list[Fragment] | None:
         """這行指令裡的文字；解析失敗時回傳 None。"""

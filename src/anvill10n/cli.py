@@ -6,10 +6,11 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
-from anvill10n import __version__, records
+from anvill10n import __version__, glossary, records
 from anvill10n.extract import extract
-from anvill10n.profiles import UnsupportedVersion
-from anvill10n.workspace import BASELINE, WorkspaceError, export, rollback, scan
+from anvill10n.profiles import UnsupportedVersion, release_for
+from anvill10n.server import MinecraftNotFound
+from anvill10n.workspace import BASELINE, WorkspaceError, commit, export, read_manifest, rollback, scan
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -30,6 +31,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     command = commands.add_parser("extract", help="抽取要翻譯的文字")
     command.add_argument("workspace", type=Path)
     command.set_defaults(run=_extract)
+
+    command = commands.add_parser("glossary", help="列出地圖的專有名詞，並鎖定已填好的譯名")
+    command.add_argument("workspace", type=Path)
+    command.add_argument("--set", nargs=2, action="append", default=[], metavar=("原文", "譯名"), help="填入譯名")
+    command.add_argument("--lock", action="store_true", help="確認並鎖定所有已填的譯名")
+    command.set_defaults(run=_glossary)
 
     command = commands.add_parser("export", help="把工作區匯出成原本的形式")
     command.add_argument("workspace", type=Path)
@@ -78,6 +85,30 @@ def _extract(arguments: argparse.Namespace) -> None:
         print(f"  ……另有 {len(problems) - 20} 筆，見 {arguments.workspace / records.STRINGS}")
     if result.ignored:
         print(f"這個版本用不到的檔案：{len(result.ignored)}")
+
+
+def _glossary(arguments: argparse.Namespace) -> None:
+    workspace = arguments.workspace
+    release = release_for(read_manifest(workspace)["data_version"])
+    try:
+        official = glossary.official_terms(release)
+        print(f"官方譯名：{official.version}")
+    except MinecraftNotFound as error:
+        official = None
+        print(f"警告：{error}")
+    terms = {term.source: term for term in glossary.update(workspace, official)}
+    for source, target in arguments.set:
+        term = terms.setdefault(source, glossary.Term(source))
+        term.target, term.locked = target, False
+    if arguments.lock:
+        for term in terms.values():
+            term.locked = bool(term.target)
+    glossary.save(workspace, list(terms.values()))
+    commit(workspace, "glossary: 更新名詞表")
+    for term in terms.values():
+        state = "已鎖定" if term.locked else "未確認" if term.target else "未填"
+        print(f"  {term.count:4}  {term.source} → {term.target or '？'}（{state}）")
+    print(f"名詞表：{workspace / glossary.GLOSSARY}")
 
 
 def _export(arguments: argparse.Namespace) -> None:

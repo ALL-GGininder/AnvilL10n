@@ -28,6 +28,11 @@
 
   {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/macro.mcfunction", "line": 1, "kind": "macro", "status": "manual", "reason": "macro", "text": "Welcome back, $(name)!"},
 
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/talk/1.mcfunction", "line": 1, "kind": "tellraw", "status": "pending", "text": "Elder: You finally came."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/talk/2.mcfunction", "line": 1, "kind": "tellraw", "status": "pending", "text": "Elder: The lantern chose you."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/talk/3.mcfunction", "line": 1, "kind": "tellraw", "status": "pending", "text": "Elder: Go before dawn, and beware the Ancient Golem."},
+  {"since": "M3", "file": "datapacks/quest.zip/data/quest/function/talk/3.mcfunction", "line": 2, "kind": "bossbar", "status": "pending", "text": "Ancient Golem"},
+
   {"since": "M8", "file": "datapacks/quest.zip/data/quest/advancement/first_light.json", "line": 4, "kind": "advancement", "status": "pending", "text": "First Light"},
   {"since": "M8", "file": "datapacks/quest.zip/data/quest/advancement/first_light.json", "line": 5, "kind": "advancement", "status": "pending", "text": "Light the first lantern"},
   {"since": "M8", "file": "datapacks/quest.zip/data/quest/loot_table/chest.json", "line": 8, "kind": "item_name", "status": "pending", "text": "Dim Lantern"},

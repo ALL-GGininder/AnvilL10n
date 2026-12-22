@@ -1,6 +1,7 @@
 """從工作區抽取所有要翻譯的文字，寫成 l10n/strings.jsonl。"""
 
 import hashlib
+import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -22,10 +23,14 @@ _FUNCTION = re.compile(r"data/([^/]+)/(functions?)/(.+)\.mcfunction")
 _LANG = re.compile(r"assets/([^/]+)/lang/en_us\.json")
 
 
+GRAPH = "l10n/graph.json"  # 檔案之間的關係，供分批使用
+
+
 @dataclass
 class ExtractResult:
     records: list[Record]
     ignored: list[str] = field(default_factory=list)  # 這個版本用不到的檔案
+    calls: dict[str, list[str]] = field(default_factory=dict)  # 函式檔 → 它呼叫的函式檔
 
 
 def extract(workspace: Path) -> ExtractResult:
@@ -38,6 +43,8 @@ def extract(workspace: Path) -> ExtractResult:
     if (workspace / records.STRINGS).exists():
         _keep_translations(result.records, records.load(workspace))
     records.save(workspace, result.records)
+    graph = json.dumps({"calls": result.calls}, ensure_ascii=False, indent=1)
+    records.write_atomic(workspace / GRAPH, f"{graph}\n".encode())
     commit(workspace, f"extract: {len(result.records)} 筆文字")
     return result
 
@@ -62,6 +69,8 @@ class Extractor:
         self.release: Release = release_for(manifest["data_version"])
         self.commands = mcfunction.CommandParser(self.release)
         self.packs = find_packs(self.files, self.profile, self.release, self.read)
+        self._functions_by_id: dict[str, str] = {}  # quest:intro → 檔案
+        self._calls: dict[str, list[str]] = {}  # 檔案 → 呼叫的函式
 
     def run(self) -> ExtractResult:
         result = ExtractResult([])
@@ -69,6 +78,10 @@ class Extractor:
             result.ignored += pack.ignored
             result.records += self._pack_meta(f"{pack.prefix}pack.mcmeta")
             result.records += self._functions(pack, result.ignored) if pack.is_data else self._lang(pack)
+        for file, targets in sorted(self._calls.items()):
+            found = [self._functions_by_id[name] for name in targets if name in self._functions_by_id]
+            if found:
+                result.calls[file] = list(dict.fromkeys(found))
         result.records.sort(key=lambda r: (r.file, r.span or [0, 0], r.anchor["unit"]))
         result.ignored.sort()
         uids = [record.uid for record in result.records]
@@ -88,6 +101,7 @@ class Extractor:
             if match[2] != folder:
                 ignored.append(file)
                 continue
+            self._functions_by_id[f"{match[1]}:{match[3]}"] = file
             yield from self._function(file, f"{match[1]}:{match[3]}")
 
     def _function(self, file: str, function: str) -> Iterator[Record]:
@@ -105,6 +119,7 @@ class Extractor:
             if fragments is None:
                 yield source.unparsed_line(line)
                 continue
+            self._calls.setdefault(file, []).extend(self.commands.calls(line.text))
             for fragment in fragments:
                 span = line.source_span(fragment.start, fragment.end)
                 text = line.text[fragment.start : fragment.end]
