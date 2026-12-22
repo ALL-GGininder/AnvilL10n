@@ -8,7 +8,7 @@
 
 import json
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -40,11 +40,14 @@ def batch_of(record: Record) -> int:
     return _BATCH_OF[record.source_type]
 
 
-def apply(workspace: Path, batch: int) -> ApplyResult:
-    """寫入第 batch 批的譯文並建立一個 commit。"""
+def apply(workspace: Path, batch: int, *, files: Collection[str] = ()) -> ApplyResult:
+    """寫入第 batch 批的譯文並建立一個 commit。
+
+    files 中的檔案就算已經沒有譯文也會重新產生，用來把譯文改回原文。
+    """
     if batch not in BATCHES:
         raise WorkspaceError(f"沒有第 {batch} 批；可用的是 {'、'.join(map(str, BATCHES))}")
-    return Patcher(workspace).apply(batch)
+    return Patcher(workspace).apply(batch, files)
 
 
 class Patcher:
@@ -56,7 +59,7 @@ class Patcher:
         self.applied: dict[str, str] = _load_applied(workspace)
         self._imported = imported_hashes(workspace)
 
-    def apply(self, batch: int) -> ApplyResult:
+    def apply(self, batch: int, files: Collection[str] = ()) -> ApplyResult:
         by_file: dict[str, list[Record]] = defaultdict(list)
         for record in self.records:
             by_file[record.file].append(record)
@@ -64,7 +67,8 @@ class Patcher:
         result = ApplyResult()
         outputs: dict[Path, bytes] = {}
         for file, found in by_file.items():
-            if not any(batch_of(r) == batch and r.status in _READY for r in found):
+            relevant = [r for r in found if batch_of(r) == batch]
+            if not relevant or not (file in files or any(r.status in _READY for r in relevant)):
                 continue
             wanted = [r for r in found if batch_of(r) == batch or r.status == records.PATCHED]
             build = self._language_file if found[0].source_type == "lang" else self._replaced

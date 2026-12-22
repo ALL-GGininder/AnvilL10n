@@ -5,7 +5,7 @@
 
 import json
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -46,15 +46,21 @@ def translate(
     *,
     limit: int | None = None,
     retry_failed: bool = False,
+    feedback: Mapping[str, tuple[str, list[str]]] | None = None,
+    only: Collection[str] | None = None,
     progress: Callable[[str], None] = lambda message: None,
 ) -> Report:
-    """翻譯所有 pending 的文字。每一輪結束就存檔，中斷後重跑會接續。"""
+    """翻譯所有 pending 的文字。每一輪結束就存檔，中斷後重跑會接續。
+
+    feedback 是先前已知不能用的譯文與原因（uid → 譯文, 問題）；only 限制只翻這些 uid。
+    """
     found = records.load(workspace)
     if retry_failed:
         for record in found:
             if record.status == records.GUARD_FAILED:
                 record.status, record.reason, record.translation = records.PENDING, None, None
-    chunks, too_long = chunk(found, load_calls(workspace))
+    selected = [record for record in found if only is None or record.uid in only]
+    chunks, too_long = chunk(selected, load_calls(workspace))
     for record in too_long:
         record.status, record.reason = records.MANUAL, "too_long"
     if limit is not None:
@@ -72,6 +78,7 @@ def translate(
         records.save(workspace, found)
 
     session = Session(engine, glossary.locked(glossary.load(workspace)), official, found, progress)
+    session.rejected |= feedback or {}
     quota = session.run(chunks, save)
     save(session.outcomes)
 
@@ -127,7 +134,7 @@ class Session:
         self.progress = progress
         self.outcomes: dict[str, Outcome] = {}
         self._attempts: Counter[str] = Counter()
-        self._rejected: dict[str, tuple[str, list[str]]] = {}  # uid → 上次的譯文與問題
+        self.rejected: dict[str, tuple[str, list[str]]] = {}  # uid → 上次的譯文與問題
         self._sentences = [r.raw_text_joined for r in found if r.kind not in NAME_KINDS]
         # 名稱原文 → 譯名；包含先前已經翻好的
         self.names = {
@@ -184,7 +191,7 @@ class Session:
             item = task.payload()
             if task.kind in NAME_KINDS and (context := self._mention(visible_text(task.text).strip())):
                 item["context"] = context
-            if rejected := self._rejected.get(task.uid):
+            if rejected := self.rejected.get(task.uid):
                 previous, item["problems"] = rejected
                 if previous is not None:
                     item["previous"] = previous
@@ -222,7 +229,7 @@ class Session:
         if self._attempts[task.uid] >= MAX_ATTEMPTS:
             self.outcomes[task.uid] = Outcome(records.GUARD_FAILED, text, problems)
         else:
-            self._rejected[task.uid] = text, problems
+            self.rejected[task.uid] = text, problems
 
 
 # ---------------------------------------------------------------- 名詞表的建議譯名

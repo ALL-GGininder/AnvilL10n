@@ -11,7 +11,8 @@ from anvill10n.engines import CONFIG, Engine, EngineError, FakeEngine, GeminiEng
 from anvill10n.extract import extract
 from anvill10n.patch import BATCHES, apply, sync_after_rollback
 from anvill10n.profiles import UnsupportedVersion, release_for
-from anvill10n.server import MinecraftNotFound
+from anvill10n.server import MinecraftNotFound, ServerError
+from anvill10n.servercheck import check_server, heal
 from anvill10n.translate import suggest_terms, translate
 from anvill10n.validate import REPORT, validate
 from anvill10n.workspace import BASELINE, WorkspaceError, commit, export, read_manifest, rollback, scan
@@ -59,6 +60,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     command = commands.add_parser("validate", help="檢查漢化後的地圖")
     command.add_argument("workspace", type=Path)
+    command.add_argument("--server", action="store_true", help="另外用測試伺服器載入地圖，比對原圖的記錄檔")
+    command.add_argument("--fix", action="store_true", help="把造成伺服器錯誤的譯文退回重翻（搭配 --server）")
+    _engine_options(command)
     command.set_defaults(run=_validate)
 
     command = commands.add_parser("export", help="把工作區匯出成原本的形式")
@@ -77,7 +81,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     try:
         arguments.run(arguments)
-    except (WorkspaceError, UnsupportedVersion, EngineError) as error:
+    except (WorkspaceError, UnsupportedVersion, EngineError, ServerError, MinecraftNotFound) as error:
         print(f"錯誤：{error}", file=sys.stderr)
         return 1
     return 0
@@ -181,6 +185,25 @@ def _validate(arguments: argparse.Namespace) -> None:
     print(f"完整報告：{arguments.workspace / REPORT}")
     if report.new_issues:
         raise WorkspaceError("檢查沒有通過")
+    if arguments.server:
+        _validate_on_server(arguments)
+
+
+def _validate_on_server(arguments: argparse.Namespace) -> None:
+    print("用測試伺服器載入原圖與漢化後的地圖，需要幾分鐘……")
+    if arguments.fix:
+        result = heal(arguments.workspace, _engine(arguments), _official(arguments.workspace), print)
+        issues = result.issues
+        for record in result.reverted:
+            print(f"  改回原文 {record.file}:{record.line}：{record.raw_text_joined[:60]}")
+    else:
+        issues, _ = check_server(arguments.workspace)
+    print(f"伺服器新增的錯誤：{len(issues)}")
+    for issue in issues[:20]:
+        place = f"{issue.file}:{issue.line or '?'}：" if issue.file else ""
+        print(f"  {place}{issue.message}")
+    if issues:
+        raise WorkspaceError("伺服器檢查沒有通過")
 
 
 def _export(arguments: argparse.Namespace) -> None:

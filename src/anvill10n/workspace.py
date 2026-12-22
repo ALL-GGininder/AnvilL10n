@@ -14,6 +14,7 @@
 """
 
 import hashlib
+import io
 import json
 import lzma
 import os
@@ -22,6 +23,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import tarfile
 import time
 import warnings
 import zipfile
@@ -31,7 +33,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from anvill10n.profiles import LevelInfo, read_level
+from anvill10n.profiles import PROFILES, LevelInfo, read_level
 
 MAX_FILES = 300_000
 MAX_BYTES = 10 * 1024**3
@@ -500,6 +502,37 @@ def export(workspace: Path, out: Path | None = None) -> Path:
     finally:
         remove_tree(building)
     return out
+
+
+def export_world(workspace: Path, out: Path, *, original: bool = False) -> None:
+    """把世界資料夾寫到 out，供伺服器測試使用；不含伺服器用不到的資源包。
+
+    original 為真時寫出剛匯入的內容，否則是目前的內容。
+    """
+    manifest = read_manifest(workspace)
+    root = manifest["source"]["root"]
+    [profile] = [profile for profile in PROFILES if profile.id == manifest["profile"]]
+    building = _temporary_folder(out.parent)
+    try:
+        content = workspace
+        if original:
+            content = building / "baseline"
+            content.mkdir()
+            archive = _run_git(workspace, "archive", "--format=tar", BASELINE, "--", "map")
+            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                tar.extractall(content, filter="data")
+        writer = _Exporter(content, building, manifest)
+        records = [
+            {**record, "name": record["name"].removeprefix(root)}
+            for record in manifest["files"]
+            if record["name"].startswith(root) and record["name"] != root
+            and record["name"].removeprefix(root) != profile.resource_pack
+        ]  # fmt: skip
+        added = [{**record, "name": record["name"].removeprefix(root)} for record in writer.added_to_map()]
+        writer.write_folder(building / "world", records, added)
+        _rename(building / "world", out)
+    finally:
+        remove_tree(building)
 
 
 class _Exporter:
