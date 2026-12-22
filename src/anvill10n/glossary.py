@@ -10,12 +10,12 @@ import re
 import zipfile
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from anvill10n import records
 from anvill10n.profiles import RELEASES, Release
-from anvill10n.records import Record, write_atomic
+from anvill10n.records import Record, read_shared
 from anvill10n.server import MinecraftNotFound, minecraft_dir
 
 GLOSSARY = "l10n/glossary.json"
@@ -133,18 +133,20 @@ class Term:
     target: str | None = None
     locked: bool = False
     count: int = 0  # 在待翻文字中出現的次數
+    previous: str | None = None  # 上一個譯名
+    changed: int = 0  # 改成目前譯名時的版本編號，見 records.revision
 
 
 def load(workspace: Path) -> list[Term]:
     path = workspace / GLOSSARY
     if not path.exists():
         return []
-    return [Term(**term) for term in json.loads(path.read_text(encoding="utf-8"))["terms"]]
+    return [Term(**term) for term in json.loads(read_shared(path))["terms"]]
 
 
 def save(workspace: Path, terms: list[Term]) -> None:
     text = json.dumps({"terms": [asdict(term) for term in terms]}, ensure_ascii=False, indent=1)
-    write_atomic(workspace / GLOSSARY, f"{text}\n".encode())
+    records.save_versioned(workspace, GLOSSARY, f"{text}\n".encode())
 
 
 def locked(terms: Iterable[Term]) -> dict[str, str]:
@@ -156,10 +158,10 @@ def update(workspace: Path, official: OfficialTerms | None) -> list[Term]:
     old = {term.source: term for term in load(workspace)}
     counts = candidates(records.load(workspace), official)
     terms = [
-        Term(source, old[source].target, old[source].locked, count) if source in old else Term(source, count=count)
+        replace(old[source], count=count) if source in old else Term(source, count=count)
         for source, count in counts.items()
     ]
-    terms += [term for source, term in old.items() if source not in counts and term.target]
+    terms += [term for source, term in old.items() if source not in counts and (term.target or term.previous)]
     save(workspace, terms)
     return terms
 
@@ -207,4 +209,19 @@ def _trim(phrase: str, at_start: bool) -> str:
 
 def occurs(term: str, text: str) -> bool:
     """名詞是否以完整的詞出現在文字中；接受所有格與複數。"""
-    return re.search(rf"(?<![A-Za-z]){re.escape(term)}(?:s|es|'s|’s)?(?![A-Za-z])", text) is not None
+    return term in text and _whole_word(term).search(text) is not None
+
+
+def mentioned(terms: Iterable[str], text: str) -> list[str]:
+    """文字中出現的名詞；較長的優先，例如 Old Key 裡面的 Key 不另外算。"""
+    found = []
+    for term in sorted((term for term in terms if term and term in text), key=len, reverse=True):
+        rest = _whole_word(term).sub("\0", text)
+        if rest != text:
+            found.append(term)
+            text = rest
+    return found
+
+
+def _whole_word(term: str) -> re.Pattern:
+    return re.compile(rf"(?<![A-Za-z]){re.escape(term)}(?:s|es|'s|’s)?(?![A-Za-z])")

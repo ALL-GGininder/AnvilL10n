@@ -1,4 +1,5 @@
 # 完整鎖定的套件版本（Python 3.14，Windows）；由 pip freeze 產生
+altgraph==0.17.5
 annotated-types==0.8.0
 anyio==4.16.0
 attrs==26.1.0
@@ -8,6 +9,7 @@ click==8.5.1
 click-help-colors==0.9.4
 colorama==0.4.6
 cryptography==51.0.1
+execnet==2.1.2
 h11==0.16.0
 httpcore2==2.18.1
 httpx2==2.18.1
@@ -28,6 +30,7 @@ numpy==2.5.5
 opentelemetry-api==1.46.2
 packaging==26.4
 pathspec==1.1.1
+pefile==2024.8.26
 pillow==13.0.0
 platformdirs==4.16.0
 pluggy==1.7.0
@@ -36,13 +39,18 @@ pycparser==3.12
 pydantic==2.14.4
 pydantic_core==2.50.5
 Pygments==2.21.0
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
 PyJWT==2.15.1
 pytest==9.2.0
+pytest-xdist==3.9.0
 python-multipart==0.0.37
 pywin32==312
+pywin32-ctypes==0.2.3
 PyYAML==6.0.5
 referencing==0.37.0
 rpds-py==2026.9.1
+setuptools==84.2.1
 sortedcontainers==2.4.0
 sse-starlette==4.0.1
 starlette==1.11.2

@@ -16,14 +16,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest==9.2.0", "hypothesis==6.177.1"]
+dev = ["pytest==9.2.0", "pytest-xdist==3.9.0", "hypothesis==6.177.1"]
+build = ["pyinstaller==6.22.3"]
 
 [project.scripts]
 anvill10n = "anvill10n.cli:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = '-m "not server and not live"'
+pythonpath = ["tests", "tests/gaps", "tests/safety"]
+# -n auto：分給所有核心平行執行；要逐一執行時加上 -n0
+addopts = '-m "not server and not live" -n auto --dist loadgroup'
 markers = [
     "server: 需要啟動完整的 Minecraft 伺服器（須先由使用者同意 EULA）",
     "live: 需要真的呼叫 Gemini",

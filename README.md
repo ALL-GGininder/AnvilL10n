@@ -88,20 +88,27 @@
 
 支援 1.17～1.21.11；26.1～26.4.1 是實驗性支援。其他版本會拒絕匯入。
 
-### 讓 AI 助理操作（MCP）
+### 讓 AI 助理翻譯（MCP）
 
-`mcp` 指令會啟動 MCP 伺服器，提供 `scan_map`、`extract_strings`、`lookup_glossary`、`apply_patch`、`validate_map`、`rollback` 六個工具。助理只能碰 `workspaces` 和用 `--maps` 指定的資料夾，譯文一樣要通過檢查才會寫入。設定範例：
+`serve` 指令會啟動 MCP 伺服器，分成兩種模式：
+
+- `--mode agent` 給 AI 助理：`component_info`、`progress`、`next_batch`、`submit_translations`、`lookup_names`。助理只能取批、提交譯文和查詢，不能寫入地圖、匯出、還原或換地圖，也不能覆蓋你改過的譯文。
+- `--mode ui` 給工具包的介面，另外有匯入、修改、確認名稱、寫入、檢查與匯出。
+
+程式會記住哪些還沒翻好，中斷後重新連線就能接續。流程見[使用說明](docs/usage.md)的「讓 AI 助理翻譯」。設定範例，`--workspace` 是工作區的名稱：
 
 ```json
 {
   "mcpServers": {
     "anvill10n": {
       "command": "C:\\path\\to\\AnvilL10n\\.venv\\Scripts\\python.exe",
-      "args": ["-m", "anvill10n", "mcp", "--workspaces", "C:\\path\\to\\AnvilL10n\\workspaces", "--maps", "C:\\path\\to\\maps"]
+      "args": ["-m", "anvill10n", "serve", "--mode", "agent", "--workspaces", "C:\\path\\to\\AnvilL10n\\workspaces", "--workspace", "my_map"]
     }
   }
 }
 ```
+
+**地圖的文字會送到助理使用的模型服務。** 工具、欄位與回傳內容見[介面規格](docs/介面規格.md)。
 
 ## 開發環境
 
@@ -118,6 +125,8 @@ py -3.14 scripts\setup_dev.py
 ```powershell
 .venv\Scripts\python.exe -m pytest -q
 ```
+
+測試會分給所有核心平行執行；要逐一執行時加上 `-n0`。已知還沒修好的列在 `tests/expected_failures.py`，會顯示為 `xfailed`。`tools/accept.py` 是需要真實地圖或 AI 助理的驗收，用法寫在檔案開頭。
 
 重建測試用的工作區：
 

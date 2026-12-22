@@ -184,8 +184,11 @@ class GeminiEngine:
             out.rename(self.work / f"out-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000:06}")
 
     def _run(self, command: list) -> subprocess.CompletedProcess:
+        # 批次工具用同一個 Python 執行它的防護程式，路徑有空白時會找不到；它只用標準函式庫，
+        # 所以改用建立 .venv 的那一個 Python
+        python = getattr(sys, "_base_executable", "") if " " in sys.executable else sys.executable
         return subprocess.run(
-            [sys.executable, "-I", *map(str, command)],
+            [python or sys.executable, "-I", *map(str, command)],
             cwd=self.work if self.work.is_dir() else None,
             stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
         )  # fmt: skip

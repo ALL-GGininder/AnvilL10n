@@ -54,6 +54,8 @@ def validate(workspace: Path) -> Report:
     checker = _Checker(workspace)
     issues = sorted(checker.run(), key=lambda issue: (issue.existing, issue.file, issue.line, issue.kind))
     found = records.load(workspace)
+    if changed := sum(r.reason == records.NAME_CHANGED for r in found):
+        checker.notices.append(f"有 {changed} 句譯文用到的名稱已變更，還沒有人確認")
     report = Report(
         issues,
         dict(sorted(Counter(record.status for record in found).items())),

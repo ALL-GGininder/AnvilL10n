@@ -6,7 +6,7 @@ from collections.abc import Mapping
 
 import mutf8
 
-from anvill10n.glossary import NAME_KINDS, occurs
+from anvill10n.glossary import NAME_KINDS, mentioned
 from anvill10n.textcomp.markup import MarkupError, split_markup, tags_of, visible_text
 
 SIGN_LINES = 4
@@ -57,9 +57,9 @@ def check(
         *_language(source, text),
     ]
     original, plain = visible_text(source), visible_text(text)
-    for term, target in (locked or {}).items():
-        if occurs(term, original) and target not in plain:
-            problems.append(f"「{term}」必須譯為「{target}」")
+    for term in mentioned(locked or {}, original):
+        if locked[term] not in plain:
+            problems.append(f"「{term}」必須譯為「{locked[term]}」")
     if exact is not None and plain.strip() != exact.strip():
         problems.append(f"這個名稱在其他地方已譯為「{exact.strip()}」，必須相同")
     return problems

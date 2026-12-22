@@ -15,6 +15,7 @@ from anvill10n.media import pictures
 from anvill10n.media.ocr import OcrUnavailable, WindowsOcr
 from anvill10n.patch import BATCHES, apply, sync_after_rollback
 from anvill10n.profiles import UnsupportedVersion, release_for
+from anvill10n.progress import Progress
 from anvill10n.server import MinecraftNotFound, ServerError
 from anvill10n.servercheck import check_server, heal
 from anvill10n.translate import suggest_terms, translate
@@ -44,7 +45,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     command = commands.add_parser("glossary", help="列出地圖的專有名詞，並鎖定已填好的譯名")
     command.add_argument("workspace", type=Path)
     command.add_argument("--set", nargs=2, action="append", default=[], metavar=("原文", "譯名"), help="填入譯名")
-    command.add_argument("--lock", action="store_true", help="確認並鎖定所有已填的譯名")
+    command.add_argument("--lock", action="store_true", help="確認並鎖定所有已填的譯名與已翻好的名稱")
     command.add_argument("--suggest", action="store_true", help="請模型建議還沒填的譯名")
     _engine_options(command)
     command.set_defaults(run=_glossary)
@@ -94,12 +95,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     command.add_argument("--to", default=BASELINE, help="commit 或標籤；預設是剛匯入時的狀態")
     command.set_defaults(run=_rollback)
 
-    command = commands.add_parser("mcp", help="啟動 MCP 伺服器，讓 AI 助理使用（透過標準輸入輸出）")
+    command = commands.add_parser("serve", help="啟動 MCP 伺服器，讓工具包或 AI 助理使用（透過標準輸入輸出）")
+    command.add_argument(
+        "--mode", choices=["ui", "agent"], required=True,
+        help="ui 給工具包的介面；agent 給 AI 助理，只能取批、提交譯文與查詢",
+    )  # fmt: skip
     command.add_argument("--workspaces", type=Path, default=Path("workspaces"), help="工作區的上層資料夾")
     command.add_argument(
-        "--maps", type=Path, action="append", default=[], metavar="FOLDER", help="允許助理讀取地圖的資料夾，可重複指定"
-    )
-    command.set_defaults(run=_mcp)
+        "--workspace", dest="fixed", metavar="NAME",
+        help="固定使用這個工作區（只用於 agent）；省略時使用工具包目前選的",
+    )  # fmt: skip
+    command.set_defaults(run=_serve)
 
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
@@ -170,18 +176,22 @@ def _glossary(arguments: argparse.Namespace) -> None:
     official = _official(workspace)
     if arguments.suggest:
         suggest_terms(workspace, _engine(arguments), official)
-    terms = {term.source: term for term in glossary.update(workspace, official)}
+    glossary.update(workspace, official)
+    progress = Progress(workspace)
     for source, target in arguments.set:
-        term = terms.setdefault(source, glossary.Term(source))
-        term.target, term.locked = target, False
+        progress.set_term(source, target, locked=False)
     if arguments.lock:
-        for term in terms.values():
-            term.locked = bool(term.target)
-    glossary.save(workspace, list(terms.values()))
+        progress.lock_terms()
+    progress.save()
     commit(workspace, "glossary: 更新名詞表")
-    for term in terms.values():
-        state = "已鎖定" if term.locked else "未確認" if term.target else "未填"
-        print(f"  {term.count:4}  {term.source} → {term.target or '？'}（{state}）")
+    names = progress.names
+    for term in [*progress.terms.values(), *(glossary.Term(name) for name in names if name not in progress.terms)]:
+        name = names.get(term.source)
+        target = term.target or (name and name.target)  # 名稱可能已經翻好，還沒寫進名詞表
+        state = "已鎖定" if term.locked else "未確認" if target else "未填"
+        target = "保留原文" if target == term.source else target
+        count = term.count or (len(name.records) if name else 0)
+        print(f"  {count:4}  {term.source} → {target or '？'}（{state}）")
     print(f"名詞表：{workspace / glossary.GLOSSARY}")
 
 
@@ -283,10 +293,10 @@ def _media(arguments: argparse.Namespace) -> None:
         print(f"寫入 {len(files)} 張確認過的圖片")
 
 
-def _mcp(arguments: argparse.Namespace) -> None:
-    from anvill10n.mcp_server import create_server  # 只有這個指令需要，載入較慢
+def _serve(arguments: argparse.Namespace) -> None:
+    from anvill10n.serve import run  # 只有這個指令需要，載入較慢
 
-    create_server(arguments.workspaces, arguments.maps).run("stdio")
+    run(arguments.mode, arguments.workspaces, arguments.fixed)
 
 
 def _export(arguments: argparse.Namespace) -> None:

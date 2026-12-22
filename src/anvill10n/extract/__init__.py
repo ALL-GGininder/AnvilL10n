@@ -11,6 +11,7 @@ from anvill10n import records
 from anvill10n.extract import content, itemmodel, mcfunction, syntax, world
 from anvill10n.extract.jsonfile import JsonError, LineIndex, Node, parse
 from anvill10n.extract.packs import Pack, find_packs
+from anvill10n.extract.players import Players
 from anvill10n.nbt import NbtError
 from anvill10n.nbt import parse as parse_nbt
 from anvill10n.nbt.container import NbtFile, RegionFile, open_container
@@ -82,7 +83,7 @@ def extract(workspace: Path) -> ExtractResult:
 
 
 # 先前已經有結論、重新抽取也不必再試的原因
-_SETTLED = {"model_skip", "server_error", "rebuild_failed"}
+_SETTLED = {records.MODEL_SKIP, records.SERVER_ERROR, records.REBUILD_FAILED}
 
 
 # 抽取時由程式決定不翻的原因；其他的 skip 是使用者自己標的
@@ -92,7 +93,8 @@ _AUTOMATIC_SKIP = {"already_chinese", "no_letters", "custom_font", "has_zh_tw"}
 def _keep_translations(new: list[Record], old: list[Record]) -> None:
     def is_settled(record: Record) -> bool:
         by_hand = record.status == records.SKIP and record.reason not in _AUTOMATIC_SKIP
-        return record.translation is not None or record.reason in _SETTLED or by_hand
+        settled = record.status == records.GUARD_FAILED or record.reason in _SETTLED
+        return record.translation is not None or settled or by_hand
 
     done = {record.uid: record for record in old if is_settled(record)}
     for record in new:
@@ -104,6 +106,7 @@ def _keep_translations(new: list[Record], old: list[Record]) -> None:
             patched = previous.status == records.PATCHED
             record.status = records.TRANSLATED if patched else previous.status
             record.reason = previous.reason
+            record.by, record.confirmed = previous.by, previous.confirmed
 
 
 class Extractor:
@@ -117,6 +120,7 @@ class Extractor:
         self._functions_by_id: dict[str, str] = {}  # quest:intro → 檔案
         self._calls: dict[str, list[str]] = {}  # 檔案 → 呼叫的函式
         self.references = ReferenceGraph(self.profile.text_format)
+        self.players = Players()
         self.sources: dict[str, tuple[str, object]] = {}  # 名稱類紀錄的 uid →（語法, 原文）
 
     def run(self) -> ExtractResult:
@@ -133,6 +137,7 @@ class Extractor:
         result.records += self._world(result)
         complete = not any(r.reason in ("damaged_chunk", "not_utf8") for r in result.records)
         self.references.mark(result.records, self._can_swap, complete)
+        self.players.hide(result.records)
         for file, targets in sorted(self._calls.items()):
             found = [self._functions_by_id[name] for name in targets if name in self._functions_by_id]
             if found:
@@ -221,6 +226,7 @@ class Extractor:
             return
         for line in mcfunction.lines(source.text, self.release):
             where = f"{file}:{line.number}"
+            self.players.read_command(line.text)
             self.commands.add_references(
                 line.text, where, self.references,
                 lambda start, end, line=line: {
@@ -304,7 +310,10 @@ class Extractor:
                         **place, "path": [*item.path, *path], "source": world.get_plain(item.value, path),
                     },
                 )  # fmt: skip
+            elif isinstance(item, world.PlayerName):
+                self.players.add(item.name, item.source)
             elif isinstance(item, world.CommandText):
+                self.players.read_command(item.text)
                 offset = re.match(r"\s*/?", item.text).end()
                 locate = None
                 if item.path is not None:

@@ -30,9 +30,10 @@ import time
 import warnings
 import zipfile
 import zlib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 from anvill10n.profiles import PROFILES, LevelInfo, read_level
@@ -67,6 +68,10 @@ class WorkspaceError(Exception):
     """無法完成操作；訊息直接顯示給使用者。"""
 
 
+class Busy(WorkspaceError):
+    """工作區正被另一個程序使用。"""
+
+
 class _Unreadable(WorkspaceError):
     """zip 損壞、有密碼，或使用不支援的壓縮方式。"""
 
@@ -83,9 +88,16 @@ class ScanResult:
 
 
 def scan(
-    source: Path, workspaces: Path, name: str | None = None, resource_packs: Sequence[Path] = ()
+    source: Path,
+    workspaces: Path,
+    name: str | None = None,
+    resource_packs: Sequence[Path] = (),
+    prepare: Callable[[Path], object] | None = None,
 ) -> ScanResult:
-    """把地圖（資料夾或 zip）與另外提供的資源包複製成新的工作區。"""
+    """把地圖（資料夾或 zip）與另外提供的資源包複製成新的工作區。
+
+    prepare 在工作區正式出現之前執行（例如抽取文字）；失敗時整個工作區都不留下。
+    """
     source = Path(source)
     if source.is_dir():
         opened = _open_folder(source)
@@ -129,6 +141,8 @@ def scan(
             }
             _write_manifest(building, manifest)
             _init_git(building)
+            if prepare:
+                prepare(building)
             _rename(building, target)
         except BaseException:
             remove_tree(building)
@@ -488,6 +502,9 @@ def export(workspace: Path, out: Path | None = None) -> Path:
     out = Path(out) if out is not None else workspace / "out" / source["name"]
     if out.exists():
         raise WorkspaceError(f"匯出位置已經有東西，請先移走或換一個位置：{out}")
+    for folder in out.resolve().parents:  # 放進工作區的地圖裡，下次匯出就會夾帶這一份
+        if (folder / MANIFEST).is_file() and out.resolve().relative_to(folder).parts[0].casefold() != "out":
+            raise WorkspaceError(f"不能匯出到工作區裡面，請換一個位置：{out}")
     out.parent.mkdir(parents=True, exist_ok=True)
     building = _temporary_folder(out.parent)
     try:
@@ -635,18 +652,25 @@ def _zip_info(record: dict) -> zipfile.ZipInfo:
 
 
 @contextmanager
-def lock(workspace: Path) -> Iterator[None]:
-    """同一個工作區一次只讓一個程序使用；已經有人在用時丟出 WorkspaceError。
+def lock(workspace: Path, wait: float = 0, cancelled: Callable[[], bool] = lambda: False) -> Iterator[None]:
+    """同一個工作區一次只讓一個程序使用；等了 wait 秒還是有人在用時丟出 Busy。
+
+    cancelled 回傳真時不再等。
 
     每個步驟都是讀入整份 strings.jsonl、處理、再存回去，兩個指令同時執行時，後存的會蓋掉
     先存的。使用作業系統的檔案鎖，所以程式當掉時會自動解除。
     """
     read_manifest(workspace)
     with (workspace / LOCK).open("a+b") as file:
-        try:
-            _lock(file)
-        except OSError as error:
-            raise WorkspaceError(f"另一個指令正在使用這個工作區，請等它完成再執行：{workspace}") from error
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                _lock(file)
+                break
+            except OSError as error:
+                if time.monotonic() >= deadline or cancelled():
+                    raise Busy(f"另一個指令正在使用這個工作區，請等它完成再執行：{workspace}") from error
+                time.sleep(0.05)
         try:
             yield
         finally:
@@ -707,10 +731,19 @@ def _save_unfinished(workspace: Path, content: dict) -> None:
 
 
 def read_manifest(workspace: Path) -> dict:
+    """匯入時的清單；不能修改回傳的內容。"""
+    path = workspace / MANIFEST
     try:
-        return json.loads((workspace / MANIFEST).read_text(encoding="utf-8"))
+        info = path.stat()
     except FileNotFoundError as error:
         raise WorkspaceError(f"這不是工作區：{workspace}") from error
+    return _parse_manifest(path, info.st_mtime_ns, info.st_size)
+
+
+@lru_cache(maxsize=8)
+def _parse_manifest(path: Path, _modified: int, _size: int) -> dict:
+    """大地圖的清單有好幾 MB，內容沒變就不重讀。"""
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _write_manifest(workspace: Path, manifest: dict) -> None:
@@ -830,13 +863,23 @@ def _run_git(workspace: Path, *arguments: str) -> bytes:
     # 指定 GIT_DIR：工作區的 .git 不見時要失敗，不能往上找到別的 repo
     environment |= {"GIT_DIR": ".git", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
     try:
-        result = subprocess.run(["git", *arguments], cwd=workspace, env=environment, capture_output=True)
+        result = subprocess.run(
+            ["git", *arguments], cwd=workspace, env=environment, stdin=subprocess.DEVNULL, capture_output=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # 從圖形介面啟動時不要閃出黑色視窗
+        )  # fmt: skip
     except FileNotFoundError as error:
         raise WorkspaceError("找不到 git，請先安裝 Git") from error
     if result.returncode:
         message = result.stderr.decode("utf-8", "replace").strip()
         raise WorkspaceError(f"git {arguments[0]} 失敗：{message}")
     return result.stdout
+
+
+def remove_abandoned(workspaces: Path, older_than: float = 24 * 3600) -> None:
+    """清掉匯入到一半就中斷而留下的暫存資料夾；太新的可能還在使用。"""
+    for folder in workspaces.glob(".tmp-*"):
+        if time.time() - folder.stat().st_mtime > older_than:
+            remove_tree(folder)
 
 
 def _temporary_folder(parent: Path) -> Path:

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -17,6 +18,7 @@ from pathlib import Path
 from anvill10n.workspace import WorkspaceError, read_manifest
 
 STRINGS = "l10n/strings.jsonl"
+REVISION = "l10n/revision"  # 每次寫入譯文或名詞表就加 1，讓介面知道內容有變
 
 PENDING = "pending"  # 等待翻譯
 TRANSLATED = "translated"  # 已有通過檢查的譯文
@@ -26,6 +28,18 @@ SKIP = "skip"  # 不需要翻譯
 LOGIC_BOUND = "logic_bound"  # 原文被地圖的機關拿來比對，單獨翻譯會弄壞地圖
 MANUAL = "manual"  # 程式無法安全處理，需要人工判斷
 UNPARSED = "unparsed"  # 無法解析
+
+# reason 使用的代號；其他的值是給人看的說明
+TOO_LONG = "too_long"
+REBUILD_FAILED = "rebuild_failed"
+SERVER_ERROR = "server_error"
+NAME_CHANGED = "name_changed"  # 譯文用到的名稱改了，由人決定要不要跟著改
+MODEL_SKIP = "model_skip"
+PERSON_SKIP = "person_skip"
+
+# by：譯文由誰決定
+PERSON = "person"
+AGENT = "agent"
 
 # 變數與格式碼：%s、%1$s、$(名稱)、§6
 PLACEHOLDER = re.compile(r"%(?:\d+\$)?[sdf]|%%|\$\([A-Za-z0-9_]+\)|§.")
@@ -49,6 +63,8 @@ class Record:
     status: str = PENDING
     reason: str | None = None
     translation: str | None = None
+    by: str | None = None  # PERSON 的譯文，Agent 不能覆蓋
+    confirmed: bool = False  # 人看過並同意的譯文；名稱是否確認記在名詞表
 
     @property
     def kind(self) -> str:
@@ -69,13 +85,26 @@ def load(workspace: Path) -> list[Record]:
     if not path.exists():
         read_manifest(workspace)  # 不是工作區時，錯誤訊息要說清楚
         raise WorkspaceError("還沒有抽取文字，請先執行 extract")
-    with path.open(encoding="utf-8", newline="\n") as file:
-        return [Record(**json.loads(line)) for line in file]
+    lines = read_shared(path).decode("utf-8").removesuffix("\n").split("\n")
+    return [Record(**json.loads(line)) for line in lines] if lines != [""] else []
 
 
 def save(workspace: Path, records: Iterable[Record]) -> None:
     lines = [_dump(asdict(record)) + "\n" for record in records]
-    write_atomic(workspace / STRINGS, "".join(lines).encode("utf-8"))
+    save_versioned(workspace, STRINGS, "".join(lines).encode("utf-8"))
+
+
+def revision(workspace: Path) -> int:
+    path = workspace / REVISION
+    return int(read_shared(path)) if path.exists() else 0
+
+
+def save_versioned(workspace: Path, name: str, data: bytes) -> None:
+    """內容有變時才寫入，並把版本編號加 1。"""
+    path = workspace / name
+    if not path.exists() or read_shared(path) != data:
+        write_atomic(path, data)
+        write_atomic(workspace / REVISION, str(revision(workspace) + 1).encode())
 
 
 def _dump(value: dict) -> str:
@@ -92,4 +121,20 @@ def write_atomic(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_bytes(data)
-    os.replace(temporary, path)
+    _retry(lambda: os.replace(temporary, path))
+
+
+def read_shared(path: Path) -> bytes:
+    """讀取其他程序可能正在替換的檔案。"""
+    return _retry(path.read_bytes)
+
+
+def _retry(action):
+    """Windows 上，別的程序正在讀取或替換同一個檔案時會短暫失敗，稍候再試。"""
+    for delay in (0.01, 0.03, 0.1, 0.3, 0.6, None):
+        try:
+            return action()
+        except PermissionError:
+            if delay is None:
+                raise
+            time.sleep(delay)

@@ -321,13 +321,15 @@ class Patcher:
 
     def _done(self, group: Iterable[Record], result: ApplyResult) -> None:
         for record in group:
-            record.status, record.reason = records.PATCHED, None
+            record.status = records.PATCHED
+            if record.reason != records.NAME_CHANGED:  # 還要由人確認，寫進地圖不算確認
+                record.reason = None
             result.patched += batch_of(record) == self.batch  # 同檔案裡先前寫過的不重複計算
 
     @staticmethod
     def _fail(group: Iterable[Record], result: ApplyResult) -> None:
         for record in group:
-            record.status, record.reason = records.MANUAL, "rebuild_failed"
+            record.status, record.reason = records.MANUAL, records.REBUILD_FAILED
             result.failed.append(record)
 
     # ------------------------------------------------------------ 世界存檔

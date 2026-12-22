@@ -11,7 +11,7 @@ from pathlib import Path
 
 from anvill10n import glossary, guardrail, records
 from anvill10n.chunking import Chunk, Task, chunk, load_calls
-from anvill10n.engines import Batch, Engine, Reply
+from anvill10n.engines import Batch, Engine
 from anvill10n.glossary import NAME_KINDS, SHARED_KINDS, OfficialTerms, occurs
 from anvill10n.records import Record, write_atomic
 from anvill10n.textcomp.markup import visible_text
@@ -60,10 +60,11 @@ def translate(
         engine.forget()
         for record in failed:
             record.status, record.reason, record.translation = records.PENDING, None, None
+            record.by, record.confirmed = None, False
     selected = [record for record in found if only is None or record.uid in only]
     chunks, too_long = chunk(selected, load_calls(workspace))
     for record in too_long:
-        record.status, record.reason = records.MANUAL, "too_long"
+        record.status, record.reason = records.MANUAL, records.TOO_LONG
     if failed or too_long:
         records.save(workspace, found)  # 先存檔：中斷後重跑時，這次已經收到的回覆可以沿用
     if limit is not None:
@@ -120,6 +121,7 @@ def _apply(outcome: Outcome, targets: Iterable[Record]) -> None:
         record.status = outcome.status
         record.translation = outcome.text
         record.reason = "；".join(outcome.problems) or None
+        record.by, record.confirmed = records.AGENT, False
 
 
 class Session:
@@ -228,7 +230,7 @@ class Session:
     def judge(self, task: Task, skip: bool, text: str) -> None:
         """檢查一筆譯文，記到 outcomes（通過）或 rejected（要重翻）。"""
         if skip:
-            self.outcomes[task.uid] = Outcome(records.SKIP, None, ["model_skip"])
+            self.outcomes[task.uid] = Outcome(records.SKIP, None, [records.MODEL_SKIP])
             return
         name = visible_text(task.text).strip()
         text = guardrail.normalize(task.text, text)
@@ -247,45 +249,6 @@ class Session:
             self.outcomes[task.uid] = Outcome(records.GUARD_FAILED, text, problems)
         else:
             self.rejected[task.uid] = text, problems
-
-
-# ---------------------------------------------------------------- 由外部（例如 MCP）提供譯文
-
-
-def pending_strings(workspace: Path, official: OfficialTerms | None) -> list[dict]:
-    """待翻譯的文字，名稱在前；重複的只列一次。每一筆附上相關的譯名。"""
-    found = records.load(workspace)
-    session = Session(None, glossary.locked(glossary.load(workspace)), official, found, lambda message: None)
-    tasks = [task for part in chunk(found, load_calls(workspace))[0] for task in part.tasks]
-    result = []
-    for task in sorted(tasks, key=lambda task: task.kind not in NAME_KINDS):
-        batch = session.batch([task])
-        result.append({**batch.strings[0], "must_use": batch.must_use, "reference": batch.reference})
-    return result
-
-
-def submit(
-    workspace: Path, official: OfficialTerms | None, replies: Mapping[str, Reply]
-) -> tuple[int, list[dict]]:
-    """檢查並儲存譯文；回傳（通過的筆數, 不合格的項目與原因）。"""
-    found = records.load(workspace)
-    session = Session(None, glossary.locked(glossary.load(workspace)), official, found, lambda message: None)
-    tasks = {task.uid: task for part in chunk(found, load_calls(workspace))[0] for task in part.tasks}
-    by_uid = {record.uid: record for record in found}
-    problems = {uid: ["沒有這一筆，或已經翻譯過"] for uid in replies if uid not in tasks}
-    for uid in sorted(replies.keys() & tasks.keys(), key=lambda uid: tasks[uid].kind not in NAME_KINDS):
-        task, reply = tasks[uid], replies[uid]
-        if task.same_as in tasks and task.same_as not in session.outcomes:
-            problems[uid] = [f"請先提交相同名稱的主要項目 {task.same_as}"]
-            continue
-        session.judge(task, reply.skip, reply.text)
-        if outcome := session.outcomes.get(uid):
-            _apply(outcome, (by_uid[target] for target in task.uids))
-        else:
-            problems[uid] = session.rejected[uid][1]
-    records.save(workspace, found)
-    commit(workspace, f"translate: 收到 {len(session.outcomes)} 筆譯文")
-    return len(session.outcomes), [{"uid": uid, "problems": reasons} for uid, reasons in problems.items()]
 
 
 # ---------------------------------------------------------------- 名詞表的建議譯名

@@ -1,0 +1,279 @@
+"""元件的〔機〕驗收：量時間、試包、用真正的 AI 助理翻一次。
+
+    python tools/accept.py A1 --workspace <真實地圖的工作區>      依序執行全部
+    python tools/accept.py A1 speed --workspace <…>
+    python tools/accept.py A1 package --workspace <…>
+    python tools/accept.py A1 agent
+
+暫存檔放在 cache/accept（不進 repo），可以用 --out 換位置。只輸出數字，不輸出地圖的文字。指定的工作區只讀取，會先複製到 --out。agent 只用測試裡自編的
+地圖，因為內容會送給模型。
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "tests"))
+
+from agents import fake, run, select, separate, work  # noqa: E402
+from build_maps import IDS, build  # noqa: E402
+
+from anvill10n import records  # noqa: E402
+from anvill10n import workspace as workspaces  # noqa: E402
+from anvill10n.extract import GRAPH, extract  # noqa: E402
+from anvill10n.glossary import NAME_KINDS  # noqa: E402
+from anvill10n.progress import Progress, dumps  # noqa: E402
+from anvill10n.validate import validate  # noqa: E402
+
+MAX_SECONDS = 3  # 每次提交的上限
+MAX_ANSWER = 45  # 任何工具的回應時間上限
+EXECUTABLE = "anvill10n-component"
+MODEL = "haiku"
+OUT = REPO / "cache/accept"
+
+
+def fresh(folder: Path) -> Path:
+    workspaces.remove_tree(folder)
+    folder.mkdir(parents=True)
+    return folder
+
+
+# ---------------------------------------------------------------- 提交的時間
+
+
+def speed(arguments: argparse.Namespace) -> bool:
+    root = fresh(arguments.out / "speed")
+    shutil.copytree(arguments.workspace, root / "demo")
+    select(root)
+    pending = Progress(root / "demo").pending
+    times = {"next_batch": [], "submit_translations": []}
+    sizes, submitted = [], []
+
+    async def timed(call, tool, **options):
+        started = time.perf_counter()
+        answer = await call(tool, **options)
+        times.setdefault(tool, []).append(time.perf_counter() - started)
+        return answer
+
+    async def scenario(person, helper):
+        while True:
+            batch = await timed(helper, "next_batch", max_items=40)
+            if batch["stage"] == "waiting_for_person":
+                await timed(person, "confirm_names", all=True)
+                continue
+            if not batch["items"]:
+                break
+            sizes.append(len(dumps(batch)))
+            answer = await timed(
+                helper, "submit_translations", batch=batch["batch"], translations=[fake(item) for item in batch["items"]]
+            )
+            submitted.append((len(batch["items"]), len(answer["accepted"])))
+        for tool in ("list_workspaces", "progress", "list_texts", "list_names", "check"):
+            await timed(person, tool)
+        started = time.perf_counter()
+        built = await person.result("build")
+        times["build"] = [time.perf_counter() - started]
+        return (await person("progress"))["counts"], built
+
+    counts, built = run(scenario, separate("ui", root), separate("agent", root))
+    submits = times["submit_translations"]
+    print(f"待翻 {pending} 筆，取批 {len(sizes)} 次，交出 {sum(n for n, _ in submitted)} 筆，接受 {sum(n for _, n in submitted)} 筆")
+    print(f"每次提交：第一次 {submits[0]:.2f} 秒，最長 {max(submits):.2f} 秒，平均 {sum(submits) / len(submits):.2f} 秒")
+    print(f"每批最多 {max(sizes)} 字元")
+    for tool, values in times.items():
+        print(f"  {tool}：{len(values)} 次，最長 {max(values):.2f} 秒")
+    print(f"最後：{counts}；寫入 {built['written']} 筆，保留原文 {len(built['kept_english'])} 筆，新問題 {len(built['report']['errors'])} 個")
+    quick = [max(values) for tool, values in times.items() if tool != "build"]
+    return max(submits) <= MAX_SECONDS and max(quick) <= MAX_ANSWER and counts["pending"] == 0
+
+
+# ---------------------------------------------------------------- 試包
+
+
+def package(arguments: argparse.Namespace) -> bool:
+    out = fresh(arguments.out / "package")
+    program = bundle(out)
+    size = sum(path.stat().st_size for path in program.parent.rglob("*") if path.is_file())
+    print(f"資料夾 {size / 1024**2:.0f} MB，{sum(path.is_file() for path in program.parent.rglob('*'))} 個檔案")
+
+    maps = [build(map_id, out / "maps" / map_id) for map_id in IDS]
+    if arguments.workspace:
+        copy = out / "original"
+        shutil.copytree(arguments.workspace, copy)
+        workspaces.rollback(copy)
+        maps.append(workspaces.export(copy, out / "maps/real.zip"))
+    environment = system_only()
+    print(f"PATH 有 {environment['PATH'].count(os.pathsep) + 1} 個資料夾，都是系統資料夾或 Git")
+    same = 0
+    for number, source in enumerate(maps):
+        name = f"map{number}"
+        workspaces.scan(source, out / "from_source", name, prepare=extract)
+        started = time.perf_counter()
+        for command in (["scan", source, "--name", name, "--workspaces", out / "from_package"], ["extract", out / "from_package" / name]):
+            result = subprocess.run([program, *command], cwd=out, env=environment, capture_output=True)
+            if result.returncode:
+                print(f"第 {number + 1} 張地圖失敗，結束代碼 {result.returncode}")
+                (out / f"{name}.log").write_bytes(result.stdout + result.stderr)
+                break
+        else:
+            seconds = time.perf_counter() - started
+            files = (records.STRINGS, GRAPH, workspaces.MANIFEST)
+            equal = all((out / "from_source" / name / f).read_bytes() == (out / "from_package" / name / f).read_bytes() for f in files)
+            count = len(records.load(out / "from_package" / name))
+            print(f"第 {number + 1} 張地圖：{count} 筆，{seconds:.1f} 秒，和原始碼執行{'相同' if equal else '不同'}")
+            same += equal
+    served = serve_from(program, out / "from_package", environment)
+    return same == len(maps) and served
+
+
+def bundle(out: Path) -> Path:
+    """用 PyInstaller 做成資料夾；回傳執行檔。"""
+    entry = out / "entry.py"
+    entry.write_text("from anvill10n.cli import main\n\nraise SystemExit(main())\n", encoding="utf-8")
+    subprocess.run(
+        [
+            sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--console", "--name", EXECUTABLE,
+            "--distpath", out / "dist", "--workpath", out / "work", "--specpath", out, "--paths", REPO / "src",
+            "--collect-data", "anvill10n", "--collect-all", "mecha", "--collect-all", "beet", entry,
+        ],
+        cwd=out, check=True, stdout=(out / "build.log").open("wb"), stderr=subprocess.STDOUT,
+    )  # fmt: skip
+    return out / "dist" / EXECUTABLE / f"{EXECUTABLE}.exe"
+
+
+def system_only() -> dict[str, str]:
+    """只剩系統資料夾與 Git 的環境，確認不需要另外安裝 Python。"""
+    system = Path(os.environ["SystemRoot"])
+    git = Path(shutil.which("git")).parent
+    keep = ("SystemRoot", "SystemDrive", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "ComSpec", "PATHEXT")
+    return {key: os.environ[key] for key in keep if key in os.environ} | {
+        "PATH": os.pathsep.join(map(str, (system / "System32", system, git)))
+    }
+
+
+def serve_from(program: Path, root: Path, environment: dict[str, str]) -> bool:
+    """包好的執行檔也要能當 MCP 伺服器。"""
+    from mcp import StdioServerParameters
+
+    select(root, "map0")
+    arguments = ["serve", "--mode", "agent", "--workspaces", str(root)]
+    server = StdioServerParameters(command=str(program), args=arguments, env=environment, cwd=str(root))
+
+    async def scenario(call):
+        started = time.perf_counter()
+        last = await work(call)
+        return last["stage"], time.perf_counter() - started
+
+    stage, seconds = run(scenario, server)
+    print(f"包好的伺服器翻完名稱：stage {stage}，{seconds:.1f} 秒")
+    return stage == "waiting_for_person"
+
+
+# ---------------------------------------------------------------- 真正的 AI 助理
+
+
+PROMPT = "用 anvill10n 的工具翻譯目前的地圖，照伺服器的說明重複取批與提交，直到 stage 是 waiting_for_person 或 done。最後只回覆 stage。"
+
+
+def agent(arguments: argparse.Namespace) -> bool:
+    out = fresh(arguments.out / "agent")
+    root = out / "root"
+    path = workspaces.scan(build(arguments.map, out / "source"), root, "demo", prepare=extract).path
+    select(root)
+    server = separate("agent", root)
+    config = out / "mcp.json"
+    config.write_text(json.dumps({"mcpServers": {"anvill10n": {"command": server.command, "args": server.args, "cwd": server.cwd}}}))
+    usage: dict[str, int] = {}
+    batches: list[int] = []
+    for stage in ("names", "text"):
+        print(f"{stage}：待翻 {Progress(path).pending} 筆")
+        if not claude(config, out / f"{stage}.jsonl", usage, batches):
+            return False
+        if stage == "names":
+            with workspaces.lock(path):
+                print(f"確認 {Progress(path).confirm_names()} 個名稱")
+    summary = Progress(path).summary()
+    found = records.load(path)
+    names = sum(r.kind in NAME_KINDS and r.status == records.TRANSLATED for r in found)
+    print(f"最後：stage {summary['stage']}，{summary['counts']}（名稱 {names} 筆）")
+    print(f"用量：{usage}；每批 {batches} 字元")
+    report = built(path)
+    print(f"寫入地圖後的新問題：{len(report.new_issues)} 個")
+    return summary["stage"] == "done" and summary["counts"]["pending"] == 0 and not report.new_issues
+
+
+def built(path: Path):
+    from anvill10n.patch import BATCHES, apply
+
+    for batch in BATCHES:
+        apply(path, batch)
+    return validate(path)
+
+
+def claude(config: Path, log: Path, usage: dict[str, int], batches: list[int]) -> bool:
+    """執行一次 claude -p，只開放這個 MCP 的工具；累計用量與每批的大小。"""
+    command = [
+        shutil.which("claude"), "-p", PROMPT, "--model", MODEL, "--max-turns", "60", "--output-format", "stream-json", "--verbose",
+        "--mcp-config", str(config), "--strict-mcp-config", "--tools", "", "--allowedTools", "mcp__anvill10n",
+        "--setting-sources", "", "--no-session-persistence",
+    ]  # fmt: skip
+    result = subprocess.run(command, cwd=config.parent, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=1200)
+    log.write_text(result.stdout + result.stderr, encoding="utf-8")
+    finished = None
+    for line in result.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("type") == "result":
+            finished = event
+        for block in event.get("message", {}).get("content", []) if event.get("type") == "user" else []:
+            content = block.get("content") if isinstance(block, dict) else None
+            text = content if isinstance(content, str) else "".join(c.get("text", "") for c in content or [])
+            if '"notice":' in text:
+                batches.append(len(text))
+    if finished is None or finished.get("is_error"):
+        reason = str((finished or {}).get("result", ""))[:200]
+        print(f"claude 沒有完成（結束代碼 {result.returncode}）：{reason}（記錄在 {log.name}）")
+        return False
+    for key, value in finished.get("usage", {}).items():
+        if isinstance(value, int):
+            usage[key] = usage.get(key, 0) + value
+    usage["turns"] = usage.get("turns", 0) + finished.get("num_turns", 0)
+    return True
+
+
+STEPS = {"speed": speed, "package": package, "agent": agent}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("milestone", choices=["A1"])
+    parser.add_argument("step", choices=[*STEPS], nargs="?", help="省略時執行全部")
+    parser.add_argument("--workspace", type=Path, help="真實地圖的工作區；只讀取")
+    parser.add_argument("--out", type=Path, default=OUT, help="暫存資料夾；預設是 %(default)s")
+    parser.add_argument("--map", choices=IDS, default="snbt_1_21_8", help="agent 使用的測試地圖")
+    arguments = parser.parse_args()
+    if arguments.step == "speed" and not arguments.workspace:
+        parser.error("speed 需要 --workspace")
+    arguments.out = arguments.out.resolve()
+    results = {}
+    for step in [arguments.step] if arguments.step else STEPS:
+        print(f"== {step}", flush=True)
+        if step == "speed" and not arguments.workspace:
+            print("沒有執行：要用 --workspace 指定真實地圖的工作區")
+            results[step] = False
+        else:
+            results[step] = STEPS[step](arguments)
+        print("通過" if results[step] else "沒有通過", flush=True)
+    return 0 if all(results.values()) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

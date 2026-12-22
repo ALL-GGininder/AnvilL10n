@@ -4,6 +4,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
+from anvill10n.extract import players
 from anvill10n.extract.content import (
     PLAIN,
     SIGN,
@@ -12,6 +13,7 @@ from anvill10n.extract.content import (
     find_in_storage,
     find_texts,
     looks_like_sentence,
+    strings_in,
 )
 from anvill10n.nbt import Tag, to_plain
 from anvill10n.profiles import Profile
@@ -26,10 +28,10 @@ _STORAGE = re.compile(r"data/(?:command_storage_[^/]+|[^/]+/command_storage)\.da
 _COMMAND_BLOCKS = {"command_block", "chain_command_block", "repeating_command_block", "command_block_minecart"}
 _SIGN_KEYS = ("Text1", "Text2", "Text3", "Text4")
 
-# 內容裡沒有這些字樣的區塊不可能有文字，也不會有比對條件
+# 內容裡沒有這些字樣的區塊不可能有文字、比對條件或玩家名稱
 _HINTS = (
     b"CustomName", b"custom_name", b"item_name", b"lore", b"Lore", b"Name", b"pages", b"title", b"messages",
-    b"Text1", b"text", b"Command", b"Lock", b"lock",
+    b"Text1", b"text", b"Command", b"Lock", b"lock", b"profile",
 )  # fmt: skip
 
 
@@ -59,6 +61,14 @@ class CommandText:
     text: str
     where: str
     path: tuple | None = None  # 命令方塊的指令在 NBT 裡的位置
+
+
+@dataclass(frozen=True)
+class PlayerName:
+    """可能是玩家的名稱；source 是 players 裡的來源。"""
+
+    name: str
+    source: str
 
 
 @dataclass(frozen=True)
@@ -102,8 +112,8 @@ def text_format(root: Tag, default: TextFormat) -> TextFormat:
     return "snbt" if number >= SNBT_TEXT_VERSION else "json"
 
 
-def scan(kind: str, root: Tag) -> Iterator[WorldText | Condition | CommandText]:
-    """列出一份 NBT 裡的文字、比對條件與指令。"""
+def scan(kind: str, root: Tag) -> Iterator[WorldText | Condition | CommandText | PlayerName]:
+    """列出一份 NBT 裡的文字、比對條件、指令與玩家名稱。"""
     if kind == "scoreboard":
         yield from _scoreboard(root)
         return
@@ -177,8 +187,8 @@ def get_plain(value, path: tuple):
     return value
 
 
-def _others(value, where: str, path: tuple) -> Iterator[Condition | CommandText]:
-    """容器鎖、冒險模式的放置條件，以及命令方塊與點擊事件的指令。"""
+def _others(value, where: str, path: tuple) -> Iterator[Condition | CommandText | PlayerName]:
+    """容器鎖、冒險模式的放置條件、命令方塊與點擊事件的指令，以及玩家名稱。"""
     if isinstance(value, list):
         for index, child in enumerate(value):
             yield from _others(child, where, (*path, index))
@@ -200,6 +210,10 @@ def _others(value, where: str, path: tuple) -> Iterator[Condition | CommandText]
                     yield CommandText(command, where)
                 continue
             short = key.removeprefix("minecraft:")
+            if short in ("SkullOwner", "profile") and (owner := players.head_name(child)):
+                yield PlayerName(owner, players.SURE)
+            elif short in ("lastKnownName", "author") and isinstance(child, str):
+                yield PlayerName(child, players.SURE if short == "lastKnownName" else players.AUTHOR)
             if short in ("Lock", "lock"):
                 yield Condition("container_lock", child, where, (*path, key))
             elif short in ("can_place_on", "can_break"):
@@ -221,21 +235,29 @@ def _level(root: Tag) -> Iterator[WorldText]:
 
 
 _SCOREBOARD = {
-    "Objectives": ("objective", ("DisplayName",)),
-    "Teams": ("team", ("DisplayName", "MemberNamePrefix", "MemberNameSuffix")),
-    "PlayerScores": ("objective", ("display",)),
+    "Objectives": ("objective", ("DisplayName",), "記分板的標題"),
+    "Teams": ("team", ("DisplayName", "MemberNamePrefix", "MemberNameSuffix"), "記分板的隊伍"),
+    "PlayerScores": ("objective", ("display",), "記分板的分數"),
 }
 
 
-def _scoreboard(root: Tag) -> Iterator[WorldText]:
-    """只有顯示名稱；內部名稱（Name）是指令使用的識別碼，不能動。"""
+def _scoreboard(root: Tag) -> Iterator[WorldText | PlayerName]:
+    """只有顯示名稱；內部名稱（Name）是指令使用的識別碼，不能動。
+
+    內部名稱可能就是玩家名稱，所以不寫在位置說明裡，因為它會跟著文字送給模型。
+    """
     data = root.get("data")
-    for name, (kind, fields) in _SCOREBOARD.items():
+    for name, (kind, fields, where) in _SCOREBOARD.items():
         entries = data.get(name) if data else None
         for index, entry in enumerate(to_plain(entries) if entries else ()):
+            if not isinstance(entry, dict):
+                continue
+            holders = [entry.get("Name")] if name == "PlayerScores" else entry.get("Players", [])
+            for holder in holders if isinstance(holders, list) else ():
+                if isinstance(holder, str):
+                    yield PlayerName(holder, players.SCORE)
             for field in fields:
-                if isinstance(entry, dict) and field in entry:
-                    where = f"記分板 {entry.get('Name', '')}"
+                if field in entry:
                     yield WorldText(kind, STORED, (("data", name, index, field),), entry[field], where)
 
 
