@@ -68,8 +68,12 @@ def extract(workspace: Path) -> ExtractResult:
     return result
 
 
+# 先前已經有結論、重新抽取也不必再試的原因
+_SETTLED = {"model_skip", "server_error", "rebuild_failed"}
+
+
 def _keep_translations(new: list[Record], old: list[Record]) -> None:
-    done = {record.uid: record for record in old if record.translation is not None}
+    done = {record.uid: record for record in old if record.translation is not None or record.reason in _SETTLED}
     for record in new:
         previous = done.get(record.uid)
         if previous and previous.markup == record.markup and record.status == records.PENDING:
@@ -112,8 +116,8 @@ class Extractor:
         result.records.sort(key=lambda r: (r.file, r.span or [0, 0]))
         result.ignored.sort()
         result.references = self.references.as_json()
-        uids = [record.uid for record in result.records]
-        assert len(set(uids)) == len(uids), "uid 重複"
+        # 同一行有兩段都無法解析時，會記到同一個位置；留一筆就夠
+        result.records = list({record.uid: record for record in reversed(result.records)}.values())[::-1]
         return result
 
     def read(self, file: str) -> str:
@@ -397,4 +401,6 @@ def skip_reason(text: str) -> str | None:
     chinese, words = len(_CHINESE.findall(rest)), len(_LETTERS.findall(rest))
     if chinese and chinese >= words:
         return "already_chinese"
-    return None if words else "no_letters"
+    if words:
+        return None
+    return "custom_font" if "{font}" in text else "no_letters"

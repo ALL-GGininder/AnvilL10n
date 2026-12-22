@@ -312,6 +312,15 @@ def test_separate_resource_pack(world, tmp_path):
     assert (out.parent / "pack/assets/quest/lang/en_us.json").read_text() == '{"a": "Outside"}'
 
 
+def test_several_unreadable_texts_on_one_line(world, run):
+    (world / "datapacks/extras/data/extras/function/broken.mcfunction").write_text(
+        'give @s stone[custom_name={color:"red"},lore=[{},{}]]\ntellraw @a {color:"red"}\n'
+    )
+    assert [(line, status) for line, _, status, _ in of_file(run(), "broken.mcfunction")] == [
+        (1, "unparsed"), (2, "unparsed"),
+    ]  # fmt: skip
+
+
 def test_bad_resource_packs_are_refused(world, tmp_path):
     (tmp_path / "empty").mkdir()
     for pack in (tmp_path / "missing.zip", tmp_path / "empty"):
@@ -334,6 +343,18 @@ def test_translations_survive_another_extraction(tmp_path):
     again = {record.uid: record for record in extract(path).records}
     assert [again[r.uid].status for r in pending[:4]] == ["translated", "translated", "guard_failed", "pending"]
     assert [again[r.uid].translation for r in pending[:4]] == ["譯文", "譯文", "譯文", None]
+
+
+def test_settled_decisions_survive_another_extraction(tmp_path):
+    path = workspace_of("snbt_1_21_8", tmp_path)
+    found = extract(path).records
+    pending = [record for record in found if record.status == records.PENDING]
+    decisions = [(records.SKIP, "model_skip"), (records.MANUAL, "server_error"), (records.MANUAL, "rebuild_failed")]
+    for record, (status, reason) in zip(pending, decisions):
+        record.status, record.reason = status, reason
+    records.save(path, found)
+    again = {record.uid: record for record in extract(path).records}
+    assert [(again[r.uid].status, again[r.uid].reason) for r in pending[:3]] == decisions
 
 
 def test_a_changed_map_is_refused(tmp_path):
@@ -370,6 +391,7 @@ def test_command_line(tmp_path, capsys):
         ("Say 你好 to the old man", None),
         ("%s / %1$s §a$(name) 100%", "no_letters"),
         ("{selector}: {score}", "no_letters"),
+        ("{font} {selector}", "custom_font"),
         ("{name}", None),
         ("★ 1.0 ★", "no_letters"),
     ],

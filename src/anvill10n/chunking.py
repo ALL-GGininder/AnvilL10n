@@ -1,7 +1,7 @@
 """把待翻譯的文字分成一批一批。
 
 同一個檔案、同一段對話鏈的文字放在同一批，讓模型看得到前後文。重複的文字只翻一次：
-名稱類在整張地圖共用一個譯名，其餘只在同一批、同一種類型內共用。
+名稱與物品說明在整張地圖共用一個譯文，其餘只在同一批、同一種類型內共用。
 """
 
 import hashlib
@@ -13,7 +13,7 @@ from pathlib import Path
 
 from anvill10n import records
 from anvill10n.extract import GRAPH
-from anvill10n.glossary import NAME_KINDS
+from anvill10n.glossary import NAME_KINDS, SHARED_KINDS
 from anvill10n.records import Record
 
 MAX_CHARS = 20_000  # 一批序列化後的上限；batch.py 整個 prompt 的上限是 30,000
@@ -61,7 +61,7 @@ def chunk(found: Iterable[Record], calls: Mapping[str, list[str]]) -> tuple[list
         if record.status == records.PENDING:
             by_file[record.file].append(record)
 
-    names = _name_tasks(record for group in by_file.values() for record in group)
+    shared = _shared_tasks(record for group in by_file.values() for record in group)
     chunks: list[Chunk] = []
     too_long: list[Record] = []
     current: list[Task] = []
@@ -74,7 +74,7 @@ def chunk(found: Iterable[Record], calls: Mapping[str, list[str]]) -> tuple[list
         current, size = [], 0
 
     for files in _scenes(list(by_file), calls):
-        tasks = _tasks([record for file in files for record in by_file[file]], names)
+        tasks = _tasks([record for file in files for record in by_file[file]], shared)
         sizes = [len(json.dumps(task.payload(), ensure_ascii=False)) + 2 for task in tasks]
         if size + sum(sizes) > TARGET_CHARS:
             close()  # 新的場景不和前面的合併，盡量完整放在同一批
@@ -90,31 +90,33 @@ def chunk(found: Iterable[Record], calls: Mapping[str, list[str]]) -> tuple[list
     return chunks, too_long
 
 
-def _name_tasks(found: Iterable[Record]) -> dict[str, Task]:
-    """名稱類的紀錄 uid → 共用的 Task。"""
-    groups: dict[str, dict[str, Task]] = defaultdict(dict)
+def _shared_tasks(found: Iterable[Record]) -> dict[str, Task]:
+    """全地圖共用譯文的紀錄 uid → Task。"""
+    groups: dict[tuple[bool, str], dict[str, Task]] = defaultdict(dict)
     result = {}
     for record in found:
-        if record.kind not in NAME_KINDS:
+        if record.kind not in SHARED_KINDS:
             continue
-        variants = groups[record.raw_text_joined.strip()]
+        variants = groups[record.kind in NAME_KINDS, record.raw_text_joined.strip()]
         task = variants.setdefault(record.markup, _new_task(record))
         task.uids.append(record.uid)
         result[record.uid] = task
-    for variants in groups.values():
+    for (is_name, _), variants in groups.items():
+        if not is_name:
+            continue  # 說明文字較長，樣式不同時不要求逐字相同
         first, *others = sorted(variants.values(), key=lambda task: (task.text.count("<"), len(task.text)))
         for task in others:
             task.same_as = first.uid
     return result
 
 
-def _tasks(found: list[Record], names: Mapping[str, Task]) -> list[Task]:
+def _tasks(found: list[Record], shared: Mapping[str, Task]) -> list[Task]:
     tasks: dict[tuple, Task] = {}
     for record in found:
-        if record.uid in names:
-            task = names[record.uid]
+        if record.uid in shared:
+            task = shared[record.uid]
             if task.uid == record.uid:  # 只放在第一次出現的地方
-                tasks[("name", task.uid)] = task
+                tasks[("shared", task.uid)] = task
             continue
         task = tasks.setdefault((record.kind, record.markup), _new_task(record))
         task.uids.append(record.uid)

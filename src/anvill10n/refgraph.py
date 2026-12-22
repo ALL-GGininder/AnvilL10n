@@ -27,11 +27,13 @@ COMPARABLE = {
 class ReferenceGraph:
     text_format: TextFormat
     names: dict[str, set[tuple[str, str]]] = field(default_factory=lambda: defaultdict(set))  # 文字 → {(原因, 位置)}
-    loose: list[tuple[str, str]] = field(default_factory=list)  # 無法解析的內容與位置
+    loose: list[str] = field(default_factory=list)  # 無法解析的內容
+    _known: dict[str, str | None] = field(default_factory=dict)  # reason_for 的結果
 
     def add(self, text: str, reason: str, where: str) -> None:
         if re.search(r"\w", text):
             self.names[text.strip()].add((reason, where))
+            self._known.clear()
 
     def add_value(
         self, value, reason: str, where: str, item: str = "", text_format: TextFormat | None = None
@@ -43,7 +45,7 @@ class ReferenceGraph:
                 try:
                     self.add_value(snbt_codec.loads(text), reason, where, item, text_format)
                 except ComponentError:
-                    self.add_loose(text, where)
+                    self.add_loose(text)
         for found in find_texts(value, item=item):
             inner = value
             for key in found.path:
@@ -55,11 +57,18 @@ class ReferenceGraph:
             for line in {unit.text, *unit.text.split("\n")}:
                 self.add(line, reason, where)
 
-    def add_loose(self, text: str, where: str) -> None:
+    def add_loose(self, text: str) -> None:
         """無法解析的指令；裡面出現的文字都可能是比對條件。"""
-        self.loose.append((text, where))
+        self.loose.append(text)
+        self._known.clear()
 
     def reason_for(self, text: str) -> str | None:
+        """文字被拿來比對的原因；沒有被比對時回傳 None。"""
+        if text not in self._known:
+            self._known[text] = self._reason(text)
+        return self._known[text]
+
+    def _reason(self, text: str) -> str | None:
         for line in [text, *text.split("\n")]:
             line = line.strip()
             if found := self.names.get(line):
@@ -67,7 +76,7 @@ class ReferenceGraph:
         whole = text.strip()
         if len(whole) > 1:
             pattern = re.compile(rf"(?<!\w){re.escape(whole)}(?!\w)")
-            if any(pattern.search(line) for line, _ in self.loose):
+            if any(whole in line and pattern.search(line) for line in self.loose):
                 return "unparsed_reference"
         return None
 

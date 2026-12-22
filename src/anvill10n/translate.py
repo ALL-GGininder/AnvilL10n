@@ -12,7 +12,7 @@ from pathlib import Path
 from anvill10n import glossary, guardrail, records
 from anvill10n.chunking import Chunk, Task, chunk, load_calls
 from anvill10n.engines import Batch, Engine
-from anvill10n.glossary import NAME_KINDS, OfficialTerms, occurs
+from anvill10n.glossary import NAME_KINDS, SHARED_KINDS, OfficialTerms, occurs
 from anvill10n.records import Record, write_atomic
 from anvill10n.textcomp.markup import visible_text
 from anvill10n.workspace import commit
@@ -125,7 +125,7 @@ class Session:
         engine: Engine,
         locked: Mapping[str, str],
         official: OfficialTerms | None,
-        found: Iterable[Record],
+        found: Collection[Record],
         progress: Callable[[str], None],
     ) -> None:
         self.engine = engine
@@ -135,18 +135,21 @@ class Session:
         self.outcomes: dict[str, Outcome] = {}
         self._attempts: Counter[str] = Counter()
         self.rejected: dict[str, tuple[str, list[str]]] = {}  # uid → 上次的譯文與問題
+        # 全地圖共用譯文的類型中，先前已經翻好的：標記文字 → 譯文
+        done = [r for r in found if r.translation and r.status in (records.TRANSLATED, records.PATCHED)]
+        self._shared = {(r.kind in NAME_KINDS, r.markup): r.translation for r in done if r.kind in SHARED_KINDS}
         self._sentences = [r.raw_text_joined for r in found if r.kind not in NAME_KINDS]
         # 名稱原文 → 譯名；包含先前已經翻好的
         self.names = {
             r.raw_text_joined.strip(): visible_text(r.translation).strip()
-            for r in found
-            if r.kind in NAME_KINDS and r.translation and r.status in (records.TRANSLATED, records.PATCHED)
+            for r in done
+            if r.kind in NAME_KINDS
         }
 
     def run(self, chunks: list[Chunk], after_round: Callable[[Mapping[str, Outcome]], None]) -> bool:
         """處理完所有 Task 為止；回傳是否因為額度用完而中斷。"""
         tasks = {task.uid: task for part in chunks for task in part.tasks}
-        self._reuse_known_names(tasks.values())
+        self._reuse_known(tasks.values())
         for names_first in (True, False):
             while ready := self._ready(chunks, tasks, names_first):
                 count = sum(len(part) for part in ready)
@@ -163,9 +166,15 @@ class Session:
                     return True
         return False
 
-    def _reuse_known_names(self, tasks: Iterable[Task]) -> None:
+    def _reuse_known(self, tasks: Iterable[Task]) -> None:
+        """沿用先前的譯文；但這次就是因為不能用才重翻的除外。"""
         for task in tasks:
-            if task.kind in NAME_KINDS and "<" not in task.text and (known := self.names.get(task.text.strip())):
+            if task.kind not in SHARED_KINDS:
+                continue
+            known = self._shared.get((task.kind in NAME_KINDS, task.text))
+            if known is None and task.kind in NAME_KINDS and "<" not in task.text:
+                known = self.names.get(task.text.strip())
+            if known is not None and task.uid not in self.rejected:
                 text = guardrail.normalize(task.text, known)
                 if not guardrail.check(task.text, text, task.kind, self.locked):
                     self.outcomes[task.uid] = Outcome(records.TRANSLATED, text)

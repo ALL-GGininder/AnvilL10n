@@ -157,6 +157,34 @@ def test_names_come_first_and_are_shared(workspace):
     assert engine.batches == [] and states(path)[-1] == ("translated", "遠古魔像")
 
 
+def test_descriptions_translated_earlier_are_reused(workspace):
+    """先後兩次翻譯的同一句說明要相同，物品才能堆疊。"""
+    path = workspace(record("Heals you.", "item_lore", "a"))
+    translate(path, Script(lambda item, attempt: "恢復生命。"), None)
+    records.save(path, [*records.load(path), record("Heals you.", "item_lore", "b"), record("Heals you.", file="c")])
+    engine = Script(lambda item, attempt: "它會治療你。")
+    translate(path, engine, None)
+    assert [text for _, text in states(path)] == ["恢復生命。", "恢復生命。", "它會治療你。"]
+
+
+def test_a_rejected_name_is_not_reused(workspace):
+    """伺服器不接受的譯名要真的重翻，不能又拿回同一個。"""
+    first, second = record("Old Key", "item_name", "a"), record("Old Key", "item_name", "b")
+    first.status, first.translation = records.PATCHED, "壞掉的"
+    path = workspace(first, second)
+    engine = Script(lambda item, attempt: "舊鑰匙")
+    translate(path, engine, None, feedback={second.uid: ("壞掉的", ["遊戲無法載入"])}, only={second.uid})
+    assert states(path)[1] == ("translated", "舊鑰匙")
+
+
+def test_commands_explain_what_is_missing(tmp_path, capsys):
+    path = scan(build("json_1_21_4", tmp_path / "source"), tmp_path / "workspaces", "demo").path
+    assert main(["translate", str(path), "--engine", "fake"]) == 1
+    assert "請先執行 extract" in capsys.readouterr().err
+    assert main(["apply", str(tmp_path), "--batch", "1"]) == 1
+    assert "這不是工作區" in capsys.readouterr().err
+
+
 def test_locked_and_official_names_are_sent(workspace):
     path = workspace(record("Mara wants a Diamond Sword"), record("Nothing here", line=2))
     glossary.save(path, [Term("Mara", "瑪拉", True), Term("Tom", "湯姆", True), Term("Diamond", "鑽", False)])

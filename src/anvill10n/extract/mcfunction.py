@@ -122,7 +122,7 @@ class CommandParser:
         self.release = release
         self._mecha = Mecha(version=_mecha_version(release))
         self.arguments = ArgumentReader(self._mecha)
-        self.parse = lru_cache(maxsize=50_000)(self._parse)
+        self.parse = lru_cache(maxsize=4_096)(self._parse)
 
     def is_macro(self, text: str) -> bool:
         return text.startswith("$") and self.release.data_format[0] >= _CONTINUATION_FORMAT
@@ -131,7 +131,7 @@ class CommandParser:
         """回傳整行的語法樹；解析失敗時回傳 None。"""
         try:
             [command] = self._mecha.parse(Function(text)).commands
-        except (DiagnosticError, ValueError):
+        except (DiagnosticError, ValueError, RecursionError):
             return None
         return command
 
@@ -171,7 +171,7 @@ class CommandParser:
             graph.add(name, "selector_name", where)
         command = None if self.is_macro(text) else self.parse(text)
         if command is None:
-            graph.add_loose(text, where)
+            graph.add_loose(text)
             return
         for node in walk(command):
             if not isinstance(node, AstCommand):

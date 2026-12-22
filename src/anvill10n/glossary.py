@@ -21,7 +21,9 @@ from anvill10n.server import MinecraftNotFound, minecraft_dir
 GLOSSARY = "l10n/glossary.json"
 
 # 整張地圖裡同樣的原文必須有相同譯名的類型：物品要能堆疊，名稱比對也不能斷
-NAME_KINDS = {"item_name", "entity_name", "bossbar", "objective", "team"}
+NAME_KINDS = {"item_name", "entity_name", "bossbar", "objective", "team", "book_title"}
+# 同樣的原文在整張地圖共用一個譯文的類型；說明不同的物品也不能堆疊
+SHARED_KINDS = NAME_KINDS | {"item_lore"}
 
 _CATEGORIES = {"item", "block", "entity", "biome", "effect", "enchantment"}
 _NAME = r"[A-Z][A-Za-z\u00c0-\u024f'’\-]*"

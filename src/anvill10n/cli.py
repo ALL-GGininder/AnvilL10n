@@ -1,6 +1,7 @@
 """命令列入口。子指令由各里程碑逐一加入。"""
 
 import argparse
+import io
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -74,6 +75,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     command.add_argument("workspace", type=Path)
     command.add_argument("--to", default=BASELINE, help="commit 或標籤；預設是剛匯入時的狀態")
     command.set_defaults(run=_rollback)
+
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="replace")  # 輸出到檔案時，系統編碼沒有的字不要讓程式中斷
 
     arguments = parser.parse_args(argv)
     if arguments.command is None:

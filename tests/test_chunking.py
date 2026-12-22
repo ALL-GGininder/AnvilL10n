@@ -64,6 +64,22 @@ def test_same_name_is_translated_once_everywhere():
     assert tasks["Old Key"].same_as is None
 
 
+def test_item_descriptions_are_shared_across_the_map():
+    found = [
+        record("Heals you.", "item_lore", "a"),
+        record("Heals you.", "item_lore", "b"),
+        record("Heals you.", "item_name", "c"),
+        record(["", {"text": "Heals", "color": "red"}, " you."], "item_lore", "d"),
+    ]
+    chunks, _ = chunk(found, {})
+    tasks = [(task.kind, task.text, len(task.uids), task.same_as) for part in chunks for task in part.tasks]
+    assert tasks == [
+        ("item_lore", "Heals you.", 2, None),
+        ("item_name", "Heals you.", 1, None),
+        ("item_lore", "Heals<1> you.</1>", 1, None),
+    ]
+
+
 def test_same_sentence_is_shared_only_within_a_scene(monkeypatch):
     monkeypatch.setattr(chunking, "TARGET_CHARS", 1)
     found = [

@@ -14,6 +14,8 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from anvill10n.workspace import WorkspaceError, read_manifest
+
 STRINGS = "l10n/strings.jsonl"
 
 PENDING = "pending"  # 等待翻譯
@@ -64,6 +66,9 @@ class Record:
 
 def load(workspace: Path) -> list[Record]:
     path = workspace / STRINGS
+    if not path.exists():
+        read_manifest(workspace)  # 不是工作區時，錯誤訊息要說清楚
+        raise WorkspaceError("還沒有抽取文字，請先執行 extract")
     with path.open(encoding="utf-8", newline="\n") as file:
         return [Record(**json.loads(line)) for line in file]
 
