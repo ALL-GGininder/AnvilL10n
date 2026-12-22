@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/mcp", "crates/component", "crates/accept", "src-tauri"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+# 直接使用的套件都鎖定版本；間接的由 Cargo.lock 鎖定。
+[workspace.dependencies]
+anvilkit-core = { path = "crates/core" }
+anvilkit-mcp = { path = "crates/mcp" }
+anvilkit-component = { path = "crates/component" }
+png = "=0.18.1"
+rmcp = { version = "=3.17.0", default-features = false }
+schemars = "=1.2.3"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+tauri = { version = "=2.13.1", default-features = false, features = ["wry", "compression", "common-controls-v6"] }
+tauri-build = "=2.8.1"
+tempfile = "=3.27.0"
+tokio = { version = "=1.55.0", default-features = false }
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+windows-sys = "=0.61.2"
+zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+# 以縮小體積為主（計畫 T0 的大小試驗）。
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

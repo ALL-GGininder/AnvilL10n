@@ -1,0 +1,74 @@
+//! 自訂協定 `mcasset`：把使用者遊戲 jar 裡的檔案交給介面，不寫到磁碟，也不轉成 base64。
+//!
+//! 網址是 `http://mcasset.localhost/<版本>/<jar 裡的路徑>`（WebView2 的寫法），例如
+//! `http://mcasset.localhost/latest/assets/minecraft/textures/item/apple.png`。
+//! `latest` 是已安裝的最新正式版。只提供 `assets/` 底下的檔案；沒有時回 404，由介面改用內建材質。
+
+use std::sync::{Arc, Mutex};
+
+use anvilkit_core::game::{Game, GameError, Jar};
+use tauri::http::{Request, Response, StatusCode, header};
+use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
+
+pub const SCHEME: &str = "mcasset";
+
+/// 留著上一次開啟的 jar，連續讀取同一個版本時不必重開。
+#[derive(Default, Clone)]
+pub struct Assets(Arc<Mutex<Option<Open>>>);
+
+struct Open {
+    requested: String,
+    jar: Jar,
+}
+
+impl Assets {
+    fn read(&self, path: &str) -> Result<Vec<u8>, GameError> {
+        let missing = || GameError::NoFile(path.into());
+        let (version, name) = path.trim_start_matches('/').split_once('/').ok_or_else(missing)?;
+        if !name.starts_with("assets/") {
+            return Err(missing());
+        }
+        // 前一次讀取當掉時，內容可以直接丟掉重開。
+        let mut open = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if open.as_ref().is_none_or(|o| o.requested != version) {
+            *open = None;
+            let game = Game::locate(None)?;
+            let jar = if version == "latest" {
+                let latest = game.latest_release().ok_or_else(|| GameError::NoVersion("任何正式版".into()))?;
+                game.jar(&latest.id)?
+            } else {
+                game.jar(version)?
+            };
+            *open = Some(Open { requested: version.into(), jar });
+        }
+        open.as_mut().expect("上面剛開啟").jar.read(name)
+    }
+}
+
+pub fn handle<R: Runtime>(context: UriSchemeContext<'_, R>, request: Request<Vec<u8>>, responder: UriSchemeResponder) {
+    let assets = context.app_handle().state::<Assets>().inner().clone();
+    // 讀 jar 不能擋住視窗的執行緒。
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = request.uri().path();
+        let (status, kind, body) = match assets.read(path) {
+            Ok(bytes) => (StatusCode::OK, content_type(path), bytes),
+            Err(e) => (StatusCode::NOT_FOUND, "text/plain; charset=utf-8", e.to_string().into_bytes()),
+        };
+        let response = Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, kind)
+            // 圖片要當 WebGL 貼圖就必須允許跨來源；這個協定只有自己的視窗連得到。
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(body)
+            .expect("固定的標頭");
+        responder.respond(response);
+    });
+}
+
+fn content_type(path: &str) -> &'static str {
+    match path.rsplit_once('.').map(|(_, extension)| extension) {
+        Some("png") => "image/png",
+        Some("json" | "mcmeta") => "application/json",
+        _ => "application/octet-stream",
+    }
+}

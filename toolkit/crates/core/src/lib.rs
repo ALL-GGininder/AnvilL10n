@@ -1,0 +1,23 @@
+//! 工具包的核心：物品中介格式、編譯器、解析、版本資料、讀取遊戲檔案。
+//!
+//! 圖形介面和 MCP 都只包裝這裡的函式，不另外寫指令語法（計畫 G1）。
+//!
+//! 各檔案的負責人（要改別人的檔案時，先在回報裡說明）：
+//!
+//! | 檔案 | 內容 | 負責 |
+//! |---|---|---|
+//! | `data.rs` | 版本資料的型別與內附資料 | T1 |
+//! | `item.rs` | 中介格式的型別與兩個公開函式 | T1（T2、T3 只使用） |
+//! | `compile.rs` | 中介格式 → 指令 | T1 |
+//! | `search.rs` | 用中文或英文找物品 | T1（T2、T3 只使用） |
+//! | `game.rs` | 找遊戲資料夾、讀 jar 與語言檔 | T1（S1 只使用） |
+//! | `parse.rs` | 指令 → 中介格式 | T3 |
+
+pub mod compile;
+pub mod data;
+pub mod game;
+pub mod item;
+pub mod parse;
+pub mod search;
+
+pub use item::{BuildOptions, Built, FieldError, Item, Notice, ParseError, Parsed, build_item, parse_item};

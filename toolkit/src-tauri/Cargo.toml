@@ -1,0 +1,22 @@
+[package]
+name = "anvilkit"
+description = "Minecraft Java 版的地圖翻譯與指令產生工具包"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# tauri build 會自動開啟：介面檔案包進執行檔，不連開發伺服器。
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+anvilkit-component.workspace = true
+anvilkit-core.workspace = true
+anvilkit-mcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true

@@ -1,0 +1,24 @@
+{
+  "name": "anvilkit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tauri dev",
+    "dev:ui": "vite ui",
+    "build": "tauri build --no-bundle",
+    "build:ui": "tsc -p ui && vite build ui",
+    "pack": "node scripts/pack.mjs",
+    "test": "tsc -p ui && vitest run --root ui"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.1",
+    "happy-dom": "21.0.4",
+    "typescript": "7.1.2",
+    "vite": "8.4.5",
+    "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "2.13.0"
+  }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "anvilkit-core"
+description = "物品中介格式、編譯器、解析、版本資料、讀取遊戲檔案"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# 產生 JSON Schema，給 MCP 工具描述參數用。
+schema = ["dep:schemars"]
+
+[dependencies]
+schemars = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

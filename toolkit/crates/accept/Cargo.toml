@@ -1,0 +1,23 @@
+[package]
+name = "accept"
+description = "工具包的〔機〕驗收"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+anvilkit-component.workspace = true
+png.workspace = true
+rmcp = { workspace = true, features = ["server", "client", "transport-io"] }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "io-std", "process", "time"] }
+tungstenite.workspace = true
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_System_Diagnostics_ToolHelp",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Threading",
+] }
+zip.workspace = true

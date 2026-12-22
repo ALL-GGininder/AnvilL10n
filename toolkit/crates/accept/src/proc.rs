@@ -1,0 +1,129 @@
+//! 查詢程序樹與記憶體（Windows）。
+
+use std::mem;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::ProcessStatus::{
+    GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
+};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+};
+
+struct Handle(HANDLE);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: 只包裝剛開啟成功的 handle，而且只關一次。
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Process {
+    pub id: u32,
+    parent: u32,
+    pub name: String,
+}
+
+fn all() -> Vec<Process> {
+    let mut found = Vec::new();
+    // SAFETY: 結構的大小已填入 dwSize，快照 handle 由 Handle 關閉。
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return found;
+        }
+        let snapshot = Handle(snapshot);
+        let mut entry: PROCESSENTRY32W = mem::zeroed();
+        entry.dwSize = mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot.0, &mut entry);
+        while more != 0 {
+            let end = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            found.push(Process {
+                id: entry.th32ProcessID,
+                parent: entry.th32ParentProcessID,
+                name: String::from_utf16_lossy(&entry.szExeFile[..end]),
+            });
+            more = Process32NextW(snapshot.0, &mut entry);
+        }
+    }
+    found
+}
+
+/// `root` 底下的所有程序，不含自己。
+pub fn descendants(root: u32) -> Vec<Process> {
+    let all = all();
+    let mut found: Vec<Process> = Vec::new();
+    let mut parents = vec![root];
+    while let Some(parent) = parents.pop() {
+        for process in all.iter().filter(|p| p.parent == parent && p.id != root) {
+            if found.iter().all(|f| f.id != process.id) {
+                parents.push(process.id);
+                found.push(process.clone());
+            }
+        }
+    }
+    found
+}
+
+/// 位元組。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Memory {
+    /// 工作集：實際占用的實體記憶體，和別的程序共用的部分會重複計算。
+    pub working_set: u64,
+    /// 私人工作集：工作管理員「記憶體」欄顯示的數字。
+    pub private: u64,
+}
+
+impl std::ops::AddAssign for Memory {
+    fn add_assign(&mut self, other: Self) {
+        self.working_set += other.working_set;
+        self.private += other.private;
+    }
+}
+
+pub fn memory(id: u32) -> Option<Memory> {
+    // SAFETY: cb 是實際傳入的結構大小；handle 由 Handle 關閉。
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+        if handle.is_null() {
+            return None;
+        }
+        let handle = Handle(handle);
+        let mut counters: PROCESS_MEMORY_COUNTERS_EX2 = mem::zeroed();
+        let size = mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>() as u32;
+        let pointer = (&raw mut counters).cast::<PROCESS_MEMORY_COUNTERS>();
+        (GetProcessMemoryInfo(handle.0, pointer, size) != 0).then_some(Memory {
+            working_set: counters.WorkingSetSize as u64,
+            private: counters.PrivateWorkingSetSize as u64,
+        })
+    }
+}
+
+pub fn is_running(id: u32) -> bool {
+    // SAFETY: 只查詢狀態；handle 由 Handle 關閉。
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, id);
+        !handle.is_null() && WaitForSingleObject(Handle(handle).0, 0) == WAIT_TIMEOUT
+    }
+}
+
+/// 每 50 毫秒檢查一次；條件成立時回傳花了多久。
+pub fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> Option<Duration> {
+    let start = Instant::now();
+    loop {
+        if done() {
+            return Some(start.elapsed());
+        }
+        if start.elapsed() >= limit {
+            return None;
+        }
+        sleep(Duration::from_millis(50));
+    }
+}

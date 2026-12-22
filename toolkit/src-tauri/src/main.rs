@@ -1,0 +1,30 @@
+//! 主程式。沒有參數時開啟介面；`mcp items`、`mcp map` 是給 Agent 用的 stdio 伺服器（介面規格第 5 節）。
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod gui;
+mod mcasset;
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let result = match args[..] {
+        [] => gui::run().map_err(Into::into),
+        ["mcp", "items"] => anvilkit_mcp::run_items(),
+        ["mcp", "map"] => anvilkit_mcp::run_map(),
+        _ => {
+            eprintln!("用法：anvilkit.exe [mcp items | mcp map]。沒有參數時開啟介面。");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("AnvilKit 停止了：{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
