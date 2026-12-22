@@ -122,6 +122,7 @@ _PROPERTIES = {
     "spawn-monsters": "false",
     "generate-structures": "false",
     "level-type": "minecraft\\:flat",  # 只影響還沒產生的區塊
+    "generator-settings": '{"layers":[{"block":"minecraft:bedrock","height":1}],"biome":"minecraft:plains"}',
     "snooper-enabled": "false",
 }
 

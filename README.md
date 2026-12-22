@@ -4,7 +4,7 @@
 
 語言模型只負責翻譯文字；解析、定位、回填與驗證都由程式處理，避免翻譯弄壞地圖。
 
-**目前狀態**：開發初期，語言檔、資料包與世界存檔的文字已可走完整個流程；命令方塊裡的文字還沒有支援。目前只用程式檢查過，尚未用真正的伺服器與模型驗證。技術試驗的結論見 [docs/spikes.md](docs/spikes.md)。
+**目前狀態**：開發初期，語言檔、資料包與世界存檔的文字已可走完整個流程；命令方塊裡的文字還沒有支援。已用真正的伺服器驗證（1.19.3、1.21.4、1.21.8），但還沒有實際呼叫模型翻譯過。技術試驗的結論見 [docs/spikes.md](docs/spikes.md)。
 
 ## 使用方式
 
@@ -88,7 +88,11 @@ py -3.14 scripts\setup_dev.py
 .venv\Scripts\python.exe tests\make_demo.py
 ```
 
-需要完整伺服器（`server`）或呼叫 Gemini（`live`）的測試預設不執行。
+需要完整伺服器（`server`）或呼叫 Gemini（`live`）的測試預設不執行。同意 EULA 之後，可以這樣執行伺服器測試，大約需要 8 分鐘：
+
+```powershell
+.venv\Scripts\python.exe -m pytest -q -m server -rs
+```
 
 ## 聲明
 

@@ -44,6 +44,10 @@ def graph_of(*commands: str, parser: CommandParser = NEW) -> ReferenceGraph:
         ('tellraw @a {text:"x",click_event:{action:"run_command",command:"/clear @s *[custom_name=\'Old Key\']"}}', "item_predicate"),
         ('$execute as @e[tag=$(tag)] if data storage a:b {n:Old Key} run say hi', "unparsed_reference"),
         ('nonsense "Old Key"', "unparsed_reference"),
+        ('$data modify storage a:b x set value \'{"n":"Old Key","m":"$(m)"}\'', "unparsed_reference"),
+        ('$kill @e[name=$(x)] {"n":"{\\"a\\":\\"Old Key\\"}"}', "unparsed_reference"),
+        ('$tellraw @s {"text":"Old Key of $(name)"}', None),  # 只是句子的一部分
+        ('$tellraw @s {"text":"Take the Old Key"}', None),
         ('nonsense "Older Old Keys"', None),
         # 只是顯示或給予，不是比對
         ('give @s stone[custom_name="Old Key"]', None),
@@ -76,7 +80,7 @@ def test_comparisons_in_older_versions(parser, command):
         {"items": "stone", "components": {"minecraft:custom_name": {"text": "Old Key"}}},
         {"entity": {"nbt": "{CustomName:\"Old Key\"}"}},
         {"match": [{"predicates": {"x": {"name": "Old Key"}}}]},
-        {"nbt": "{broken Old Key"},
+        {"nbt": "{broken:'Old Key'"},
     ],
 )
 def test_comparisons_in_json_files(condition, tmp_path):

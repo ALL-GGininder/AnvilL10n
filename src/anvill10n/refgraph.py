@@ -58,8 +58,8 @@ class ReferenceGraph:
                 self.add(line, reason, where)
 
     def add_loose(self, text: str) -> None:
-        """無法解析的指令；裡面出現的文字都可能是比對條件。"""
-        self.loose.append(text)
+        """無法解析的指令；裡面的每個字串都可能是比對條件。"""
+        self.loose += {text, text.replace("\\", "")}  # 多層跳脫的字串也要能比對
         self._known.clear()
 
     def reason_for(self, text: str) -> str | None:
@@ -75,7 +75,8 @@ class ReferenceGraph:
                 return min(reason for reason, _ in found)
         whole = text.strip()
         if len(whole) > 1:
-            pattern = re.compile(rf"(?<!\w){re.escape(whole)}(?!\w)")
+            # 要是一個完整的值才算，例如 name="Old Key" 或 {n:Old Key}；只是句子的一部分不算
+            pattern = re.compile(rf"""["'=:,\[{{(]\s*{re.escape(whole)}\s*(?:["',\]}})]|$)""")
             if any(whole in line and pattern.search(line) for line in self.loose):
                 return "unparsed_reference"
         return None

@@ -25,7 +25,7 @@ COMMANDS = {
         """setblock 1 100 1 oak_sign{front_text:{messages:['""','{"text":"Hidden Library","color":"red"}','""','""']}}""",
         """setblock 2 100 1 chest{Items:[{Slot:0b,id:"stick",count:1,components:{"minecraft:custom_name":'{"text":"Magic Wand"}'}}]}""",
         """setblock 3 100 1 chest{Items:[{Slot:0b,id:"writable_book",count:1,components:{"minecraft:writable_book_content":{pages:["Dear diary"]}}}]}""",
-        """summon text_display 4.5 100 1.5 {text:'{"text":"Welcome"}',Tags:["seen"]}""",
+        """summon text_display 4.5 100 1.5 {text:'{"text":"Welcome"}',alignment:"center",Tags:["seen"]}""",
     ],
     "snbt_1_21_8": [
         """setblock 1 100 1 oak_sign{front_text:{messages:["",{text:"Hidden Library",color:"red"},"",""]}}""",

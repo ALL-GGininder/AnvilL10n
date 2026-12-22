@@ -43,6 +43,7 @@
 
 **限制**：
 
-- 只驗證到 EULA 提示為止。載入世界、`reload` 與 log 比對要等使用者親自同意 EULA，在 M7 驗證。
-- 第一次啟動會印出找不到 `server.properties` 的 ERROR，這是正常現象。M7 比對 log 前要先備妥這個檔案。
+- 這項試驗只驗證到 EULA 提示為止。使用者同意 EULA 後，已在 M7 確認可以載入世界、執行 `reload` 與指令。
+- 第一次啟動會印出找不到 `server.properties` 的 ERROR，這是正常現象；測試伺服器會先寫好這個檔案。
+- 1.21.4 召喚 `text_display` 時沒有寫 `alignment`，會印出 `Display entityNot a string`，與漢化無關（M10 時發現）。
 - 其他電腦的安裝位置不同時，用環境變數 `ANVILL10N_MINECRAFT`（遊戲資料夾）與 `ANVILL10N_JAVA`（Java 執行檔）指定。
