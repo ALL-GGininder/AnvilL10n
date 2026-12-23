@@ -9,7 +9,7 @@
   padding: 1g 6g 2g;
   background: #0009;
 }
-.shell-notice { display: flex; align-items: center; gap: 6g; }
-.shell-about { flex: none; white-space: nowrap; appearance: none; padding: 0 3g; border: 0; background: none; color: #fff; text-decoration: underline; cursor: pointer; }
-.shell-about:focus-visible { outline: 1g solid #fff; }
-.shell-footer small, .shell-about { color: #a8a8a8; font: calc(11px * var(--system)) / 10g "Segoe UI", sans-serif; }
+.shell-status, .shell-notice { display: flex; align-items: center; gap: 6g; min-width: 0; }
+.shell-about, .shell-size { flex: none; white-space: nowrap; appearance: none; padding: 0 3g; border: 0; background: none; color: #fff; text-decoration: underline; cursor: pointer; }
+.shell-about:focus-visible, .shell-size:focus-visible { outline: 1g solid #fff; }
+.shell-footer small, .shell-about, .shell-size { color: #a8a8a8; font: calc(11px * var(--system)) / 10g "Segoe UI", sans-serif; }

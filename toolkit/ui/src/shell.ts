@@ -2,6 +2,7 @@
 import { DISCLAIMER, aboutDialog } from "./about";
 import { appInfo, getSettings } from "./api";
 import { el, message, setScale, tabs, toast } from "./kit";
+import { sizeDialog } from "./size";
 import { remindMoved } from "./tools/agent";
 import { items } from "./tools/items";
 import { map } from "./tools/map";
@@ -13,7 +14,8 @@ export async function start(root: HTMLElement): Promise<void> {
   const about = el("button", { type: "button", className: "shell-about", onclick: () => {
     void appInfo().then(aboutDialog, (error) => toast("不能開啟", String(error)));
   } }, "關於");
-  root.replaceChildren(tabs([items, map]), el("footer", { className: "shell-footer" }, status, el("div", { className: "shell-notice" }, el("small", {}, DISCLAIMER), about)));
+  const size = el("button", { type: "button", className: "shell-size", onclick: () => sizeDialog() }, "介面大小");
+  root.replaceChildren(tabs([items, map]), el("footer", { className: "shell-footer" }, el("div", { className: "shell-status" }, status, size), el("div", { className: "shell-notice" }, el("small", {}, DISCLAIMER), about)));
   const show = async () => {
     try {
       const { version, game } = await appInfo();

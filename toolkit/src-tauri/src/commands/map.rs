@@ -107,7 +107,8 @@ pub async fn component_call(
 pub struct SettingsView {
     game_folder: Option<PathBuf>,
     workspaces: PathBuf,
-    scale: Scale,
+    /// `null` 是自動。
+    scale: Option<Scale>,
     table_font: TableFont,
     privacy_read: bool,
 }
@@ -136,12 +137,14 @@ pub struct SettingsChange {
     #[serde(default, deserialize_with = "present")]
     game_folder: Option<Option<PathBuf>>,
     workspaces: Option<PathBuf>,
-    scale: Option<Scale>,
+    /// 沒有這一欄是不改；`null` 是改回自動。
+    #[serde(default, deserialize_with = "present")]
+    scale: Option<Option<Scale>>,
     table_font: Option<TableFont>,
     privacy_read: Option<bool>,
 }
 
-fn present<'de, D: Deserializer<'de>>(value: D) -> Result<Option<Option<PathBuf>>, D::Error> {
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(value: D) -> Result<Option<Option<T>>, D::Error> {
     Option::deserialize(value).map(Some)
 }
 

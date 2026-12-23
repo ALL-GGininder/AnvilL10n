@@ -47,6 +47,32 @@ test("「關於」有非官方聲明、隱私說明和資料的位置；介面�
   document.querySelector("dialog")!.close();
 });
 
+test("最下面隨時能改介面大小：馬上套用並存檔，選「自動」時存 null", async () => {
+  const saved: unknown[] = [];
+  mockIPC((command, args) => {
+    if (command === "app_info") return { version: "1.0.0", home: "H", game: { found: { version: "98.2" } } } satisfies AppInfo;
+    if (command === "get_settings") return { scale: null };
+    if (command === "change_settings") return void saved.push((args as { changes: unknown }).changes);
+    throw new Error(`沒有預期的呼叫：${command}`);
+  });
+  await start(root());
+  const size = () => document.documentElement.style.getPropertyValue("--g");
+  const automatic = size();
+  root().querySelector<HTMLButtonElement>(".shell-size")!.click();
+  const box = document.querySelector("dialog")!;
+  const choose = async (from: string, to: string) => {
+    [...box.querySelectorAll("button")].find((b) => b.textContent === `介面大小：${from}`)!.click();
+    [...box.querySelectorAll<HTMLElement>("[role=option]")].find((o) => o.textContent === to)!.click();
+    await new Promise((done) => setTimeout(done, 0));
+  };
+  await choose("自動", "4 倍（大）");
+  expect(size()).toBe(`${4 / devicePixelRatio}px`);
+  await choose("4 倍（大）", "自動");
+  expect(size()).toBe(automatic);
+  expect(saved).toEqual([{ scale: 4 }, { scale: null }]);
+  box.close();
+});
+
 test("主程式沒有回應時說明錯誤", async () => {
   mockIPC(() => { throw new Error("中斷"); });
   await start(root());

@@ -104,15 +104,27 @@ export async function loadTheme(base = "http://mcasset.localhost/theme"): Promis
 // ---------- 倍率 ----------
 
 export type Scale = 2 | 4;
+/** 使用者選的介面大小；`null` 是自動。 */
+export type ScaleChoice = Scale | null;
 const SCALE_KEY = "kit-scale";
-const savedScale = () => (localStorage.getItem(SCALE_KEY) === "4" ? 4 : 2);
+/** 排得下整個介面的最小範圍，單位是 GUI 像素：最小的視窗（960×540）在 2 倍時的大小。 */
+const [MIN_WIDTH, MIN_HEIGHT] = [480, 270];
 
-/** 目前的倍率：一個 GUI 像素是幾個實體像素。 */
-export const scale = (): Scale => savedScale();
+export function scaleChoice(): ScaleChoice {
+  const saved = localStorage.getItem(SCALE_KEY);
+  return saved === "2" ? 2 : saved === "4" ? 4 : null;
+}
 
-/** 只有 2 倍和 4 倍：中文是 16 點的字縮成一半，奇數倍的筆畫會粗細不均。 */
-export function setScale(value: Scale): void {
-  localStorage.setItem(SCALE_KEY, String(value));
+/** 目前的倍率：一個 GUI 像素是幾個實體像素。自動時，視窗排得下 4 倍就用 4 倍。 */
+export function scale(): Scale {
+  const fits = (side: number, least: number) => Math.round(side * (devicePixelRatio || 1)) >= least * 4;
+  return scaleChoice() ?? (fits(innerWidth, MIN_WIDTH) && fits(innerHeight, MIN_HEIGHT) ? 4 : 2);
+}
+
+/** 只有 2 倍和 4 倍：中文是 16 點的字縮成一半，奇數倍的筆畫會粗細不均。`null` 是自動。 */
+export function setScale(value: ScaleChoice): void {
+  if (value === null) localStorage.removeItem(SCALE_KEY);
+  else localStorage.setItem(SCALE_KEY, String(value));
   applyScale();
 }
 

@@ -17,17 +17,17 @@ pub struct Settings {
     pub workspaces: Option<PathBuf>,
     /// 上次複製 Agent 設定時，主程式的位置。
     pub agent_exe: Option<PathBuf>,
-    pub scale: Scale,
+    /// 介面大小；`None` 是自動，由介面依視窗大小決定。
+    pub scale: Option<Scale>,
     pub table_font: TableFont,
     /// 看過「使用 Agent 時文字會送到哪裡」的說明。
     pub privacy_read: bool,
 }
 
-/// 介面大小；只有 2 倍和 4 倍（計畫 3.5）。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// 固定的介面大小；只有 2 倍和 4 倍（計畫 3.5）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "u8", into = "u8")]
 pub enum Scale {
-    #[default]
     Two,
     Four,
 }
@@ -114,13 +114,24 @@ mod tests {
         assert_eq!(home.workspaces(), home.path().join("workspaces"));
         home.change_settings(|s| s.workspaces = Some("W:/地圖".into())).unwrap();
         home.change_settings(|s| s.agent_exe = Some("C:/anvilkit.exe".into())).unwrap();
-        home.change_settings(|s| (s.scale, s.table_font) = (Scale::Four, TableFont::Game)).unwrap();
+        home.change_settings(|s| (s.scale, s.table_font) = (Some(Scale::Four), TableFont::Game)).unwrap();
         assert_eq!(home.workspaces(), Path::new("W:/地圖"));
         assert_eq!(home.settings().agent_exe.as_deref(), Some(Path::new("C:/anvilkit.exe")));
-        assert_eq!((home.settings().scale, home.settings().table_font), (Scale::Four, TableFont::Game));
+        assert_eq!((home.settings().scale, home.settings().table_font), (Some(Scale::Four), TableFont::Game));
         let text = fs::read_to_string(home.settings_file()).unwrap();
         assert!(text.contains(r#""scale": 4"#) && text.contains(r#""table_font": "game""#), "{text}");
         assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1, "暫存檔沒有清掉");
+    }
+
+    #[test]
+    fn the_size_is_automatic_until_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        assert_eq!(home.settings().scale, None);
+        fs::write(home.settings_file(), r#"{"scale": 2}"#).unwrap();
+        assert_eq!(home.settings().scale, Some(Scale::Two), "舊版存的大小要照用");
+        home.change_settings(|s| s.scale = None).unwrap();
+        assert_eq!(home.settings().scale, None);
     }
 
     #[test]

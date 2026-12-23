@@ -164,7 +164,7 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 - **尺寸用 GUI 像素**：樣式表寫 `20g`，程式裡寫 `calc(20 * var(--g))`。寬度與位置要是整數個 GUI 像素，否則像素字會破。
 - **文字都用 `text()`**，不直接放字串，才有像素字和陰影。長文字與譯文用系統字型（`font: "system"`）。
 - 黃、紅、綠的字只放在深色背景；淺灰面板（`panel("container")`）上的字用 `ink`。
-- 倍率只有 2 倍和 4 倍（`setScale`）。
+- 倍率只有 2 倍和 4 倍（`setScale`）。預設是自動：視窗至少 1920×1080 實體像素時用 4 倍，否則用 2 倍。
 - **譯文表格存檔**：`onEdit(id, 譯文, version)` 的 `version` 是開始編輯時的版本，直接當成 `edit_text` 的 `base_version`。資料變了就呼叫 `refresh(筆數)`，捲動位置、選取的列和正在打的字都會保留。
 
 ### 物品產生器

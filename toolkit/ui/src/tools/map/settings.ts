@@ -1,6 +1,7 @@
 // 地圖翻譯的設定：資料夾、表格字型、介面大小。都存在主程式的設定檔。
 import { type Settings, changeSettings, getSettings, pickPath } from "../../api";
 import * as kit from "../../kit";
+import { sizeDropdown } from "../../size";
 import { pickGame, useGame } from "../game";
 import { reason } from "./component";
 import { failed, runningJob } from "./dialogs";
@@ -66,11 +67,7 @@ export async function settingsDialog(onMove: () => void, onFont: (font: Font) =>
           save({ table_font: next });
           onFont(next);
         }, "譯文表格："),
-        kit.dropdown([{ value: "2", label: "2 倍" }, { value: "4", label: "4 倍（4K 螢幕）" }], String(kit.scale()) as "2" | "4", (value) => {
-          const scale = Number(value) as kit.Scale;
-          kit.setScale(scale);
-          save({ scale });
-        }, "介面大小："),
+        sizeDropdown((error) => say("error", reason(error))),
       ],
       actions: [kit.button("關閉", () => box.close())],
     });

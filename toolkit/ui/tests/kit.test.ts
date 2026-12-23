@@ -2,7 +2,7 @@
 import { beforeAll, beforeEach, expect, test, vi } from "vitest";
 import {
   type TableRow, button, checkbox, colorButton, colorPicker, dialog, draggable, dropTarget, dropdown, enchantRow, entry, field, filters, numberField,
-  progress, scrollArea, searchField, slider, slot, slotGrid, tabs, textArea, textField, toast, tooltipBox, translationTable, virtualList,
+  progress, scale, scaleChoice, scrollArea, searchField, setScale, slider, slot, slotGrid, tabs, textArea, textField, toast, tooltipBox, translationTable, virtualList,
 } from "../src/kit";
 
 beforeAll(() => {
@@ -663,6 +663,32 @@ test("搜尋欄：正在打字時，外面換了名稱不會蓋掉", async () =>
   expect(input.value).toBe("");
   input.blur();
   expect(input.value).toBe("新的");
+});
+
+test.each([
+  ["1920×1080、100%，視窗最大化", 1920, 1000, 1, 2],
+  ["剛好排得下 4 倍", 1920, 1080, 1, 4],
+  ["2560×1600、150%，預設的視窗", 1280, 800, 1.5, 4],
+  ["寬度不夠", 1279, 900, 1.5, 2],
+  ["縮放 175% 時邏輯像素有捨去", 1097, 618, 1.75, 4],
+  ["最小的視窗", 960, 540, 1, 2],
+])("自動的介面大小：%s", (_name, width, height, ratio, expected) => {
+  vi.stubGlobal("innerWidth", width);
+  vi.stubGlobal("innerHeight", height);
+  vi.stubGlobal("devicePixelRatio", ratio);
+  try {
+    setScale(null);
+    expect([scaleChoice(), scale()]).toEqual([null, expected]);
+    expect(document.documentElement.style.getPropertyValue("--g")).toBe(`${expected / ratio}px`);
+    // 自己選過的不受視窗影響。
+    for (const chosen of [2, 4] as const) {
+      setScale(chosen);
+      expect([scaleChoice(), scale()]).toEqual([chosen, chosen]);
+    }
+  } finally {
+    vi.unstubAllGlobals();
+    setScale(null);
+  }
 });
 
 test("選色器下面可以加上其他選項", () => {

@@ -192,7 +192,8 @@ export interface Settings {
   /** 使用者指定的遊戲資料夾；`null` 是自動尋找。 */
   game_folder: string | null;
   workspaces: string;
-  scale: 2 | 4;
+  /** 介面大小；`null` 是自動，依視窗大小決定。 */
+  scale: 2 | 4 | null;
   table_font: "system" | "game";
   /** 看過「使用 Agent 時文字會送到哪裡」。 */
   privacy_read: boolean;
