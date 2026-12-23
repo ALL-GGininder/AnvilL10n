@@ -1,0 +1,24 @@
+[
+  {
+    "name": "劍：計畫 5.2 的範例",
+    "kept": [],
+    "commands": {
+      "1.20.5": "/give @p iron_sword[custom_name='{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments={levels:{sharpness:5}},attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",uuid:[I;-885041709,1683771192,-1533567981,-1556236849],name:\"Weapon modifier\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",uuid:[I;-98353636,1098926181,-1340359474,-1752847197],name:\"Weapon modifier\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]}]",
+      "1.21": "/give @p iron_sword[custom_name='{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments={levels:{sharpness:5}},attribute_modifiers={modifiers:[{type:\"generic.attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"generic.attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]}]",
+      "1.21.2": "/give @p iron_sword[custom_name='{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments={levels:{sharpness:5}},attribute_modifiers={modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]}]",
+      "1.21.4": "/give @p iron_sword[custom_name='{\"text\":\"王者之劍\",\"color\":\"gold\",\"italic\":false}',enchantments={levels:{sharpness:5}},attribute_modifiers={modifiers:[{type:\"attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]}]",
+      "1.21.5": "/give @p iron_sword[custom_name={text:\"王者之劍\",color:\"gold\",italic:false},enchantments={sharpness:5},attribute_modifiers=[{type:\"attack_damage\",id:\"base_attack_damage\",amount:6,operation:\"add_value\",slot:\"mainhand\"},{type:\"attack_speed\",id:\"base_attack_speed\",amount:-2.4,operation:\"add_value\",slot:\"mainhand\"}]]"
+    }
+  },
+  {
+    "name": "藥水：含有工具看不懂的元件",
+    "kept": ["custom_data={list:[1b,2b],\"b c\":{d:1.5f},note:\"自編\"}", "potion_contents={potion:\"minecraft:swiftness\",custom_color:16711680}", "rarity=\"epic\""],
+    "commands": {
+      "1.20.5": "/give @a potion[lore=['{\"text\":\"自編的敘述\",\"color\":\"#12ABEF\"}'],custom_data={list:[1b,2b],\"b c\":{d:1.5f},note:\"自編\"},potion_contents={potion:\"minecraft:swiftness\",custom_color:16711680},rarity=\"epic\"]",
+      "1.21": "/give @a potion[lore=['{\"text\":\"自編的敘述\",\"color\":\"#12ABEF\"}'],custom_data={list:[1b,2b],\"b c\":{d:1.5f},note:\"自編\"},potion_contents={potion:\"minecraft:swiftness\",custom_color:16711680},rarity=\"epic\"]",
+      "1.21.2": "/give @a potion[lore=['{\"text\":\"自編的敘述\",\"color\":\"#12ABEF\"}'],custom_data={list:[1b,2b],\"b c\":{d:1.5f},note:\"自編\"},potion_contents={potion:\"minecraft:swiftness\",custom_color:16711680},rarity=\"epic\"]",
+      "1.21.4": "/give @a potion[lore=['{\"text\":\"自編的敘述\",\"color\":\"#12ABEF\"}'],custom_data={list:[1b,2b],\"b c\":{d:1.5f},note:\"自編\"},potion_contents={potion:\"minecraft:swiftness\",custom_color:16711680},rarity=\"epic\"]",
+      "1.21.5": "/give @a potion[lore=[{text:\"自編的敘述\",color:\"#12ABEF\"}],custom_data={list:[1b,2b],\"b c\":{d:1.5f},note:\"自編\"},potion_contents={potion:\"minecraft:swiftness\",custom_color:16711680},rarity=\"epic\"]"
+    }
+  }
+]

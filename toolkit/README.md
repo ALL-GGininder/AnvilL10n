@@ -1,6 +1,6 @@
 # AnvilKit（暫名）
 
-Minecraft Java 版的工具包：物品產生器和地圖翻譯的圖形介面，以及給 Agent 用的 MCP 入口。目前是骨架，兩個工具都還不能用。
+Minecraft Java 版的工具包：物品產生器和地圖翻譯的圖形介面，以及給 Agent 用的 MCP 入口。目前物品產生器的 MCP 可以用了，圖形介面和地圖翻譯還在做。
 
 約定在 [介面規格](../docs/介面規格.md)，各里程碑的驗收結果在 [docs/acceptance/](../docs/acceptance/)。
 
@@ -35,6 +35,7 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `cargo run -p accept -- T0` | 對 `dist/AnvilKit/` 做〔機〕驗收，約 2 分鐘，會開啟視窗 |
 | `cargo run -p accept -- S1` | 確認本機遊戲的材質都讀得到，要公開的檔案裡沒有官方材質與字型 |
 | `cargo run -p accept -- T1 --server …` | 用真正的伺服器核對指令，見下方「伺服器驗收」 |
+| `cargo run -p accept -- T3` | 物品產生器 MCP 的〔機〕驗收，見下方「物品產生器的 MCP」 |
 | `cargo run -p accept -- data …` | 重新產生內附的版本資料，見下方「版本資料」 |
 | `cargo run -p accept -- T0 --claude` | 再加上用 Claude Code 實際呼叫一次；要先登入 `claude`，會用掉一點額度 |
 
@@ -65,6 +66,36 @@ cargo run -p accept -- T1 --server --servers ../cache/servers \
 
 伺服器只接受本機連線，一次開一個。測試世界在 `server/t1/`，每次重新產生；`server/server.properties` 會被覆寫。`--run` 可以換資料夾，請不要指向平常在用的伺服器。
 
+### 物品產生器的 MCP
+
+Agent 的設定指向主程式。以 Claude Code 為例：
+
+```bash
+claude mcp add anvilkit-items -- "<放主程式的資料夾>/anvilkit.exe" mcp items
+```
+
+| 工具 | 參數 | 用途 |
+|---|---|---|
+| `search_items` | `query, version, limit?` | 用中文名稱或英文 ID 找物品。中文名稱讀自使用者的遊戲；沒有語言檔時請 Agent 改用英文 ID |
+| `describe_item` | `id, version` | 原版數值、適用附魔、上限與互斥。數值與屬性可以直接填回 `item`；`enchantments` 是清單，填的時候要寫成「ID → 等級」 |
+| `build_item` | `item, version, selector?` | 產生指令，附長度與提醒；有錯時一次列出每個欄位。`parse_item` 判定遊戲不會接受的內容，這裡也會拒絕 |
+| `parse_item` | `command, version` | 把現有指令讀成 `item`；有錯時列出每個位置。讀得懂但 `build_item` 會拒絕的，提醒 `not_buildable` |
+
+`version` 都是必填，只接受支援的 21 個版本。`item` 的欄位就是 `crates/core/src/item.rs` 的 `Item`；給 Agent 的補充說明在 `crates/mcp/src/items.rs` 的 `DETAILS`，新增欄位時要一起寫，測試會檢查。
+
+讀不懂的訊息（例如被切成一半的表情符號）會回覆 JSON-RPC 錯誤 `-32700`，讀得到 `id` 時一起附上。屬性最多 625 條，附魔、`extra`、`hidden` 最多 250 項，避免一個異常的請求卡住整條連線。
+
+驗收：
+
+```bash
+cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--server …]
+```
+
+- 平常會檢查中文搜尋（要裝有遊戲）、兩條示範指令，並由假的 Agent 照 `crates/accept/src/t3/script.json` 走完 5 題。
+- 答案不能多出題目沒有要求的內容，每一層都會檢查。題目沒有說、填不填都可以的欄位，列在 `t3/tasks.json` 的 `free`。
+- `--claude` 由 Claude Code 回答 `t3/tasks.json` 的 5 題，會用掉一些額度。登入過期或額度用完時說明原因並停止，不重試。
+- `--server` 的參數和 T1 相同，把示範指令和 5 題的答案放進伺服器再讀回；要先由使用者同意 EULA。
+
 ## 執行
 
 | 指令 | 用途 |
@@ -79,9 +110,9 @@ cargo run -p accept -- T1 --server --servers ../cache/servers \
 
 | 位置 | 內容 | 負責 |
 |---|---|---|
-| `crates/core/` | 中介格式、版本資料、編譯器、讀取遊戲檔案（各檔案的分工寫在 `src/lib.rs`） | T1；`parse.rs` 是 T3 |
+| `crates/core/` | 中介格式、版本資料、編譯器、讀取遊戲檔案（各檔案的分工寫在 `src/lib.rs`） | T1；`parse.rs`、`search.rs`、`describe.rs` 是 T3 |
 | `crates/theme/` | 介面的材質與字型：讀遊戲的，缺少的用自製的補上；內建字型在 `font/` | S1 |
-| `crates/mcp/` | `items.rs`、`map.rs`、`link.rs` | T3；後兩個是 J1 |
+| `crates/mcp/` | `items.rs`、`arguments.rs`、`input.rs`、`map.rs`、`link.rs` | T3；後兩個是 J1 |
 | `crates/component/` | 元件的位置、核對、啟動 | J1 |
 | `component.lock.json` | 固定的元件版本；網址與雜湊在 J4 填入 | J1、J4 |
 | `crates/accept/` | 〔機〕驗收，一個里程碑一個檔案；`cdp.rs` 可以操作 release 版的視窗 | 各里程碑 |

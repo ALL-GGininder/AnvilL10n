@@ -8,11 +8,12 @@ publish.workspace = true
 
 [dependencies]
 anvilkit-component.workspace = true
+anvilkit-core = { workspace = true, features = ["schema"] }
 rmcp = { workspace = true, features = ["server", "client", "transport-io"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt", "io-std", "process", "time", "sync"] }
+tokio = { workspace = true, features = ["rt", "io-std", "io-util", "macros", "process", "time", "sync"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "io-util"] }
+tempfile.workspace = true

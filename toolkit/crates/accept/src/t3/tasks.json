@@ -1,0 +1,56 @@
+[
+  {
+    "name": "劍：名稱、附魔、攻擊傷害",
+    "version": "26.4.1",
+    "prompt": "給我一把 26.4.1 用的鐵劍，名字叫「王者之劍」，金色、不要斜體。附魔鋒利 5，攻擊傷害要顯示 7，攻擊速度不變。",
+    "must": {
+      "id": "iron_sword",
+      "custom_name": {"text": "王者之劍", "color": "gold", "italic": false},
+      "enchantments": {"sharpness": 5},
+      "base_stats": {"attack_damage": 7}
+    }
+  },
+  {
+    "name": "附魔書：兩種附魔、數量",
+    "version": "1.21.4",
+    "prompt": "我在 1.21.4 的伺服器，要 3 本附魔書，每一本都同時有經驗修補 1 和保護 4。",
+    "must": {
+      "id": "enchanted_book",
+      "count": 3,
+      "enchantments": {"mending": 1, "protection": 4}
+    }
+  },
+  {
+    "name": "胸甲：加生命值，保留原本的防禦",
+    "version": "1.21.1",
+    "prompt": "1.21.1 的獄髓胸甲，無法破壞，穿在身上時最大生命值多 20 點。原本的防禦值都要保留。",
+    "must": {
+      "id": "netherite_chestplate",
+      "unbreakable": true,
+      "attributes": [{"attribute": "max_health", "amount": 20, "operation": "add_value", "slot": "chest"}]
+    }
+  },
+  {
+    "name": "木棍：超過原版上限的附魔、兩行敘述",
+    "version": "1.20.6",
+    "prompt": "版本是 1.20.6。做一根木棍，擊退 10 級，下面加兩行敘述：第一行「測試用的棍子」是灰色，第二行「請小心使用」是紅色。",
+    "must": {
+      "id": "stick",
+      "enchantments": {"knockback": 10},
+      "lore": [{"text": "測試用的棍子", "color": "gray"}, {"text": "請小心使用", "color": "red"}]
+    },
+    "free": ["lore.0.italic", "lore.1.italic"]
+  },
+  {
+    "name": "鎬：耐久、損耗、百分比加成",
+    "version": "1.21.11",
+    "prompt": "1.21.11 的鑽石鎬，耐久上限改成 5000，已經用掉 100。效率 5。拿在慣用手的時候，移動速度增加基礎值的 10%。",
+    "must": {
+      "id": "diamond_pickaxe",
+      "max_damage": 5000,
+      "damage": 100,
+      "enchantments": {"efficiency": 5},
+      "attributes": [{"attribute": "movement_speed", "amount": 0.1, "operation": "add_multiplied_base", "slot": "mainhand"}]
+    }
+  }
+]

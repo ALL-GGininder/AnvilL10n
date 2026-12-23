@@ -9,7 +9,8 @@
 //! | `data.rs` | 版本資料的型別與內附資料 | T1 |
 //! | `item.rs` | 中介格式的型別與兩個公開函式 | T1（T2、T3 只使用） |
 //! | `compile.rs` | 中介格式 → 指令 | T1 |
-//! | `search.rs` | 用中文或英文找物品 | T1（T2、T3 只使用） |
+//! | `search.rs` | 中文名稱、用中文或英文找物品 | T3（T2 只使用） |
+//! | `describe.rs` | 查物品的原生數值與適用附魔 | T3（T2 只使用） |
 //! | `game.rs` | 找遊戲資料夾、讀 jar 與語言檔 | T1（S1 只使用） |
 //! | `parse.rs` | 指令 → 中介格式 | T3 |
 //! | `compare.rs` | 比對兩個物品（讀回相符） | T1（T3 只使用） |
@@ -18,6 +19,7 @@
 mod compare;
 pub mod compile;
 pub mod data;
+pub mod describe;
 pub mod game;
 pub mod item;
 pub mod parse;
@@ -27,4 +29,6 @@ mod snbt;
 mod text;
 
 pub use compare::compare_items;
+pub use describe::describe_item;
 pub use item::{BuildOptions, Built, FieldError, Issue, Item, Notice, ParseError, Parsed, build_item, parse_item};
+pub use search::search_items;

@@ -26,7 +26,7 @@ const DEFAULT_RUN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../server"
 /// 附魔資料要用 `/enchant` 核對的版本：官方沒有資料檔。
 const ENCHANT: &str = "1.20.6";
 /// 測試用的箱子，放在空中。
-const CHEST: &str = "0 100 0";
+pub const CHEST: &str = "0 100 0";
 const TARGET: &str = "@e[type=minecraft:armor_stand,tag=accept,limit=1]";
 
 #[derive(Deserialize)]
@@ -36,20 +36,50 @@ struct Case {
 }
 
 /// 伺服器的主控台。測試時換成假的。
-trait Console {
+pub trait Console {
     /// 送出一條指令，回傳伺服器印出的訊息。
     fn ask(&mut self, command: &str) -> Fallible<Vec<String>>;
 }
 
 pub fn run(args: &[String], report: &mut Report) {
-    let option = |name: &str| args.iter().position(|a| a == name).and_then(|at| args.get(at + 1));
-    let path = |name: &str| option(name).map(PathBuf::from);
     if !args.iter().any(|a| a == "--server") {
         report.check("伺服器驗收", || {
             Err("沒有執行。這一項會啟動 Minecraft 伺服器，要加上 --server。不需要伺服器的項目是 `cargo test -p anvilkit-core` 和 `accept -- data`。".into())
         });
         return;
     }
+    let started = on_servers(args, report, |server, version, report| {
+        report.check(&format!("{version} 讀回"), || read_back(server, version));
+        if version_data(version).is_some_and(|data| data.items.iter().any(|i| i.experimental))
+            && packs(version).is_empty()
+        {
+            report.check(&format!("{version} 的實驗物品被拒絕"), || experimental(server, version));
+        }
+        if version == ENCHANT {
+            report.check(&format!("{version} 的附魔上限與互斥"), || enchantments(server, version));
+        }
+    });
+    if started {
+        println!(
+            "\n讀回通過的版本，請在 crates/core/src/data.rs 的 VERSIONS 改成 Verified，並更新 docs/acceptance/T1.md。"
+        );
+    }
+}
+
+/// 要開啟的實驗資料包。
+fn packs(version: &str) -> &'static [&'static str] {
+    if version == ENCHANT { &["update_1_21"] } else { &[] }
+}
+
+/// 確認使用者同意 EULA 之後，依序啟動 8 個代表版本的伺服器（或 `--only` 指定的），各執行一次 `test`。
+/// 還沒同意或參數不對時是 `false`，沒有啟動任何伺服器。
+pub fn on_servers(
+    args: &[String],
+    report: &mut Report,
+    mut test: impl FnMut(&mut Server, &'static str, &mut Report),
+) -> bool {
+    let option = |name: &str| args.iter().position(|a| a == name).and_then(|at| args.get(at + 1));
+    let path = |name: &str| option(name).map(PathBuf::from);
     let run = path("--run").unwrap_or_else(|| DEFAULT_RUN.into());
     let run = absolute(&run).unwrap_or(run);
     let mut agreed = false;
@@ -59,42 +89,33 @@ pub fn run(args: &[String], report: &mut Report) {
         Ok("使用者已同意".into())
     });
     if !agreed {
-        return;
+        return false;
     }
     let (Some(servers), Some(java21), Some(java25)) = (path("--servers"), path("--java21"), path("--java25")) else {
         report.check("參數", || Err("需要 --servers、--java21、--java25。".into()));
-        return;
+        return false;
     };
     let only: Vec<&str> = option("--only").map(|list| list.split(',').collect()).unwrap_or_default();
     if let Some(unknown) = only.iter().find(|version| !KEEP.contains(version)) {
         report.check("參數", || Err(format!("--only 只能填代表版本：{}，不是 {unknown}。", KEEP.join("、")).into()));
-        return;
+        return false;
     }
 
     for version in KEEP.into_iter().filter(|version| only.is_empty() || only.contains(version)) {
         let java = if version.starts_with("1.") { &java21 } else { &java25 };
         let jar = servers.join(version).join("server.jar");
-        let packs = if version == ENCHANT { &["update_1_21"][..] } else { &[] };
         let mut started = None;
         report.check(&format!("{version} 啟動"), || {
-            let server = Server::start(java, &jar, &run, version, packs)?;
+            let server = Server::start(java, &jar, &run, version, packs(version))?;
             let detail = format!("{:.0} 秒", server.startup.as_secs_f32());
             started = Some(server);
             Ok(detail)
         });
         let Some(mut server) = started else { continue };
-        report.check(&format!("{version} 讀回"), || read_back(&mut server, version));
-        if version_data(version).is_some_and(|data| data.items.iter().any(|i| i.experimental)) && packs.is_empty() {
-            report.check(&format!("{version} 的實驗物品被拒絕"), || experimental(&mut server, version));
-        }
-        if version == ENCHANT {
-            report.check(&format!("{version} 的附魔上限與互斥"), || enchantments(&mut server, version));
-        }
+        test(&mut server, version, report);
         report.check(&format!("{version} 關閉"), || server.stop());
     }
-    println!(
-        "\n讀回通過的版本，請在 crates/core/src/data.rs 的 VERSIONS 改成 Verified，並更新 docs/acceptance/T1.md。"
-    );
+    true
 }
 
 /// 使用者有沒有自己同意 EULA。只讀取，不建立檔案。
@@ -116,7 +137,7 @@ fn accepts(text: &str) -> bool {
 }
 
 /// 強制載入測試用的區塊，等到真的載入為止。
-fn load_chunk(console: &mut dyn Console) -> Fallible<()> {
+pub fn load_chunk(console: &mut dyn Console) -> Fallible<()> {
     console.ask("forceload add 0 0")?;
     let ready = wait_until(Duration::from_secs(30), || {
         console.ask(&format!("execute if loaded {CHEST}")).is_ok_and(|answer| answer.concat().contains("passed"))
@@ -148,7 +169,8 @@ fn read_back(console: &mut dyn Console, version: &str) -> Outcome {
     Ok(format!("{} 個物品、兩種寫法，{count} 次都相符", cases.len()))
 }
 
-fn one(console: &mut dyn Console, version: &str, command: &str, expected: &str) -> Fallible<()> {
+/// 清空箱子、執行放進箱子的指令，再讀回來和 `expected` 比對。回傳讀回的內容。
+pub fn one(console: &mut dyn Console, version: &str, command: &str, expected: &str) -> Fallible<String> {
     const FOUND: &str = "has the following block data: ";
     console.ask(&format!("setblock {CHEST} minecraft:air"))?;
     console.ask(&format!("setblock {CHEST} minecraft:chest"))?;
@@ -159,7 +181,7 @@ fn one(console: &mut dyn Console, version: &str, command: &str, expected: &str) 
     };
     let differences = compare_items(expected, stack, version).map_err(|e| format!("讀不懂 {stack}：{}", e.message))?;
     ensure!(differences.is_empty(), "{}", differences.join("；"));
-    Ok(())
+    Ok(stack.into())
 }
 
 /// 沒開實驗功能的世界要拒絕實驗物品；編譯器的提醒是這樣說的。
@@ -249,23 +271,23 @@ fn applied(console: &mut dyn Console, enchantment: &str, level: u32) -> Fallible
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use anvilkit_core::parse_item;
 
     use super::*;
 
     /// 假的主控台：箱子和盔甲座只記內容，規則來自內附資料。
-    struct Fake {
+    pub struct Fake {
         version: &'static str,
         /// 收到的物品怎麼存進箱子，用來模擬讀回不符。
-        store: fn(String) -> String,
+        pub store: fn(String) -> String,
         chest: Option<String>,
         held: (String, Vec<String>),
         exclusive: fn(&str, &str) -> Option<bool>,
     }
 
     impl Fake {
-        fn new(version: &'static str) -> Self {
+        pub fn new(version: &'static str) -> Self {
             Self { version, store: |s| s, chest: None, held: Default::default(), exclusive: |_, _| None }
         }
 

@@ -10,6 +10,7 @@ mod proc;
 mod s1;
 mod t0;
 mod t1;
+mod t3;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -20,6 +21,10 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|a| a == "serve") {
         return fake::serve(&args);
     }
+    // T3 的假 Agent 也是它，參數和 `claude -p` 相同。
+    if args.first().is_some_and(|a| a == "-p") {
+        return t3::fake_agent(&args);
+    }
     let option = |name: &str| args.iter().position(|a| a == name).and_then(|at| args.get(at + 1)).map(PathBuf::from);
     let exe = option("--exe")
         .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../dist/AnvilKit/anvilkit.exe")));
@@ -28,6 +33,7 @@ fn main() -> ExitCode {
         Some("S1") => s1::run(&exe, &mut report),
         Some("T0") => t0::run(&exe, args.iter().any(|a| a == "--claude"), &mut report),
         Some("T1") => t1::run(&args, &mut report),
+        Some("T3") => t3::run(&args, &exe, &mut report),
         Some("data") => data::run(&args, &mut report),
         _ => {
             eprintln!("用法：");
@@ -35,6 +41,9 @@ fn main() -> ExitCode {
             eprintln!("  cargo run -p accept -- S1 [--exe <anvilkit.exe>]");
             eprintln!(
                 "  cargo run -p accept -- T1 --server --servers <資料夾> --java21 <java> --java25 <java> [--run <資料夾>] [--only <版本,…>]"
+            );
+            eprintln!(
+                "  cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model <模型>]] [--server …（同 T1）]"
             );
             eprintln!(
                 "  cargo run -p accept -- data --servers <資料夾> --java21 <java> --java25 <java> [--mcmeta <資料夾>]"

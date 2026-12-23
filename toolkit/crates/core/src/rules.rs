@@ -370,16 +370,17 @@ pub(crate) fn experimental(item: &ItemData, version: &str) -> Option<String> {
 
 /// 最接近的 ID；差太多時不提示。
 pub(crate) fn nearest(id: &str, candidates: Vec<&str>) -> Option<String> {
+    candidates.into_iter().filter_map(|other| Some((near(id, other)?, other))).min().map(|(_, other)| other.into())
+}
+
+/// 兩個 ID 或名稱差幾個字；差太多、不像是拼錯時是 `None`。
+pub(crate) fn near(id: &str, candidate: &str) -> Option<usize> {
     let length = id.chars().count();
     let limit = (length / 3).clamp(1, 3);
-    candidates
-        .into_iter()
-        // 長度差太多就不必比，很長的輸入才不會卡住。
-        .filter(|candidate| candidate.len().abs_diff(length) <= limit)
-        .map(|candidate| (distance(id, candidate), candidate))
-        .filter(|(distance, _)| *distance <= limit)
-        .min()
-        .map(|(_, candidate)| candidate.into())
+    // 長度差太多就不必比，很長的輸入才不會卡住。
+    (candidate.chars().count().abs_diff(length) <= limit)
+        .then(|| distance(id, candidate))
+        .filter(|&distance| distance <= limit)
 }
 
 /// 編輯距離。

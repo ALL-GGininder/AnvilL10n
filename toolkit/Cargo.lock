@@ -90,10 +90,12 @@ name = "anvilkit-mcp"
 version = "1.0.0"
 dependencies = [
  "anvilkit-component",
+ "anvilkit-core",
  "rmcp",
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

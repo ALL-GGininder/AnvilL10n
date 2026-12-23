@@ -26,4 +26,5 @@ fn drop_default_manifest() {
     header[..2].copy_from_slice(&0x8664u16.to_le_bytes());
     fs::write(Path::new(&dir).join("default-manifest.o"), header).expect("不能寫入 OUT_DIR");
     println!("cargo:rustc-link-arg-bins=-B{dir}");
+    println!("cargo:rustc-link-arg-tests=-B{dir}");
 }

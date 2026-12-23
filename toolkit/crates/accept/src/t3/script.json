@@ -1,0 +1,43 @@
+[
+  [
+    ["search_items", {"query": "鐵劍", "version": "26.4.1"}],
+    ["describe_item", {"id": "$found", "version": "26.4.1"}],
+    ["build_item", {"version": "26.4.1", "item": {
+      "id": "$found",
+      "custom_name": {"text": "王者之劍", "color": "gold", "italic": false},
+      "enchantments": {"sharpness": 5},
+      "base_stats": {"attack_damage": 7}
+    }}]
+  ],
+  [
+    ["search_items", {"query": "附魔書", "version": "1.21.4"}],
+    ["build_item", {"version": "1.21.4", "item": {"id": "$found", "count": 3, "enchantments": {"mending": 1, "protection": 4}}}]
+  ],
+  [
+    ["search_items", {"query": "netherite chestplate", "version": "1.21.1"}],
+    ["describe_item", {"id": "$found", "version": "1.21.1"}],
+    ["build_item", {"version": "1.21.1", "item": {
+      "id": "$found",
+      "unbreakable": true,
+      "attributes": [{"attribute": "max_health", "amount": 20, "operation": "add_value", "slot": "chest"}]
+    }}]
+  ],
+  [
+    ["search_items", {"query": "stick", "version": "1.20.6"}],
+    ["build_item", {"version": "1.20.6", "item": {
+      "id": "$found",
+      "enchantments": {"knockback": 10},
+      "lore": [{"text": "測試用的棍子", "color": "gray"}, {"text": "請小心使用", "color": "red"}]
+    }}]
+  ],
+  [
+    ["search_items", {"query": "鑽石鎬", "version": "1.21.11"}],
+    ["build_item", {"version": "1.21.11", "item": {
+      "id": "$found",
+      "max_damage": 5000,
+      "damage": 100,
+      "enchantments": {"efficiency": 5},
+      "attributes": [{"attribute": "movement_speed", "amount": 0.1, "operation": "add_multiplied_base", "slot": "mainhand"}]
+    }}]
+  ]
+]

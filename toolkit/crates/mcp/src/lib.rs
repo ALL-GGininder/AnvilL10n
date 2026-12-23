@@ -5,9 +5,13 @@
 //! | 檔案 | 內容 | 負責 |
 //! |---|---|---|
 //! | `items.rs` | 物品產生器的四個工具（計畫 5.4） | T3 |
+//! | `arguments.rs` | 依 schema 檢查工具的參數 | T3 |
+//! | `input.rs` | 讀不懂的訊息也要回覆 | T3 |
 //! | `map.rs` | 以 Agent 模式啟動元件並轉送 | J1 |
 //! | `link.rs` | 和元件子程序的連線，外殼的介面模式也用它 | J1 |
 
+mod arguments;
+mod input;
 pub mod items;
 pub mod link;
 pub mod map;
@@ -19,7 +23,7 @@ use rmcp::{ServerHandler, ServiceExt, transport::stdio};
 
 /// 執行到 Agent 關閉 stdin 為止。
 pub fn run_items() -> Result<(), Box<dyn Error>> {
-    block_on(serve(items::Items))
+    block_on(serve(items::Items::default()))
 }
 
 /// 執行到 Agent 關閉 stdin 為止，並讓元件跟著結束。
@@ -33,7 +37,8 @@ pub fn run_map() -> Result<(), Box<dyn Error>> {
 }
 
 async fn serve(server: impl ServerHandler) -> Result<(), Box<dyn Error>> {
-    server.serve(stdio()).await?.waiting().await?;
+    let (read, write) = stdio();
+    server.serve(input::Checked::new(read, write)).await?.waiting().await?;
     Ok(())
 }
 
