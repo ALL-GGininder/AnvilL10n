@@ -77,6 +77,14 @@ class PlayerName:
 
 
 @dataclass(frozen=True)
+class Selector:
+    """文字元件裡的選擇器，或直接寫出的名稱。"""
+
+    value: str
+    where: str
+
+
+@dataclass(frozen=True)
 class Displayed:
     """顯示在側邊欄的記分項目；分數的名稱這時才看得到。"""
 
@@ -135,13 +143,15 @@ def text_format(root: Tag, default: TextFormat) -> TextFormat:
     return "snbt" if number >= SNBT_TEXT_VERSION else "json"
 
 
-def scan(kind: str, root: Tag) -> Iterator[WorldText | Condition | CommandText | PlayerName | Displayed | ScoreHolder]:
+def scan(kind: str, root: Tag) -> Iterator[WorldText | Condition | CommandText | PlayerName | Selector | Displayed | ScoreHolder]:
     """列出一份 NBT 裡的文字、比對條件、指令與玩家名稱。"""
     if kind == "scoreboard":
         yield from _scoreboard(root)
+        yield from _selectors(to_plain(root), "記分板")
         return
     if kind == "storage":
         yield from _storage(root)
+        yield from _selectors(to_plain(root), "storage")
         return
     if kind == "map":
         yield from _map_markers(root)
@@ -149,8 +159,13 @@ def scan(kind: str, root: Tag) -> Iterator[WorldText | Condition | CommandText |
     for part in _parts(kind, root):
         yield from _texts(part)
         yield from _others(part.value, part.where, part.path)
+        yield from _selectors(part.value, part.where)
     if kind == "level":
         yield from _level(root)
+
+
+def _selectors(value, where: str) -> Iterator[Selector]:
+    return (Selector(target, where) for target in players.targets_in(value))
 
 
 def _parts(kind: str, root: Tag) -> Iterator[_Part]:
@@ -253,7 +268,7 @@ def _others(value, where: str, path: tuple) -> Iterator[Condition | CommandText 
                 yield from _others(child, where, (*path, key))
 
 
-def _level(root: Tag) -> Iterator[WorldText]:
+def _level(root: Tag) -> Iterator[WorldText | Selector]:
     data = root.get("Data")
     if data is None:
         return
@@ -263,6 +278,7 @@ def _level(root: Tag) -> Iterator[WorldText]:
     for key, bar in to_plain(bars).items() if bars else ():
         if isinstance(bar, dict) and "Name" in bar:
             yield WorldText("bossbar", STORED, (("Data", "CustomBossEvents", key, "Name"),), bar["Name"], f"boss 血條 {key}")
+            yield from _selectors(bar, "boss 血條")
 
 
 _SCOREBOARD = {

@@ -1,5 +1,7 @@
 """常見的英文單字。指令的對象寫成這些字時，多半是寫錯的選擇器或地圖裡的角色，不是玩家。
 
+記分板與隊伍裡的這些字，指令也用過它的分數時，是計時器、階段之類的假玩家；不在表裡的都當成玩家。
+
 當成玩家的話，含有這個字的句子全都不會翻譯。名稱比對不分大小寫，這裡一律小寫、至少 3 個字母。
 人名（例如 Tom）不列，因為真的可能是玩家。
 """
@@ -97,6 +99,21 @@ woods word words world worlds yard year years zone
 
 ban command commands console data effect enchant experience false gamemode kit msg null pardon scoreboard score tag
 tellraw whitelist
+
+active amount angle animation attempt attempts average balance bonus bosses bossfight bullet bullets calculation
+capacity capture category chance charges checkpoint checkpoints combo completed completion constant cooldown cooldowns
+count countdown counter counters current cutscene cycle deaths debug delay delayed detection dialogue difficulty digit
+digits direction disabled distance divide duration elapsed ember embers enabled ended ending entities extreme factor
+failed finished fired flags frame frames frequency gameplay global goals growth handler hardcore health height highest
+highscore holder hunger ignition index infection initialized input insane interval invalid killed kills laps layer
+leaderboard length limit lives loading local loop loops loser lowest mana math maximum measure minimum mode modes
+modifier modulo movement multiplier multiply negative objective objectives offline offset online output pause paused
+percent percentage phase phases playing points positive pressure previous price progress prompt quantity quota ranking
+rate ratio relics reload remainder remaining request respawning result results resume rewind rotation rounds sanity
+schedule scoring secondary seconds sequence session settings setup shots size spawning speed speedrun stamina started
+starting statistics stats status stock stopwatch streak subtract success sum survivors temp temporary thirst threshold
+tick ticks timeout timers tmp tokens total totals tracker transition tries triggered turns updated value values variable
+variables velocity version volume waiting width winners wins yaw
 """
 
 COMMON = frozenset(word for word in _WORDS.split() if len(word) >= 3)

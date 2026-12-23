@@ -25,7 +25,7 @@ from anvill10n import __version__, glossary, patch, records, snapshots, table
 from anvill10n import progress as flow
 from anvill10n import workspace as workspaces
 from anvill10n.build import BuildResult, build, not_built, restore
-from anvill10n.extract import extract
+from anvill10n.extract import extract, players
 from anvill10n.profiles import UnsupportedVersion, release_for
 from anvill10n.progress import Progress
 from anvill10n.records import write_atomic
@@ -53,6 +53,7 @@ AGENT_INSTRUCTIONS = """\
 UI_INSTRUCTIONS = "工具包介面使用的地圖翻譯工具。先 import_map 或 select_workspace，再用其他工具。"
 
 NOT_SELECTED = "請先在工具包裡選一張地圖"
+PRIVATE_NAME = "（名稱可能含有玩家名稱，不顯示）"
 _EXPECTED = (WorkspaceError, UnsupportedVersion, MinecraftNotFound)
 
 
@@ -202,7 +203,14 @@ class Service:
         if self.mode == "agent":  # 本機路徑含有使用者的帳號名稱，不必讓模型知道
             for folder in (self.root, Path.home()):
                 message = message.replace(str(folder), "…").replace(str(folder).replace("\\", "\\\\"), "…")
+            name = self.selected_name()
+            if name and (shown := self.shown_name(self.root / name)) != name:
+                message = re.sub(re.escape(name), shown, message, flags=re.IGNORECASE)
         return message
+
+    def shown_name(self, path: Path) -> str:
+        """回傳內容裡的工作區名稱；名稱常取自檔名，可能含有玩家名稱，不必讓模型知道。"""
+        return PRIVATE_NAME if self.mode == "agent" and players.in_workspace_name(path) else path.name
 
 
 @functools.lru_cache(maxsize=4)
@@ -261,7 +269,10 @@ def _common_tools(tool, service: Service) -> None:
     def progress() -> dict[str, Any]:
         """目前的階段與各種狀態的筆數。unfinished_restore 不是 null 時，還原還沒做完。"""
         current = service.read()
-        return current.summary() | {"unfinished_restore": snapshots.unfinished_restore(current.workspace)}
+        return current.summary() | {
+            "workspace": service.shown_name(current.workspace),
+            "unfinished_restore": snapshots.unfinished_restore(current.workspace),
+        }
 
     @tool
     def next_batch(

@@ -175,6 +175,19 @@ class ArgumentReader:
             elif _is_nbt(argument):
                 yield nbt_node(argument, text).plain()
 
+    def compared(self, command: AstCommand, text: str) -> Iterator:
+        """指令拿來比對的物品、方塊與實體資料，以及 data modify 寫進的值（補上路徑）。"""
+        for condition in self.conditions(command, text):
+            yield {condition.key: condition.node.plain()} if condition.key else condition.node.plain()
+        for argument in command.arguments:
+            if not isinstance(argument, AstCommand):
+                yield from (node.plain() for node in selector_conditions(argument, text)[1])
+            if command.identifier.startswith("data:modify:") and _is_nbt(argument):
+                value = nbt_node(argument, text).plain()
+                for key in reversed(_path_keys(command)):
+                    value = [value] if isinstance(key, int) else {key: value}
+                yield value
+
     def copied_name(self, command: AstCommand) -> str | None:
         """data modify … 把名稱複製到別處時，新的欄位名稱；巨集之後可以用 $(欄位) 取用。"""
         if not re.match(r"data:modify:.*:set:(?:from|string):", command.identifier):

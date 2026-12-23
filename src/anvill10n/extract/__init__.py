@@ -82,6 +82,7 @@ class ExtractResult:
     references: dict[str, list[dict]] = field(default_factory=dict)  # 被比對的文字 → 原因與位置
     pairs: dict[str, list[dict]] = field(default_factory=dict)  # 要成對改寫的名稱 → 比對條件的位置
     hidden: dict[str, dict] = field(default_factory=dict)  # 因為玩家名稱遮住的文字，見 records.HIDDEN_TEXTS
+    players: list[str] = field(default_factory=list)  # 找到的玩家名稱
 
 
 def extract(workspace: Path) -> ExtractResult:
@@ -97,6 +98,7 @@ def extract(workspace: Path) -> ExtractResult:
         _keep_translations(result.records, old)
     hidden = json.dumps(result.hidden, ensure_ascii=False, indent=1)
     records.write_atomic(workspace / records.HIDDEN_TEXTS, f"{hidden}\n".encode("utf-8", "surrogatepass"))
+    players.save_names(workspace, result.players)
     records.save(workspace, result.records)
     content = {"calls": result.calls, "references": result.references, "pairs": result.pairs}
     graph = json.dumps(content, ensure_ascii=False, indent=1)
@@ -177,6 +179,7 @@ class Extractor:
         complete = not any(r.reason in ("damaged_chunk", "not_utf8") for r in result.records)
         self.references.mark(result.records, self._can_swap, complete, self.wholes)
         result.hidden = self.players.hide(result.records)
+        result.players = list(self.players.names)
         for file, targets in sorted(self._calls.items()):
             found = [self._functions_by_id[name] for name in targets if name in self._functions_by_id]
             if found:
@@ -250,6 +253,8 @@ class Extractor:
                     self._read_command(command, file)
                 for name, origin in players.names_in(value):
                     self.players.add(name, origin, f"{file} 的頭顱或書的作者")
+                for target in players.targets_in(value):
+                    self._read_target(target, file)
                 for condition in [root] if registry == "predicate" else content.conditions_in(root):
                     self.references.add_value(
                         condition.plain(), "json_predicate", file,
@@ -327,7 +332,11 @@ class Extractor:
         self.commands.add_references(command, where, self.references)
 
     def _read_players(self, command: str, where: str) -> None:
-        self.players.read_command(command, self.commands.targets(command), where)
+        self.players.read_command(self.commands.targets(command), where)
+
+    def _read_target(self, target: str, where: str) -> None:
+        """文字元件裡的選擇器。"""
+        self.players.read_command(self.commands.targets(f"kill {target}"), f"{where} 的文字")
 
     def _read_scores(self, source: "_Source", command: str, line: int, span: tuple[int, int]) -> None:
         holders, displayed = self.commands.scores(command)
@@ -442,6 +451,8 @@ class Extractor:
                 )  # fmt: skip
             elif isinstance(item, world.PlayerName):
                 self.players.add(item.name, item.source, _PLAYER_FROM[item.source])
+            elif isinstance(item, world.Selector):
+                self._read_target(item.value, item.where)
             elif isinstance(item, world.Displayed):
                 self._displayed.add(item.objective)
             elif isinstance(item, world.ScoreHolder):

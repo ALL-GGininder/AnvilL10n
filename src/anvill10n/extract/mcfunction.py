@@ -12,7 +12,7 @@ from importlib.resources import files as resource_files
 
 from beet import Function
 from mecha import AstNode, DiagnosticError, Mecha
-from mecha.ast import AstCommand, AstMessage, AstObjective, AstPlayerName, AstResourceLocation
+from mecha.ast import AstCommand, AstMessage, AstObjective, AstPlayerName, AstResourceLocation, AstSelector
 
 from anvill10n.extract import content, players, syntax
 from anvill10n.extract.commands import ArgumentReader, Condition, selector_conditions, selector_names, walk
@@ -118,6 +118,7 @@ def join_lines(fragment: str) -> str:
     return _CONTINUATION.sub("", fragment)
 
 
+_WHOLE_SELECTOR = re.compile(r"@[aprsen]\[.*\]", re.DOTALL)
 _VARIABLE = re.compile(r"\$\(([A-Za-z0-9_]+)\)")
 
 
@@ -251,10 +252,11 @@ class CommandParser:
         return holders, displayed
 
     def targets(self, text: str, depth: int = 0) -> Iterator[tuple[str, str]]:
-        """指令的對象裡直接寫出的名稱，不是 @ 開頭的選擇器：（名稱, players 的來源）。
+        """指令裡直接寫出的名稱：（名稱, players 的來源）。
 
-        對象直接寫名稱時只能是玩家。包括點擊後執行的指令；只填進聊天欄的（suggest_command）不會執行，
-        證據比較弱。
+        對象直接寫名稱時只能是玩家；選擇器的 name 條件、文字元件的 selector、玩家頭顱也算。顯示的文字裡
+        寫了指令或選擇器不算，因為遊戲不會執行。包括點擊後執行的指令；只填進聊天欄的（suggest_command）
+        不會執行，證據比較弱。
         """
         body = text[re.match(r"\s*/?", text).end() :]
         if self.is_macro(body):
@@ -265,20 +267,54 @@ class CommandParser:
         if command is None:
             yield from players.loose_targets(body)
             return
+
+        by_player = False  # @s 是不是玩家
         for node in walk(command):
             if not isinstance(node, AstCommand):
                 continue
-            is_team = node.identifier.startswith(("team:join:", "team:leave:"))
+            # 只有玩家能使用 trigger，所以 enable 的對象也是玩家
+            kind = players.SCORE if node.identifier.startswith("team:") else players.HOLDER
+            kind = players.SURE if node.identifier.startswith("scoreboard:players:enable:") else kind
             for argument, parser in zip(node.arguments, self.arguments.parsers(node.identifier)):
-                if not isinstance(argument, AstPlayerName) or not (parser in ("entity", "game_profile") or is_team):
-                    continue
-                if "$(" not in body[argument.location.pos : argument.end_location.pos]:
-                    yield argument.value, players.SCORE if is_team else players.SURE
-            if depth < 3:
-                for inner in self._inner_commands(node, filled):
+                source = players.SURE if parser in ("entity", "game_profile") else kind
+                yield from self._names_written(argument, source, body, by_player)
+            if node.identifier.startswith("execute:as:"):
+                target = node.arguments[0]
+                if not (isinstance(target, AstSelector) and target.variable == "s"):
+                    by_player = isinstance(target, AstPlayerName) or _selects_players(target)
+            elif node.identifier.startswith(("execute:on:", "execute:summon:")):
+                by_player = False
+
+            values = self._values(node, filled)
+            for value in (*values, *self.arguments.compared(node, filled)):
+                yield from players.names_in(value)
+            written = list(players.targets_in(values))
+            if node.identifier.startswith(("function:", "data:merge:storage:", "data:modify:storage:")):  # 之後交給巨集使用
+                written += [text for text in content.strings_in(values) if _WHOLE_SELECTOR.fullmatch(text)]
+            for target in written if depth < 3 else ():
+                yield from self.targets(f"kill {target}", depth + 1)
+            for value in values if depth < 3 else ():
+                for inner in content.commands_in(value):
                     yield from self.targets(inner, depth + 1)
-                for inner in self._inner_commands(node, filled, "suggest_command"):
-                    yield from ((name, players.AUTHOR) for name, _ in self.targets(inner, depth + 1))
+                for inner in content.commands_in(value, "suggest_command"):
+                    found = self.targets(inner, depth + 1)
+                    yield from ((name, players.AUTHOR) for name, source in found if source != players.HOLDER)
+
+    def _names_written(self, argument: AstNode, source: str, body: str, by_player: bool) -> Iterator[tuple[str, str]]:
+        """一個參數裡直接寫出的名稱。body 是換掉巨集變數之前的指令；名稱裡有變數的不算。"""
+
+        def fixed(node: AstNode) -> bool:
+            return "$(" not in body[node.location.pos : node.end_location.pos]
+
+        if isinstance(argument, AstPlayerName) and fixed(argument):
+            yield argument.value, source
+        elif isinstance(argument, AstCommand):
+            return  # execute 後面的指令另外處理
+        for node in walk(argument):
+            if isinstance(node, AstSelector) and (_selects_players(node) or node.variable == "s" and by_player):
+                for condition in node.arguments:
+                    if condition.key.value == "name" and condition.value is not None and fixed(condition):
+                        yield str(getattr(condition.value, "value", "")), players.SURE
 
     def calls(self, text: str) -> list[str]:
         """這行指令呼叫或排程的函式，例如 quest:intro；不含函式標籤。"""
@@ -349,17 +385,34 @@ class CommandParser:
                 locate=lambda path, node=condition.node: site("snbt", node.get(*path)),
             )  # fmt: skip
 
-    def _inner_commands(self, node: AstCommand, text: str, action: str = "run_command") -> Iterator[str]:
-        if node.identifier in COMPONENTS:
-            component = node.arguments[-1]
-            source = text[component.location.pos : component.end_location.pos]
-            try:
-                yield from content.commands_in((json_codec if self.text_format == "json" else snbt_codec).loads(source), action)
-            except ComponentError:
-                pass
-            return
-        for value in self.arguments.values(node, text):
-            yield from content.commands_in(value, action)
+    def _inner_commands(self, node: AstCommand, text: str) -> Iterator[str]:
+        for value in self._values(node, text):
+            yield from content.commands_in(value)
+
+    def _values(self, node: AstCommand, text: str) -> list:
+        """指令裡直接寫的文字元件、物品、實體等資料。"""
+        if node.identifier not in COMPONENTS:
+            return list(self.arguments.values(node, text))
+        component = node.arguments[-1]
+        source = text[component.location.pos : component.end_location.pos]
+        try:
+            return [(json_codec if self.text_format == "json" else snbt_codec).loads(source)]
+        except ComponentError:
+            return []
+
+
+def _selects_players(selector: AstNode) -> bool:
+    """選擇器只會選到玩家。"""
+    if not isinstance(selector, AstSelector):
+        return False
+    for condition in selector.arguments:
+        key, value = condition.key.value, condition.value
+        if key in players.PLAYER_ONLY:
+            return True
+        if key == "type" and not condition.inverted and isinstance(value, AstResourceLocation) and not value.is_tag:
+            if value.get_canonical_value() == "minecraft:player":
+                return True
+    return selector.variable in ("a", "p", "r")
 
 
 class CommandTexts:

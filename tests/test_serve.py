@@ -18,7 +18,7 @@ from helpers import contents, product, translated_workspace
 from anvill10n import records, serve, snapshots, table
 from anvill10n import workspace as workspaces
 from anvill10n.cli import main
-from anvill10n.extract import extract
+from anvill10n.extract import extract, players
 from anvill10n.glossary import NAME_KINDS
 from anvill10n.patch import NAME_IS_LOCKED
 from anvill10n.progress import MAX_CHARS, MAX_ISSUED, MAX_REJECTED, STATE, Progress, dumps, load_state, save_state, version_of
@@ -1278,7 +1278,11 @@ def hidden_texts(path) -> list:
         tellraw("Use /tp Bramwick to go back."), click("suggest_command", "/msg the guard"), click("suggest_command", "/msg Bramwick hi"),
         click("run_command", "/tp back"), "tellraw everyone \"x\"", 'give @s player_head[profile={name:"The Guard"}]',
         'give @s written_book[written_book_content={title:"Rules",author:"x",pages:["Do not run kill Guard or /give yourself gold"]}]',
-        "kill guard but not a command", "$tellraw $(who) \"x\"", "team join red Spawn", "team join red Embers\nscoreboard players set Embers coins 3",
+        "kill guard but not a command", "$tellraw $(who) \"x\"", "team join red Spawn", "team join red Guard\nscoreboard players set Guard coins 3",
+        tellraw("Try /tp @a[name=Bramwick] now"), tellraw("Your profile: Bramwick"), tellraw("Enter profile=Bramwick, please"), "say profile:Bramwick is nice",
+        'give @s written_book[written_book_content={title:"T",author:"x",pages:["profile: Bramwick"]}]', tellraw("High score Bramwick 5"),
+        "kill @e[name=Bramwick]", "execute if entity @s[name=Bramwick] run say x", "kill @e[type=!player,name=Bramwick]",
+        "execute as @a on vehicle if entity @s[name=Bramwick] run say x", 'bogus {"text":"use @a[name=Bramwick] or profile:Bramwick now"}',
     ],
 )  # fmt: skip
 def test_ordinary_words_are_not_players(tmp_path, line):
@@ -1298,6 +1302,13 @@ def test_ordinary_words_are_not_players(tmp_path, line):
         "execute as @a[name=!Bramwick] run say hi", "team join red Bramwick", "ride @s mount Bramwick", "op Bramwick",
         'give @s player_head[profile={name:"Bramwick"}]', "give @s player_head[profile=Bramwick]",
         'summon command_block_minecart ~ ~ ~ {Command:"/kill Bramwick"}',
+        "kill @e[type=player,name=Bramwick]", 'execute as @n[type=minecraft:player,name="Bramwick"] run say x', "kill @s[gamemode=creative,name=Bramwick]",
+        "execute as @a at @s if entity @s[name=Bramwick] run say x", "scoreboard players enable Bramwick coins",
+        'tellraw @a {"selector":"Bramwick"}', 'tellraw @a {"nbt":"x","entity":"Bramwick"}', 'give @s stick[lore=[{"selector":"Bramwick"}]]',
+        'function x:y {who:"@a[name=Bramwick]"}', 'data modify block ~ ~ ~ profile set value "Bramwick"', 'clear @s player_head[profile={name:"Bramwick"}]',
+        'tellraw @a {"object":"player","player":{"name":"Bramwick"}}', "fetchprofile name Bramwick",
+        'bogus @e[name="Bramwick",type=player]', 'bogus {"selector":"@p[name=\\"Bramwick\\"]"}', 'bogus {profile:"Bramwick"}',
+        "$execute as @a if entity @s[name=Bramwick] run bogus $(a)",
     ],
 )  # fmt: skip
 def test_players_in_real_commands_are_hidden(tmp_path, line):
@@ -1306,6 +1317,73 @@ def test_players_in_real_commands_are_hidden(tmp_path, line):
     [record] = [record for record in hidden_texts(path) if record.line == 2]
     assert record.anchor["player_from"].endswith("第 1 行的指令")
     assert name.lower() not in (path / records.STRINGS).read_text(encoding="utf-8").lower()
+
+
+def board(scores=(), members=()):
+    """把記分板換成自編的分數與隊伍成員。"""
+    listed = ",".join(f'{{Name:"{name}",Objective:"coins",Score:3}}' for name in scores)
+    team = f'{{Name:"g",DisplayName:"G",Players:[{",".join(json.dumps(name) for name in members)}]}}'
+    data = f'{{DataVersion:4440,data:{{Objectives:[{{Name:"coins",CriteriaName:"dummy",DisplayName:"Gold"}}],Teams:[{team}],PlayerScores:[{listed}]}}}}'
+    return lambda world: (world / "data/scoreboard.dat").write_bytes(gzip.compress(nbt_bytes(data)))
+
+
+@pytest.mark.parametrize("change", [board(["Bramwick"]), board(members=["Bramwick"])], ids=["分數", "隊伍"])
+@pytest.mark.parametrize(
+    "line",
+    [
+        "scoreboard players set Bramwick coins 5", "scoreboard players reset Bramwick", "execute if score Bramwick coins matches 1 run say x",
+        'tellraw @a {"score":{"name":"Bramwick","objective":"coins"}}', tellraw("High score of the week"), "say The best score Bramwick got",
+    ],
+)  # fmt: skip
+def test_players_on_the_scoreboard_are_hidden_even_if_commands_use_their_scores(tmp_path, change, line):
+    path = imported(tmp_path / "root", [line, tellraw("Built by Bramwick")], change=change)
+    assert 2 in {record.line for record in hidden_texts(path)}
+    assert "bramwick" not in (path / records.STRINGS).read_text(encoding="utf-8").lower()
+
+
+def test_only_common_words_can_be_fake_players(tmp_path):
+    """一般單字要有指令真的用過它的分數，才算計時器之類的假玩家；文字裡提到的不算。"""
+    lines = [
+        "scoreboard players set cooldown coins 5", "execute if score Phase coins matches 1 run say x", "$scoreboard players set guard coins $(n)",
+        tellraw("score king 5"), tellraw("The cooldown is over"), tellraw("Phase two begins"), tellraw("A guard sleeps"), tellraw("The king waits"),
+    ]  # fmt: skip
+    path = imported(tmp_path / "root", lines, change=board(["cooldown", "Phase", "guard", "king"]))
+    assert [record.line for record in hidden_texts(path)] == [4, 8]
+
+
+def test_names_in_text_components_of_the_world_are_players(tmp_path):
+    def change(world):
+        bar = '{DataVersion:4440,data:{Objectives:[],PlayerScores:[],Teams:[{Name:"g",DisplayName:{selector:"Bramwick"},Players:[]}]}}'
+        (world / "data/scoreboard.dat").write_bytes(gzip.compress(nbt_bytes(bar)))
+
+    [record] = hidden_texts(imported(tmp_path / "root", [tellraw("Built by Bramwick")], change=change))
+    assert record.anchor["player_from"] == "記分板 的文字"
+
+
+def test_the_agent_never_sees_a_workspace_name_with_a_player(tmp_path):
+    """工作區名稱常取自檔名，_ 會換成 -；介面仍然看得到，選取也用原本的名稱。"""
+    root = tmp_path / "root"
+    lines = [tellraw("Hello dear reader")]
+    for name in ("bram-wick7-castle", "quiet-harbor"):
+        imported(root, lines, name=name, change=board(["Bram_wick7"]))
+
+    async def scenario(person, helper):
+        for name, shown in (("bram-wick7-castle", serve.PRIVATE_NAME), ("quiet-harbor", "quiet-harbor")):
+            await person("select_workspace", name=name)
+            assert (await person("progress"))["workspace"] == name
+            assert (await helper("progress"))["workspace"] == shown
+            await work(helper)
+            await person("confirm_names", all=True)
+            assert (await work(helper))["stage"] == "done"
+            strings = root / name / records.STRINGS
+            strings.write_bytes(strings.read_bytes()[:50])
+            await helper.error("next_batch")
+        return "\n".join(helper.seen).lower()
+
+    assert "bram" not in run(scenario, ui(root), agent(root))
+    assert not players.in_workspace_name(root / "quiet-harbor")
+    (root / "quiet-harbor" / players.NAMES).unlink()
+    assert players.in_workspace_name(root / "quiet-harbor")  # 沒有名單時無法判斷，也不顯示
 
 
 def test_a_wrong_guess_can_be_released(tmp_path):
