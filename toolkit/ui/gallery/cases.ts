@@ -11,8 +11,8 @@ export type Part =
   | { image: string; x: number; y: number; width: number; height: number }
   | { fill: string; x: number; y: number; width: number; height: number }
   | { frame: string; x: number; y: number; width: number; height: number }
-  /** `y` 是這一行的頂端，行高 10。`align` 相對於 x：左緣、中央、右緣。`arrow` 在字的右邊畫下拉箭頭。 */
-  | { text: string; x: number; y: number; color: string; flat?: boolean; align?: "center" | "right"; arrow?: boolean };
+  /** `y` 是這一行的頂端，行高 10。`align` 相對於 x：左緣、中央、右緣。`arrow` 在字的右邊畫下拉箭頭。`back` 是字後面墊的顏色，左邊多 1、高 9。 */
+  | { text: string; x: number; y: number; color: string; flat?: boolean; align?: "center" | "right"; arrow?: boolean; back?: string };
 
 export interface Case { name: string; width: number; height: number; make(kit: typeof Kit): HTMLElement; expect(theme: "vanilla" | "builtin"): Part[] }
 
@@ -61,7 +61,7 @@ export const CASES: Case[] = [
   { name: "選取的物品格", width: 18, height: 18, make: (kit) => kit.slot({ label: "鐵劍", icon: kit.itemIcon(null), onClick: nothing, selected: true }),
     expect: () => [field("slot", 18, 18), { skin: "slot-back", x: -3, y: -3, width: 24, height: 24 }, { image: "unknown", x: 1, y: 1, width: 16, height: 16 }, { skin: "slot-front", x: -3, y: -3, width: 24, height: 24 }] },
   { name: "有數量的物品格", width: 18, height: 18, make: (kit) => kit.slot({ label: "鐵劍 × 12", icon: kit.itemIcon(null), count: 12, onClick: nothing }),
-    expect: () => [field("slot", 18, 18), { image: "unknown", x: 1, y: 1, width: 16, height: 16 }, { text: "12", x: 18, y: 9, color: "#FFFFFF", align: "right" }] },
+    expect: () => [field("slot", 18, 18), { image: "unknown", x: 1, y: 1, width: 16, height: 16 }, { text: "12", x: 18, y: 9, color: "#FFFFFF", align: "right", back: "#202020" }] },
   { name: "清單的一列", width: 120, height: 38, make: (kit) => kit.entry("甲", "50%", "血量 40", nothing, { icon: kit.itemIcon(null), selected: true }),
     expect: () => [field("button-hover", 120, 38), { image: "unknown", x: 8, y: 5, width: 16, height: 16 }, { text: "甲", x: 30, y: 8, color: "#FFFFFF" },
       { text: "50%", x: 112, y: 8, color: "#FFFFFF", align: "right" }, { text: "血量 40", x: 8, y: 23, color: "#FFFFFF" }] },

@@ -184,7 +184,7 @@ fn build_gives_the_command_from_the_plan() {
     assert_eq!(built["command"], command);
     assert_eq!(built["length_utf16"], command.encode_utf16().count());
     assert_eq!(codes(&built), [("", "use_command_block")]);
-    assert_eq!(built["support"], "inferred");
+    assert_eq!(built["support"], "verified");
     let stack = built["stack_snbt"].as_str().unwrap();
     assert_eq!(anvilkit_core::compare_items(command, stack, LATEST).unwrap(), [""; 0]);
     // 常見的其他填法：選填的填 null、整數寫成 5.0、整個 item 包成字串。
@@ -545,11 +545,11 @@ fn every_field_is_described() {
     }
     assert!(missing.is_empty(), "沒有說明：{missing:?}");
     // 補充說明的路徑都要對得上，改了型別時才會發現。
-    let build = Value::Object((*TOOLS[2].input_schema).clone());
+    let all: Vec<Value> = TOOLS.iter().map(|tool| Value::Object((*tool.input_schema).clone())).collect();
     for at in
         DETAILS.iter().map(|(at, _)| at).chain(RANGES.iter().map(|(at, ..)| at)).chain(SIZES.iter().map(|(at, ..)| at))
     {
-        assert!(build.pointer(&format!("/$defs/{at}")).is_some(), "{at}");
+        assert!(all.iter().any(|schema| schema.pointer(&format!("/$defs/{at}")).is_some()), "{at}");
     }
 }
 
@@ -571,7 +571,7 @@ async fn an_agent_can_list_and_call_the_tools() {
     let server = tokio::spawn(async move { without_game().serve(server_end).await.unwrap().waiting().await });
     let client = ().serve(client_end).await.unwrap();
     let names: Vec<_> = client.list_all_tools().await.unwrap().into_iter().map(|t| t.name).collect();
-    assert_eq!(names, ["search_items", "describe_item", "build_item", "parse_item"]);
+    assert_eq!(names, ["search_items", "describe_item", "build_item", "parse_item", "build_villager", "build_spawner"]);
     let mut request = CallToolRequestParams::new("build_item");
     request.arguments = json!({"item": {"id": "stone"}, "version": LATEST}).as_object().cloned();
     let built = client.call_tool(request).await.unwrap().structured_content.unwrap();
@@ -582,4 +582,71 @@ async fn an_agent_can_list_and_call_the_tools() {
     assert_eq!(reply.is_error, Some(true));
     client.cancel().await.unwrap();
     server.await.unwrap().unwrap();
+}
+
+// ── build_villager、build_spawner ──
+
+#[test]
+fn villagers_and_spawners_become_commands() {
+    let items = without_game();
+    let trade = json!({"buy": {"id": "emerald", "count": 5}, "sell": {"id": "diamond_sword", "enchantments": {"sharpness": 5}}});
+    let input = json!({"villager": {"profession": "librarian", "trades": [trade]}, "version": LATEST, "position": "1 2 3"});
+    let built = good(&items, "build_villager", input);
+    let command = built["command"].as_str().unwrap();
+    assert!(command.starts_with("/summon villager 1 2 3 {") && command.contains("sharpness:5"), "{command}");
+    assert!(built["give"].as_str().unwrap().starts_with("/give @p villager_spawn_egg["), "{built}");
+    assert_eq!((&built["version"], &built["support"]), (&json!(LATEST), &json!("verified")));
+
+    let mob = json!({"id": "skeleton", "health": 40, "equipment": {"head": {"id": "iron_helmet"}}, "drop_chances": {"head": 0}});
+    // 有些 Agent 會把設定包成字串，數字寫成小數。
+    let spawner = json!({"mobs": [mob], "min_delay": 40.0}).to_string();
+    let built = good(&items, "build_spawner", json!({"spawner": spawner, "version": "1.21.1", "selector": "@s"}));
+    assert!(built["command"].as_str().unwrap().contains("MinSpawnDelay:40,"), "{built}");
+    assert!(built["give"].as_str().unwrap().starts_with("/give @s spawner["), "{built}");
+    assert!(codes(&built).contains(&("mobs.0.equipment.mainhand", "no_weapon")), "{built}");
+}
+
+#[test]
+fn every_entity_mistake_is_listed_at_once() {
+    let items = without_game();
+    let villager = json!({
+        "profession": "libarian", "level": 9, "jobs": 1,
+        "trades": [{"buy": {"id": "emerld"}, "sell": {"id": "stone", "count": "多"}}, {"buy": {"id": "emerald"}}],
+    });
+    let (text, data) = bad(&items, "build_villager", json!({"villager": villager, "version": LATEST, "position": "a"}));
+    let fields = error_fields(&data);
+    for field in ["profession", "level", "jobs", "trades.0.buy.id", "trades.0.sell.count", "trades.1.sell", "position"] {
+        assert_eq!(fields.iter().filter(|f| **f == field).count(), 1, "{field}\n{text}");
+    }
+    assert!(text.contains("是不是「librarian」") && text.contains("是不是「emerald」"), "{text}");
+
+    let mob = json!({"id": "zombi", "equipment": {"hand": {"id": "bow"}}, "drop_chances": {"head": 2}, "effects": [{"id": "speed", "level": 0}]});
+    let (text, data) = bad(&items, "build_spawner", json!({"spawner": {"mobs": [mob]}, "version": LATEST}));
+    let mut fields = error_fields(&data);
+    fields.sort();
+    assert_eq!(fields, ["mobs.0.drop_chances.head", "mobs.0.effects.0.level", "mobs.0.equipment.hand", "mobs.0.id"], "{text}");
+    let (_, data) = bad(&items, "build_spawner", json!({"spawner": {}, "version": "1.8"}));
+    assert_eq!(error_fields(&data), ["version"]);
+    let (text, _) = bad(&items, "build_spawner", json!({"version": LATEST}));
+    assert!(text.contains("spawner：沒有填"), "{text}");
+}
+
+/// Agent 只看得到 schema，能用的 ID 和範圍都要寫在裡面。
+#[test]
+fn entity_schemas_list_what_can_be_filled() {
+    let schema = |name: &str| Value::Object((*TOOLS.iter().find(|t| t.name == name).unwrap().input_schema).clone());
+    let spawner = schema("build_spawner");
+    let field = |path: &str| spawner.pointer(&format!("/$defs/{path}")).unwrap_or_else(|| panic!("{path}")).clone();
+    assert!(field("Mob/properties/id/description").as_str().unwrap().contains("zombie_villager、"));
+    assert!(field("Effect/properties/id/description").as_str().unwrap().contains("speed、"));
+    let slots: Vec<_> = field("Mob/properties/equipment/properties").as_object().unwrap().keys().cloned().collect();
+    assert_eq!(slots, ["chest", "feet", "head", "legs", "mainhand", "offhand"]);
+    assert_eq!(field("Mob/properties/drop_chances/properties/head/maximum"), json!(1));
+    assert_eq!(field("Spawner/properties/count/minimum"), json!(1));
+    let villager = schema("build_villager");
+    let profession = villager.pointer("/$defs/Villager/properties/profession/description").unwrap();
+    assert!(profession.as_str().unwrap().contains("weaponsmith"));
+    assert_eq!(villager.pointer("/$defs/Villager/properties/level/maximum"), Some(&json!(5)));
+    // 物品的說明和 build_item 相同。
+    assert_eq!(villager.pointer("/$defs/Item"), schema("build_item").pointer("/$defs/Item"));
 }

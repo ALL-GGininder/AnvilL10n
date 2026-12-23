@@ -14,6 +14,7 @@ use crate::item::{FieldError, Item, Notice, ParseError, Text};
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct Villager {
+    /// `villager` 是村民，`wandering_trader` 是流浪商人。預設是村民。
     #[serde(skip_serializing_if = "is_default")]
     pub kind: Trader,
     /// 頭上的名稱，也是交易視窗的標題。預設不是斜體。
@@ -40,6 +41,7 @@ pub struct Villager {
     /// 不會動，也推不動；仍然可以交易。
     #[serde(skip_serializing_if = "is_default")]
     pub no_ai: bool,
+    /// 不發出聲音。
     #[serde(skip_serializing_if = "is_default")]
     pub silent: bool,
     /// 不會受傷。創造模式的玩家和虛空仍然能殺死它。
@@ -171,11 +173,13 @@ impl Default for Spawner {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub struct Light {
-    /// 方塊的光，例如火把。
+    /// 方塊的光（例如火把）最低多少，預設 0。
     pub block_min: u32,
+    /// 方塊的光最高多少，預設 15。
     pub block_max: u32,
-    /// 天空的光。
+    /// 天空的光最低多少，預設 0。
     pub sky_min: u32,
+    /// 天空的光最高多少，預設 15。
     pub sky_max: u32,
 }
 
@@ -204,6 +208,7 @@ pub struct Mob {
     /// 頭上的名稱。預設不是斜體。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<Text>,
+    /// 不必把準心對著它，名稱也看得到。
     #[serde(default, skip_serializing_if = "is_default")]
     pub name_visible: bool,
     /// 血量，同時是血量上限。玩家是 20，最高 1024。
@@ -212,11 +217,13 @@ pub struct Mob {
     /// 其他屬性的基礎值：屬性 ID → 數值，例如 `{"movement_speed":0.35}`。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub attributes: BTreeMap<String, f64>,
+    /// 拿著和穿著的物品。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub equipment: BTreeMap<EquipSlot, Item>,
     /// 死亡時掉落裝備的機率，0～1。不填是原版的 0.085。
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub drop_chances: BTreeMap<EquipSlot, f64>,
+    /// 狀態效果，例如加速、抗火。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<Effect>,
     /// 幼年。只有殭屍類、豬布林和動物等生物有。
@@ -225,8 +232,10 @@ pub struct Mob {
     /// 不會動。
     #[serde(default, skip_serializing_if = "is_default")]
     pub no_ai: bool,
+    /// 不發出聲音。
     #[serde(default, skip_serializing_if = "is_default")]
     pub silent: bool,
+    /// 不會受傷。創造模式的玩家和虛空仍然能殺死它。
     #[serde(default, skip_serializing_if = "is_default")]
     pub invulnerable: bool,
     /// 發光的外框，隔著牆也看得到。

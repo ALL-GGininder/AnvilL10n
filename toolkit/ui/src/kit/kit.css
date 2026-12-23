@@ -263,7 +263,8 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-slot-back, .kit-slot-front { position: absolute; inset: -3g; display: none; pointer-events: none; }
 .kit-slot-back { --s: var(--s-slot-back); --w: var(--w-slot-back); }
 .kit-slot-front { --s: var(--s-slot-front); --w: var(--w-slot-front); }
-.kit-count { position: absolute; right: 0; top: 9g; pointer-events: none; }
+/* 原版的數字直接疊在圖示上，淺色的物品會看不清楚，所以後面墊深色。 */
+.kit-count { position: absolute; right: 0; top: 9g; height: 9g; padding-left: 1g; background: #202020; pointer-events: none; }
 .kit-slot:is(:hover, :focus-visible, [aria-pressed="true"]) { z-index: 1; }
 .kit-slot:is(:hover, :focus-visible, [aria-pressed="true"]) > :is(.kit-slot-back, .kit-slot-front) { display: block; }
 

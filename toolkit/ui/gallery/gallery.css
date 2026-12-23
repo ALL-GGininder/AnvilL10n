@@ -5,6 +5,6 @@
 .sheet .kit-top { padding: 0; }
 .sheet .kit-tab { width: calc(24 * var(--g)); }
 .sheet .kit-tab:last-child { width: calc(92 * var(--g)); }
-.sheet .kit-container { height: calc(74 * var(--g)); }
+.sheet .kit-container:not(.kit-deck) { height: calc(74 * var(--g)); }
 .plain { position: absolute; inset: 0; background: #6f6f6f; }
 .plain > :is(div, span, .skin) { position: absolute; }

@@ -125,13 +125,14 @@ fn chinese_and_emoji_survive_in_both_directions() {
 }
 
 #[test]
-fn all_four_tools_are_listed_with_their_fields() {
+fn all_tools_are_listed_with_their_fields() {
     let mut server = Server::connected();
     server.send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}));
     let tools = server.message()["result"]["tools"].clone();
     let names: Vec<_> = tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["search_items", "describe_item", "build_item", "parse_item"]);
+    assert_eq!(names, ["search_items", "describe_item", "build_item", "parse_item", "build_villager", "build_spawner"]);
     assert_eq!(tools[2]["inputSchema"]["required"], json!(["item", "version"]));
+    assert_eq!(tools[4]["inputSchema"]["required"], json!(["villager", "version"]));
 }
 
 /// 關閉 stdin 就結束；已經送出的要求仍然要回覆完。

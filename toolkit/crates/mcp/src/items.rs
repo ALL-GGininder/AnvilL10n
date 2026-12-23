@@ -1,4 +1,4 @@
-//! 物品產生器的 MCP：計畫 5.4 的四個工具。
+//! 物品產生器的 MCP：計畫 5.4 的四個工具，和 T4 的 `build_villager`、`build_spawner`。
 //!
 //! 只包裝 `anvilkit-core` 的函式，不寫指令語法。預期中的錯誤用 `isError`，說明原因和下一步（介面規格第 3 節）。
 
@@ -9,7 +9,11 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use anvilkit_core::data::{Support, VERSIONS, short_id, version_data, version_info};
 use anvilkit_core::game::{Game, GameError};
 use anvilkit_core::search::{Hit, Names, SearchError};
-use anvilkit_core::{BuildOptions, FieldError, Item, Notice, build_item, describe_item, parse_item, search_items};
+use anvilkit_core::mobs::{entity_catalog, search_mobs};
+use anvilkit_core::{
+    BuildOptions, EntityBuilt, EntityOptions, FieldError, Item, Notice, ParseError, Spawner, Villager, build_item,
+    build_spawner, build_villager, describe_item, parse_item, parse_spawner, parse_villager, search_items,
+};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
@@ -71,6 +75,34 @@ struct Parse {
     version: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BuildVillager {
+    /// 村民商人的設定。只填要改的欄位。
+    villager: Villager,
+    /// 指令要在哪個 Minecraft Java 版本使用。
+    #[schemars(extend("enum" = versions()))]
+    version: String,
+    /// 召喚在哪裡，例如 `~ ~1 ~` 或 `100 64 -20`。預設 `~ ~1 ~`，從指令方塊執行時剛好在它上面。
+    position: Option<String>,
+    /// 生怪蛋給誰，預設 `@p`。
+    selector: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BuildSpawner {
+    /// 生怪磚的設定。只填要改的欄位。
+    spawner: Spawner,
+    /// 指令要在哪個 Minecraft Java 版本使用。
+    #[schemars(extend("enum" = versions()))]
+    version: String,
+    /// 放在哪裡，要用整數，例如 `~ ~1 ~` 或 `100 64 -20`。預設 `~ ~1 ~`，從指令方塊執行時剛好在它上面。
+    position: Option<String>,
+    /// 生怪磚物品給誰，預設 `@p`。
+    selector: Option<String>,
+}
+
 fn versions() -> Vec<&'static str> {
     VERSIONS.iter().map(|info| info.version).collect()
 }
@@ -115,6 +147,25 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
              warnings（code 是 not_buildable 的，要先改好那個欄位才能用 build_item 輸出）。\
              指令有錯時，列出每個問題的位置。",
         ),
+        tool::<BuildVillager>(
+            "build_villager",
+            "產生村民商人",
+            "把村民或流浪商人的設定變成指令。交易的物品和 build_item 的 item 寫法相同，可以有名稱、附魔等設定；\
+             物品 ID 用 search_items 找。語法和版本差異都由工具處理，不要自己寫或修改指令。\
+             回傳 command（/summon，原樣交給使用者）、give（給予生怪蛋的 /give）、nbt（只有 NBT）、\
+             length_utf16（command 的長度；超過 256 不能貼在聊天欄，要用指令方塊）、\
+             warnings（要告訴使用者的事，例如交易可能被換掉）、support（和 build_item 相同）。\
+             設定有錯時不輸出指令，並一次列出每個要修正的欄位。",
+        ),
+        tool::<BuildSpawner>(
+            "build_spawner",
+            "產生生怪磚",
+            "把生怪磚的設定變成指令：會生成哪些生物、間隔、範圍、亮度，以及生物的名稱、血量、裝備和效果。\
+             裝備和 build_item 的 item 寫法相同。時間的單位是 tick，20 是 1 秒。\
+             回傳 command（/setblock，原樣交給使用者）、give（給予生怪磚的 /give；要由創造模式的管理員放置才有效）、\
+             nbt（只有 NBT）、length_utf16、warnings（要告訴使用者的事，例如骷髏會空手）、support（和 build_item 相同）。\
+             設定有錯時不輸出指令，並一次列出每個要修正的欄位。",
+        ),
     ]
 });
 
@@ -156,23 +207,38 @@ const DETAILS: [(&str, &str); 15] = [
 ];
 
 /// 遊戲接受的範圍。
-const RANGES: [(&str, u32, u32); 5] = [
+const RANGES: [(&str, u32, u32); 16] = [
     // `/give` 最多 100 疊，一疊最多 99 個。
     ("Item/properties/count", 1, 9_900),
     ("Item/properties/enchantments/additionalProperties", 1, 255),
     ("Item/properties/max_damage", 1, i32::MAX as u32),
     ("Item/properties/damage", 0, i32::MAX as u32),
     ("Item/properties/max_stack_size", 1, 99),
+    ("Villager/properties/level", 1, 5),
+    ("Trade/properties/max_uses", 1, i32::MAX as u32),
+    ("Spawner/properties/delay", 0, i16::MAX as u32),
+    ("Spawner/properties/min_delay", 0, i16::MAX as u32),
+    ("Spawner/properties/max_delay", 0, i16::MAX as u32),
+    ("Spawner/properties/count", 1, i16::MAX as u32),
+    ("Spawner/properties/range", 0, i16::MAX as u32),
+    ("Spawner/properties/max_nearby", 1, i16::MAX as u32),
+    ("Mob/properties/weight", 1, i16::MAX as u32),
+    ("Effect/properties/level", 1, 256),
+    ("Effect/properties/duration", 1, i32::MAX as u32),
 ];
 
 /// 清單和物件最多幾項。有些檢查要兩兩比對，不限制的話，一個異常的請求會讓其他請求一直等。
-const SIZES: [(&str, &str, u32); 4] = [
+const SIZES: [(&str, &str, u32); 7] = [
     // 一條屬性最短也要 52 個字元，超過 625 條一定放不進 32,500 個字元的指令方塊。
     ("Item/properties/attributes", "maxItems", 625),
     // 遠多於原版的附魔和元件種類。
     ("Item/properties/enchantments", "maxProperties", 250),
     ("Item/properties/extra", "maxProperties", 250),
     ("Item/properties/hidden", "maxItems", 250),
+    // 一筆交易或一種生物最短也要 40 幾個字元，再多就放不進指令方塊。
+    ("Villager/properties/trades", "maxItems", 600),
+    ("Spawner/properties/mobs", "maxItems", 600),
+    ("Mob/properties/effects", "maxItems", 600),
 ];
 
 /// 參數的 JSON Schema。型別裡寫不出來的說明、範圍與可用的 ID 在這裡補上。
@@ -205,6 +271,41 @@ fn schema<T: JsonSchema>() -> JsonObject {
         {
             describe(at, &format!("{latest} 的 ID：{}。", ids.join("、")));
         }
+    }
+    if let Some(catalog) = entity_catalog(latest, None) {
+        let ids = |list: &[anvilkit_core::mobs::Named]| list.iter().map(|n| n.id).collect::<Vec<_>>().join("、");
+        let mobs = search_mobs("", latest, None, usize::MAX).map(|found| found.mobs).unwrap_or_default();
+        let mobs: Vec<&str> = mobs.iter().map(|hit| hit.id.as_str()).collect();
+        for (at, ids) in [
+            ("Mob/properties/id", mobs.join("、")),
+            ("Effect/properties/id", ids(&catalog.effects)),
+        ] {
+            describe(at, &format!("{latest} 的 ID：{ids}。"));
+        }
+        // 村民的設定只用在一個地方，schema 直接寫在參數裡，或是放在 `$defs`。
+        describe("Villager/properties/profession", &format!("全部的 ID：{}。", ids(&catalog.professions)));
+    }
+    // 只有這六個位置，每個位置都要說明。
+    for (field, value) in [
+        ("equipment", json!({"$ref": "#/$defs/Item"})),
+        ("drop_chances", json!({"type": "number", "minimum": 0, "maximum": 1})),
+    ] {
+        let Some(field) = schema.pointer_mut(&format!("/$defs/Mob/properties/{field}")) else { continue };
+        let slots = [
+            ("mainhand", "主手"),
+            ("offhand", "副手"),
+            ("head", "頭"),
+            ("chest", "身體"),
+            ("legs", "腿"),
+            ("feet", "腳"),
+        ];
+        let slot = |(name, label): (&str, &str)| {
+            let mut value = value.clone();
+            value["description"] = label.into();
+            (name.to_owned(), value)
+        };
+        field["properties"] = slots.into_iter().map(slot).collect();
+        field["additionalProperties"] = false.into();
     }
     for (at, min, max) in RANGES {
         if let Some(number) = schema.pointer_mut(&format!("/$defs/{at}")) {
@@ -285,6 +386,8 @@ impl Items {
             "describe_item" => read(name, arguments).and_then(|input| self.describe(input)),
             "build_item" => self.build(arguments),
             "parse_item" => read(name, arguments).and_then(parse),
+            "build_villager" => entity::<BuildVillager>("build_villager", "villager", arguments),
+            "build_spawner" => entity::<BuildSpawner>("build_spawner", "spawner", arguments),
             _ => return None,
         };
         Some(match reply {
@@ -507,6 +610,91 @@ fn typed<T: DeserializeOwned>(tool: &str, arguments: Value) -> Result<T, Failure
     serde_json::from_value(arguments).map_err(|e| Failure::fields(tool, vec![unread(e)], ""))
 }
 
+/// `build_villager` 和 `build_spawner` 的參數。
+trait EntityInput: DeserializeOwned {
+    /// 產生指令，並把指令讀回來確認。
+    fn build(&self, options: &EntityOptions) -> (Result<EntityBuilt, Vec<FieldError>>, Option<ParseError>);
+    fn version(&self) -> &str;
+    fn places(&mut self) -> (Option<String>, Option<String>);
+}
+
+impl EntityInput for BuildVillager {
+    fn build(&self, options: &EntityOptions) -> (Result<EntityBuilt, Vec<FieldError>>, Option<ParseError>) {
+        let built = build_villager(&self.villager, &self.version, options);
+        let unread = built.as_ref().ok().and_then(|built| parse_villager(&built.command, &self.version).err());
+        (built, unread)
+    }
+
+    fn version(&self) -> &str {
+        &self.version
+    }
+
+    fn places(&mut self) -> (Option<String>, Option<String>) {
+        (self.position.take(), self.selector.take())
+    }
+}
+
+impl EntityInput for BuildSpawner {
+    fn build(&self, options: &EntityOptions) -> (Result<EntityBuilt, Vec<FieldError>>, Option<ParseError>) {
+        let built = build_spawner(&self.spawner, &self.version, options);
+        let unread = built.as_ref().ok().and_then(|built| parse_spawner(&built.command, &self.version).err());
+        (built, unread)
+    }
+
+    fn version(&self) -> &str {
+        &self.version
+    }
+
+    fn places(&mut self) -> (Option<String>, Option<String>) {
+        (self.position.take(), self.selector.take())
+    }
+}
+
+/// `key` 是設定所在的參數。錯誤的欄位路徑從它裡面開始，和編譯器的寫法一致。
+fn entity<T: EntityInput>(tool: &str, key: &str, arguments: JsonObject) -> Reply {
+    let mut arguments = Value::Object(arguments);
+    // 有些 Agent 會把整個設定包成 JSON 字串。
+    if let Some(inner) = arguments[key].as_str().and_then(|text| serde_json::from_str::<JsonObject>(text).ok()) {
+        arguments[key] = inner.into();
+    }
+    let mut errors = check(tool, &mut arguments);
+    if errors.iter().any(|e| [key, "version"].contains(&e.field.as_str())) {
+        return Err(Failure::fields(tool, errors, ""));
+    }
+    let start = format!("{key}.");
+    let mut wrong = Vec::new();
+    for error in &mut errors {
+        if let Some(inside) = error.field.strip_prefix(&start) {
+            error.field = inside.to_owned();
+        }
+        wrong.push(error.field.clone());
+    }
+    let mut input: T = typed(tool, arguments)?;
+    let native = EntityOptions::default();
+    let (position, selector) = input.places();
+    let options = EntityOptions {
+        position: position.unwrap_or(native.position),
+        selector: selector.unwrap_or(native.selector),
+    };
+    let (built, unread) = input.build(&options);
+    // 已經說過的欄位，裡面是代替的值，不必再說一次。
+    let said = |field: &str| {
+        wrong.iter().any(|w| field.strip_prefix(w.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
+    };
+    errors.extend(built.as_ref().err().into_iter().flatten().filter(|e| !said(&e.field)).cloned());
+    if let Some(error) = unread {
+        errors.push(FieldError { field: String::new(), message: format!("遊戲不會接受：{}", error.message) });
+    }
+    let built = match built {
+        Ok(built) if errors.is_empty() => built,
+        _ => return Err(Failure::fields(tool, errors, "")),
+    };
+    let support = version_info(input.version()).map_or(Support::Inferred, |info| info.support);
+    let mut reply = json!({"version": input.version(), "support": support});
+    merge(&mut reply, &built);
+    Ok(reply)
+}
+
 /// 會互相影響的欄位，也可能寫在 `extra`。
 fn is_linked(field: &str) -> bool {
     let component = short_id(field.strip_prefix("extra.").unwrap_or(field));
@@ -605,11 +793,12 @@ impl ServerHandler for Items {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("anvilkit-items", env!("CARGO_PKG_VERSION")))
             .with_instructions(format!(
-                "產生 Minecraft Java 版的物品指令。只要填物品的設定，不必也不要自己寫指令語法。\
+                "產生 Minecraft Java 版的物品、村民商人和生怪磚指令。只要填設定，不必也不要自己寫指令語法。\
                  步驟：search_items 找 ID → 要參考原版數值時用 describe_item → build_item 產生指令。\
                  改現有的指令時，先用 parse_item 讀成 item。\
+                 自訂交易用 build_villager，生怪磚用 build_spawner，裡面的物品和 build_item 的 item 寫法相同。\
                  使用者沒有說版本時先問；不能問時用 {latest}，並告訴使用者。\
-                 把 build_item 的 command 原樣交給使用者，有 warnings 時一起說明。"
+                 把回傳的 command 原樣交給使用者，有 warnings 時一起說明。"
             ))
     }
 

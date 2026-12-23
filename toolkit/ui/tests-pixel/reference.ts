@@ -257,6 +257,7 @@ export class Canvas {
     } else {
       const width = this.source.width(part.text);
       const from = left - (part.align === "center" ? width / 2 : part.align === "right" ? width : 0);
+      if (part.back) this.fill(from - 1, top, width + 1, 9, rgb(part.back));
       // 行高 10、字高 8，所以字的頂端低 1 個 GUI 像素。
       this.text(part, from, top + 1);
       if (part.arrow) for (let row = 0; row < 4; row++) this.fill(from + width + 4 + row, y + 8 + row, 7 - 2 * row, 1, rgb("#FFFFFF"));
