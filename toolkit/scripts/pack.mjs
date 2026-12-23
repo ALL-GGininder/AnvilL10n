@@ -6,7 +6,7 @@
 //   最後再檢查一次；要散布的檔案一律由這裡產生。
 import { execFileSync, execSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,6 +26,11 @@ try {
 } catch (error) {
   fail(error.message);
 }
+
+// 給使用者看的說明，一起放進資料夾。
+const guide = readFileSync(join(root, "讀我.txt"), "utf8");
+const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+if (!guide.startsWith(`AnvilKit ${version}\n`)) fail(`讀我.txt 的第一行不是「AnvilKit ${version}」。請更新裡面的版本與網址。`);
 
 const metadata = JSON.parse(
   execFileSync("cargo", ["metadata", "--format-version=1", "--no-deps"], { cwd: root, maxBuffer: 1 << 26 }),
@@ -74,4 +79,6 @@ try {
   rmSync(output, { recursive: true, force: true });
   fail(error.message);
 }
+// 加上 BOM 和 Windows 的換行，舊的記事本也讀得懂。
+writeFileSync(join(output, "讀我.txt"), `\ufeff${guide.replaceAll("\n", "\r\n")}`);
 console.log(`已放到 ${output}`);

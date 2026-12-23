@@ -40,6 +40,10 @@ MODEL_SKIP = "model_skip"
 PERSON_SKIP = "person_skip"
 PLAYER_NAME = "player_name"
 
+# 因為玩家名稱遮住的文字，原本的內容：uid → SHOWN_AGAIN 的欄位。只留在本機，使用者放行後才放回 strings.jsonl
+HIDDEN_TEXTS = "l10n/hidden.json"
+SHOWN_AGAIN = ("status", "reason", "raw_text_joined", "markup", "placeholders")
+
 # by：譯文由誰決定
 PERSON = "person"
 AGENT = "agent"
@@ -66,6 +70,7 @@ class Record:
     by: str | None = None  # PERSON 的譯文，Agent 不能覆蓋
     confirmed: bool = False  # 人看過並同意的譯文；名稱是否確認記在名稱表
     separate: bool = False  # 名稱的例外：和同名的其他地方意思不同，自己有一個譯名
+    allowed: bool = False  # 使用者確認過裡面沒有玩家名稱，重新抽取時不再遮住
 
     @property
     def kind(self) -> str:
@@ -116,6 +121,22 @@ def damaged(name: str, error: Exception) -> WorkspaceError:
 def save(workspace: Path, records: Iterable[Record]) -> None:
     lines = [_dump(asdict(record)) + "\n" for record in records]
     save_versioned(workspace, STRINGS, "".join(lines).encode("utf-8"))
+
+
+def load_hidden(workspace: Path) -> dict[str, dict]:
+    path = workspace / HIDDEN_TEXTS
+    try:
+        return json.loads(read_shared(path)) if path.exists() else {}
+    except ValueError as error:
+        raise damaged(HIDDEN_TEXTS, error) from None
+
+
+def show(record: Record, content: dict) -> None:
+    """放回因為玩家名稱遮住的文字；位置說明裡的名稱仍然遮住。"""
+    for key in SHOWN_AGAIN:
+        setattr(record, key, content[key])
+    record.anchor.pop("player_from", None)
+    record.allowed = True
 
 
 def revision(workspace: Path) -> int:

@@ -1,0 +1,72 @@
+AnvilKit 1.0.0
+
+給 Minecraft Java 版玩家和地圖作者的小工具：
+  ・地圖翻譯：把英文地圖翻成台灣繁體中文。
+  ・物品產生器：用畫面設定物品，得到 /give 指令。
+
+
+【怎麼開始】
+
+1. 先把整個壓縮檔解開。裡面的檔案要放在一起，不要只拿出 anvilkit.exe。
+2. 開啟 anvilkit.exe。不用安裝，也不需要系統管理員權限。
+3. 物品產生器馬上就能用。要翻譯地圖時，按「地圖翻譯」，再按「安裝」。
+   不能下載時，到發佈頁自己下載 anvill10n-component-1.0.0.zip，
+   不用解壓縮，再按「從本機壓縮檔安裝」。
+
+需要 Windows 11。請先用官方啟動器安裝並啟動過一次 Minecraft Java 版。
+
+使用說明：https://github.com/ALL-GGininder/AnvilL10n/blob/main/docs/usage.md
+發佈頁：　https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v1.0.0
+
+
+【Windows 或防毒軟體跳出警告時】
+
+這個程式沒有程式碼簽章，所以可能被提醒或擋下。
+請確認檔案是從上面的發佈頁下載的，並核對發佈頁上的 SHA-256。
+不放心就不要執行，也不要為了它關掉防毒軟體。
+
+
+【使用前要知道的事】
+
+・做好的中文地圖還沒有在遊戲裡驗收過。請自己玩一遍，再給別人玩。
+・還沒有用真正的 AI 助理翻完整張地圖。
+・物品產生器的 21 個版本都標示「推定」，還沒有用伺服器確認。
+・只在開發用的電腦測過。
+
+
+【發佈翻譯過的地圖之前】
+
+一定要先取得地圖原作者的同意。沒有同意時，請只在自己的電腦玩。
+
+
+【隱私】
+
+AnvilKit 不會上傳你的地圖。只有下載元件時會連線到 GitHub。
+接上 Agent（AI 助理）之後，地圖裡的文字會送到它的服務。
+不想讓文字離開電腦，就自己翻，或用「匯出表格」。
+
+
+【移除】
+
+1. 先用「匯出地圖」存下還要的地圖。
+   地圖和譯文都在 %LOCALAPPDATA%\AnvilKit\workspaces，刪掉就救不回來。
+   還想繼續翻的，先把整個 workspaces 資料夾複製到別的地方。
+2. 從 Agent 的設定拿掉 anvilkit-map 和 anvilkit-items。
+3. 關閉 AnvilKit 和 Agent，刪除這個資料夾和 %LOCALAPPDATA%\AnvilKit。
+   在「設定」換過地圖資料夾時，那個資料夾要另外刪除。
+
+
+【回報問題】
+
+https://github.com/ALL-GGininder/AnvilL10n/issues
+那裡是公開的。沒有得到原作者同意的地圖，請不要上傳檔案或貼出文字。
+
+
+【授權與聲明】
+
+這個專案還沒有選定授權。用到的第三方程式與字型，授權全文在 licenses 資料夾。
+
+NOT AN OFFICIAL MINECRAFT PRODUCT.
+NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
+
+這不是 Minecraft 的官方產品，沒有經過 Mojang 或 Microsoft 認可，也和它們沒有關係。

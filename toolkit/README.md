@@ -2,9 +2,13 @@
 
 Minecraft Java 版的工具包：物品產生器和地圖翻譯的圖形介面，以及給 Agent 用的 MCP 入口。地圖翻譯是另外安裝的元件（Python），在主程式裡按「安裝」下載。
 
+這份文件給開發者；一般使用請看[使用說明](../docs/usage.md)。
+
 約定在 [介面規格](../docs/介面規格.md)，各里程碑的驗收結果在 [docs/acceptance/](../docs/acceptance/)。
 
 ## 需要的工具
+
+**把 repo 放在只有英文、沒有空白的路徑再建置**，例如 `C:\src\AnvilL10n`。`windres` 在含中文的路徑會失敗。做好的程式沒有這個限制。
 
 - Rust 1.92 以上（開發時用 1.100.1，`x86_64-pc-windows-gnu`）
 - MinGW-w64，`bin` 要在 `PATH` 裡（需要 `gcc`、`windres`、`ar`）
@@ -36,7 +40,8 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `npm run test:app -- map` | 在真正的視窗裡走完地圖翻譯，用假元件，兩種介面風格各一次；自己建置。設定 `ANVILKIT_SHOTS=<資料夾>` 會留下截圖 |
 | `npm run test:app -- real` | 打包好的主程式接**打包好的元件**，從安裝走到還原，另測下載安裝與大地圖，約 3 分鐘；要先 `npm run pack`，並有 `../.venv`（只用來組出自編的測試地圖） |
 | `npm run check:lock` | 核對 `component.lock.json` 和 `../dist/` 的元件 zip，不符就失敗 |
-| `npm run pack` | 先做 `check:lock`，再建置 release 版，連同第三方授權放到 `dist/AnvilKit/` |
+| `npm run pack` | 先做 `check:lock`，再建置 release 版，連同第三方授權和 `讀我.txt` 放到 `dist/AnvilKit/` |
+| `npm run release` | 做 `pack`，再壓縮成 `dist/AnvilKit-<版本>-windows-x64.zip`，並把兩個發佈檔的雜湊寫進 `dist/SHA256SUMS.txt`；要先在 repo 執行 `tools/package.py --release`，並有 `../.venv` |
 | `cargo run -p accept -- T0` | 對 `dist/AnvilKit/` 做〔機〕驗收，約 2 分鐘，會開啟視窗 |
 | `cargo run -p accept -- S1` | 確認本機遊戲的材質都讀得到，要公開的檔案裡沒有官方材質與字型 |
 | `cargo run -p accept -- T1 --server …` | 用真正的伺服器核對指令，見下方「伺服器驗收」 |
@@ -48,6 +53,7 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 
 - `anvilkit.exe` 旁邊一定要有 `WebView2Loader.dll`，否則連 `mcp` 模式都打不開。
 - `licenses/` 由 `scripts/licenses.mjs` 產生：`Packages.txt` 列出連結進執行檔的每個套件、原始碼網址和授權全文。套件沒有附授權檔時，`pack` 會停下來，要把原專案的授權放進 `licenses/`。
+- `讀我.txt` 給使用者看，改版本時要更新第一行和裡面的網址，不符就不能打包。
 - 直接建置的執行檔會含有這台電腦的使用者名稱（原始碼路徑），`pack` 會換掉並檢查。
 
 ### 版本資料

@@ -8,8 +8,9 @@
     anvill10n-component-<版本>.zip       同樣的內容
     component.lock.json                  zip 的大小與 SHA-256，格式和 toolkit/component.lock.json 相同
 
-同樣的原始碼與套件，每次做出來的檔案都相同。做完會檢查：打包進去的檔案只來自本專案、.venv 與
-Python；每個套件都有授權文字；沒有本機的路徑。有一項不對就失敗。
+同樣的原始碼與套件，每次做出來的檔案都相同；本專案的文字檔一律用 LF 換行，不受 git 的 autocrlf 影響。
+做完會檢查：打包進去的檔案只來自本專案、.venv 與 Python；每個套件都有授權文字；沒有本機的路徑。有一項
+不對就失敗。
 
 編進 .pyd 裡的程式庫，授權文字放在 tools/licenses/static/<名稱>.txt，照抄 crates.io 上同一個版本附的檔案。
 還缺的會列出來；公開散佈前用 --release 檢查，有缺就失敗。
@@ -38,6 +39,7 @@ LOCK = "component.lock.json"
 LICENSES = "licenses"
 MISSING = "授權文字待補"
 TIME = 1_767_225_600  # 2026-01-01；檔案裡的時間固定，結果才會每次相同
+OWN = (REPO / "src", TOOLS)  # 本專案的檔案；取出時的換行可能被 git 換成 CRLF
 STATIC = TOOLS / "licenses/static"
 # 只在編譯時執行、不會編進 .pyd 的 Rust 套件
 _BUILD_ONLY = re.compile(r"syn|quote|proc-macro2|unicode-ident|heck|synstructure|displaydoc|enum_dispatch|.+[-_](derive|macros?|macros?-(backend|support)|macro-support)")
@@ -82,6 +84,9 @@ def build(out: Path, work: Path) -> Path:
         raise PackageError(f"PyInstaller 失敗，記錄在 {log}")
 
     _tidy(folder)
+    for path in (folder / "_internal/anvill10n").rglob("*"):
+        if path.is_file():
+            path.write_bytes(_unix(path.read_bytes()))
     _licenses(folder, _sources(work / "work/component", work))
     (folder / MANIFEST).write_text(json.dumps(manifest(folder), ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     if found := local_paths(folder):
@@ -262,8 +267,14 @@ def missing_licenses(folder: Path) -> list[str]:
 
 
 def _copy(source: Path, target: Path) -> None:
+    data = source.read_bytes()
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(source.read_bytes())
+    target.write_bytes(_unix(data) if any(map(source.is_relative_to, OWN)) else data)
+
+
+def _unix(data: bytes) -> bytes:
+    """本專案的文字檔換成 LF，和 git 裡的內容相同；二進位檔不變。"""
+    return data if b"\0" in data else data.replace(b"\r\n", b"\n")
 
 
 # ---------------------------------------------------------------- 本機路徑

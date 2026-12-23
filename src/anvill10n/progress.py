@@ -691,13 +691,19 @@ class Progress:
     def set_status(self, uids: Collection[str], action: str) -> int:
         """confirm 同意譯文；release 交還給 Agent 重翻；skip 不翻譯；unskip 恢復。
 
-        separate 把一處名稱標成例外（同名但意思不同），join 併回同名的。回傳改變的筆數。
+        separate 把一處名稱標成例外（同名但意思不同），join 併回同名的。因為玩家名稱遮住的，release
+        代表使用者確認那不是玩家，放行。回傳改變的筆數。
         """
         if action in ("separate", "join"):
             count = sum(self._set_separate(record, action == "separate") for record in map(self._record, uids))
             if count:
                 self._save(terms=True)
             return count
+        hidden = [record for record in map(self._record, uids) if record.reason == records.PLAYER_NAME]
+        if action == "release" and hidden:
+            released = self._show(hidden)
+            self._save()
+            return released + (self.set_status(rest, action) if (rest := set(uids) - {r.uid for r in hidden}) else 0)
         chosen = {same.uid: same for uid in uids for same in self._group(self._record(uid))}
         changed = [record for record in chosen.values() if self._applies(record, action)]
         names = {record.name: self._decided(record) for record in changed if record.kind in NAME_KINDS}
@@ -726,6 +732,23 @@ class Progress:
         if changed:
             self._save(terms=bool(names))
         return len(changed)
+
+    def _show(self, chosen: Iterable[Record]) -> int:
+        """放行因為玩家名稱遮住的文字，之後和一般的文字一樣翻譯。
+
+        內容相同的一起放行：同一個名稱要用同一個譯名，機關比對的也要一起改。回傳放行的筆數。
+        """
+        hidden = records.load_hidden(self.workspace)
+        if missing := next((record for record in chosen if record.uid not in hidden), None):
+            raise WorkspaceError(f"找不到「{missing.context_hint}」這段文字的原文，不能放行；請重新匯入地圖")
+        texts = {hidden[record.uid]["raw_text_joined"].strip() for record in chosen}
+        shown = [
+            r for r in self.found
+            if r.reason == records.PLAYER_NAME and r.uid in hidden and hidden[r.uid]["raw_text_joined"].strip() in texts
+        ]  # fmt: skip
+        for record in shown:
+            records.show(record, hidden[record.uid])
+        return len(shown)
 
     def _set_separate(self, record: Record, separate: bool) -> bool:
         if record.kind not in NAME_KINDS:
@@ -793,6 +816,8 @@ class Progress:
             name = (self.names if names is None else names).get(record.name)
             confirmed = name is not None and name.confirmed
         reason = reason_of(record)
+        if record.reason == records.PLAYER_NAME and (source := record.anchor.get("player_from")):
+            reason += f"（判斷的依據：{source}）。確定那不是玩家的名稱時，選「退回重翻」就會放行"
         if record.status == records.TRANSLATED and not reason:  # 合格但值得看一下的
             reason = "；".join(guardrail.notices(record.markup, record.translation)) or None
         return {

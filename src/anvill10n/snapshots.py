@@ -29,8 +29,8 @@ BUILT = "產生地圖"
 BEFORE_RESTORE = "還原前自動保存"
 BROKEN = "還原前自動保存（當時的紀錄已損壞，不能還原）"
 
-# graph.json 由原圖抽取而來，但要和 strings.jsonl 同一次抽取的才對得起來，所以一起存
-_FILES = (STRINGS, GLOSSARY, GRAPH, pictures.LIST)
+# hidden.json 和 graph.json 由原圖抽取而來，但要和 strings.jsonl 同一次抽取的才對得起來，所以一起存
+_FILES = (STRINGS, records.HIDDEN_TEXTS, GLOSSARY, GRAPH, pictures.LIST)
 
 
 @dataclass(frozen=True)

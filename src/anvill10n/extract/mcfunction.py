@@ -14,7 +14,7 @@ from beet import Function
 from mecha import AstNode, DiagnosticError, Mecha
 from mecha.ast import AstCommand, AstMessage, AstObjective, AstPlayerName, AstResourceLocation
 
-from anvill10n.extract import content, syntax
+from anvill10n.extract import content, players, syntax
 from anvill10n.extract.commands import ArgumentReader, Condition, selector_conditions, selector_names, walk
 from anvill10n.pairs import SELECTOR
 from anvill10n.profiles import RELEASES, Release, detect
@@ -192,16 +192,23 @@ class CommandParser:
         """text 是 $ 開頭的一整行。先把變數換成同樣長度的數字或字母，再照一般的指令解析。"""
         body = text[1:].lstrip()
         used = Counter(_VARIABLE.findall(body))
+        command, filled = self._filled(body)
+        if command is None:
+            return Macro(guess_text(text), frozenset(used), parsed=False)
+        shown = " ".join(
+            part for fragment in self._fragments(command, filled)
+            for part in self._macro_texts(fragment, body[fragment.start : fragment.end])
+        )  # fmt: skip
+        bound = used - Counter(_VARIABLE.findall(shown))
+        return Macro(re.sub(r"\s+", " ", shown).strip(), frozenset(bound))
+
+    def _filled(self, body: str) -> tuple[AstNode | None, str]:
+        """換掉變數之後的（語法樹, 指令）；長度不變，位置才對得上。"""
         for filler in ("1", "a"):
             filled = _VARIABLE.sub(lambda match: filler * len(match[0]), body)
             if (command := self.parse(filled)) is not None:
-                shown = " ".join(
-                    part for fragment in self._fragments(command, filled)
-                    for part in self._macro_texts(fragment, body[fragment.start : fragment.end])
-                )  # fmt: skip
-                bound = used - Counter(_VARIABLE.findall(shown))
-                return Macro(re.sub(r"\s+", " ", shown).strip(), frozenset(bound))
-        return Macro(guess_text(text), frozenset(used), parsed=False)
+                return command, filled
+        return None, body
 
     def _macro_texts(self, fragment: Fragment, source: str) -> list[str]:
         """source 是換掉變數之前的片段。"""
@@ -242,6 +249,36 @@ class CommandParser:
                 if isinstance(holder, AstPlayerName) and isinstance(objective, AstObjective):
                     holders.append((holder.value, objective.value))
         return holders, displayed
+
+    def targets(self, text: str, depth: int = 0) -> Iterator[tuple[str, str]]:
+        """指令的對象裡直接寫出的名稱，不是 @ 開頭的選擇器：（名稱, players 的來源）。
+
+        對象直接寫名稱時只能是玩家。包括點擊後執行的指令；只填進聊天欄的（suggest_command）不會執行，
+        證據比較弱。
+        """
+        body = text[re.match(r"\s*/?", text).end() :]
+        if self.is_macro(body):
+            body = body[1:].lstrip()
+            command, filled = self._filled(body)
+        else:
+            command, filled = self.parse(body), body
+        if command is None:
+            yield from players.loose_targets(body)
+            return
+        for node in walk(command):
+            if not isinstance(node, AstCommand):
+                continue
+            is_team = node.identifier.startswith(("team:join:", "team:leave:"))
+            for argument, parser in zip(node.arguments, self.arguments.parsers(node.identifier)):
+                if not isinstance(argument, AstPlayerName) or not (parser in ("entity", "game_profile") or is_team):
+                    continue
+                if "$(" not in body[argument.location.pos : argument.end_location.pos]:
+                    yield argument.value, players.SCORE if is_team else players.SURE
+            if depth < 3:
+                for inner in self._inner_commands(node, filled):
+                    yield from self.targets(inner, depth + 1)
+                for inner in self._inner_commands(node, filled, "suggest_command"):
+                    yield from ((name, players.AUTHOR) for name, _ in self.targets(inner, depth + 1))
 
     def calls(self, text: str) -> list[str]:
         """這行指令呼叫或排程的函式，例如 quest:intro；不含函式標籤。"""
@@ -312,18 +349,17 @@ class CommandParser:
                 locate=lambda path, node=condition.node: site("snbt", node.get(*path)),
             )  # fmt: skip
 
-
-    def _inner_commands(self, node: AstCommand, text: str) -> Iterator[str]:
+    def _inner_commands(self, node: AstCommand, text: str, action: str = "run_command") -> Iterator[str]:
         if node.identifier in COMPONENTS:
             component = node.arguments[-1]
             source = text[component.location.pos : component.end_location.pos]
             try:
-                yield from content.commands_in((json_codec if self.text_format == "json" else snbt_codec).loads(source))
+                yield from content.commands_in((json_codec if self.text_format == "json" else snbt_codec).loads(source), action)
             except ComponentError:
                 pass
             return
         for value in self.arguments.values(node, text):
-            yield from content.commands_in(value)
+            yield from content.commands_in(value, action)
 
 
 class CommandTexts:

@@ -57,6 +57,13 @@ _LISTED = {
 }
 
 GRAPH = "l10n/graph.json"  # 函式之間的呼叫關係，以及被機關拿來比對的文字
+# 世界存檔裡的玩家名稱從哪裡來，給人看的說明
+_PLAYER_FROM = {
+    players.SURE: "世界存檔裡的玩家資料或頭顱",
+    players.SCORE: "記分板的分數或隊伍成員",
+    players.AUTHOR: "世界存檔裡書的作者",
+}
+
 # 可以只替換名稱的語法 → pairs.swap 使用的容器
 PAIR_FORMS = {
     "snbt:stored": "snbt",
@@ -74,6 +81,7 @@ class ExtractResult:
     calls: dict[str, list[str]] = field(default_factory=dict)  # 函式檔 → 它呼叫的函式檔
     references: dict[str, list[dict]] = field(default_factory=dict)  # 被比對的文字 → 原因與位置
     pairs: dict[str, list[dict]] = field(default_factory=dict)  # 要成對改寫的名稱 → 比對條件的位置
+    hidden: dict[str, dict] = field(default_factory=dict)  # 因為玩家名稱遮住的文字，見 records.HIDDEN_TEXTS
 
 
 def extract(workspace: Path) -> ExtractResult:
@@ -81,7 +89,14 @@ def extract(workspace: Path) -> ExtractResult:
     verify_original(workspace)
     result = Extractor(workspace).run()
     if (workspace / records.STRINGS).exists():
-        _keep_translations(result.records, records.load(workspace))
+        old = records.load(workspace)
+        allowed = {record.uid for record in old if record.allowed}
+        for record in result.records:
+            if record.uid in allowed and record.uid in result.hidden:
+                records.show(record, result.hidden[record.uid])
+        _keep_translations(result.records, old)
+    hidden = json.dumps(result.hidden, ensure_ascii=False, indent=1)
+    records.write_atomic(workspace / records.HIDDEN_TEXTS, f"{hidden}\n".encode("utf-8", "surrogatepass"))
     records.save(workspace, result.records)
     content = {"calls": result.calls, "references": result.references, "pairs": result.pairs}
     graph = json.dumps(content, ensure_ascii=False, indent=1)
@@ -161,7 +176,7 @@ class Extractor:
         self._macro_names(result.records)
         complete = not any(r.reason in ("damaged_chunk", "not_utf8") for r in result.records)
         self.references.mark(result.records, self._can_swap, complete, self.wholes)
-        self.players.hide(result.records)
+        result.hidden = self.players.hide(result.records)
         for file, targets in sorted(self._calls.items()):
             found = [self._functions_by_id[name] for name in targets if name in self._functions_by_id]
             if found:
@@ -234,7 +249,7 @@ class Extractor:
                 for command in content.commands_in(value):
                     self._read_command(command, file)
                 for name, origin in players.names_in(value):
-                    self.players.add(name, origin)
+                    self.players.add(name, origin, f"{file} 的頭顱或書的作者")
                 for condition in [root] if registry == "predicate" else content.conditions_in(root):
                     self.references.add_value(
                         condition.plain(), "json_predicate", file,
@@ -270,7 +285,7 @@ class Extractor:
             where = f"{file}:{line.number}"
             self._read_scores(source, line.text, line.number, line.source_span(0, len(line.text)))
             self._copied |= self.commands.names_copied(line.text)
-            self.players.read_command(line.text)
+            self._read_players(line.text, f"{file} 第 {line.number} 行的指令")
             self.commands.add_references(
                 line.text, where, self.references,
                 lambda start, end, line=line: {
@@ -305,11 +320,14 @@ class Extractor:
 
     def _read_command(self, command: str, where: str) -> None:
         """資料裡的指令：登記比對的文字與玩家名稱。位置不固定，所以用到的名稱都不能改寫。"""
-        self.players.read_command(command)
+        self._read_players(command, f"{where} 的指令")
         self._copied |= self.commands.names_copied(command)
         if self.commands.is_macro(command):
             self._macros.append((where, command, self.commands.macro(command).bound))
         self.commands.add_references(command, where, self.references)
+
+    def _read_players(self, command: str, where: str) -> None:
+        self.players.read_command(command, self.commands.targets(command), where)
 
     def _read_scores(self, source: "_Source", command: str, line: int, span: tuple[int, int]) -> None:
         holders, displayed = self.commands.scores(command)
@@ -423,7 +441,7 @@ class Extractor:
                     },
                 )  # fmt: skip
             elif isinstance(item, world.PlayerName):
-                self.players.add(item.name, item.source)
+                self.players.add(item.name, item.source, _PLAYER_FROM[item.source])
             elif isinstance(item, world.Displayed):
                 self._displayed.add(item.objective)
             elif isinstance(item, world.ScoreHolder):
@@ -432,7 +450,7 @@ class Extractor:
                     item.name, item.objective, lambda text=text: source.world_text(chunk, text, text_format)[0]
                 )
             elif isinstance(item, world.CommandText):
-                self.players.read_command(item.text)
+                self._read_players(item.text, f"{item.where} 的指令")
                 self._copied |= self.commands.names_copied(item.text)
                 offset = re.match(r"\s*/?", item.text).end()
                 locate = None
@@ -490,7 +508,7 @@ class Extractor:
         def fields(root: Node):
             value = root.plain()
             for name in content.credited_names(value):
-                self.players.add(name, players.AUTHOR)
+                self.players.add(name, players.AUTHOR, "製作名單")
             for item in find(value):
                 yield item.kind, f"json:{item.form}", None, root.get(*item.path)
 

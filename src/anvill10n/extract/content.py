@@ -444,28 +444,32 @@ def looks_like_text(text: str, *, single_words: bool = False, words: int = 2) ->
     return "x" * words in marks
 
 
-def commands_in(value) -> Iterator[str]:
-    """資料裡會執行的指令：點擊事件、對話框的按鈕、命令方塊。按鈕的樣板會換掉變數，以 $ 開頭表示巨集。"""
+def commands_in(value, action: str = "run_command") -> Iterator[str]:
+    """資料裡會執行的指令：點擊事件、對話框的按鈕、命令方塊。按鈕的樣板會換掉變數，以 $ 開頭表示巨集。
+
+    action 是 suggest_command 時，改列出只會填進聊天欄的指令。
+    """
+    runs = action == "run_command"
     if isinstance(value, list):
         for child in value:
-            yield from commands_in(child)
+            yield from commands_in(child, action)
     elif isinstance(value, str):
         if "clickEvent" in value:  # 1.21.4 以前，文字元件是內含 JSON 的字串
             try:
-                yield from commands_in(json_codec.loads(value))
+                yield from commands_in(json_codec.loads(value), action)
             except ComponentError:
                 pass
     elif isinstance(value, dict):
-        action = value.get("action", value.get("type"))
+        kind = value.get("action", value.get("type"))
         command = value.get("command", value.get("value"))
-        if isinstance(action, str) and _short(action) == "run_command" and isinstance(command, str):
+        if isinstance(kind, str) and _short(kind) == action and isinstance(command, str):
             yield command.removeprefix("/")
-        elif isinstance(action, str) and _short(action) == "dynamic/run_command" and isinstance(value.get("template"), str):
+        elif runs and isinstance(kind, str) and _short(kind) == "dynamic/run_command" and isinstance(value.get("template"), str):
             yield "$" + value["template"].removeprefix("/")
-        if isinstance(value.get("Command"), str) and value["Command"].strip():
+        if runs and isinstance(value.get("Command"), str) and value["Command"].strip():
             yield value["Command"].strip().removeprefix("/")
         for child in value.values():
-            yield from commands_in(child)
+            yield from commands_in(child, action)
 
 
 def strings_in(value) -> Iterator[str]:

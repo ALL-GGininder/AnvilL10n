@@ -1262,6 +1262,116 @@ def test_names_written_in_commands_are_players(tmp_path):
     assert set(kept) <= set(asked)
 
 
+def click(action: str, command: str) -> str:
+    return f'tellraw @a {{"text":"[Press here]","click_event":{{"action":"{action}","command":{json.dumps(command)}}}}}'
+
+
+def hidden_texts(path) -> list:
+    return [record for record in records.load(path) if record.reason == records.PLAYER_NAME]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        'execute if entity @p[name="The Guard"] run say nothing', "execute if entity @p[name='The Guard'] run say nothing",
+        "say You must run tell the king", 'say Ask @p[name="The Guard"] for help', tellraw("Stuck? Type /kill yourself or /tp back here."),
+        tellraw("Use /tp Bramwick to go back."), click("suggest_command", "/msg the guard"), click("suggest_command", "/msg Bramwick hi"),
+        click("run_command", "/tp back"), "tellraw everyone \"x\"", 'give @s player_head[profile={name:"The Guard"}]',
+        'give @s written_book[written_book_content={title:"Rules",author:"x",pages:["Do not run kill Guard or /give yourself gold"]}]',
+        "kill guard but not a command", "$tellraw $(who) \"x\"", "team join red Spawn", "team join red Embers\nscoreboard players set Embers coins 3",
+    ],
+)  # fmt: skip
+def test_ordinary_words_are_not_players(tmp_path, line):
+    """玩家看的文字、只填進聊天欄的指令、有空白的名稱和一般單字，都不會讓別的句子不能翻譯。"""
+    texts = ["The Guard is asleep.", "Go back to the harbor spawn.", "The king thanks Bramwick yourself.", "Embers glow for everyone."]
+    path = imported(tmp_path / "root", [*line.split("\n"), *map(tellraw, texts)])
+    assert hidden_texts(path) == []
+    assert set(texts) <= {record.raw_text_joined for record in records.load(path) if record.status == records.PENDING}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        click("run_command", "/give Bramwick stick"), click("suggest_command", "/msg Bram_wick7 hi"), "execute as @a run minecraft:tp @s Bramwick",
+        "$execute as $(who) run give Bramwick $(item)", 'give Bramwick stick[broken={"a b":}]', "execute as Bramwick run unknown command here",
+        "return run execute if entity Bramwick run unknown thing", r'tellraw @a {"selector":"@a[name=\"Bramwick\"]"}', "say hello @a[name=Bramwick]",
+        "execute as @a[name=!Bramwick] run say hi", "team join red Bramwick", "ride @s mount Bramwick", "op Bramwick",
+        'give @s player_head[profile={name:"Bramwick"}]', "give @s player_head[profile=Bramwick]",
+        'summon command_block_minecart ~ ~ ~ {Command:"/kill Bramwick"}',
+    ],
+)  # fmt: skip
+def test_players_in_real_commands_are_hidden(tmp_path, line):
+    name = "Bram_wick7" if "Bram_wick7" in line else "Bramwick"
+    path = imported(tmp_path / "root", [line, tellraw(f"Built by {name.upper()} and friends"), tellraw("Built by nobody")])
+    [record] = [record for record in hidden_texts(path) if record.line == 2]
+    assert record.anchor["player_from"].endswith("第 1 行的指令")
+    assert name.lower() not in (path / records.STRINGS).read_text(encoding="utf-8").lower()
+
+
+def test_a_wrong_guess_can_be_released(tmp_path):
+    """誤判時：看得到依據，放行之後才會送給 Agent；同名的一起放行，重新抽取也不再遮住。"""
+    root, name = tmp_path / "root", "Corvelle"
+    lines = [
+        f"tag {name} add seen", tellraw(f"{name} is a lovely city"), tellraw(f"Nobody left {name} alive"),
+        f'give @s stick[custom_name="{name} Key"]', f'give @s stone[custom_name="{name} Key"]', tellraw("Go home now"),
+    ]  # fmt: skip
+    path = imported(root, lines)
+
+    async def released(person, helper):
+        items = (await person("list_texts", query="玩家名稱", limit=500))["items"]
+        assert [item["where"][-5:] for item in items] == [f"第 {line} 行" for line in (2, 3, 4, 5)]
+        assert all("talk.mcfunction 第 1 行的指令" in item["reason"] and "退回重翻" in item["reason"] for item in items)
+        for action in ("confirm", "skip", "unskip"):
+            assert (await person("set_status", ids=[items[0]["id"]], action=action))["changed"] == 0
+        assert "不能修改" in await person.error("edit_text", id=items[0]["id"], translation="城", base_version=items[0]["version"])
+        await work(helper)
+        await person("confirm_names", all=True)
+        assert (await work(helper))["stage"] == "done"
+        assert name not in "\n".join(person.seen + helper.seen)
+
+        assert (await person("set_status", ids=[items[0]["id"]], action="release"))["changed"] == 1
+        batch = await helper("next_batch")
+        assert [item["text"] for item in batch["items"]] == [f"{name} is a lovely city"]
+        await helper("submit_translations", batch=batch["batch"], translations=[fake(item) for item in batch["items"]])
+        assert (await person("set_status", ids=[items[2]["id"]], action="release"))["changed"] == 2  # 同名的物品
+        assert [item["text"] for item in (await helper("next_batch"))["items"]] == [f"{name} Key"]
+        assert f"Nobody left {name}" not in "\n".join(person.seen + helper.seen)
+        await person.result("build")
+        [snapshot] = (await person("list_snapshots"))["snapshots"]
+        await person("set_status", ids=[items[1]["id"]], action="release")
+        await person.result("restore", id=snapshot["id"])
+        assert (await person("list_texts", query="玩家名稱"))["total"] == 1
+
+    run(released, ui(root), agent(root))
+    before = {record.uid: (record.status, record.translation) for record in records.load(path)}
+    extract(path)
+    assert {record.uid: (record.status, record.translation) for record in records.load(path)} == before
+    assert [record.line for record in hidden_texts(path)] == [3]
+    (path / records.HIDDEN_TEXTS).unlink()
+    with pytest.raises(workspaces.WorkspaceError, match="重新匯入"):
+        Progress(path).set_status([hidden_texts(path)[0].uid], "release")
+
+
+def test_released_names_keep_the_mechanism_working(tmp_path):
+    """機關比對的名稱放行之後，顯示和比對的地方一起改。"""
+    root = tmp_path / "root"
+    lines = ["tag Corvelle add seen", 'summon villager ~ ~ ~ {CustomName:"Old Corvelle"}', 'kill @e[type=villager,name="Old Corvelle"]']
+    path = imported(root, lines)
+
+    async def scenario(person, helper):
+        [item] = (await person("list_texts", query="玩家名稱"))["items"]
+        await person("set_status", ids=[item["id"]], action="release")
+        await work(helper)
+        await person("confirm_names", all=True)
+        await person.result("build")
+        assert (await person("check"))["errors"] == []
+
+    run(scenario, ui(root), agent(root))
+    [record] = [record for record in records.load(path) if record.raw_text_joined == "Old Corvelle"]
+    text = next((path / workspaces.BUILT).rglob("talk.mcfunction")).read_text(encoding="utf-8")
+    assert "Old Corvelle" not in text and text.count(visible_text(record.translation)) == 2
+
+
 def test_damaged_maps_stay_in_the_list(root):
     strings = root / "demo" / records.STRINGS
 

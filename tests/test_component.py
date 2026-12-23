@@ -145,6 +145,29 @@ def test_version_has_one_source(tmp_path):
     assert project["tool"]["setuptools"]["dynamic"]["version"] == {"attr": "anvill10n.__version__"}
 
 
+def test_line_endings_of_the_checkout_do_not_matter(tmp_path, monkeypatch):
+    """git 在 Windows 可能把文字檔取出成 CRLF；元件的內容仍然要相同。"""
+    results = []
+    for name, ending in (("lf", b"\n"), ("crlf", b"\r\n")):
+        repo = tmp_path / name
+        for folder in ("src/anvill10n/licenses", "tools/licenses/static"):
+            (repo / folder).mkdir(parents=True)
+        text = ending.join([b"Copyright", b"", b"All rights reserved", b""])
+        for file in ("src/anvill10n/licenses/OpenCC.txt", "tools/licenses/static/lz4.txt"):
+            (repo / file).write_bytes(text)
+        monkeypatch.setattr(package, "OWN", (repo / "src", repo / "tools"))
+        out = tmp_path / f"out-{name}"
+        package._copy(repo / "src/anvill10n/licenses/OpenCC.txt", out / "a.txt")
+        package._copy(repo / "tools/licenses/static/lz4.txt", out / "b.txt")
+        results.append([(out / file).read_bytes() for file in ("a.txt", "b.txt")])
+    assert results[0] == results[1] and b"\r" not in results[1][0]
+    # 別人的檔案原樣保留；二進位檔裡剛好有 CRLF 也不能動
+    (tmp_path / "other.txt").write_bytes(b"a\r\nb")
+    package._copy(tmp_path / "other.txt", tmp_path / "copy.txt")
+    assert (tmp_path / "copy.txt").read_bytes() == b"a\r\nb"
+    assert package._unix(b"\0\r\n") == b"\0\r\n"
+
+
 def test_release_needs_every_license(tmp_path, monkeypatch, capsys):
     def build(out, work):
         (out / package.LICENSES).mkdir(parents=True, exist_ok=True)
