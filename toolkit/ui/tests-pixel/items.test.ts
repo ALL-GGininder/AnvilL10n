@@ -387,8 +387,12 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
         }
         return count;
       };
+      // 關掉動畫效果就不會自己轉，才能比對固定的角度。
+      const calm = (value: string) => screen.page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value }] });
+      await calm("reduce");
       await screen.page.eval(`document.querySelector(".kit-model").focus()`);
       await screen.page.key("Home");
+      await screen.page.settle();
       const front = sides(await screen.shot("vanilla-正面"));
       expect(front[0]).toBeGreaterThan(1000);
       expect(front[1]).toBe(0);
@@ -397,6 +401,7 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
       const back = sides(await screen.shot("vanilla-背面"));
       expect(back[0]).toBe(0);
       expect(back[1]).toBeGreaterThan(1000);
+      await calm("");
 
       await screen.pick("stone");
       await screen.until(`!document.querySelector(".kit-at-main canvas")`);
@@ -408,6 +413,42 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
       await screen.pick("chest");
       await screen.until(`document.querySelector(".kit-tip-line").textContent === "測試箱子"`);
       expect(await kind()).toContain("--u-unknown");
+    });
+
+    test("物品會慢慢水平旋轉；拖曳後照滑鼠的速度繼續轉，再慢下來", async () => {
+      await screen.pick("iron_sword");
+      await screen.until(`Number(document.querySelector(".kit-at-main canvas")?.dataset.frames) > 0`);
+      await screen.invoke("plugin:event|emit_to", { target: { kind: "Window", label: "main" }, event: "tauri://focus", payload: null });
+      /** 在 `ms` 毫秒內的平均轉速（弧度／秒）。每格都看，轉滿一圈才不會算錯。 */
+      const rate = (ms: number) => screen.page.eval<number>(`new Promise((done) => {
+        const canvas = document.querySelector(".kit-at-main canvas");
+        const start = performance.now();
+        let [turned, last] = [0, Number(canvas.dataset.yaw)];
+        const look = () => {
+          const now = Number(canvas.dataset.yaw);
+          turned += Math.atan2(Math.sin(now - last), Math.cos(now - last));
+          last = now;
+          const passed = performance.now() - start;
+          if (passed < ${ms}) requestAnimationFrame(look);
+          else done((turned * 1000) / passed);
+        };
+        requestAnimationFrame(look);
+      })`);
+      const box = await screen.page.eval<{ x: number; y: number; width: number }>(`(() => {
+        const { x, y, width } = document.querySelector(".kit-model").getBoundingClientRect();
+        return { x, y, width };
+      })()`);
+      const middle = box.y + box.width / 2;
+      await screen.click(`document.querySelector(".kit-model")`);
+      await sleep(5000);
+      expect(await rate(1000)).toBeCloseTo(1, 1);
+      await screen.drag({ x: box.x + 2, y: middle }, { x: box.x + box.width - 2, y: middle });
+      const [fast, slower] = [await rate(200), await rate(200)];
+      expect(fast).toBeGreaterThan(3);
+      expect(slower).toBeGreaterThan(1);
+      expect(slower).toBeLessThan(fast);
+      await sleep(5000);
+      expect(await rate(1000)).toBeCloseTo(1, 1);
     });
 
     test("失去焦點 1 秒後停止繪圖，回來再繼續", async () => {

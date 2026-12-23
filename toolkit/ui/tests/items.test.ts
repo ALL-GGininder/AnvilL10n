@@ -6,6 +6,7 @@ import { type Draft, clean, isTouched, notes, previewer } from "../src/tools/ite
 import { enchantmentPanel } from "../src/tools/items/enchantments";
 import { items } from "../src/tools/items";
 import { extrude, turning } from "../src/tools/items/model";
+import { CRUISE, Spin } from "../src/tools/items/spin";
 import { loreEditor } from "../src/tools/items/texts";
 
 beforeAll(() => {
@@ -174,6 +175,95 @@ test("旋轉：正面看到正面，左右轉半圈後左右相反", () => {
   // 往右拖，正面朝右；往下拖，正面朝下。
   expect(turn(turning(Math.PI / 2, 0), [0, 0, 1])).toEqual([1, 0, 0]);
   expect(turn(turning(0, Math.PI / 2), [0, 0, 1])).toEqual([0, -1, 0]);
+});
+
+/** 每 `step` 毫秒算一次，共 `ms` 毫秒；回傳轉了多少（弧度）。 */
+const pass = (spin: Spin, ms: number, step = 10) => {
+  let turned = 0;
+  for (let i = 0; i < ms / step; i++) {
+    const before = spin.yaw;
+    spin.advance(step / 1000);
+    // 轉滿一圈會從 0 重新算。
+    turned += Math.atan2(Math.sin(spin.yaw - before), Math.cos(spin.yaw - before));
+  }
+  return turned;
+};
+/** 現在的轉速（弧度／秒）。 */
+const rate = (spin: Spin) => pass(spin, 1, 1) * 1000;
+/** 用固定的速度拖曳 `ms` 毫秒，每 10 毫秒一個事件，從 `start` 開始；回傳結束的時間。 */
+const pull = (spin: Spin, yaw: number, pitch: number, ms: number, start = 0) => {
+  for (let at = 10; at <= ms; at += 10) spin.drag(yaw / 100, pitch / 100, start + at);
+  return start + ms;
+};
+
+test("物品平常照掉落物的速度水平旋轉，和每秒畫幾格無關", () => {
+  for (const step of [4, 16, 40]) {
+    const spin = new Spin();
+    expect(pass(spin, 8000, step)).toBeCloseTo(8 * CRUISE, 5);
+    expect(spin.pitch).toBe(0);
+    expect(Math.abs(spin.yaw)).toBeLessThan(2 * Math.PI);
+  }
+});
+
+test("按住時不自己轉，只跟著滑鼠", () => {
+  const spin = new Spin();
+  spin.grab(0);
+  expect(pass(spin, 1000)).toBe(0);
+  pull(spin, 3, 1, 500);
+  expect([spin.yaw, spin.pitch]).toEqual([expect.closeTo(1.5), expect.closeTo(0.5)]);
+  expect(pass(spin, 1000)).toBe(0);
+});
+
+test.each([["往右甩", 9], ["往左甩", -9]])("%s：放開時是滑鼠的速度，再一路接近平常的轉速", (_name, speed) => {
+  const spin = new Spin();
+  spin.grab(0);
+  spin.release(pull(spin, speed, 0, 300));
+  let last = rate(spin);
+  expect(last).toBeCloseTo(speed, 0);
+  for (let i = 0; i < 25; i++) {
+    pass(spin, 200);
+    const now = rate(spin);
+    // 差距每次都變小，而且不會超過頭。
+    expect(Math.abs(now - CRUISE)).toBeLessThan(Math.abs(last - CRUISE));
+    expect(Math.sign(now - CRUISE)).toBe(Math.sign(speed - CRUISE));
+    last = now;
+  }
+  expect(last).toBeCloseTo(CRUISE, 1);
+});
+
+test("停住再放開不會甩出去；從停住慢慢恢復平常的轉速", () => {
+  const spin = new Spin();
+  spin.grab(0);
+  spin.release(pull(spin, 9, 0, 300) + 150);
+  expect(rate(spin)).toBeCloseTo(0, 1);
+  pass(spin, 5000);
+  expect(rate(spin)).toBeCloseTo(CRUISE, 1);
+});
+
+test("往下甩：上下的轉動會停下來，而且不會翻過去", () => {
+  const spin = new Spin();
+  spin.grab(0);
+  spin.release(pull(spin, 0, 20, 200));
+  pass(spin, 6000);
+  expect(spin.pitch).toBe(1.4);
+  const { pitch } = spin;
+  pass(spin, 1000);
+  expect(spin.pitch).toBe(pitch);
+});
+
+test("瞬間甩很快也有上限；關掉動畫效果時不自己轉，但還能拖曳", () => {
+  const spin = new Spin();
+  spin.grab(0);
+  spin.drag(3, 0, 0);
+  spin.release(0);
+  expect(rate(spin)).toBeLessThan(26);
+  spin.moving = false;
+  expect(pass(spin, 1000)).toBe(0);
+  spin.to(0, 0);
+  spin.grab(0);
+  spin.release(pull(spin, 9, 0, 100));
+  expect(spin.yaw).toBeCloseTo(0.9);
+  expect(pass(spin, 1000)).toBe(0);
 });
 
 // ---------- 整個畫面 ----------

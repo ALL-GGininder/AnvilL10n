@@ -1,7 +1,8 @@
-// 中央的物品。平面物品用 WebGL2 擠出厚度，可以拖曳旋轉；其他物品顯示一張貼圖當作替代圖示。
+// 中央的物品。平面物品用 WebGL2 擠出厚度，會慢慢旋轉，也可以拖曳；其他物品顯示一張貼圖當作替代圖示。
 import { type Look, watchFocus } from "../../api";
 import { el, guiPixel, itemIcon } from "../../kit";
 import { compose, pictureUrl } from "./picture";
+import { Spin } from "./spin";
 
 /** 物品的邊長（GUI 像素），和樣張相同。 */
 const SIZE = 112;
@@ -75,18 +76,16 @@ export interface ModelControl extends HTMLDivElement {
 }
 
 class Stage {
-  /** 畫了幾次，給測試看。 */
+  /** 畫了幾次；和現在的角度一起寫在畫布的 `data-` 上，給測試看。 */
   frames = 0;
   readonly canvas = el("canvas");
-  yaw = 0;
-  pitch = 0;
   glint = false;
-  /** 還沒有拖曳過時，自己慢慢左右擺動。 */
-  swaying = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+  #spin: Spin;
+  /** 使用者在 Windows 關掉動畫效果時，物品和流光都不動。 */
+  #calm = matchMedia("(prefers-reduced-motion: reduce)");
   #gl: WebGL2RenderingContext;
   #count = 0;
   #program: WebGLProgram;
-  #still = !this.swaying;
   #frame = 0;
   #awake = true;
   #visible = true;
@@ -95,7 +94,8 @@ class Stage {
   /** 顯示卡重設後這一份就不能用了，要一起拿掉在視窗上監聽的事。 */
   #end = new AbortController();
 
-  constructor(lost: () => void) {
+  constructor(spin: Spin, lost: () => void) {
+    this.#spin = spin;
     const gl = this.canvas.getContext("webgl2", { antialias: true, premultipliedAlpha: true });
     if (!gl) throw new Error("這台電腦不能用 WebGL2");
     this.#gl = gl;
@@ -140,6 +140,10 @@ class Stage {
       gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+      // 物品的貼圖不能重複，否則邊緣會多出一條線，顏色來自另一邊；流光要重複。
+      const wrap = unit === 0 ? gl.CLAMP_TO_EDGE : gl.REPEAT;
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrap);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, wrap);
     }
     if (image) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
     else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
@@ -181,6 +185,12 @@ class Stage {
       this.redraw();
     };
     const { signal } = this.#end;
+    const calm = () => {
+      this.#spin.moving = !this.#calm.matches;
+      this.redraw();
+    };
+    calm();
+    this.#calm.addEventListener("change", calm, { signal });
     addEventListener("blur", sleep, { signal });
     addEventListener("focus", wake, { signal });
     void watchFocus((focused) => (focused ? wake() : sleep()))
@@ -207,10 +217,14 @@ class Stage {
     this.#frame = requestAnimationFrame((now) => {
       this.#frame = 0;
       // 停下來的時間不算，回來時才會從原來的地方接下去。
-      if (now - this.#last < 200) this.#clock += now - this.#last;
+      const passed = now - this.#last;
+      if (passed < 200) {
+        this.#clock += passed;
+        this.#spin.advance(passed / 1000);
+      }
       this.#last = now;
       this.#draw();
-      if (this.#awake && !this.#still && (this.glint || this.swaying)) this.redraw();
+      if (this.#awake && this.#spin.moving) this.redraw();
     });
   }
 
@@ -222,22 +236,24 @@ class Stage {
     if (size === 0) return;
     if (canvas.width !== size) canvas.width = canvas.height = size;
     const time = this.#clock / 1000;
-    const yaw = this.swaying ? Math.sin((time * 2 * Math.PI) / 8) * 0.45 : this.yaw;
+    const { yaw, pitch } = this.#spin;
     gl.viewport(0, 0, size, size);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.uniformMatrix3fv(this.#at("turn"), false, turning(yaw, this.pitch));
+    gl.uniformMatrix3fv(this.#at("turn"), false, turning(yaw, pitch));
     gl.uniform1f(this.#at("strength"), this.glint ? 0.5 : 0);
     // 兩個方向的週期照遊戲：27.5 秒與 7.5 秒。
     gl.uniform2f(this.#at("shift"), -(time / 27.5) % 1, (time / 7.5) % 1);
     gl.drawArrays(gl.TRIANGLES, 0, this.#count);
     this.frames++;
     canvas.dataset.frames = String(this.frames);
-    this.yaw = yaw;
+    canvas.dataset.yaw = yaw.toFixed(4);
   }
 }
 
 export function itemModel(): ModelControl {
   let stage: Stage | null = null;
+  // 換物品或顯示卡重設時，都從同一個角度接下去。
+  const spin = new Spin();
   let usable = true;
   let glint = false;
   let turn = 0;
@@ -253,7 +269,7 @@ export function itemModel(): ModelControl {
   };
   const flat = (picture: HTMLCanvasElement, label: string) => {
     if (!stage) {
-      stage = new Stage(() => {
+      stage = new Stage(spin, () => {
         // 先顯示貼圖，等顯示卡恢復後再試。
         [usable, stage] = [false, null];
         redo();
@@ -272,35 +288,40 @@ export function itemModel(): ModelControl {
   };
 
   const rotate = (yaw: number, pitch: number) => {
-    if (!stage) return;
-    stage.swaying = false;
-    stage.yaw = yaw;
-    stage.pitch = Math.max(-1.4, Math.min(1.4, pitch));
-    stage.redraw();
+    spin.to(yaw, pitch);
+    stage?.redraw();
   };
   // 介面材質換了，流光也要換。
   addEventListener("gamechange", () => void stage?.loadGlint().catch(() => {}));
   node.setAttribute("role", "img");
   node.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || !stage || !node.classList.contains("kit-model")) return;
+    if (event.button !== 0 || !event.isPrimary || !stage || !node.classList.contains("kit-model")) return;
     node.setPointerCapture(event.pointerId);
     let [x, y] = [event.clientX, event.clientY];
     // 橫跨物品一次轉半圈。
     const speed = Math.PI / (SIZE * guiPixel());
-    const move = (moved: PointerEvent) => {
-      rotate(stage!.yaw + (moved.clientX - x) * speed, stage!.pitch + (moved.clientY - y) * speed);
+    const ended = new AbortController();
+    const { signal } = ended;
+    spin.grab(event.timeStamp);
+    node.addEventListener("pointermove", (moved) => {
+      spin.drag((moved.clientX - x) * speed, (moved.clientY - y) * speed, moved.timeStamp);
       [x, y] = [moved.clientX, moved.clientY];
-    };
-    const end = () => node.removeEventListener("pointermove", move);
-    node.addEventListener("pointermove", move);
-    for (const name of ["pointerup", "pointercancel"]) node.addEventListener(name, end, { once: true });
+      stage?.redraw();
+    }, { signal });
+    for (const name of ["pointerup", "pointercancel"] as const) {
+      node.addEventListener(name, (last) => {
+        ended.abort();
+        spin.release(last.timeStamp);
+        stage?.redraw();
+      }, { signal });
+    }
   });
   node.addEventListener("dblclick", () => rotate(0, 0));
   node.addEventListener("keydown", (event) => {
     const step = { ArrowLeft: [-0.2, 0], ArrowRight: [0.2, 0], ArrowUp: [0, -0.2], ArrowDown: [0, 0.2] }[event.key];
     if (!stage || (!step && event.key !== "Home")) return;
     event.preventDefault();
-    if (step) rotate(stage.yaw + step[0], stage.pitch + step[1]);
+    if (step) rotate(spin.yaw + step[0], spin.pitch + step[1]);
     else rotate(0, 0);
   });
 
