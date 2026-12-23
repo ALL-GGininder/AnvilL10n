@@ -249,6 +249,14 @@ def test_real_server_accepts_the_translated_map(real_map):
 
 
 @pytest.mark.server
+def test_text_from_the_map_is_never_executed(tmp_path, monkeypatch):
+    """1.17.1 附的 log4j 有 CVE-2021-44228；用無害的 ${java:version} 確認已經關閉。"""
+    use_real_server(monkeypatch, "1.17.1")
+    with Server(tmp_path, "1.17.1") as running:
+        assert "probe ${java:version} end" in running.ask("say probe ${java:version} end", "probe").message
+
+
+@pytest.mark.server
 @pytest.mark.parametrize("real_map", ["snbt_1_21_8"], indirect=True)
 def test_real_server_finds_and_repairs_a_broken_function(real_map):
     file = real_map / f"map/{QUEST}/shop.mcfunction"

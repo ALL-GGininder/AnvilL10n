@@ -111,7 +111,7 @@ def test_s1_limit_macro_line_is_opaque():
 
 # ---------------------------------------------------------------- S2
 
-SERVER_VERSIONS = ["1.19.3", "1.21.4", "1.21.8"]
+SERVER_VERSIONS = ["1.17.1", "1.19.3", "1.21.4", "1.21.8"]
 
 
 @pytest.fixture(scope="module")
