@@ -37,6 +37,7 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `npm run test:pixels` | 用 Edge 逐像素比對元件與文字，並測鍵盤、焦點、對比，約 2 分鐘 |
 | `npm run test:app` | 在主程式的視窗裡測全部，約 12 分鐘；會開視窗，要先 `npm run pack` |
 | `npm run test:app -- items` | 在真正的視窗裡操作物品產生器，兩種介面風格各一次；自己建置，不用先 `pack` |
+| `npm run test:app -- entities` | 同上，操作村民商人與生怪磚的畫面 |
 | `npm run test:app -- map` | 在真正的視窗裡走完地圖翻譯，用假元件，兩種介面風格各一次；自己建置。設定 `ANVILKIT_SHOTS=<資料夾>` 會留下截圖 |
 | `npm run test:app -- real` | 打包好的主程式接**打包好的元件**，從安裝走到還原，另測下載安裝與大地圖，約 3 分鐘；要先 `npm run pack`，並有 `../.venv`（只用來組出自編的測試地圖） |
 | `npm run check:lock` | 核對 `component.lock.json` 和 `../dist/` 的元件 zip，不符就失敗 |
@@ -45,6 +46,7 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `cargo run -p accept -- T0` | 對 `dist/AnvilKit/` 做〔機〕驗收，約 2 分鐘，會開啟視窗 |
 | `cargo run -p accept -- S1` | 確認本機遊戲的材質都讀得到，要公開的檔案裡沒有官方材質與字型 |
 | `cargo run -p accept -- T1 --server …` | 用真正的伺服器核對指令，見下方「伺服器驗收」 |
+| `cargo run -p accept -- T4 --server …` | 用真正的伺服器核對村民商人與生怪磚，參數和 T1 相同 |
 | `cargo run -p accept -- T3` | 物品產生器 MCP 的〔機〕驗收，見下方「物品產生器的 MCP」 |
 | `cargo run -p accept -- data …` | 重新產生內附的版本資料，見下方「版本資料」 |
 | `cargo run -p accept -- T0 --claude` | 再加上用 Claude Code 實際呼叫一次；要先登入 `claude`，會用掉一點額度 |
@@ -69,14 +71,16 @@ cargo run -p accept -- data --servers ../cache/servers \
 
 ### 伺服器驗收
 
-會啟動 8 個代表版本的 Minecraft 伺服器，把標準答案放進箱子再讀回比對。**要先由使用者自己同意 [Minecraft EULA](https://aka.ms/MinecraftEULA)**：在 repo 的 `server/` 資料夾（已被忽略）建立 `eula.txt`，寫一行 `eula=true`。沒有這一行，程式會拒絕啟動；它不會代為建立。
+會啟動 8 個代表版本的 Minecraft 伺服器。`T1` 把標準答案放進箱子再讀回比對；`T4` 召喚村民、由發射器使用生怪蛋、放置生怪磚並召喚裡面的生物，讀回比對，再加速時間確認村民仍然在職。**要先由使用者自己同意 [Minecraft EULA](https://aka.ms/MinecraftEULA)**：在 repo 的 `server/` 資料夾（已被忽略）建立 `eula.txt`，寫一行 `eula=true`。沒有這一行，程式會拒絕啟動；它不會代為建立。
 
 ```bash
 cargo run -p accept -- T1 --server --servers ../cache/servers \
-  --java21 <Java 21 的 java.exe> --java25 <Java 25 的 java.exe> [--only 1.21.4,26.4.1]
+  --java21 <Java 21 的 java.exe> --java25 <Java 25 的 java.exe> [--game <.minecraft>] [--only 1.21.4,26.4.1]
 ```
 
-伺服器只接受本機連線，一次開一個。測試世界在 `server/t1/`，每次重新產生；`server/server.properties` 會被覆寫。`--run` 可以換資料夾，請不要指向平常在用的伺服器。
+沒有某一版的 `server.jar` 時，加上 `--game` 就改用官方啟動器裝好的同一版（要啟動過一次）；遊戲本體也包含伺服器，只讀取，不會改動。`T4` 會讀 `<servers>/<版本>/registries.json`（官方資料產生器的 `--reports`），有這個檔案時，兩邊的清單要完全相同。
+
+伺服器只接受本機連線，一次開一個。測試世界在 `server/t1/`（`T4` 也用它），每次重新產生；`server/server.properties` 會被覆寫。`--run` 可以換資料夾，請不要指向平常在用的伺服器。
 
 ### 物品產生器的 MCP
 
@@ -92,8 +96,10 @@ claude mcp add --scope user anvilkit-items -- "<放主程式的資料夾>/anvilk
 | `describe_item` | `id, version` | 原版數值、適用附魔、上限與互斥。數值與屬性可以直接填回 `item`；`enchantments` 是清單，填的時候要寫成「ID → 等級」 |
 | `build_item` | `item, version, selector?` | 產生指令，附長度與提醒；有錯時一次列出每個欄位。`parse_item` 判定遊戲不會接受的內容，這裡也會拒絕 |
 | `parse_item` | `command, version` | 把現有指令讀成 `item`；有錯時列出每個位置。讀得懂但 `build_item` 會拒絕的，提醒 `not_buildable` |
+| `build_villager` | `villager, version, position?, selector?` | 村民商人的召喚指令、生怪蛋與 NBT。可以用的職業寫在 schema |
+| `build_spawner` | `spawner, version, position?, selector?` | 生怪磚的放置指令、物品與 NBT。可以用的生物和效果寫在 schema |
 
-`version` 都是必填，只接受支援的 21 個版本。`item` 的欄位就是 `crates/core/src/item.rs` 的 `Item`；給 Agent 的補充說明在 `crates/mcp/src/items.rs` 的 `DETAILS`，新增欄位時要一起寫，測試會檢查。
+`version` 都是必填，只接受支援的 21 個版本。`item` 的欄位就是 `crates/core/src/item.rs` 的 `Item`，`villager`、`spawner` 是 `entity.rs` 的 `Villager`、`Spawner`；給 Agent 的補充說明在 `crates/mcp/src/items.rs` 的 `DETAILS`，新增欄位時要一起寫，測試會檢查。
 
 讀不懂的訊息（例如被切成一半的表情符號）會回覆 JSON-RPC 錯誤 `-32700`，讀得到 `id` 時一起附上。屬性最多 625 條，附魔、`extra`、`hidden` 最多 250 項，避免一個異常的請求卡住整條連線。
 
@@ -144,13 +150,13 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 
 | 位置 | 內容 | 負責 |
 |---|---|---|
-| `crates/core/` | 中介格式、版本資料、編譯器、讀取遊戲檔案（各檔案的分工寫在 `src/lib.rs`） | T1；`parse.rs`、`search.rs`、`describe.rs` 是 T3；`tooltip.rs`、`look.rs` 是 T2 |
+| `crates/core/` | 中介格式、版本資料、編譯器、讀取遊戲檔案（各檔案的分工寫在 `src/lib.rs`） | T1；`parse.rs`、`search.rs`、`describe.rs` 是 T3；`tooltip.rs`、`look.rs` 是 T2；`entity*.rs`、`mobs.rs` 是 T4 |
 | `crates/theme/` | 介面的材質與字型：讀遊戲的，缺少的用自製的補上；內建字型在 `font/` | S1 |
 | `crates/mcp/` | `items.rs`、`arguments.rs`、`input.rs`、`map.rs`、`link.rs` | T3；後兩個是 J1 |
 | `crates/component/` | 元件的位置、核對、啟動 | J1 |
 | `component.lock.json` | 固定的元件版本、網址與雜湊；`scripts/check-lock.mjs` 核對 | J1、J4 |
 | `crates/accept/` | 〔機〕驗收，一個里程碑一個檔案；`cdp.rs` 可以操作 release 版的視窗 | 各里程碑 |
-| `src-tauri/src/commands/` | 介面呼叫的 command；`items.rs` 是 T2，`map.rs` 由 J1 新增 | T2、J1 |
+| `src-tauri/src/commands/` | 介面呼叫的 command；`items.rs` 是 T2，`entities.rs` 是 T4，`map.rs` 由 J1 新增 | T2、T4、J1 |
 | `src-tauri/src/mcasset.rs`、`theme.rs` | 提供遊戲 jar 裡的圖片，以及介面的材質與字型 | S1 |
 | `ui/src/kit/` | 介面元件，工具只從這裡取用 | S1 |
 | `ui/gallery/`、`ui/tests-pixel/` | 元件總表；像素、鍵盤、對比與捲動測試 | S1 |
@@ -170,6 +176,7 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 ### 物品產生器
 
 - 指令語法、說明框的行序與文字都由 Rust 決定，畫面只顯示。`preview_item` 一次算好指令和說明框，兩邊才不會是不同時候的內容。
+- 三個畫面在 `ui/src/tools/items/`：`item.ts` 是物品，`villager.ts`、`spawner.ts` 是村民商人與生怪磚，共用的骨架在 `entities.ts`、`shared.ts`。後兩個用 `Shell.edit` 借用物品畫面設定交易的物品和裝備，不另外做一份。
 - 說明框的字從使用者的語言檔讀；沒有遊戲時用 `tooltip.rs` 自己的字。工具畫不出來的元件（例如藥水的效果）會在說明框下面列出來。
 - `ui/tests-pixel/fake-game.ts` 產生自編的假遊戲，測試不需要安裝 Minecraft。
 

@@ -93,12 +93,12 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
       await wheel(100);
       const now = await layout();
       expect([i, now.cut]).toEqual([i, []]);
-      steps.push([now.seen[0], ...now.titles]);
+      steps.push([now.seen[0].replace("?", ""), ...now.titles]);
       if (i === 1) await screen.shot(`${theme}-箭頭-捲動`);
     }
     expect(steps).toEqual([["26.1.1", "26", "1.21"], ["1.21.11", "1.21"], ["1.21.6", "1.21"], ["1.21.1", "1.21", "1.20"], ["1.21.1", "1.21", "1.20"]]);
     await wheel(-100);
-    expect((await layout()).seen[0]).toBe("1.21.6");
+    expect((await layout()).seen[0].replace("?", "")).toBe("1.21.6");
     // 滑鼠在內容上停再久都不會關閉，離開後才關。
     await sleep(600);
     expect(await state()).toEqual([true, true]);

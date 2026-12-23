@@ -202,8 +202,11 @@ test("流浪商人沒有職業、外觀和等級", async () => {
   const jobs = () => all("button").map((b) => b.textContent!).filter((t) => /^(職業|外觀|等級)：/.test(t));
   expect(jobs()).toEqual(["職業：農夫", "外觀：不指定", "等級：1（最低）"]);
   await choose("種類：", "流浪商人");
-  await vi.waitFor(() => expect(value<Villager>().kind).toBe("wandering_trader"));
+  await vi.waitFor(() => expect(value<Villager>()).toEqual({ kind: "wandering_trader", trades: [{ buy: { id: "emerald" }, sell: { id: "bread" } }] }));
   expect(jobs()).toEqual([]);
+  // 換回來時，原來選的還在。
+  await choose("種類：", "村民");
+  await vi.waitFor(() => expect(value<Villager>().profession).toBe("farmer"));
 });
 
 test("錯誤和提醒用看得懂的欄位名稱與譯名", async () => {
@@ -240,6 +243,17 @@ test("匯入後欄位全部換掉，重置要先確認", async () => {
   button("清除").click();
   await vi.waitFor(() => expect(value<Villager>()).toEqual({ profession: "farmer", trades: [{ buy: { id: "emerald" }, sell: { id: "bread" } }] }));
   expect(input("座標").value).toBe("~ ~1 ~");
+});
+
+test("匯入沒有交易的村民，不會留下原來的交易和職業", async () => {
+  const { value } = await open("村民商人", { parse_villager: () => ({ value: { silent: true }, warnings: [] }) });
+  all<HTMLElement>(".kit-flyout-arrow")[0].click();
+  button("匯入指令").click();
+  type(input("指令"), "{Silent:1b}");
+  button("匯入").click();
+  await vi.waitFor(() => expect(value<Villager>()).toEqual({ silent: true }));
+  await vi.waitFor(() => expect(all(".kit-trade")).toHaveLength(0));
+  expect(button("職業：沒有")).toBeDefined();
 });
 
 // ---------- 生怪磚 ----------

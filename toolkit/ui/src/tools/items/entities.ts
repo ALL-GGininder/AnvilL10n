@@ -153,7 +153,7 @@ export function entityPage<T extends object>(shell: Shell, type: EntityKind<T>):
   // ---------- 箭頭選單與重置 ----------
 
   const menu = pageMenu(shell, () => importDialog(shell.version, type.example, type.parse, ({ value: read, position, selector, warnings }) => {
-    restore({ ...type.first(), ...read }, { position, selector });
+    restore(read, { position, selector });
     if (warnings.length > 0) notesDialog("已匯入，請留意", lines([], warnings, catalog, label, URGENT));
     else kit.toast("已匯入", type.title);
   }));

@@ -21,7 +21,11 @@ const cleanTrade = (trade: Trade): Trade => ({
 
 export const villagerPage = (shell: Shell): Page => entityPage<Villager>(shell, {
   kind: "villager", title: "村民商人", forms: { command: "召喚指令", give: "給予生怪蛋" }, first, view,
-  clean: (value) => tidy({ ...value, name: named(value.name), trades: (value.trades ?? []).map(cleanTrade) }),
+  clean: (value) => tidy({
+    ...value, name: named(value.name), trades: (value.trades ?? []).map(cleanTrade),
+    // 換成流浪商人時，欄位已經藏起來，換回來還要在，所以只是不送出。
+    ...(value.kind === "wandering_trader" ? { profession: undefined, biome: undefined, level: undefined } : {}),
+  }),
   preview: previewVillager, parse: parseVillager,
   example: "貼上 /summon villager…、給予生怪蛋的 /give，或 {…}",
 });

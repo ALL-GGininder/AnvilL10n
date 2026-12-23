@@ -1,7 +1,7 @@
 // 生怪磚的畫面（T4）：左側是生成的條件，中央是會生成的生物，右側是選取的生物。
 import { type Effect, type EquipSlot, type Item, type Light, type Mob, type Spawner, parseSpawner, previewSpawner } from "../../api";
 import * as kit from "../../kit";
-import { clean } from "./draft";
+import { clean, plainText } from "./draft";
 import { type Editor, type View, entityPage, extraEditor, flags, heading, inside, keepFocus, named, summary, tidy } from "./entities";
 import { levelText } from "./labels";
 import { type Page, type Shell, itemSearch, mobSearch, short } from "./shared";
@@ -104,7 +104,7 @@ function view(editor: Editor<Spawner>): View {
     const count = (n: number, words: string) => (n > 0 ? [words.replace("#", String(n))] : []);
     const on = [["baby", "幼年"], ["no_ai", "不會動"], ["invulnerable", "不會受傷"]].filter(([key]) => mob[key as keyof Mob]).map(([, label]) => label);
     return [
-      ...(mob.name?.text ? [`「${mob.name.text}」`] : []), ...(mob.health === undefined ? [] : [`血量 ${mob.health}`]),
+      ...(named(mob.name) ? [`「${plainText(mob.name!)}」`] : []), ...(mob.health === undefined ? [] : [`血量 ${mob.health}`]),
       ...count(Object.keys(equipment).length, "裝備 # 件"), ...count(effects.length, "效果 # 種"), ...count(Object.keys(attributes).length, "屬性 # 項"),
       ...on, ...count(Object.keys(own).length, "其他 NBT # 項")].join("、");
   };
