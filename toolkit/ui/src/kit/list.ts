@@ -202,9 +202,9 @@ export interface TableRow {
   text: string;
   translation: string;
   /** 這份譯文的版本，存檔時原樣交回，用來發現別人同時改了同一筆。 */
-  version?: number;
+  version?: number | string;
   /** 顯示在譯文下方的提醒或錯誤。 */
-  note?: { kind: "warning" | "error" | "done"; text: string };
+  note?: { kind: "info" | "warning" | "error" | "done"; text: string };
 }
 
 export interface TableOptions {
@@ -216,7 +216,7 @@ export interface TableOptions {
    * 改完一筆，使用者真的改了內容才會呼叫。`version` 是**開始編輯時**的版本，直接當成 `edit_text` 的
    * `base_version`；不要改用現在的版本，否則會蓋掉編輯期間 Agent 交回的譯文。
    */
-  onEdit(id: string, translation: string, version?: number): void;
+  onEdit(id: string, translation: string, version?: number | string): void;
   onSelect?(index: number): void;
   /** 沒有任何資料時顯示的說明。 */
   empty?: string;
@@ -284,7 +284,7 @@ export function translationTable(options: TableOptions): TableControl {
     ids.set(node, data.id);
     const translation = cell(3, text(data.translation, "normal", { wrap: true }));
     if (data.note) {
-      translation.append(el("div", { className: "kit-message" }, icon(data.note.kind), text(data.note.text, data.note.kind, { wrap: true })));
+      translation.append(el("div", { className: "kit-message" }, icon(data.note.kind), text(data.note.text, data.note.kind === "info" ? "muted" : data.note.kind, { wrap: true })));
     }
     node.append(cell(1, text(data.where, "muted", { wrap: true })), cell(2, text(data.text, "soft", { wrap: true })), translation);
     return node;

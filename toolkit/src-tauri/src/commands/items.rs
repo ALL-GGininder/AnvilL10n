@@ -1,7 +1,50 @@
 //! 物品產生器的 command（T2）。
 
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+
 use anvilkit_core::data::{VERSIONS, VersionInfo};
+use anvilkit_core::describe::{Description, NotFound};
+use anvilkit_core::look::{Look, look};
+use anvilkit_core::search::{Hit, Names};
+use anvilkit_core::tooltip::{Catalog, CatalogAttribute, CatalogEnchantment, Tooltip, catalog, tooltip};
 use anvilkit_core::{BuildOptions, Built, FieldError, Item, ParseError, Parsed};
+use serde::Serialize;
+use tauri::State;
+
+use crate::mcasset::Assets;
+use crate::theme;
+
+/// 上一次讀到的譯名。語言檔有好幾 MB，連續編輯同一個版本時不必重讀。
+#[derive(Default)]
+pub struct Translations(Mutex<Option<Known>>);
+
+struct Known {
+    game: PathBuf,
+    version: String,
+    names: Arc<Names>,
+}
+
+impl Translations {
+    /// 失敗時是給人看的原因。只記成功的，所以使用者中途裝好遊戲或換資料夾，下一次就會用到。
+    fn load(&self, version: &str) -> Result<Arc<Names>, String> {
+        let game = theme::game().map_err(|e| e.to_string())?;
+        // 前一次讀取當掉時，內容可以直接丟掉重讀。
+        let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = known.as_ref().filter(|k| k.version == version && k.game == game.root()) {
+            return Ok(known.names.clone());
+        }
+        let names = Arc::new(Names::load(&game, version).map_err(|e| e.to_string())?);
+        *known = Some(Known { game: game.root().into(), version: version.into(), names: names.clone() });
+        Ok(names)
+    }
+}
+
+/// 物品的貼圖。和譯名用同一個遊戲版本，沒有譯名時用最新的。
+fn appearance(assets: &Assets, names: Option<&Names>, id: &str) -> Look {
+    let version = names.map_or("latest", |names| &names.version);
+    look(id, |path| assets.read(&format!("{version}/{path}")).ok())
+}
 
 /// 支援的版本，舊的在前。
 #[tauri::command]
@@ -17,4 +60,115 @@ pub fn build_item(item: Item, version: String, options: Option<BuildOptions>) ->
 #[tauri::command(async)]
 pub fn parse_item(command: String, version: String) -> Result<Parsed, ParseError> {
     anvilkit_core::parse_item(&command, &version)
+}
+
+/// 畫面要的附魔、屬性清單，以及譯名與圖示來自哪個遊戲版本。
+#[derive(Serialize)]
+pub struct CatalogReply {
+    enchantments: Vec<CatalogEnchantment>,
+    attributes: Vec<CatalogAttribute>,
+    source: Source,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Source {
+    Game {
+        version: String,
+    },
+    /// 不能用中文搜尋的原因和下一步。`game` 是有沒有找到遊戲。
+    Missing {
+        reason: String,
+        game: bool,
+    },
+}
+
+fn unsupported(version: &str) -> String {
+    format!("不支援版本「{version}」。請在右上角選擇清單裡的版本。")
+}
+
+#[tauri::command(async)]
+pub fn item_catalog(version: String, translations: State<'_, Translations>) -> Result<CatalogReply, String> {
+    let names = translations.load(&version);
+    let Catalog { enchantments, attributes } =
+        catalog(&version, names.as_deref().ok()).ok_or_else(|| unsupported(&version))?;
+    let source = match names {
+        Ok(names) => Source::Game { version: names.version.clone() },
+        Err(reason) => Source::Missing { reason, game: theme::game().is_ok() },
+    };
+    Ok(CatalogReply { enchantments, attributes, source })
+}
+
+#[derive(Serialize)]
+pub struct SearchReply {
+    total: usize,
+    approximate: bool,
+    items: Vec<ShownHit>,
+}
+
+#[derive(Serialize)]
+pub struct ShownHit {
+    id: String,
+    name: Option<String>,
+    look: Look,
+}
+
+#[tauri::command(async)]
+pub fn search_items(
+    query: String,
+    version: String,
+    limit: usize,
+    translations: State<'_, Translations>,
+    assets: State<'_, Assets>,
+) -> Result<SearchReply, String> {
+    let names = translations.load(&version);
+    let names = names.as_deref().ok();
+    let found = anvilkit_core::search_items(&query, &version, names, limit).map_err(|e| e.to_string())?;
+    let items =
+        found.items.into_iter().map(|Hit { id, name }| ShownHit { look: appearance(&assets, names, &id), id, name });
+    Ok(SearchReply { total: found.total, approximate: found.approximate, items: items.collect() })
+}
+
+#[derive(Serialize)]
+pub struct DescriptionReply {
+    description: Description,
+    look: Look,
+}
+
+#[tauri::command(async)]
+pub fn describe_item(
+    id: String,
+    version: String,
+    translations: State<'_, Translations>,
+    assets: State<'_, Assets>,
+) -> Result<DescriptionReply, NotFound> {
+    let names = translations.load(&version);
+    let names = names.as_deref().ok();
+    let description = anvilkit_core::describe_item(&id, &version, names)?;
+    Ok(DescriptionReply { look: appearance(&assets, names, &description.id), description })
+}
+
+/// 指令和說明框由同一次呼叫算出，畫面上的兩邊才不會是不同時候的內容。
+#[derive(Serialize)]
+pub struct Preview {
+    /// 有錯誤時是 `None`。
+    built: Option<Built>,
+    errors: Vec<FieldError>,
+    tooltip: Tooltip,
+}
+
+#[tauri::command(async)]
+pub fn preview_item(
+    item: Item,
+    version: String,
+    options: Option<BuildOptions>,
+    translations: State<'_, Translations>,
+) -> Result<Preview, String> {
+    let names = translations.load(&version);
+    let tooltip = tooltip(&item, &version, names.as_deref().ok()).ok_or_else(|| unsupported(&version))?;
+    let (built, errors) = match anvilkit_core::build_item(&item, &version, &options.unwrap_or_default()) {
+        Ok(built) => (Some(built), vec![]),
+        Err(errors) => (None, errors),
+    };
+    Ok(Preview { built, errors, tooltip })
 }

@@ -1,0 +1,359 @@
+// 物品產生器的畫面邏輯。主程式的回答由測試給；真的 Rust 由 tests-pixel/items.test.ts 檢查。
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import type { Built, Catalog, Enchantment, FieldError, Item, Notice, Preview } from "../src/api";
+import { type Draft, clean, isTouched, notes, previewer } from "../src/tools/items/draft";
+import { enchantmentPanel } from "../src/tools/items/enchantments";
+import { items } from "../src/tools/items";
+import { extrude, turning } from "../src/tools/items/model";
+import { loreEditor } from "../src/tools/items/texts";
+
+beforeAll(() => {
+  Element.prototype.scrollIntoView ??= () => {};
+  Element.prototype.setPointerCapture ??= () => {};
+});
+beforeEach(() => { document.body.replaceChildren(); localStorage.clear(); });
+afterEach(clearMocks);
+
+const enchantment = (id: string, name: string, exclusive: string[] = []): Enchantment => ({ id, name, max_level: 5, curse: false, exclusive });
+const catalog: Catalog = {
+  enchantments: [enchantment("sharpness", "測試鋒利", ["smite"]), enchantment("smite", "測試剋星", ["sharpness"]), enchantment("unbreaking", "測試耐久")],
+  attributes: [{ id: "max_health", name: "測試生命" }], source: { game: { version: "98.1" } },
+};
+const draft = (item: Partial<Item> = {}): Draft => ({
+  item: { id: "iron_sword", ...item }, version: "1.0", selector: "@p", form: "command", catalog,
+  native: { id: "iron_sword", max_stack_size: 1, enchantments: [{ id: "sharpness" }, { id: "smite" }], look: { layers: [], flat: false } } as unknown as Draft["native"],
+});
+const built = (command: string, warnings: Notice[] = []): Built => ({ command, argument: "參數", stack_snbt: "實體", length_utf16: command.length, warnings });
+const preview = (errors: FieldError[], warnings: Notice[] = []): Preview => ({ built: errors.length > 0 ? null : built("指令", warnings), errors, tooltip: { lines: [], glint: false } });
+const press = (node: Element, key: string) => {
+  const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+  node.dispatchEvent(event);
+  return event;
+};
+const type = (input: HTMLInputElement, value: string) => {
+  input.value = value;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+};
+const button = (name: string) => [...document.querySelectorAll("button")].findLast((b) => b.textContent === name)!;
+
+// ---------- 編輯中的物品 ----------
+
+test("沒有填的欄位不送出，明確關閉的光澤要送出", () => {
+  expect(clean({
+    id: "stone", custom_name: { text: "" }, lore: [{ text: "甲" }, { text: "" }, { text: "乙" }, { text: "" }], enchantments: {},
+    base_stats: { attack_damage: undefined }, unbreakable: false, hidden: [], glint: false, damage: undefined,
+  })).toEqual({ id: "stone", lore: [{ text: "甲" }, { text: "" }, { text: "乙" }], glint: false });
+  expect(isTouched({ id: "stone", count: 1, unbreakable: false })).toBe(false);
+  expect(isTouched({ id: "stone", count: 2 })).toBe(true);
+});
+
+test("訊息：錯誤在前，指令方塊的提醒其次，欄位用看得懂的名稱", () => {
+  const warnings = [{ field: "enchantments.minecraft:sharpness", code: "above_max", message: "太高" }, { field: "", code: "use_command_block", message: "太長" }];
+  expect(notes(preview([], warnings), catalog).map((n) => n.text)).toEqual(["太長", "測試鋒利：太高"]);
+  const errors = [{ field: "lore.1", message: "壞了" }, { field: "attributes.0.amount", message: "壞了" }, { field: "count", message: "數量不對" }, { field: "extra.foo", message: "「foo」不能用" }];
+  expect(notes(preview(errors), catalog)).toMatchObject([
+    { kind: "error", text: "敘述第 2 行：壞了" }, { text: "第 1 條屬性加成：壞了" }, { text: "數量：數量不對" }, { text: "「foo」不能用" }]);
+});
+
+test("連續修改時一次只問一個，只顯示最後的內容", async () => {
+  const asked: { id: string; answer: (value: Preview) => void }[] = [];
+  mockIPC((_, args) => new Promise((answer) => { asked.push({ id: (args as { item: Item }).item.id, answer }); }));
+  const now = draft();
+  const show = vi.fn();
+  const { refresh, settled } = previewer(() => now, show, () => {});
+  for (const id of ["a", "b", "c", "d"]) { now.item = { id }; refresh(); }
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  asked[0].answer(preview([]));
+  await vi.waitFor(() => expect(asked).toHaveLength(2));
+  expect(show).not.toHaveBeenCalled();
+  const last = preview([]);
+  asked[1].answer(last);
+  await settled();
+  expect(asked.map(({ id }) => id)).toEqual(["a", "d"]);
+  expect(show.mock.calls).toEqual([[last]]);
+});
+
+// ---------- 附魔 ----------
+
+function panel(start: Draft) {
+  const set = vi.fn();
+  const control = enchantmentPanel(() => start, set);
+  document.body.append(control.node);
+  control.draw();
+  const row = (id: string) => control.node.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
+  return { set, row, ...control };
+}
+const words = () => [...document.querySelectorAll("dialog .kit-message")].map((m) => [m.classList.contains("kit-error") ? "錯誤" : "提醒", m.textContent]);
+
+test("附魔彈窗：互斥與超過原生上限只提醒，超過 255 不能套用", () => {
+  const { set, row } = panel(draft({ enchantments: { "minecraft:sharpness": 5 } }));
+  row("smite").click();
+  const level = document.querySelector<HTMLInputElement>("dialog input")!;
+  expect(words()).toEqual([["提醒", expect.stringContaining("「測試鋒利」")]]);
+  type(level, "10");
+  expect(words().map(([kind]) => kind)).toEqual(["提醒", "提醒"]);
+  expect(button("套用").disabled).toBe(false);
+  for (const wrong of ["256", "0", "1.5", "", "abc"]) {
+    type(level, wrong);
+    expect([wrong, words()[0][0], button("套用").disabled]).toEqual([wrong, "錯誤", true]);
+    press(level, "Enter");
+    expect(set).not.toHaveBeenCalled();
+  }
+  type(level, "255");
+  button("套用").click();
+  expect(set.mock.calls).toEqual([["smite", 255]]);
+});
+
+test("附魔彈窗按 Enter 套用後，同一次按鍵不會再按到清單", () => {
+  const { set, row } = panel(draft());
+  row("sharpness").click();
+  const event = press(document.querySelector("dialog input")!, "Enter");
+  expect(event.defaultPrevented).toBe(true);
+  expect(set.mock.calls).toEqual([["sharpness", 5]]);
+  expect(document.querySelector("dialog")).toBeNull();
+});
+
+test("拖到物品上：沒有的直接加到原生上限，已經有的改等級，可以移除", () => {
+  const { set, drop } = panel(draft({ enchantments: { sharpness: 3 } }));
+  drop("unbreaking");
+  expect(set.mock.calls).toEqual([["unbreaking", 5]]);
+  drop("sharpness");
+  expect(document.querySelector<HTMLInputElement>("dialog input")!.value).toBe("3");
+  button("移除").click();
+  expect(set).toHaveBeenLastCalledWith("sharpness", null);
+});
+
+test("匯入的不明附魔也列在清單裡，才能移除", () => {
+  const { row } = panel(draft({ enchantments: { "pack:own": 2 } }));
+  expect(row("pack:own").textContent).toContain("II");
+});
+
+// ---------- 敘述 ----------
+
+test("敘述：一列一行，貼上多行會分開，空的一列按退格就刪掉", () => {
+  const changed = vi.fn();
+  const editor = loreEditor(changed);
+  document.body.append(editor);
+  const rows = () => [...editor.querySelectorAll("input")];
+  const lines = () => changed.mock.lastCall![0].map((line: { text: string }) => line.text);
+  type(rows()[0], "第一行");
+  expect([rows().length, lines()]).toEqual([2, ["第一行"]]);
+
+  rows()[1].focus();
+  const pasted = Object.assign(new Event("paste", { bubbles: true, cancelable: true }), { clipboardData: { getData: () => "二\r\n三\n四" } });
+  rows()[1].dispatchEvent(pasted);
+  expect(pasted.defaultPrevented).toBe(true);
+  expect(lines()).toEqual(["第一行", "二", "三", "四"]);
+  expect(rows()).toHaveLength(5);
+
+  type(rows()[2], "");
+  press(rows()[2], "Backspace");
+  expect(lines()).toEqual(["第一行", "二", "四"]);
+});
+
+// ---------- 3D ----------
+
+test("擠出厚度：每個邊緣補一片側面，兩點之間不補", () => {
+  const faces = (solid: string[]) => {
+    const points = extrude((x, y) => solid[y]?.[x] === "#", solid.length);
+    expect(points.length % 36).toBe(0);
+    // 扣掉正面與背面。
+    return points.length / 36 - 2;
+  };
+  expect(faces(["..", ".."])).toBe(0);
+  expect(faces(["#.", ".."])).toBe(4);
+  expect(faces(["##", ".."])).toBe(6);
+  expect(faces(["##", "##"])).toBe(8);
+});
+
+test("旋轉：正面看到正面，左右轉半圈後左右相反", () => {
+  const turn = (m: number[], [x, y, z]: number[]) => [0, 1, 2].map((i) => Math.round((m[i] * x + m[3 + i] * y + m[6 + i] * z) * 1000) / 1000 + 0);
+  expect(turn(turning(0, 0), [1, 2, 3])).toEqual([1, 2, 3]);
+  expect(turn(turning(Math.PI, 0), [1, 0, 1])).toEqual([-1, 0, -1]);
+  // 往右拖，正面朝右；往下拖，正面朝下。
+  expect(turn(turning(Math.PI / 2, 0), [0, 0, 1])).toEqual([1, 0, 0]);
+  expect(turn(turning(0, Math.PI / 2), [0, 0, 1])).toEqual([0, -1, 0]);
+});
+
+// ---------- 整個畫面 ----------
+
+function mount(changes: Record<string, (args: any) => unknown> = {}) {
+  const answers: Record<string, (args: any) => unknown> = {
+    versions: () => [{ version: "1.0", syntax: "a", support: "verified" }, { version: "2.0", syntax: "b", support: "inferred" }],
+    item_catalog: () => catalog,
+    describe_item: ({ id }) => ({ description: { ...draft().native, id, name: `測試${id}` }, look: { layers: [], flat: false } }),
+    preview_item: ({ item, version }) => ({ built: built(`${version} ${JSON.stringify(item)}`), errors: [], tooltip: { lines: [[{ text: item.id, color: "white" }]], glint: false } }),
+    ...changes,
+  };
+  mockIPC((command, args) => {
+    if (command.startsWith("plugin:")) return null;
+    if (!answers[command]) throw new Error(`沒有預期的呼叫：${command}`);
+    return answers[command](args);
+  });
+  const [body, tools] = [document.createElement("div"), document.createElement("div")];
+  document.body.append(body, tools);
+  items.mount(body, tools, { setProgress() {} });
+  const command = () => [...body.querySelectorAll("input")].find((i) => i.ariaLabel === "指令")!.value;
+  return { body, tools, command };
+}
+
+test("版本選單把每個版本標成已驗證或推定，新的在前", async () => {
+  const { tools, command } = mount();
+  await vi.waitFor(() => expect(command()).toContain("2.0"));
+  [...tools.querySelectorAll("button")].find((b) => b.textContent!.startsWith("指令版本"))!.click();
+  const listed = [...document.querySelectorAll("[role=option]")].map((o) => o.textContent);
+  expect(listed).toEqual(["2.0推定", "1.0已驗證"]);
+  document.querySelectorAll<HTMLElement>("[role=option]")[1].click();
+  await vi.waitFor(() => expect(command()).toContain("1.0"));
+  expect(localStorage.getItem("items-version")).toBe("1.0");
+});
+
+test("有錯誤時不顯示指令，也不能複製", async () => {
+  const { body } = mount({ preview_item: () => preview([{ field: "count", message: "太多" }]) });
+  await vi.waitFor(() => expect(body.querySelector(".kit-error")?.textContent).toBe("數量：太多"));
+  expect(button("複製指令").disabled).toBe(true);
+});
+
+test("複製失敗時選取指令，請使用者自己按 Ctrl+C", async () => {
+  const { command } = mount();
+  await vi.waitFor(() => expect(command()).not.toBe(""));
+  vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("不行"));
+  button("複製指令").click();
+  await vi.waitFor(() => expect(document.querySelector(".kit-toast")?.textContent).toContain("Ctrl+C"));
+  expect((document.activeElement as HTMLInputElement).value).toBe(command());
+});
+
+test("主程式沒有回應時說明原因", async () => {
+  const { body } = mount({ versions: () => { throw new Error("中斷"); } });
+  await vi.waitFor(() => expect(body.textContent).toContain("中斷"));
+});
+
+const input = (body: Element, label: string) => [...body.querySelectorAll("input")].find((i) => i.ariaLabel === label)!;
+const saidIn = (body: Element) => body.querySelector(".kit-at-footer .kit-message")?.textContent;
+const invalid = (body: Element, label: string) => input(body, label).getAttribute("aria-invalid") === "true";
+
+test.each([
+  ["數量", "abc", "數量：這裡只能填數字"], ["數量", "1.5", "數量：要填整數"], ["數量", "-3", "數量：至少是 1"],
+  ["損耗", "99999999999", "損耗：數字太大"], ["堆疊上限", "0x10", "堆疊上限：這裡只能填數字"],
+  ["自訂模型資料的數字", "1, 二", "自訂模型資料：這裡只能填數字"],
+])("%s填「%s」：不輸出舊指令，說明原因；改別的欄位後仍然標著，改對才恢復", async (label, typed, reason) => {
+  const sent: Item[] = [];
+  const { body, command } = mount({
+    preview_item: ({ item }) => { sent.push(item); return { built: built(`指令 ${JSON.stringify(item)}`), errors: [], tooltip: { lines: [[{ text: item.custom_name?.text ?? item.id, color: "white" }]], glint: false } }; },
+  });
+  await vi.waitFor(() => expect(command()).toContain("iron_sword"));
+  type(input(body, label), "1");
+  await vi.waitFor(() => expect(command()).not.toBe(""));
+  type(input(body, label), typed);
+  const blocked = () => {
+    expect(saidIn(body)).toContain(reason);
+    expect([command(), button("複製指令").disabled, invalid(body, label)]).toEqual(["", true, true]);
+  };
+  await vi.waitFor(blocked);
+
+  // 說明框照樣跟著其他欄位更新。
+  type(input(body, "名稱"), "自編之劍");
+  await vi.waitFor(() => expect(body.querySelector(".kit-tip-line")!.textContent).toBe("自編之劍"));
+  blocked();
+  expect(JSON.stringify(sent)).not.toMatch(/abc|1\.5|-3|99999999999/);
+
+  type(input(body, label), "2");
+  await vi.waitFor(() => expect(command()).toContain("自編之劍"));
+  expect([button("複製指令").disabled, invalid(body, label), saidIn(body)]).toEqual([false, false, undefined]);
+});
+
+test("耐久上限打小數時也說明原因", async () => {
+  const { body, command } = mount();
+  await vi.waitFor(() => expect(command()).not.toBe(""));
+  press(input(body, "耐久上限"), "Enter");
+  const typing = body.querySelector<HTMLInputElement>(".kit-typing [role=spinbutton]")!;
+  type(typing, "1.5");
+  press(typing, "Enter");
+  await vi.waitFor(() => expect(saidIn(body)).toContain("耐久上限：要填整數"));
+  expect(command()).toBe("");
+});
+
+test("剛換版本就複製：等新的指令，不會複製到舊的", async () => {
+  let release = () => {};
+  const { tools, command } = mount({
+    item_catalog: ({ version }) => (version === "1.0" ? new Promise((done) => { release = () => done(catalog); }) : catalog),
+  });
+  await vi.waitFor(() => expect(command()).toContain("2.0"));
+  const copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  [...tools.querySelectorAll("button")].find((b) => b.textContent!.startsWith("指令版本"))!.click();
+  document.querySelectorAll<HTMLElement>("[role=option]")[1].click();
+  button("複製指令").click();
+  await new Promise((done) => setTimeout(done, 20));
+  expect(copied).not.toHaveBeenCalled();
+  release();
+  await vi.waitFor(() => expect(copied).toHaveBeenCalledOnce());
+  expect(copied.mock.calls[0][0]).toMatch(/^1\.0 /);
+});
+
+test("版本的資料晚一點才到時，正在打的物品名稱和搜尋結果都還在", async () => {
+  let release = () => {};
+  const { body, tools, command } = mount({
+    item_catalog: ({ version }) => (version === "1.0" ? new Promise((done) => { release = () => done(catalog); }) : catalog),
+    search_items: () => ({ items: [{ id: "bow", name: "弓", look: { layers: [], flat: false } }], total: 1, approximate: false }),
+  });
+  await vi.waitFor(() => expect(command()).toContain("2.0"));
+  [...tools.querySelectorAll("button")].find((b) => b.textContent!.startsWith("指令版本"))!.click();
+  document.querySelectorAll<HTMLElement>("[role=option]")[1].click();
+  const search = body.querySelector<HTMLInputElement>("[role=combobox]")!;
+  search.focus();
+  search.value = "bow";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  await vi.waitFor(() => expect(document.querySelector("[role=option]")).not.toBeNull());
+  release();
+  await vi.waitFor(() => expect(command()).toContain("1.0"));
+  expect([document.activeElement, search.value]).toEqual([search, "bow"]);
+  expect(document.querySelector("[role=option]")).not.toBeNull();
+});
+
+test("換了物品，原版數值晚一點才到時，附魔清單仍會重新分組", () => {
+  const start = draft();
+  const { draw, node } = panel(start);
+  const heading = () => [...node.querySelectorAll(".kit-scroll > .t")].map((t) => t.textContent);
+  expect(heading()).toEqual(["其他附魔"]);
+  start.item = { id: "stone" };
+  draw();
+  start.native = { ...start.native!, id: "stone", enchantments: [] };
+  draw();
+  expect(heading()).toEqual([]);
+});
+
+test("屬性彈窗：不是數字時停用「套用」並說明，做完後焦點回到清單", async () => {
+  const { body, command } = mount();
+  await vi.waitFor(() => expect(command()).not.toBe(""));
+  const add = button("新增屬性");
+  add.focus();
+  add.click();
+  const value = input(document.querySelector("dialog")!, "數值");
+  for (const wrong of ["abc", ""]) {
+    type(value, wrong);
+    expect([words()[0], button("套用").disabled]).toEqual([["錯誤", expect.stringContaining("數值")], true]);
+    press(value, "Enter");
+    expect(document.querySelector("dialog")).not.toBeNull();
+  }
+  type(value, "6");
+  expect(words()).toEqual([]);
+  press(value, "Enter");
+  expect(document.activeElement).toBe(button("新增屬性"));
+  const made = [...body.querySelectorAll<HTMLElement>(".kit-entry")].find((b) => b.textContent!.includes("測試生命"))!;
+  made.focus();
+  made.click();
+  type(input(document.querySelector("dialog")!, "數值"), "8");
+  button("套用").click();
+  expect(document.activeElement!.textContent).toContain("+8");
+});
+
+test("附魔的訊息用譯名；有設定被省略的提醒排在前面", () => {
+  const warnings = [
+    { field: "enchantments.sharpness", code: "over_native_max", message: "太高" },
+    { field: "enchantments.smite", code: "exclusive", message: "原版不能同時有「sharpness」和「smite」；指令可以。" },
+    { field: "enchantments.lunge", code: "unsupported", message: "1.0 沒有「lunge」這個附魔。已省略。" },
+  ];
+  expect(notes(preview([], warnings), catalog).map((n) => n.text)).toEqual([
+    "1.0 沒有「lunge」這個附魔。已省略。", "測試鋒利：太高", "原版不能同時有「測試鋒利」和「測試剋星」；指令可以。"]);
+});

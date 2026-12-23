@@ -9,6 +9,16 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Networking_WinHttp",
+  "Win32_Storage_FileSystem",
+  "Win32_System_SystemInformation",
+] }
+zip.workspace = true
 
 [dev-dependencies]
+anvilkit-core.workspace = true
+fake-component.workspace = true
 tempfile.workspace = true

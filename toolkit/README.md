@@ -1,6 +1,6 @@
 # AnvilKit（暫名）
 
-Minecraft Java 版的工具包：物品產生器和地圖翻譯的圖形介面，以及給 Agent 用的 MCP 入口。目前物品產生器的 MCP 可以用了，圖形介面和地圖翻譯還在做。
+Minecraft Java 版的工具包：物品產生器和地圖翻譯的圖形介面，以及給 Agent 用的 MCP 入口。地圖翻譯是另外安裝的元件（Python），還沒有正式的下載。
 
 約定在 [介面規格](../docs/介面規格.md)，各里程碑的驗收結果在 [docs/acceptance/](../docs/acceptance/)。
 
@@ -30,7 +30,9 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `npm test` | 型別檢查與介面測試 |
 | `npm run gallery` | 元件總表：開啟印出的網址，看得到每個元件和樣板畫面 |
 | `npm run test:pixels` | 用 Edge 逐像素比對元件與文字，並測鍵盤、焦點、對比，約 2 分鐘 |
-| `npm run test:app` | 在主程式的視窗裡測材質載入與表格捲動，約 1 分鐘；會開視窗，要先 `npm run pack` |
+| `npm run test:app` | 在主程式的視窗裡測全部，約 8 分鐘；會開視窗，要先 `npm run pack` |
+| `npm run test:app -- items` | 在真正的視窗裡操作物品產生器，兩種介面風格各一次；自己建置，不用先 `pack` |
+| `npm run test:app -- map` | 在真正的視窗裡走完地圖翻譯，用假元件，兩種介面風格各一次；自己建置。設定 `ANVILKIT_SHOTS=<資料夾>` 會留下截圖 |
 | `npm run pack` | 建置 release 版，放到 `dist/AnvilKit/` |
 | `cargo run -p accept -- T0` | 對 `dist/AnvilKit/` 做〔機〕驗收，約 2 分鐘，會開啟視窗 |
 | `cargo run -p accept -- S1` | 確認本機遊戲的材質都讀得到，要公開的檔案裡沒有官方材質與字型 |
@@ -39,7 +41,7 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `cargo run -p accept -- data …` | 重新產生內附的版本資料，見下方「版本資料」 |
 | `cargo run -p accept -- T0 --claude` | 再加上用 Claude Code 實際呼叫一次；要先登入 `claude`，會用掉一點額度 |
 
-**要散布的檔案一律由 `npm run pack` 產生**，不要直接複製 `target/release/`：
+**要散布的檔案一律由 `npm run pack` 產生**，不要直接複製 `target/release/`。量執行檔大小也用它：直接 `cargo build` 不會拿掉沒用到的 tauri 指令，會大將近 1 MB。
 
 - `anvilkit.exe` 旁邊一定要有 `WebView2Loader.dll`，否則連 `mcp` 模式都打不開。
 - 直接建置的執行檔會含有這台電腦的使用者名稱（原始碼路徑），`pack` 會換掉並檢查。
@@ -71,7 +73,7 @@ cargo run -p accept -- T1 --server --servers ../cache/servers \
 Agent 的設定指向主程式。以 Claude Code 為例：
 
 ```bash
-claude mcp add anvilkit-items -- "<放主程式的資料夾>/anvilkit.exe" mcp items
+claude mcp add --scope user anvilkit-items -- "<放主程式的資料夾>/anvilkit.exe" mcp items
 ```
 
 | 工具 | 參數 | 用途 |
@@ -96,6 +98,21 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 - `--claude` 由 Claude Code 回答 `t3/tasks.json` 的 5 題，會用掉一些額度。登入過期或額度用完時說明原因並停止，不重試。
 - `--server` 的參數和 T1 相同，把示範指令和 5 題的答案放進伺服器再讀回；要先由使用者同意 EULA。
 
+### 地圖翻譯元件
+
+元件由主程式核對、啟動和關閉，約定在介面規格第 3、4 節。
+
+- **測試版的安裝**：`component.lock.json` 沒有網址時，畫面提供從本機壓縮檔或資料夾安裝；有網址時只提供下載。
+- **假元件**：`cargo run -p fake-component --example pack -- <資料夾或 .zip> <版本> [選項=JSON]…`。選項列在 `crates/fake-component/src/lib.rs`，可以模擬當機（啟動時、呼叫工具時、背景工作做到一半）、沒有回應、協定不合、還原時成品被占用；`exec` 可以改接 Python 原始碼。
+- 資料放在 `%LOCALAPPDATA%\AnvilKit`：
+
+| 位置 | 內容 |
+|---|---|
+| `components/` | 元件，只留目前和前一版；正在使用的不刪 |
+| `workspaces/` | 地圖，可以在「設定」換位置 |
+| `settings.json` | 遊戲與地圖資料夾、介面大小、表格字型、看過隱私說明沒有 |
+| `logs/` | 元件的記錄，介面和 Agent 各一份，超過 1 MB 換新檔並留一份舊的 |
+
 ## 執行
 
 | 指令 | 用途 |
@@ -110,7 +127,7 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 
 | 位置 | 內容 | 負責 |
 |---|---|---|
-| `crates/core/` | 中介格式、版本資料、編譯器、讀取遊戲檔案（各檔案的分工寫在 `src/lib.rs`） | T1；`parse.rs`、`search.rs`、`describe.rs` 是 T3 |
+| `crates/core/` | 中介格式、版本資料、編譯器、讀取遊戲檔案（各檔案的分工寫在 `src/lib.rs`） | T1；`parse.rs`、`search.rs`、`describe.rs` 是 T3；`tooltip.rs`、`look.rs` 是 T2 |
 | `crates/theme/` | 介面的材質與字型：讀遊戲的，缺少的用自製的補上；內建字型在 `font/` | S1 |
 | `crates/mcp/` | `items.rs`、`arguments.rs`、`input.rs`、`map.rs`、`link.rs` | T3；後兩個是 J1 |
 | `crates/component/` | 元件的位置、核對、啟動 | J1 |
@@ -132,6 +149,12 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 - 黃、紅、綠的字只放在深色背景；淺灰面板（`panel("container")`）上的字用 `ink`。
 - 倍率只有 2 倍和 4 倍（`setScale`）。
 - **譯文表格存檔**：`onEdit(id, 譯文, version)` 的 `version` 是開始編輯時的版本，直接當成 `edit_text` 的 `base_version`。資料變了就呼叫 `refresh(筆數)`，捲動位置、選取的列和正在打的字都會保留。
+
+### 物品產生器
+
+- 指令語法、說明框的行序與文字都由 Rust 決定，畫面只顯示。`preview_item` 一次算好指令和說明框，兩邊才不會是不同時候的內容。
+- 說明框的字從使用者的語言檔讀；沒有遊戲時用 `tooltip.rs` 自己的字。工具畫不出來的元件（例如藥水的效果）會在說明框下面列出來。
+- `ui/tests-pixel/fake-game.ts` 產生自編的假遊戲，測試不需要安裝 Minecraft。
 
 新增材質時，`crates/theme/src/lib.rs` 和 `crates/theme/tests/textures.json` 都要填路徑；後者是測試用的另一份對照表，用來發現取錯圖。
 

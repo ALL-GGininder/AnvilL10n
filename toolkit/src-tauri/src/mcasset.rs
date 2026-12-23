@@ -25,7 +25,13 @@ struct Open {
 }
 
 impl Assets {
-    fn read(&self, path: &str) -> Result<Vec<u8>, GameError> {
+    /// 換了遊戲資料夾，下次重新開啟。
+    pub fn forget(&self) {
+        *self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    /// `path` 是 `<版本>/<jar 裡的路徑>`。
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, GameError> {
         let missing = || GameError::NoFile(path.into());
         let (version, name) = path.trim_start_matches('/').split_once('/').ok_or_else(missing)?;
         if !name.starts_with("assets/") {

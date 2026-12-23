@@ -1,6 +1,17 @@
 //! 外部元件（地圖翻譯）的位置、核對與啟動方式（介面規格第 2、4 節）。
 //!
-//! 目前只有「找到已安裝的元件，組出啟動指令」。安裝、雜湊核對、清理由 J1 在這個 crate 補上。
+//! | 檔案 | 內容 |
+//! |---|---|
+//! | `lib.rs` | 找到已安裝的元件，組出啟動指令 |
+//! | `install.rs` | 下載、核對、解開、換掉舊的、清理 |
+//! | `download.rs` | 用 WinHTTP 下載 |
+//! | `log.rs` | 元件的記錄檔 |
+//! | `settings.rs` | 使用者的設定 |
+
+mod download;
+mod install;
+mod log;
+mod settings;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -10,8 +21,14 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
+pub use install::{InstallError, Installer, Source, clean};
+pub use settings::{Scale, Settings, TableFont, check_writable};
+
 /// 測試與開發用：換掉 `%LOCALAPPDATA%\AnvilKit`。
 pub const HOME_ENV: &str = "ANVILKIT_HOME";
+
+/// 主程式沒有主控台，啟動子程序時不加這個旗標會跳出黑色視窗。
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 主程式固定要用的元件版本（計畫 3.2）。
 pub static LOCK: LazyLock<Lock> = LazyLock::new(|| {
@@ -41,6 +58,31 @@ pub struct Manifest {
     pub files: BTreeMap<String, String>,
 }
 
+impl Manifest {
+    /// 讀取並核對；錯誤是給人看的原因。
+    fn parse(text: &[u8], lock: &Lock) -> Result<Self, String> {
+        let manifest: Self = serde_json::from_slice(text).map_err(|e| format!("component.json 損壞（{e}）"))?;
+        if (&manifest.name, &manifest.version, manifest.protocol) != (&lock.name, &lock.version, lock.protocol) {
+            return Err(format!(
+                "需要 {} {}（協定 {}），這一份是 {} {}（協定 {}）",
+                lock.name, lock.version, lock.protocol, manifest.name, manifest.version, manifest.protocol
+            ));
+        }
+        if let Some(name) = manifest.files.keys().find(|name| !is_inside(name)) {
+            return Err(format!("檔案清單裡的「{name}」不能使用"));
+        }
+        if !manifest.files.contains_key(&manifest.entry) || manifest.entry.contains('/') {
+            return Err(format!("啟動檔「{}」不在檔案清單裡", manifest.entry));
+        }
+        Ok(manifest)
+    }
+}
+
+/// 用 `/` 分隔、一定在元件資料夾裡面的相對路徑。
+fn is_inside(name: &str) -> bool {
+    !name.contains(['\\', ':']) && name.split('/').all(|part| !["", ".", ".."].contains(&part))
+}
+
 /// 程式自己的資料夾：設定、元件、WebView2 資料都在裡面，移除時刪掉這一個就好。
 #[derive(Debug, Clone)]
 pub struct Home(PathBuf);
@@ -66,13 +108,12 @@ impl Home {
         self.0.join("webview")
     }
 
-    /// 預設的工作區資料夾。使用者可以另選，那個設定由 J1 加入。
-    pub fn workspaces(&self) -> PathBuf {
-        self.0.join("workspaces")
+    pub(crate) fn components(&self) -> PathBuf {
+        self.0.join("components")
     }
 
     pub fn component(&self, lock: &Lock) -> PathBuf {
-        self.0.join("components").join(&lock.name).join(&lock.version)
+        self.components().join(&lock.name).join(&lock.version)
     }
 }
 
@@ -102,6 +143,15 @@ pub enum Mode {
     Agent,
 }
 
+impl Mode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ui => "ui",
+            Self::Agent => "agent",
+        }
+    }
+}
+
 /// 找得到、可以啟動的元件。
 #[derive(Debug, Clone)]
 pub struct Installed {
@@ -115,23 +165,12 @@ impl Installed {
         if !dir.is_dir() {
             return Err(ComponentError::NotInstalled);
         }
-        let broken = |reason: String| ComponentError::Broken(reason);
-        let text =
-            std::fs::read(dir.join("component.json")).map_err(|e| broken(format!("讀不到 component.json（{e}）")))?;
-        let manifest: Manifest =
-            serde_json::from_slice(&text).map_err(|e| broken(format!("component.json 損壞（{e}）")))?;
-        if (&manifest.name, &manifest.version, manifest.protocol) != (&lock.name, &lock.version, lock.protocol) {
-            return Err(broken(format!(
-                "需要 {} {}（協定 {}），裝的是 {} {}（協定 {}）",
-                lock.name, lock.version, lock.protocol, manifest.name, manifest.version, manifest.protocol
-            )));
-        }
-        // 啟動檔必須是清單裡的檔案，避免 component.json 指到資料夾外面。
-        if !manifest.files.contains_key(&manifest.entry) || manifest.entry.contains(['/', '\\', ':']) {
-            return Err(broken(format!("啟動檔「{}」不在檔案清單裡", manifest.entry)));
-        }
-        if !dir.join(&manifest.entry).is_file() {
-            return Err(broken(format!("缺少 {}", manifest.entry)));
+        let text = std::fs::read(dir.join("component.json"))
+            .map_err(|e| ComponentError::Broken(format!("讀不到 component.json（{e}）")))?;
+        let manifest = Manifest::parse(&text, lock).map_err(ComponentError::Broken)?;
+        // 內容在安裝時核對過；這裡只看檔案還在不在（例如被防毒軟體移走），不重算雜湊。
+        if let Some(missing) = manifest.files.keys().find(|name| !dir.join(name).is_file()) {
+            return Err(ComponentError::Broken(format!("缺少 {missing}")));
         }
         Ok(Self { dir, manifest })
     }
@@ -139,16 +178,10 @@ impl Installed {
     /// 啟動指令（介面規格第 2 節）。stdio 由呼叫的一方設定。
     pub fn command(&self, mode: Mode, workspaces: &Path) -> Command {
         let mut command = Command::new(self.dir.join(&self.manifest.entry));
-        let mode = match mode {
-            Mode::Ui => "ui",
-            Mode::Agent => "agent",
-        };
-        command.args(["serve", "--mode", mode, "--workspaces"]).arg(workspaces).current_dir(&self.dir);
+        command.args(["serve", "--mode", mode.name(), "--workspaces"]).arg(workspaces).current_dir(&self.dir);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            // 主程式沒有主控台，不加這個旗標會跳出黑色視窗。
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
         command
@@ -220,6 +253,10 @@ mod tests {
         assert!(reason(manifest("2.0.0", 9, "demo.exe"), None).contains("協定 9"));
         assert!(reason(manifest("2.0.0", 1, "demo.exe"), None).contains("缺少 demo.exe"));
         assert!(reason(manifest("2.0.0", 1, "../demo.exe"), None).contains("不在檔案清單裡"));
+        let outside = serde_json::json!({
+            "name": "demo", "version": "2.0.0", "protocol": 1, "entry": "demo.exe", "files": {"demo.exe": "", "../a": ""}
+        });
+        assert!(reason(outside, None).contains("「../a」不能使用"));
         assert!(reason(serde_json::json!("壞掉"), None).contains("損壞"));
     }
 }

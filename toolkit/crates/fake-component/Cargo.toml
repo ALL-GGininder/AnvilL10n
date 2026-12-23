@@ -1,0 +1,13 @@
+[package]
+name = "fake-component"
+description = "測試用的假元件：照介面規格第 2～4 節實作，文字全部自編"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+zip.workspace = true

@@ -1,0 +1,139 @@
+//! 用 Windows 內建的 WinHTTP 下載，會沿用系統的代理伺服器與憑證，也自動跟著轉址。
+
+use std::ffi::c_void;
+use std::io::{self, Write};
+use std::ptr::{null, null_mut};
+
+use windows_sys::Win32::Networking::WinHttp::*;
+
+const TIMEOUT_MS: i32 = 30_000;
+
+struct Handle(*mut c_void);
+
+impl Handle {
+    fn new(handle: *mut c_void) -> io::Result<Self> {
+        if handle.is_null() { Err(last_error()) } else { Ok(Self(handle)) }
+    }
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        // SAFETY: 只包裝剛建立成功的 handle，而且只關一次。
+        unsafe { WinHttpCloseHandle(self.0) };
+    }
+}
+
+fn check(succeeded: i32) -> io::Result<()> {
+    if succeeded == 0 { Err(last_error()) } else { Ok(()) }
+}
+
+/// WinHTTP 的錯誤碼不在系統的訊息表裡，直接顯示會是英文加亂碼。
+fn last_error() -> io::Error {
+    let error = io::Error::last_os_error();
+    match error.raw_os_error().and_then(|code| u32::try_from(code).ok()) {
+        Some(code @ 12000..=12999) => io::Error::other(explain(code)),
+        _ => error,
+    }
+}
+
+fn explain(code: u32) -> String {
+    let reason = match code {
+        ERROR_WINHTTP_TIMEOUT => "伺服器太久沒有回應",
+        ERROR_WINHTTP_NAME_NOT_RESOLVED => "找不到伺服器，可能沒有連上網路",
+        ERROR_WINHTTP_CANNOT_CONNECT => "連不上伺服器，可能被防火牆或代理伺服器擋住",
+        ERROR_WINHTTP_CONNECTION_ERROR | ERROR_WINHTTP_INVALID_SERVER_RESPONSE => "連線中途斷掉",
+        ERROR_WINHTTP_SECURE_FAILURE => "伺服器的安全憑證不能使用，請檢查電腦的日期與時間",
+        ERROR_WINHTTP_INVALID_URL | ERROR_WINHTTP_UNRECOGNIZED_SCHEME => "網址不正確",
+        ERROR_WINHTTP_AUTODETECTION_FAILED | ERROR_WINHTTP_UNABLE_TO_DOWNLOAD_SCRIPT => "讀不到系統的代理伺服器設定",
+        _ => return format!("網路錯誤 {code}"),
+    };
+    format!("{reason}（{code}）")
+}
+
+pub fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+/// 把 `url` 的內容寫進 `out`，每收到一段就回報累計的位元組。超過 `limit` 時停止。
+pub fn download(url: &str, out: &mut impl Write, limit: u64, progress: &dyn Fn(u64)) -> io::Result<u64> {
+    let url = wide(url);
+    // SAFETY: 字串都以 0 結尾，而且活得比呼叫久；緩衝區的長度照實傳入；handle 由 Handle 關閉。
+    unsafe {
+        let mut parts = URL_COMPONENTS {
+            dwStructSize: size_of::<URL_COMPONENTS>() as u32,
+            dwHostNameLength: u32::MAX,
+            dwUrlPathLength: u32::MAX,
+            ..Default::default()
+        };
+        check(WinHttpCrackUrl(url.as_ptr(), 0, 0, &mut parts))?;
+        let host = std::slice::from_raw_parts(parts.lpszHostName, parts.dwHostNameLength as usize);
+        let host: Vec<u16> = host.iter().copied().chain([0]).collect();
+        let secure = if parts.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS { WINHTTP_FLAG_SECURE } else { 0 };
+
+        let agent = wide("AnvilKit");
+        let session = Handle::new(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0))?;
+        check(WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS))?;
+        let connection = Handle::new(WinHttpConnect(session.0, host.as_ptr(), parts.nPort, 0))?;
+        let get = wide("GET");
+        let request = Handle::new(WinHttpOpenRequest(
+            connection.0,
+            get.as_ptr(),
+            parts.lpszUrlPath,
+            null(),
+            null(),
+            null(),
+            secure,
+        ))?;
+        check(WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0))?;
+        check(WinHttpReceiveResponse(request.0, null_mut()))?;
+
+        let (mut status, mut size) = (0u32, 4u32);
+        check(WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            null(),
+            (&raw mut status).cast(),
+            &mut size,
+            null_mut(),
+        ))?;
+        if status != 200 {
+            return Err(io::Error::other(format!("伺服器回應 {status}")));
+        }
+        let mut buffer = vec![0u8; 1 << 16];
+        let mut total = 0;
+        loop {
+            let mut read = 0;
+            check(WinHttpReadData(request.0, buffer.as_mut_ptr().cast(), buffer.len() as u32, &mut read))?;
+            if read == 0 {
+                return Ok(total);
+            }
+            total += u64::from(read);
+            if total > limit {
+                return Err(io::Error::other("檔案比預期大"));
+            }
+            out.write_all(&buffer[..read as usize])?;
+            progress(total);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 系統的訊息表沒有這些代碼，直接顯示會是英文。
+    #[test]
+    fn every_reason_is_readable() {
+        for (code, expected) in [
+            (12002, "太久沒有回應"),
+            (12007, "找不到伺服器"),
+            (12029, "連不上伺服器"),
+            (12030, "中途斷掉"),
+            (12175, "安全憑證"),
+        ] {
+            let text = explain(code);
+            assert!(text.contains(expected) && text.contains(&code.to_string()), "{text}");
+        }
+        assert_eq!(explain(12999), "網路錯誤 12999");
+    }
+}

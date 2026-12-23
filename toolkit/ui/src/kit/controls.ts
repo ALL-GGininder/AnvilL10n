@@ -12,6 +12,13 @@ export function button(label: string, onClick: () => void, options: ButtonOption
   return node;
 }
 
+/** 清單裡可以按的一大列：左邊標題、右邊補充，下面一行說明。 */
+export function entry(title: string, note: string, detail: string, onClick: () => void): HTMLButtonElement {
+  const node = el("button", { type: "button", className: "kit-button kit-entry skin", onclick: onClick },
+    el("span", {}, text(title, "normal", { wrap: true }), text(note)), text(detail, "normal", { wrap: true }));
+  return node;
+}
+
 /** 標題和欄位配成一組，點標題會跳到欄位。 */
 export function field(label: string, control: HTMLElement): HTMLElement {
   const inner = control.matches("input,textarea,button") ? control : control.querySelector<HTMLElement>("input,textarea,button");
@@ -127,7 +134,7 @@ const showNumber = (value: number | undefined) => value?.toString() ?? "";
 const tidy = (value: number) => Number(value.toFixed(6));
 
 /**
- * 數字欄。清空時回報 `undefined`，代表照原版；打到一半不是數字時顯示紅框，不回報。
+ * 數字欄。清空時回報 `undefined`，代表照原版；打到一半不是數字時顯示紅框，不回報，只呼叫 `onBroken`。
  * 上下鍵加減 `step`。`buttons` 會在兩側加上「-」「+」。
  *
  * 打出範圍的數字照樣回報，由呼叫的人決定要提醒還是擋下（`setInvalid`）；上下鍵和按鈕則停在範圍內。
@@ -135,14 +142,14 @@ const tidy = (value: number) => Number(value.toFixed(6));
 export function numberField(
   value: number | undefined,
   onInput: (value: number | undefined) => void,
-  options: NumberRange & TextOptions & { buttons?: boolean } = {},
+  options: NumberRange & TextOptions & { buttons?: boolean; onBroken?: () => void } = {},
 ): NumberControl {
   const { min = -Infinity, max = Infinity, step = 1 } = options;
   const box = textField(showNumber(value), (typed) => {
     const number = parseNumber(typed);
     broken = Number.isNaN(number);
     setInvalid(broken ? "這裡只能填數字" : null);
-    if (broken) return;
+    if (broken) return options.onBroken?.();
     announce(number);
     onInput(number);
   }, options);
@@ -429,9 +436,9 @@ export function dropdown<T extends string>(
   });
 }
 
-/** 同一排的切換按鈕，例如「全部／待翻／不合格」，右側可以帶數字。 */
+/** 同一排的切換按鈕，例如「全部／待翻／不合格」，右側可以帶數字或「3/5」。 */
 export interface FilterControl<T extends string> extends HTMLDivElement {
-  setCount(value: T, count: number): void;
+  setCount(value: T, count: number | string): void;
   setValue(value: T): void;
 }
 
@@ -452,7 +459,7 @@ export function filters<T extends string>(
   });
   choose(value);
   return Object.assign(el("div", { className: "kit-stack", role: "group", ariaLabel: label }, ...buttons), {
-    setCount(of: T, count: number) { setText(counts.get(of)!, String(count)); },
+    setCount(of: T, count: number | string) { setText(counts.get(of)!, String(count)); },
     setValue: choose,
   });
 }

@@ -123,6 +123,7 @@ export function enchantRow(options: EnchantOptions): HTMLButtonElement {
     options.icon ?? bookIcon(), text(options.name, "ink"),
     el("span", { className: "kit-level" },
       ...(options.warning ? [icon("warning-ink")] : []), ...(options.level ? [text(options.level, "ink")] : [])));
+  node.title = options.name;
   if (options.warning) {
     node.title = options.warning;
     node.setAttribute("aria-description", options.warning);
@@ -232,8 +233,10 @@ export function colorPicker(value: string | undefined, onChange: (color: string 
 
 export interface ColorButtonControl extends HTMLButtonElement { setColor(color: string | undefined): void }
 
-/** 顯示目前顏色的小按鈕，按下後彈出選色器。 */
-export function colorButton(label: string, value: string | undefined, onChange: (color: string | undefined) => void): ColorButtonControl {
+/** 顯示目前顏色的小按鈕，按下後彈出選色器。`more` 是接在選色器下面的內容，例如粗體。 */
+export function colorButton(
+  label: string, value: string | undefined, onChange: (color: string | undefined) => void, more: () => HTMLElement[] = () => [],
+): ColorButtonControl {
   let current = value;
   let close: (() => void) | null = null;
   const sample = el("b");
@@ -249,7 +252,7 @@ export function colorButton(label: string, value: string | undefined, onChange: 
       draw();
       onChange(color);
     });
-    const box = el("div", { className: "kit-menu skin", role: "dialog", ariaLabel: label }, picker);
+    const box = el("div", { className: "kit-menu skin", role: "dialog", ariaLabel: label }, picker, ...more());
     close = popup(node, box, () => {
       close = null;
       node.ariaExpanded = "false";

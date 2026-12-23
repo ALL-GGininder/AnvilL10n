@@ -1,0 +1,409 @@
+//! 假元件：照介面規格第 2、3 節回答，狀態存在工作區資料夾，所以介面與 Agent 兩個程序看得到同一份。
+//!
+//! 只為了測試工具包，譯文檢查只有「代碼要保留」和「確認過的譯名要照用」兩條。
+
+mod world;
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::process::{Command, ExitCode};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use std::{env, fs, thread};
+
+use serde_json::{Value, json};
+use world::World;
+
+/// 兩種模式都有的工具（介面規格 3.1）。
+const COMMON: [&str; 5] = ["component_info", "progress", "next_batch", "submit_translations", "lookup_names"];
+/// 只有介面模式才有的（3.2）。
+const UI: [&str; 16] = [
+    "list_workspaces",
+    "select_workspace",
+    "import_map",
+    "list_texts",
+    "edit_text",
+    "set_status",
+    "confirm_names",
+    "list_names",
+    "build",
+    "check",
+    "export",
+    "list_snapshots",
+    "restore",
+    "export_table",
+    "import_table",
+    "job_status",
+];
+
+type Reply = Result<Value, String>;
+type Report<'a> = &'a dyn Fn(&str, u8);
+
+struct Service {
+    ui: bool,
+    root: PathBuf,
+    options: Value,
+    jobs: Arc<Mutex<BTreeMap<String, Value>>>,
+}
+
+fn main() -> ExitCode {
+    let exe = env::current_exe().expect("自己的位置");
+    let options: Value = fs::read(exe.with_file_name("fake.json"))
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default();
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(command) = options["exec"].as_array() {
+        let words: Vec<&str> = command.iter().filter_map(Value::as_str).collect();
+        let status = Command::new(words[0]).args(&words[1..]).args(&args).status().expect("執行 exec");
+        return ExitCode::from(status.code().unwrap_or(1) as u8);
+    }
+    if let Some(message) = options["crash_on_start"].as_str() {
+        eprintln!("{message}");
+        return ExitCode::from(3);
+    }
+    let [serve, mode_flag, mode, root_flag, root] = args.as_slice() else {
+        eprintln!("參數不符合介面規格第 2 節：{args:?}");
+        return ExitCode::from(2);
+    };
+    if [serve, mode_flag, root_flag] != ["serve", "--mode", "--workspaces"] || !["ui", "agent"].contains(&mode.as_str())
+    {
+        eprintln!("參數不符合介面規格第 2 節：{args:?}");
+        return ExitCode::from(2);
+    }
+    fs::create_dir_all(root).expect("建立工作區資料夾");
+    let service = Service { ui: mode == "ui", root: root.into(), options, jobs: Arc::default() };
+    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        if service.options["silent"].as_bool() == Some(true) {
+            continue;
+        }
+        if let Some(answer) = service.answer(&line) {
+            let mut out = std::io::stdout().lock();
+            writeln!(out, "{answer}").and_then(|()| out.flush()).expect("寫到 stdout");
+        }
+    }
+    if service.options["ignore_close"].as_bool() == Some(true) {
+        thread::sleep(Duration::from_secs(120));
+    }
+    ExitCode::SUCCESS
+}
+
+impl Service {
+    /// 一行 JSON-RPC；通知不必回答。
+    fn answer(&self, line: &str) -> Option<Value> {
+        let request: Value = serde_json::from_str(line).ok()?;
+        let id = request.get("id")?.clone();
+        let params = &request["params"];
+        let result = match request["method"].as_str()? {
+            "initialize" => json!({
+                "protocolVersion": params["protocolVersion"],
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "anvill10n", "version": self.options["version"]},
+            }),
+            "ping" => json!({}),
+            "tools/list" => {
+                let names = COMMON.iter().chain(UI.iter().filter(|_| self.ui));
+                let tools: Vec<_> = names
+                    .map(|name| json!({"name": name, "description": "假元件的工具", "inputSchema": {"type": "object"}}))
+                    .collect();
+                json!({"tools": tools})
+            }
+            "tools/call" => {
+                let name = params["name"].as_str().unwrap_or_default();
+                if self.options["crash_on_tool"].as_str() == Some(name) {
+                    eprintln!("測試用的當機");
+                    std::process::exit(3);
+                }
+                let known = COMMON.contains(&name) || (self.ui && UI.contains(&name));
+                let reply = if known {
+                    self.call(name, &params["arguments"])
+                } else {
+                    Err(format!("沒有這個工具：{name}"))
+                };
+                match reply {
+                    Ok(value) => json!({
+                        "content": [{"type": "text", "text": value.to_string()}], "structuredContent": value, "isError": false,
+                    }),
+                    Err(message) => json!({"content": [{"type": "text", "text": message}], "isError": true}),
+                }
+            }
+            method => {
+                let error = json!({"code": -32601, "message": format!("沒有這個方法：{method}")});
+                return Some(json!({"jsonrpc": "2.0", "id": id, "error": error}));
+            }
+        };
+        Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    }
+
+    fn call(&self, name: &str, args: &Value) -> Reply {
+        let word = |key: &str| args[key].as_str().ok_or_else(|| format!("缺少 {key}"));
+        let words = |key: &str| -> Vec<String> {
+            args[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+        };
+        let number = |key: &str, default: u64| args[key].as_u64().unwrap_or(default) as usize;
+        match name {
+            "component_info" => Ok(json!({
+                "name": "anvill10n", "version": self.options["version"], "protocol": self.options["protocol"],
+                "mode": if self.ui { "ui" } else { "agent" }, "pid": std::process::id(),
+            })),
+            "progress" => Ok(self.world()?.progress(&self.selected()?)),
+            "next_batch" => self.change(|world| Ok(world.next_batch(number("max_items", 40)))),
+            "submit_translations" => {
+                let batch = word("batch")?;
+                let items = args["translations"].as_array().ok_or("缺少 translations")?;
+                self.change(|world| Ok(world.submit(batch, items)))
+            }
+            "lookup_names" => {
+                let names: Vec<_> = self
+                    .world()?
+                    .entries
+                    .iter()
+                    .filter(|e| e.is_name() && e.translation.is_some())
+                    .map(|e| json!({"source": e.source, "target": e.translation, "confirmed": e.confirmed}))
+                    .collect();
+                Ok(json!({"names": names}))
+            }
+            "list_workspaces" => {
+                let selected = self.selected().unwrap_or_default();
+                let mut found = Vec::new();
+                for entry in fs::read_dir(&self.root).into_iter().flatten().flatten() {
+                    let name = entry.file_name().into_string().unwrap_or_default();
+                    let Ok(world) = World::load(&entry.path()) else { continue };
+                    let progress = world.progress(&name);
+                    found.push(json!({
+                        "name": name, "map_name": world.map_name, "version": "1.21.4", "stage": progress["stage"],
+                        "translated": progress["counts"]["translated"], "total": progress["counts"]["total"],
+                        "selected": name == selected,
+                    }));
+                }
+                Ok(json!({"workspaces": found}))
+            }
+            "select_workspace" => {
+                let name = word("name")?;
+                World::load(&self.root.join(name)).map_err(|_| format!("找不到工作區：{name}"))?;
+                self.select(name);
+                Ok(json!({"workspace": name}))
+            }
+            "import_map" => {
+                let source = PathBuf::from(word("path")?);
+                if !source.exists() {
+                    return Err(format!("找不到地圖：{}；請重新選擇", source.display()));
+                }
+                let wanted = args["name"].as_str().map(str::to_owned);
+                let (root, texts) = (self.root.clone(), self.options["texts"].as_u64().unwrap_or(6) as usize);
+                self.start(move |report| {
+                    report("複製地圖", 10);
+                    let name = source.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    if name.contains("壞掉") {
+                        return Err("這不是 Minecraft 地圖：找不到 level.dat。請選擇世界資料夾或 zip。".into());
+                    }
+                    report("抽取文字", 50);
+                    let world = World::new(&name, if source.is_dir() { "folder" } else { "zip" }, texts);
+                    // 資料夾裡還有鎖定檔和目前選取的地圖，不能算進去。
+                    let maps = fs::read_dir(&root).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).count();
+                    // 和真的元件一樣，檔名有英文時用檔名，已經有的不能再用。
+                    let slug = name.to_lowercase().replace(|c: char| !c.is_ascii_alphanumeric(), "-");
+                    let slug = Some(slug.trim_matches('-').to_owned()).filter(|slug| slug.len() >= 3);
+                    let workspace = wanted.or(slug).unwrap_or_else(|| format!("map-{}", maps + 1));
+                    let folder = root.join(&workspace);
+                    if folder.exists() {
+                        return Err(format!("工作區已經存在：{}", folder.display()));
+                    }
+                    world.save(&folder);
+                    Ok(json!({
+                        "workspace": workspace, "map_name": name, "version": "1.21.4", "total": world.entries.len(), "warnings": [],
+                    }))
+                })
+            }
+            "list_texts" => {
+                let world = self.world()?;
+                let (filter, query) = (args["filter"].as_str().unwrap_or("all"), args["query"].as_str().unwrap_or(""));
+                let filter = if filter == "skipped" { "skip" } else { filter };
+                let found: Vec<_> = world
+                    .entries
+                    .iter()
+                    .filter(|e| args["kind"].as_str().is_none_or(|kind| kind == e.kind))
+                    .filter(|e| filter == "all" || filter == e.status)
+                    .filter(|e| e.contains(query))
+                    .collect();
+                let page: Vec<_> =
+                    found.iter().skip(number("offset", 0)).take(number("limit", 100)).map(|e| e.view()).collect();
+                Ok(json!({"total": found.len(), "revision": world.revision, "items": page}))
+            }
+            "list_names" => {
+                let world = self.world()?;
+                let query = args["query"].as_str().unwrap_or("");
+                let found: Vec<_> = world.entries.iter().filter(|e| e.is_name() && e.contains(query)).collect();
+                let page: Vec<_> = found
+                    .iter()
+                    .skip(number("offset", 0))
+                    .take(number("limit", 100))
+                    .map(|e| {
+                        json!({
+                            "id": e.id, "source": e.source, "target": e.translation, "confirmed": e.confirmed,
+                            "places": if e.separate { 1 } else { 2 }, "separate": e.separate, "version": e.version.to_string(),
+                        })
+                    })
+                    .collect();
+                Ok(json!({"total": found.len(), "items": page}))
+            }
+            "edit_text" => {
+                let (id, text, base) = (word("id")?, word("translation")?, word("base_version")?);
+                self.change(|world| world.edit(id, text, base, args["keep_simplified"] == json!(true)))
+            }
+            "set_status" => {
+                let (ids, action) = (words("ids"), word("action")?);
+                self.change(|world| Ok(json!({"changed": world.set_status(&ids, action)?})))
+            }
+            "confirm_names" => {
+                let ids = if args["all"] == json!(true) { None } else { Some(words("ids")) };
+                self.change(|world| {
+                    Ok(json!({"confirmed": world.confirm_names(ids.as_deref()), "stage": world.stage()}))
+                })
+            }
+            "build" => {
+                let folder = self.folder()?;
+                let batches: Option<Vec<u64>> =
+                    args["batches"].as_array().map(|all| all.iter().filter_map(Value::as_u64).collect());
+                self.start(move |report| {
+                    report("從原圖重建", 20);
+                    report("寫入譯文", 60);
+                    let answer = World::change(&folder, |world| Ok(world.build(batches, true)));
+                    report("檢查", 90);
+                    answer
+                })
+            }
+            "restore" => {
+                let (folder, id) = (self.folder()?, word("id")?.to_owned());
+                let blocked = self.options["block_restore"].as_bool() == Some(true);
+                self.start(move |report| {
+                    report("換回當時的譯文", 20);
+                    World::change(&folder, |world| world.restore(&id).map(|()| Value::Null))?;
+                    if blocked {
+                        return Err(
+                            "新的成品已經做好並保留，但舊的成品正被遊戲使用，還沒有換上。請關閉遊戲，再按一次產生"
+                                .into(),
+                        );
+                    }
+                    report("從原圖重建", 60);
+                    World::change(&folder, |world| Ok(world.build(None, false)))
+                })
+            }
+            "check" => Ok(json!({
+                "errors": [], "warnings": [],
+                "leftovers": [{"file": "data/harbor/dialog.json", "where": "第 4 行", "text": "Lost and found", "reason": "格式無法解析"}],
+            })),
+            "export" => {
+                let (folder, target) = (self.folder()?, PathBuf::from(word("path")?));
+                self.start(move |report| {
+                    report("匯出", 20);
+                    let world = World::load(&folder)?;
+                    let built = world.built.as_ref().ok_or("還沒有建立中文地圖。請先建立再匯出。")?;
+                    if target.exists() {
+                        return Err(format!("匯出位置已經有東西，請先移走或換一個位置：{}", target.display()));
+                    }
+                    let text = serde_json::to_vec_pretty(built).unwrap();
+                    if world.form == "zip" {
+                        fake_component::write_zip(&target, [("lang.json".to_owned(), text.as_slice())]);
+                    } else {
+                        fs::create_dir_all(&target)
+                            .and_then(|()| fs::write(target.join("lang.json"), &text))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    let not_built = world.translations().iter().filter(|(k, v)| built.get(*k) != Some(v)).count();
+                    Ok(json!({"path": target, "files": 1, "not_built": not_built}))
+                })
+            }
+            "list_snapshots" => {
+                let world = self.world()?;
+                let found: Vec<_> = world
+                    .snapshots
+                    .iter()
+                    .rev()
+                    .map(|s| json!({"id": s.id, "time": s.time, "note": s.note, "translated": s.translated}))
+                    .collect();
+                Ok(json!({"snapshots": found}))
+            }
+            "export_table" => {
+                let world = self.world()?;
+                let rows: Vec<_> = world
+                    .entries
+                    .iter()
+                    .map(|e| format!("{}\t{}\t{}\t{}", e.id, e.place, e.source, e.translation.as_deref().unwrap_or("")))
+                    .collect();
+                fs::write(word("path")?, rows.join("\n"))
+                    .map_err(|e| format!("不能寫入表格（{e}）。請先關閉 Excel。"))?;
+                Ok(json!({"rows": rows.len(), "too_long": []}))
+            }
+            "import_table" => {
+                let text =
+                    fs::read_to_string(word("path")?).map_err(|e| format!("讀不到表格（{e}）。請先關閉 Excel。"))?;
+                let (apply, keep) = (args["apply"] == json!(true), words("keep_simplified"));
+                self.change(|world| Ok(world.import_table(&text, apply, &keep)))
+            }
+            "job_status" => {
+                let job = word("job")?;
+                let jobs = self.jobs.lock().unwrap();
+                jobs.get(job).cloned().ok_or_else(|| format!("沒有這個工作：{job}；元件重新啟動後，先前的工作不會保留"))
+            }
+            _ => unreachable!("上面已經檢查過名稱"),
+        }
+    }
+
+    fn select(&self, name: &str) {
+        fs::write(self.root.join("selected.json"), json!({"workspace": name}).to_string()).expect("寫入 selected.json");
+    }
+
+    fn selected(&self) -> Result<String, String> {
+        let text = fs::read(self.root.join("selected.json")).unwrap_or_default();
+        let found: Value = serde_json::from_slice(&text).unwrap_or_default();
+        let name = found["workspace"].as_str().unwrap_or_default();
+        if name.is_empty() || !self.root.join(name).is_dir() {
+            return Err("請先在工具包裡選一張地圖".into());
+        }
+        Ok(name.into())
+    }
+
+    fn folder(&self) -> Result<PathBuf, String> {
+        Ok(self.root.join(self.selected()?))
+    }
+
+    fn world(&self) -> Result<World, String> {
+        World::load(&self.folder()?)
+    }
+
+    fn change(&self, action: impl FnOnce(&mut World) -> Reply) -> Reply {
+        World::change(&self.folder()?, action)
+    }
+
+    /// 背景工作；`work` 用收到的函式回報進度。
+    fn start(&self, work: impl FnOnce(Report) -> Reply + Send + 'static) -> Reply {
+        let mut jobs = self.jobs.lock().unwrap();
+        if jobs.values().any(|job| job["state"] == "running") {
+            return Err("另一個工作還在執行，請等它完成再試".into());
+        }
+        let id = format!("job-{}", jobs.len() + 1);
+        jobs.insert(id.clone(), json!({"state": "running", "message": "準備中", "percent": 0}));
+        let (all, name) = (self.jobs.clone(), id.clone());
+        let crash = self.options["crash_in_job"].as_str().map(str::to_owned);
+        let pause = Duration::from_millis(self.options["job_ms"].as_u64().unwrap_or(150));
+        thread::spawn(move || {
+            let set = |value: Value| all.lock().unwrap().insert(name.clone(), value);
+            let report = |message: &str, percent: u8| {
+                set(json!({"state": "running", "message": message, "percent": percent}));
+                thread::sleep(pause);
+                if crash.as_deref() == Some(message) {
+                    eprintln!("測試用的當機");
+                    std::process::exit(3);
+                }
+            };
+            let done = match work(&report) {
+                Ok(result) => json!({"state": "done", "message": "完成", "percent": 100, "result": result}),
+                Err(error) => json!({"state": "failed", "message": error, "percent": 0, "error": error}),
+            };
+            set(done);
+        });
+        Ok(json!({"job": id}))
+    }
+}

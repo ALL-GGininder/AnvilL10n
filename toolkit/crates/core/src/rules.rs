@@ -100,6 +100,11 @@ impl Target {
         kind == Kind::Enchantment && self.syntax() >= Syntax::V1_21 && id.contains(':') && valid_id(id)
     }
 
+    /// 指令會不會真的寫出這一項。
+    pub fn accepts(&self, kind: Kind, id: &str) -> bool {
+        self.is_from_datapack(kind, id) || self.has(kind, id)
+    }
+
     /// 確認 `id` 存在；不存在時說明原因。
     pub fn check(&self, kind: Kind, id: &str) -> Result<(), Missing> {
         let id = short_id(id);

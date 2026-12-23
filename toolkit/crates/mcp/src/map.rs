@@ -5,16 +5,15 @@
 
 use std::sync::Arc;
 
-use anvilkit_component::{ComponentError, Home, Lock, Mode};
+use anvilkit_component::{Home, Lock, Mode};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer, ServiceError};
 use rmcp::{ErrorData, ServerHandler};
-use tokio::sync::Mutex;
 
-use crate::link::Link;
+use crate::link::{STOPPED, Session};
 
 /// 元件不能用時仍要列出的工具（介面規格 3.1）。能用時，清單以元件回報的為準。
 const TOOLS: [(&str, &str); 5] = [
@@ -25,32 +24,15 @@ const TOOLS: [(&str, &str); 5] = [
     ("lookup_names", "查詢名稱的統一譯名"),
 ];
 
-pub struct Map {
-    home: Home,
-    lock: Lock,
-    link: Mutex<Option<Arc<Link>>>,
-}
+pub struct Map(Session);
 
 impl Map {
     pub fn new(home: Home, lock: Lock) -> Self {
-        Self { home, lock, link: Mutex::new(None) }
-    }
-
-    /// 取得連線；還沒啟動或已經中斷時重新啟動。
-    async fn link(&self) -> Result<Arc<Link>, ComponentError> {
-        let mut slot = self.link.lock().await;
-        if let Some(link) = slot.as_ref().filter(|link| !link.is_closed()) {
-            return Ok(link.clone());
-        }
-        let link = Link::open(&self.home, &self.lock, Mode::Agent, &self.home.workspaces()).await?;
-        Ok(slot.insert(Arc::new(link)).clone())
+        Self(Session::new(home, lock, Mode::Agent))
     }
 
     pub async fn close(&self) {
-        // 還有呼叫沒結束時拿不到所有權；那時丟掉連線，由 kill_on_drop 收尾。
-        if let Some(link) = self.link.lock().await.take().and_then(Arc::into_inner) {
-            link.close().await;
-        }
+        self.0.close().await;
     }
 }
 
@@ -66,7 +48,7 @@ impl ServerHandler for Map {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let tools = match self.link().await {
+        let tools = match self.0.link().await {
             Ok(link) => link.tools().await.map_err(|e| {
                 eprintln!("讀不到地圖翻譯的工具清單：{e}");
             }),
@@ -83,7 +65,7 @@ impl ServerHandler for Map {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let link = match self.link().await {
+        let link = match self.0.link().await {
             Ok(link) => link,
             Err(e) => return Ok(failure(e.to_string())),
         };
@@ -94,7 +76,7 @@ impl ServerHandler for Map {
             Err(ServiceError::McpError(e)) => Err(e),
             Err(e) => {
                 eprintln!("轉送失敗：{e}");
-                Ok(failure("地圖翻譯中途停止了。請再呼叫一次；一直失敗時，請在工具包裡重新安裝。".into()))
+                Ok(failure(STOPPED.into()))
             }
         }
     }

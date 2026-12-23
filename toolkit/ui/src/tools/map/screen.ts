@@ -1,0 +1,349 @@
+// 主要畫面：進度、譯文表格、確認名稱、建立與匯出。每秒檢查一次，Agent 交回的譯文會自己出現。
+import { pickPath, testConnection } from "../../api";
+import * as kit from "../../kit";
+import { agentDialog } from "../agent";
+import {
+  type Action, type Filter, type NameItem, type Progress, type TextItem, type Workspace, call, isDown, reason, worded,
+} from "./component";
+import {
+  ask, buildDialog, builtDialog, checkedDialog, closeDialogs, conflictDialog, exportTable, exportedDialog, failed, importTable, movedDialog, notice,
+  rejectedDialog, runJob, snapshotsDialog,
+} from "./dialogs";
+import { settingsDialog, tableFont } from "./settings";
+import type { Page } from "./start";
+
+/** 每隔多久看一次有沒有變（計畫 4.2）。 */
+const POLL_MS = 1000;
+/** 元件一次最多給 500 筆。 */
+const PAGE = 500;
+
+type View = "names" | Filter;
+const VIEWS: { value: View; label: string }[] = [
+  { value: "names", label: "名稱" }, { value: "all", label: "全部" }, { value: "pending", label: "待翻" },
+  { value: "person", label: "待你確認" }, { value: "failed", label: "不合格" }, { value: "skipped", label: "不翻譯" },
+];
+
+/** 名稱才有 `name`：用在幾處，是不是同名但單獨翻譯的例外。 */
+type Row = kit.TableRow & { name?: { places: number; separate: boolean } };
+const SEPARATE = "同名但單獨翻譯";
+
+const nameRow = (item: NameItem): Row => ({
+  name: item, id: item.id, where: `用在 ${item.places} 處${item.separate ? `，${SEPARATE}` : ""}`, text: item.source, translation: item.target ?? "", version: item.version,
+  note: item.confirmed ? { kind: "done", text: "已確認" } : item.target ? { kind: "warning", text: "等你確認" } : undefined,
+});
+const NOTES: Partial<Record<TextItem["status"], "warning" | "error" | "info">> = { person: "warning", failed: "error", skip: "info", unsupported: "info" };
+const textRow = (item: TextItem): Row => ({
+  ...(item.kind === "name" ? { name: { places: 1, separate: item.separate } } : {}),
+  id: item.id, where: item.kind === "name" && item.separate ? `${item.where}（${SEPARATE}）` : item.where, text: item.text, translation: item.translation ?? "", version: item.version,
+  note: item.reason ? { kind: NOTES[item.status] ?? "info", text: worded(item.reason) } : undefined,
+});
+
+/** 全部讀完才換掉畫面，捲動時才不會看到空白。讀到一半有人改了就重讀。 */
+async function loadRows(view: View, query: string): Promise<Row[]> {
+  for (;;) {
+    const rows: Row[] = [];
+    let revision: number | undefined;
+    for (;;) {
+      const range = { query, offset: rows.length, limit: PAGE };
+      const { total, items, revision: now } = view === "names"
+        ? await call("list_names", range).then((answer) => ({ ...answer, revision: undefined, items: answer.items.map(nameRow) }))
+        : await call("list_texts", { ...range, filter: view }).then((answer) => ({ ...answer, items: answer.items.map(textRow) }));
+      if (revision !== undefined && now !== revision) break;
+      revision = now;
+      rows.push(...items);
+      if (rows.length >= total || items.length === 0) return rows;
+    }
+  }
+}
+
+/** 地圖名稱可以有檔名不能用的字元，例如「:」和「?」。 */
+const fileName = (name: string): string => name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/^[. ]+|[. ]+$/g, "") || "地圖";
+
+/** 另一個視窗換了地圖。 */
+class Moved extends Error {}
+
+export interface ScreenActions {
+  /** 換地圖。 */
+  onChoose(): void;
+  /** 工作區不見了或換了資料夾，從頭判斷要顯示什麼。 */
+  onRestart(): void;
+  /** 使用者要重新安裝元件。 */
+  onInstall(problem: string): void;
+}
+
+/** 上次還原只換好譯文、成品還沒換上的工作區。關掉程式就忘了也沒關係：全選時本來就由元件決定。 */
+const unfinished = new Set<string>();
+
+export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel, tools) => {
+  let rows: Row[] = [];
+  let progress: Progress | null = null;
+  let view: View = "all";
+  let query = "";
+  let left = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const file = fileName(map.map_name);
+
+  /**
+   * 工具一律作用在目前選取的地圖，另一個視窗也可以換掉它，所以每次先確認還是這一張。
+   * 確認和動作之間仍有極短的空檔，要由元件核對才能完全排除。
+   */
+  const here: typeof call = async (tool, args) => {
+    if (left || (await call("progress", {})).workspace !== map.name) throw new Moved(`已經換成別張地圖，沒有對「${map.map_name}」做任何改變。請換回來再試一次。`);
+    return call(tool, args);
+  };
+
+  // ---------- 表格 ----------
+
+  // 第一次讀完之前只有一列「讀取中」。
+  const table = kit.translationTable({
+    label: "譯文對照", count: 1, row: (index) => rows[index], font: tableFont(), empty: "這裡沒有文字。",
+    onEdit: (id, translation, version) => void save(id, translation, String(version)),
+    onSelect: () => drawButtons(),
+  });
+  const sourceOf = (id: string) => rows.find((row) => row.id === id)?.text ?? "";
+  const save = async (id: string, text: string, version: string, keep = false, source = sourceOf(id)): Promise<void> => {
+    try {
+      const answer = await here("edit_text", { id, translation: text, base_version: version, ...(keep ? { keep_simplified: true } : {}) });
+      if ("conflict" in answer) {
+        if (left) movedDialog(map.map_name, { source, text });
+        else conflictDialog(answer.mine, answer.theirs, answer.item, () => void save(id, answer.mine, answer.item.version, keep, source));
+      }
+    } catch (error) {
+      if (left || error instanceof Moved) movedDialog(map.map_name, { source, text });
+      else rejectedDialog(reason(error), source, text, (next, keep) => void save(id, next, version, keep, source));
+    }
+    await refresh();
+  };
+
+  let turn = 0;
+  const load = async () => {
+    const mine = ++turn;
+    const next = await loadRows(view, query);
+    if (mine !== turn || left) return;
+    rows = next;
+    table.refresh(rows.length);
+    // 進度的總數不含不能翻譯的文字，和清單對不起來，所以用清單自己的筆數。
+    if (view === "all" && query === "") filters.setCount("all", rows.length);
+    drawButtons();
+  };
+
+  // ---------- 每秒更新 ----------
+
+  const trouble = kit.el("div");
+  /** `quiet`：這次的改變是使用者自己做的，不必通知。 */
+  const update = async (quiet: boolean) => {
+    try {
+      const now = await call("progress", {});
+      if (left) return;
+      trouble.replaceChildren();
+      // Agent 之外，另一個視窗也可能換了地圖。
+      if (now.workspace !== map.name) return moved();
+      const before = progress;
+      if (before?.revision === now.revision) return;
+      // 先讀文字再換上方的數字，兩邊才會一致。讀取失敗時不記下，下次會再讀。
+      await load();
+      if (left) return;
+      progress = now;
+      drawProgress(now);
+      if (before && !quiet) announce(before, now);
+    } catch (error) {
+      if (!left) report(error);
+    }
+  };
+  const moved = () => {
+    // 正在打的字先交出來，才不會跟著表格消失。
+    if (table.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    const unsaved = closeDialogs();
+    actions.onRestart();
+    kit.toast("換了地圖", "另一個視窗換成了別張地圖，這裡也跟著換。");
+    for (const one of unsaved) movedDialog(map.map_name, one);
+  };
+  const announce = (before: Progress, now: Progress) => {
+    const good = now.counts.translated - before.counts.translated;
+    const bad = now.counts.failed - before.counts.failed;
+    if (good > 0 || bad > 0) kit.toast("Agent 交回譯文", [...(good > 0 ? [`${good} 筆合格`] : []), ...(bad > 0 ? [`${bad} 筆不合格`] : [])].join("，"));
+  };
+  const report = (error: unknown) => {
+    if (!isDown(error)) return actions.onRestart();
+    // 同一個原因不重畫，否則每秒都會把焦點搶走。
+    if (trouble.textContent?.includes(reason(error))) return;
+    trouble.replaceChildren(kit.row(kit.message("error", reason(error)), kit.spacer(),
+      kit.button("再試一次", () => { trouble.replaceChildren(); void refresh(); }), kit.button("重新安裝", () => actions.onInstall(reason(error)))));
+  };
+  // 一次只做一件，回答才不會前後顛倒。
+  let queue: Promise<void> = Promise.resolve();
+  const refresh = () => (queue = queue.then(() => update(true)));
+  const poll = async () => {
+    // 切到別的頁籤時不必一直問。元件有問題時也停下來，等使用者按「再試一次」。
+    if (panel.isConnected && !panel.hidden && trouble.childElementCount === 0) await (queue = queue.then(() => update(false)));
+    if (!left) timer = setTimeout(() => void poll(), POLL_MS);
+  };
+
+  /** 做一件會改變資料的事，再更新畫面。 */
+  const act = async (title: string, action: () => Promise<unknown>) => {
+    try {
+      await action();
+    } catch (error) {
+      failed(title, error);
+    }
+    await refresh();
+  };
+
+  // ---------- 上方：進度與下一步 ----------
+
+  const done = kit.text("", "done");
+  const bar = kit.progress("翻譯進度", 0);
+  const next = kit.el("div");
+  const filters = kit.filters<View>("篩選", VIEWS, view, (chosen) => show(chosen));
+  const show = (chosen: View) => {
+    view = chosen;
+    filters.setValue(chosen);
+    drawButtons();
+    void load().catch(report);
+  };
+  const confirmAll = () => void act("名稱沒有確認", async () => {
+    const { confirmed, stage } = await here("confirm_names", { all: true });
+    // 等人處理時 Agent 已經不會再翻，不能叫使用者等它。
+    const rest = { names: "其餘的還沒有譯名，請自己填，或等 Agent 翻完。", waiting_for_person: "其餘的 Agent 翻不好，請在「名稱」裡自己填譯名。" }[stage as string];
+    if (rest) notice("還有名稱沒確認", kit.message("warning", `確認了 ${confirmed} 個。${rest}`));
+    else kit.toast("名稱已確認", "Agent 可以繼續翻其他文字了。");
+  });
+  const drawProgress = ({ stage, counts, person, names }: Progress) => {
+    kit.setText(done, `已翻好 ${counts.translated}／${counts.total}`);
+    bar.value = counts.total ? (counts.translated / counts.total) * 100 : 0;
+    const waiting = person + counts.failed;
+    const step = {
+      names: [kit.message("info", `先翻名稱（還差 ${names.total - names.confirmed} 個確認）。可以交給 Agent，也可以自己填。`)],
+      waiting_for_person: [kit.message("warning", person > 0 ? "有些名稱 Agent 翻不好，請自己填譯名。全部確認之後才會翻其他文字。" : "名稱都翻好了。確認之後，Agent 才會翻其他文字。"),
+        ...(view === "names" ? [] : [kit.button("看名稱", () => { show("names"); drawProgress(progress!); })]), kit.button("全部確認", confirmAll, { tone: "primary" })],
+      text: [kit.message("info", `正在翻其他文字，還有 ${counts.pending} 筆。`)],
+      done: [waiting > 0 ? kit.message("warning", `Agent 能翻的都翻好了，還有 ${waiting} 筆要由你決定。`) : kit.message("done", "都翻好了，可以建立中文地圖。")],
+    }[stage];
+    next.replaceChildren(kit.row(...step));
+    filters.setCount("names", `${names.confirmed}/${names.total}`);
+    filters.setCount("pending", counts.pending);
+    filters.setCount("person", person);
+    filters.setCount("failed", counts.failed);
+    filters.setCount("skipped", counts.skipped);
+  };
+
+  // ---------- 下方：選取的這一筆 ----------
+
+  const selected = () => rows[table.selected]?.id;
+  const status = (action: Action) => {
+    const id = selected();
+    if (id === undefined) return;
+    void act("沒有改變", async () => {
+      if (view === "names" && action === "confirm") return here("confirm_names", { ids: [id] });
+      const { changed } = await here("set_status", { ids: [id], action });
+      if (changed === 0) kit.toast("沒有改變", "這一筆已經是這個狀態，或不能翻譯。");
+    });
+  };
+  /** 同名但意思不同的地方單獨翻譯，或併回去。 */
+  const separate = () => {
+    const row = rows[table.selected];
+    if (!row?.name) return;
+    if (row.name.separate) return status("join");
+    if (row.name.places === 1) return status("separate");
+    // 名稱清單把同名的併成一列，要單獨翻譯哪一處得從全部文字裡選。
+    search.input.value = query = row.text;
+    show("all");
+    kit.toast("選要單獨翻譯的那一處", "這個名稱用在好幾個地方。選好之後再按一次「單獨翻譯」。", 10);
+  };
+  const releaseAll = () => {
+    const ids = rows.map((row) => row.id);
+    ask("全部交還給 Agent？", `這 ${ids.length} 筆會回到待翻，重新計算次數。目前的譯文會清掉。`, "退回重翻",
+      () => void act("沒有退回", () => here("set_status", { ids, action: "release" })));
+  };
+  const skip = kit.button("不翻譯", () => status(view === "skipped" ? "unskip" : "skip"));
+  const confirm = kit.button("確認這筆", () => status("confirm"));
+  const release = kit.button("退回重翻", () => status("release"));
+  const apart = kit.button("單獨翻譯", separate);
+  const everything = kit.button("全部退回重翻", releaseAll);
+  const drawButtons = () => {
+    kit.setText(skip.querySelector<HTMLElement>(".t")!, view === "skipped" ? "恢復翻譯" : "不翻譯");
+    for (const button of [skip, confirm, release]) button.disabled = rows.length === 0;
+    const name = rows[table.selected]?.name;
+    apart.hidden = !name;
+    kit.setText(apart.querySelector<HTMLElement>(".t")!, name?.separate ? "併回同名" : "單獨翻譯");
+    everything.hidden = !["person", "failed"].includes(view) || rows.length === 0;
+  };
+
+  // ---------- 建立、匯出、還原 ----------
+
+  const exportMap = async () => {
+    try {
+      const zip = map.form !== "folder";
+      const path = await pickPath({ kind: "save", title: "匯出中文地圖", name: `${file}-中文${zip ? ".zip" : ""}`, ...(zip ? { extensions: ["zip"] } : {}) });
+      if (path === null) return;
+      exportedDialog(await runJob("匯出地圖", () => here("export", { path })));
+    } catch (error) {
+      failed("地圖沒有匯出", error);
+    }
+  };
+  /** 回傳有沒有做完。 */
+  const built = async (title: string, start: () => ReturnType<typeof call<"build">>): Promise<boolean> => {
+    let finished = false;
+    try {
+      const result = await runJob(title, start, "原來的中文地圖沒有改變。");
+      finished = true;
+      unfinished.delete(map.name);
+      const leftovers = left ? null : await here("check", {}).then((found) => found.leftovers).catch(() => null);
+      // 已經換到別張地圖：匯出會變成那一張，所以只通知。
+      if (left) kit.toast(`${title}：完成`, `「${map.map_name}」已經做好，換回這張地圖就可以匯出。`, 10);
+      else builtDialog(`${title}：完成`, result, leftovers, () => void exportMap());
+    } catch (error) {
+      failed(left ? `「${map.map_name}」${title}：沒有完成` : `${title}：沒有完成`, error);
+    }
+    await refresh();
+    return finished;
+  };
+  const build = () => buildDialog(progress ? progress.counts.total - progress.counts.translated : 0, unfinished.has(map.name),
+    (batches) => void built("建立中文地圖", () => here("build", batches ? { batches } : {})));
+  const check = () => void act("沒有檢查", async () => {
+    const result = await here("check", {});
+    if (!left) checkedDialog(result);
+  });
+  const test = async () => {
+    kit.toast("正在測試連線", "通常幾秒就好，最多 45 秒。");
+    const { ok, message } = await testConnection("map").catch((error) => ({ ok: false, message: reason(error) }));
+    if (ok) kit.toast("Agent 可以連線", message);
+    else notice("Agent 不能連線", kit.message("error", message));
+  };
+  const restore = () => void act("不能還原", async () => {
+    const { snapshots } = await here("list_snapshots", {});
+    if (left) return;
+    snapshotsDialog(snapshots, async ({ id }) => {
+      const before = progress?.revision;
+      // 失敗時譯文可能已經換好、只差成品（版本有變），之後要從「建立中文地圖」把它做完。
+      if (!(await built("還原", () => here("restore", { id }))) && progress?.revision !== before) unfinished.add(map.name);
+    });
+  });
+
+  // ---------- 版面 ----------
+
+  const search = kit.textField("", (typed) => {
+    query = typed.trim();
+    void load().catch(report);
+  }, { label: "搜尋", placeholder: "搜尋" });
+  tools.replaceChildren(
+    kit.button("換地圖", actions.onChoose), kit.button("匯出地圖", () => void exportMap()),
+    kit.button("設定", () => void settingsDialog(actions.onRestart, table.setFont)));
+  panel.replaceChildren(kit.screen({
+    header: kit.stack(kit.row(map.map_name, kit.stack(done, bar)), next, trouble),
+    left: kit.panel("menu", search, filters, everything, kit.spacer(),
+      kit.button("匯出表格", () => void act("表格沒有匯出", () => exportTable(file, here))),
+      kit.button("匯入表格", () => void act("表格沒有匯入", () => importTable(here, () => left, () => void refresh()))),
+      kit.button("檢查", check), kit.button("還原", restore)),
+    leftWidth: 122, main: table,
+    footer: kit.row(kit.button("連接 Agent", () => void agentDialog("map")), kit.button("測試連線", () => void test()), kit.spacer(), apart, skip, confirm, release,
+      kit.button("建立中文地圖", build, { tone: "primary" })),
+  }));
+  drawButtons();
+  void poll();
+  return () => {
+    left = true;
+    clearTimeout(timer);
+    closeDialogs();
+  };
+};

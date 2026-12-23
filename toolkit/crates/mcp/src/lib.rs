@@ -19,11 +19,14 @@ pub mod map;
 use std::error::Error;
 
 use anvilkit_component::{Home, LOCK};
+use anvilkit_core::game::GAME_DIR_ENV;
 use rmcp::{ServerHandler, ServiceExt, transport::stdio};
 
 /// 執行到 Agent 關閉 stdin 為止。
 pub fn run_items() -> Result<(), Box<dyn Error>> {
-    block_on(serve(items::Items::default()))
+    // 使用者在介面指定的遊戲資料夾；環境變數優先（介面規格第 5 節）。
+    let chosen = Home::locate().settings().game_folder.filter(|_| std::env::var_os(GAME_DIR_ENV).is_none());
+    block_on(serve(chosen.map(items::Items::with_game).unwrap_or_default()))
 }
 
 /// 執行到 Agent 關閉 stdin 為止，並讓元件跟著結束。

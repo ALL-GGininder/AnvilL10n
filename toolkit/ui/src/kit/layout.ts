@@ -2,11 +2,14 @@
 import { type Child, content, el, setText, text } from "./base";
 import { progress } from "./display";
 
+/** 工具用來改自己頁籤的進度，見 `TabsControl.setProgress`。 */
+export interface TabHandle { setProgress(label: string | null, percent?: number): void }
+
 export interface Tab {
   id: string;
   title: string;
   /** 第一次切到這個頁籤時呼叫。`tools` 是右上角的位置，只在這個頁籤顯示。 */
-  mount(panel: HTMLElement, tools: HTMLElement): void;
+  mount(panel: HTMLElement, tools: HTMLElement, tab: TabHandle): void;
 }
 
 export interface TabsControl extends HTMLDivElement {
@@ -27,6 +30,13 @@ export function tabs(list: Tab[]): TabsControl {
     return panel;
   });
   const tools = list.map(() => el("div", { className: "kit-tools" }));
+  const setProgress = (index: number, label: string | null, percent = 0) => {
+    setText(labels[index], label === null ? list[index].title : `${label} ${Math.floor(percent)}%`);
+    const bar = buttons[index].querySelector("progress");
+    if (label === null) bar?.remove();
+    else if (bar) bar.value = percent;
+    else buttons[index].append(progress(label, percent));
+  };
   const select = (index: number) => {
     list.forEach((tab, i) => {
       const active = i === index;
@@ -36,7 +46,7 @@ export function tabs(list: Tab[]): TabsControl {
       tools[i].hidden = !active;
       if (active && !mounted.has(tab.id)) {
         mounted.add(tab.id);
-        tab.mount(panels[i], tools[i]);
+        tab.mount(panels[i], tools[i], { setProgress: (label, percent) => setProgress(i, label, percent) });
       }
     });
   };
@@ -59,14 +69,7 @@ export function tabs(list: Tab[]): TabsControl {
   const at = (id: string) => list.findIndex((tab) => tab.id === id);
   return Object.assign(node, {
     select(id: string) { select(at(id)); },
-    setProgress(id: string, label: string | null, percent = 0) {
-      const [index, button] = [at(id), buttons[at(id)]];
-      setText(labels[index], label === null ? list[index].title : `${label} ${Math.floor(percent)}%`);
-      let bar = button.querySelector("progress");
-      if (label === null) bar?.remove();
-      else if (bar) bar.value = percent;
-      else button.append((bar = progress(label, percent)));
-    },
+    setProgress(id: string, label: string | null, percent?: number) { setProgress(at(id), label, percent); },
   });
 }
 
@@ -84,6 +87,12 @@ export const stack = (...children: Child[]): HTMLDivElement => el("div", { class
 
 /** 由左往右排。要把後面的推到右邊時，中間放 `spacer()`。文字欄會自動占滿剩下的寬度。 */
 export const row = (...children: Child[]): HTMLDivElement => el("div", { className: "kit-row" }, ...children.map((c) => content(c)));
+
+/** 等寬的幾欄，例如並列兩份譯文。 */
+export const columns = (...children: Child[]): HTMLDivElement => el("div", { className: "kit-columns" }, ...children.map((c) => content(c)));
+
+/** 置中的一欄，太高時自己捲動。用在還沒進入主要畫面的步驟，例如安裝、選地圖。 */
+export const page = (...children: Child[]): HTMLDivElement => el("div", { className: "kit-page" }, panel("menu", ...children));
 
 export const spacer = (): HTMLDivElement => el("div", { className: "kit-spacer" });
 

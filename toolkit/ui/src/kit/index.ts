@@ -10,3 +10,4 @@ export * from "./display";
 export * from "./layout";
 export * from "./list";
 export * from "./overlay";
+export * from "./search";

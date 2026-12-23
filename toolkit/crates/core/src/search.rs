@@ -53,6 +53,11 @@ impl Names {
         self.get("enchantment", id)
     }
 
+    /// 語言檔裡的一條文字，例如 `item.modifiers.mainhand`。
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.lang.get(key).map(String::as_str)
+    }
+
     fn get(&self, kind: &str, id: &str) -> Option<&str> {
         self.lang.get(&format!("{kind}.minecraft.{}", short_id(id))).map(String::as_str)
     }

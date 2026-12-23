@@ -1,49 +1,80 @@
-//! 和元件子程序的連線：啟動、呼叫、結束。
+//! 和元件子程序的連線：啟動、核對協定、呼叫、結束。
 
-use std::path::Path;
+use std::fmt;
+use std::fs::File;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anvilkit_component::{ComponentError, Home, Installed, Lock, Mode};
 use rmcp::ServiceExt;
-use rmcp::model::{CallToolRequestParams, CallToolResult, Tool};
+use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject, Tool};
 use rmcp::service::{RoleClient, RunningService, ServiceError};
-use tokio::process::{Child, Command};
+use serde::Serialize;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{Child, ChildStderr, Command};
+use tokio::sync::{Mutex, watch};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, timeout, timeout_at};
 
-/// 啟動後多久沒有回應就放棄。
+/// 啟動後多久沒有回應就放棄，從啟動到確認協定合起來算。
 const START_LIMIT: Duration = Duration::from_secs(30);
+/// 「測試連線」最多等多久。要比主程式等元件的時間（啟動 30 秒＋結束 10 秒）長，才收得到真正的原因。
+const PROBE_LIMIT: Duration = Duration::from_secs(45);
+/// 介面的一次呼叫最多等多久。元件自己會在 45 秒內回答（計畫 4.2），超過就是卡住了。
+const CALL_LIMIT: Duration = Duration::from_secs(90);
 /// 關閉 stdin 後多久沒結束就強制停止（計畫 3.2）。
 const EXIT_LIMIT: Duration = Duration::from_secs(10);
 
 pub struct Link {
     service: RunningService<RoleClient, ()>,
-    child: Child,
+    child: Mutex<Child>,
 }
 
 impl Link {
-    /// 找到已安裝的元件並啟動。
+    /// 找到已安裝的元件並啟動，確認協定版本。
     pub async fn open(home: &Home, lock: &Lock, mode: Mode, workspaces: &Path) -> Result<Self, ComponentError> {
         let command = Installed::find(home, lock)?.command(mode, workspaces);
-        Self::spawn(command.into()).await
-    }
-
-    async fn spawn(mut command: Command) -> Result<Self, ComponentError> {
-        let broken = |reason: String| ComponentError::Broken(reason);
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| broken(format!("無法執行（{e}）")))?;
-        let pipes = (child.stdout.take().expect("已設定 piped"), child.stdin.take().expect("已設定 piped"));
-        let reason = match tokio::time::timeout(START_LIMIT, ().serve(pipes)).await {
-            Ok(Ok(service)) => return Ok(Self { service, child }),
+        let deadline = Instant::now() + START_LIMIT;
+        let link = Self::spawn(command.into(), home.open_log(mode)).await.map_err(ComponentError::Broken)?;
+        let reason = match timeout_at(deadline, link.call(CallToolRequestParams::new("component_info"))).await {
+            Ok(Ok(info)) => match info.structured_content.as_ref().and_then(|info| info["protocol"].as_u64()) {
+                Some(protocol) if protocol == u64::from(lock.protocol) => return Ok(link),
+                Some(protocol) => format!("需要協定 {}，元件用的是 {protocol}", lock.protocol),
+                None => "元件沒有回報協定版本".into(),
+            },
             Ok(Err(e)) => format!("啟動後沒有正確回應（{e}）"),
             Err(_) => format!("啟動後 {} 秒沒有回應", START_LIMIT.as_secs()),
         };
-        stop(child).await;
-        Err(broken(reason))
+        link.close().await;
+        Err(ComponentError::Broken(reason))
+    }
+
+    /// 啟動一個 stdio 的 MCP 伺服器並完成連線。它的 stderr 會寫進 `log`。錯誤是給人看的原因。
+    pub async fn spawn(mut command: Command, log: Option<File>) -> Result<Self, String> {
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|e| format!("無法執行（{e}）"))?;
+        let log = tokio::spawn(copy_log(child.stderr.take().expect("已設定 piped"), log));
+        let pipes = (child.stdout.take().expect("已設定 piped"), child.stdin.take().expect("已設定 piped"));
+        let reason = match timeout(START_LIMIT, ().serve(pipes)).await {
+            Ok(Ok(service)) => return Ok(Self { service, child: Mutex::new(child) }),
+            Ok(Err(e)) => format!("啟動後沒有正確回應（{e}）"),
+            Err(_) => format!("啟動後 {} 秒沒有回應", START_LIMIT.as_secs()),
+        };
+        // 啟動不了的元件不必等它收尾。
+        if timeout(Duration::from_secs(1), child.wait()).await.is_err() {
+            let _ = child.kill().await;
+        }
+        // 元件自己說的原因比「連線中斷」有用。
+        Err(last_line(log).await.unwrap_or(reason))
     }
 
     /// 元件已經結束，或連線已經中斷。
@@ -59,16 +90,151 @@ impl Link {
         self.service.call_tool(request).await
     }
 
-    /// 關閉 stdin，等元件自己結束；逾時才強制停止。
-    pub async fn close(mut self) {
-        let _ = self.service.close().await;
-        stop(self.child).await;
+    /// 關閉 stdin，等元件自己結束；逾時才強制停止。還沒回答的呼叫會得到連線中斷的錯誤。
+    pub async fn close(&self) {
+        self.service.cancellation_token().cancel();
+        let mut child = self.child.lock().await;
+        if timeout(EXIT_LIMIT, child.wait()).await.is_err() {
+            eprintln!("地圖翻譯沒有在 {} 秒內結束，已強制停止。", EXIT_LIMIT.as_secs());
+            let _ = child.kill().await;
+        }
     }
 }
 
-async fn stop(mut child: Child) {
-    if tokio::time::timeout(EXIT_LIMIT, child.wait()).await.is_err() {
-        eprintln!("地圖翻譯沒有在 {} 秒內結束，已強制停止。", EXIT_LIMIT.as_secs());
-        let _ = child.kill().await;
+/// 把元件的記錄轉到自己的 stderr 與記錄檔，回傳最後一行。
+async fn copy_log(stderr: ChildStderr, mut file: Option<File>) -> Option<String> {
+    let mut lines = BufReader::new(stderr).split(b'\n');
+    let mut last = None;
+    while let Ok(Some(line)) = lines.next_segment().await {
+        let line = String::from_utf8_lossy(&line).trim_end().to_owned();
+        eprintln!("{line}");
+        if let Some(file) = &mut file {
+            let _ = writeln!(file, "{line}");
+        }
+        if !line.is_empty() {
+            last = Some(line);
+        }
+    }
+    last
+}
+
+async fn last_line(log: JoinHandle<Option<String>>) -> Option<String> {
+    timeout(Duration::from_secs(1), log).await.ok()?.ok()?
+}
+
+/// 呼叫工具的錯誤，介面依 `kind` 決定要怎麼顯示。
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", content = "message", rename_all = "snake_case")]
+pub enum CallError {
+    /// 工具拒絕這次操作，文字說明原因和下一步。
+    Tool(String),
+    /// 元件沒有安裝、當掉或啟動失敗。
+    Component(String),
+}
+
+impl fmt::Display for CallError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (Self::Tool(message) | Self::Component(message)) = self;
+        f.write_str(message)
+    }
+}
+
+/// 一個模式的元件：用到才啟動，中斷或換了工作區資料夾時重新啟動。
+pub struct Session {
+    home: Home,
+    lock: Lock,
+    mode: Mode,
+    open: Mutex<Option<(PathBuf, Arc<Link>)>>,
+    /// 每次關閉加一。還在啟動的看到就放棄，關閉不必等它啟動完。
+    closed: watch::Sender<u64>,
+}
+
+impl Session {
+    pub fn new(home: Home, lock: Lock, mode: Mode) -> Self {
+        Self { home, lock, mode, open: Mutex::new(None), closed: watch::Sender::new(0) }
+    }
+
+    pub async fn link(&self) -> Result<Arc<Link>, ComponentError> {
+        let mut closed = self.closed.subscribe();
+        let workspaces = self.home.workspaces();
+        let mut open = self.open.lock().await;
+        if let Some((_, link)) = open.as_ref().filter(|(folder, link)| *folder == workspaces && !link.is_closed()) {
+            return Ok(link.clone());
+        }
+        if let Some((_, old)) = open.take() {
+            old.close().await;
+        }
+        let link = tokio::select! {
+            biased;
+            // 放棄時子程序會跟著停止；它還沒開始做事，不用等它收尾。
+            _ = closed.changed() => return Err(ComponentError::Broken("啟動時被關閉".into())),
+            link = Link::open(&self.home, &self.lock, self.mode, &workspaces) => Arc::new(link?),
+        };
+        *open = Some((workspaces, link.clone()));
+        Ok(link)
+    }
+
+    /// 呼叫工具，成功時是它回傳的 JSON 物件。
+    pub async fn call(&self, tool: String, arguments: JsonObject) -> Result<Value, CallError> {
+        let link = self.link().await.map_err(|e| CallError::Component(e.to_string()))?;
+        let mut request = CallToolRequestParams::new(tool);
+        request.arguments = Some(arguments);
+        let Ok(answer) = timeout(CALL_LIMIT, link.call(request)).await else {
+            link.close().await;
+            return Err(CallError::Component(format!(
+                "地圖翻譯 {} 秒沒有回應，已經停止它。請再試一次。",
+                CALL_LIMIT.as_secs()
+            )));
+        };
+        let result = answer.map_err(|e| match e {
+            ServiceError::McpError(e) => CallError::Tool(e.message.into_owned()),
+            e => {
+                eprintln!("呼叫地圖翻譯失敗：{e}");
+                CallError::Component(STOPPED.into())
+            }
+        })?;
+        if result.is_error == Some(true) {
+            return Err(CallError::Tool(text_of(&result)));
+        }
+        result.structured_content.ok_or_else(|| CallError::Component("地圖翻譯的回答看不懂。請重新安裝。".into()))
+    }
+
+    /// 結束元件；下次呼叫會再啟動。
+    pub async fn close(&self) {
+        self.closed.send_modify(|times| *times += 1);
+        if let Some((_, link)) = self.open.lock().await.take() {
+            link.close().await;
+        }
+    }
+}
+
+pub const STOPPED: &str = "地圖翻譯中途停止了。請再試一次；一直失敗時，請在工具包裡重新安裝。";
+
+/// 結果裡的文字。
+pub fn text_of(result: &CallToolResult) -> String {
+    result.content.iter().filter_map(|block| block.as_text()).map(|text| text.text.as_str()).collect()
+}
+
+/// 「測試連線」：照 Agent 的方式啟動主程式，呼叫一次工具。成功時是一句說明，失敗時是原因和下一步。
+pub async fn probe(exe: &Path, server: &str) -> Result<String, String> {
+    let (tool, arguments) = match server {
+        "map" => ("component_info", serde_json::json!({})),
+        "items" => ("build_item", serde_json::json!({"item": {"id": "minecraft:iron_sword"}, "version": "26.4.1"})),
+        _ => return Err(format!("沒有這個工具：{server}")),
+    };
+    let mut command = Command::new(exe);
+    command.args(["mcp", server]);
+    #[cfg(windows)]
+    command.creation_flags(anvilkit_component::CREATE_NO_WINDOW);
+    let link = Link::spawn(command, None).await.map_err(|e| format!("主程式沒有回應：{e}"))?;
+    let mut request = CallToolRequestParams::new(tool);
+    request.arguments = arguments.as_object().cloned();
+    let answer = timeout(PROBE_LIMIT, link.call(request)).await;
+    link.close().await;
+    match answer {
+        Ok(Ok(result)) if result.is_error == Some(true) => Err(text_of(&result)),
+        Ok(Ok(_)) => Ok("連線正常，工具有正確回答。".into()),
+        Ok(Err(e)) => Err(format!("主程式沒有正確回答（{e}）。請重新開啟程式再試。")),
+        Err(_) => Err(format!("等了 {} 秒沒有回答。請重新開啟程式再試。", PROBE_LIMIT.as_secs())),
     }
 }

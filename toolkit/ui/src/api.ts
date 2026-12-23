@@ -1,5 +1,6 @@
 // 和 Rust 之間的唯一通道。型別照 crates/core/src/item.rs 與 data.rs，兩邊一起改。
 import { invoke } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 
 export type Operation = "add_value" | "add_multiplied_base" | "add_multiplied_total";
 export type Slot =
@@ -87,6 +88,133 @@ export const buildItem = (item: Item, version: string, options?: { selector: str
 
 /** 失敗時丟出 `ParseError`。 */
 export const parseItem = (command: string, version: string) => invoke<Parsed>("parse_item", { command, version });
+
+// ---------- 物品產生器（T2） ----------
+
+/** 物品的貼圖，由下往上疊。`flat` 是平面物品，可以擠出厚度。 */
+export interface Look { layers: { texture: string; tint?: number }[]; flat: boolean }
+
+/** 說明框裡一段相同樣式的字。 */
+export interface Span {
+  text: string;
+  color: string;
+  bold?: boolean;
+  italic?: boolean;
+  underlined?: boolean;
+  strikethrough?: boolean;
+  obfuscated?: boolean;
+}
+
+/** `missing` 是遊戲會顯示、但這裡畫不出來的內容。 */
+export interface Tooltip { lines: Span[][]; missing?: string; glint: boolean }
+
+/** 有錯誤時 `built` 是 `null`。 */
+export interface Preview { built: Built | null; errors: FieldError[]; tooltip: Tooltip }
+
+export interface Enchantment { id: string; name: string; max_level: number; curse: boolean; exclusive: string[] }
+
+export interface Catalog {
+  enchantments: Enchantment[];
+  attributes: { id: string; name: string }[];
+  /** 譯名與圖示來自哪個遊戲版本。`missing` 時不能用中文搜尋；`game` 是有沒有找到遊戲。 */
+  source: { game: { version: string } } | { missing: { reason: string; game: boolean } };
+}
+
+export interface Found { total: number; approximate: boolean; items: { id: string; name: string | null; look: Look }[] }
+
+/**
+ * 視窗得到或失去焦點時呼叫，一開始也會呼叫一次。
+ * 網頁自己的 `document.hasFocus()` 不準：視窗沒有焦點時，WebView2 仍然可能回答有。
+ */
+export async function watchFocus(change: (focused: boolean) => void): Promise<() => void> {
+  const window = getCurrentWindow();
+  const stop = await window.onFocusChanged(({ payload }) => change(payload));
+  change(await window.isFocused());
+  return stop;
+}
+
+/** 一個物品的原版數值。 */
+export interface Description {
+  id: string;
+  name?: string;
+  max_stack_size: number;
+  max_damage?: number;
+  base_stats?: { attack_damage?: number; attack_speed?: number };
+  attributes?: (AttributeModifier & { hidden?: boolean })[];
+  /** 原版可以加的附魔。 */
+  enchantments: { id: string }[];
+  look: Look;
+}
+
+/** 指令和說明框一次算好，兩邊才會一致。 */
+export const previewItem = (item: Item, version: string, selector: string) =>
+  invoke<Preview>("preview_item", { item, version, options: { selector } });
+export const itemCatalog = (version: string) => invoke<Catalog>("item_catalog", { version });
+/** 失敗時丟出原因。 */
+export const searchItems = (query: string, version: string, limit: number) => invoke<Found>("search_items", { query, version, limit });
+/** 沒有這個物品時丟出 `{ message }`。 */
+export async function describeItem(id: string, version: string): Promise<Description> {
+  const { description, look } = await invoke<{ description: Omit<Description, "look">; look: Look }>("describe_item", { id, version });
+  return { ...description, look };
+}
+
+// ---------- 地圖翻譯（J1） ----------
+
+export interface ComponentStatus {
+  /** `broken`：裝了但不能用，要重新安裝。 */
+  state: "missing" | "installing" | "ready" | "broken";
+  /** 主程式固定要用的版本，以及下載大小（位元組）。 */
+  version: string;
+  size: number;
+  /** 測試版從本機的 zip 或資料夾安裝；正式版只能下載。 */
+  sources: ("download" | "zip" | "folder")[];
+  /** 安裝中：正在做什麼。`missing`、`broken`：上次失敗或不能用的原因與下一步。 */
+  message?: string;
+  percent?: number;
+}
+
+/** 元件的錯誤。`tool` 是工具說明的原因，可以再試；`component` 是元件沒有安裝、當掉或啟動失敗。 */
+export interface ComponentError { kind: "tool" | "component"; message: string }
+
+export interface Settings {
+  /** 使用者指定的遊戲資料夾；`null` 是自動尋找。 */
+  game_folder: string | null;
+  workspaces: string;
+  scale: 2 | 4;
+  table_font: "system" | "game";
+  /** 看過「使用 Agent 時文字會送到哪裡」。 */
+  privacy_read: boolean;
+}
+
+export interface PickOptions {
+  kind: "open" | "save" | "folder";
+  title: string;
+  /** 存檔時預設的檔名。 */
+  name?: string;
+  /** 副檔名，不含點，例如 `["zip"]`。 */
+  extensions?: string[];
+}
+
+export const componentStatus = () => invoke<ComponentStatus>("component_status");
+/** `path` 是本機的元件 zip 或資料夾，`null` 是下載。裝好才回來，失敗時丟出原因；進度用 `componentStatus` 查。 */
+export const installComponent = (path: string | null) => invoke<void>("component_install", { path });
+/** 呼叫元件的工具（介面規格第 3 節），需要時會先啟動元件。失敗時丟出 `ComponentError`。 */
+export const callComponent = <T>(tool: string, args: object = {}) => invoke<T>("component_call", { tool, args });
+
+export const getSettings = () => invoke<Settings>("get_settings");
+/** 只改有給的欄位。不能用時丟出原因，設定不變。 */
+export const changeSettings = (changes: Partial<Settings>) => invoke<Settings>("change_settings", { changes });
+/** 開啟 Windows 的選擇視窗；取消時是 `null`。 */
+export const pickPath = (options: PickOptions) => invoke<string | null>("pick_path", { options });
+/** 在檔案總管裡顯示。 */
+export const showInFolder = (path: string) => invoke<void>("show_in_folder", { path });
+
+/** `moved`：主程式的位置和上次複製設定時不同，Agent 會連不上。 */
+export const agentSetup = () => invoke<{ exe: string; moved: boolean }>("agent_setup");
+/** 使用者複製了設定，記下主程式現在的位置。 */
+export const agentCopied = () => invoke<void>("agent_copied");
+/** 主程式照 Agent 的方式啟動自己並呼叫一次工具。 */
+export const testConnection = (server: "map" | "items") => invoke<{ ok: boolean; message: string }>("test_connection", { server });
 
 /** 遊戲 jar 裡的檔案，例如 `assetUrl("assets/minecraft/textures/item/apple.png")`。沒有時是 404。 */
 export const assetUrl = (path: string, version = "latest") => `http://mcasset.localhost/${version}/${path}`;

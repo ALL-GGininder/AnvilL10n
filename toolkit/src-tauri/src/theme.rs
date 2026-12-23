@@ -5,15 +5,16 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use anvilkit_component::Home;
 use anvilkit_core::game::{Game, GameError};
 use anvilkit_theme::Theme;
 
 #[derive(Default)]
 pub struct Themes(Mutex<Option<Theme>>);
 
-/// 使用者的遊戲。主程式都由這裡取得，之後可以手動指定資料夾時只要改這一處。
+/// 使用者的遊戲：設定裡指定的資料夾，沒有指定時自動尋找。主程式都由這裡取得。
 pub fn game() -> Result<Game, GameError> {
-    Game::locate(None)
+    Game::locate(Home::locate().settings().game_folder.as_deref())
 }
 
 impl Themes {

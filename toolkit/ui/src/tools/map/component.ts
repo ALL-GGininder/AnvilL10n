@@ -1,0 +1,121 @@
+// 元件工具的型別與呼叫（docs/介面規格.md 第 3 節）。畫面不直接呼叫 invoke。
+import { type ComponentError, callComponent } from "../../api";
+
+export type Stage = "names" | "waiting_for_person" | "text" | "done";
+export type Filter = "all" | "pending" | "person" | "failed" | "translated" | "skipped";
+export type Action = "confirm" | "release" | "skip" | "unskip" | "separate" | "join";
+
+export interface Progress {
+  workspace: string;
+  stage: Stage;
+  revision: number;
+  counts: { total: number; pending: number; translated: number; waiting_for_person: number; failed: number; skipped: number };
+  person: number;
+  names: { total: number; confirmed: number };
+}
+
+export interface TextItem {
+  id: string;
+  kind: "name" | "text";
+  where: string;
+  text: string;
+  translation: string | null;
+  /** 篩選用的四種以外，還有 `skip`（不翻譯）和 `unsupported`（不能修改）。 */
+  status: "pending" | "translated" | "person" | "failed" | "skip" | "unsupported";
+  reason: string | null;
+  by: string | null;
+  confirmed: boolean;
+  /** 名稱：同名但意思不同，單獨翻譯。 */
+  separate: boolean;
+  version: string;
+}
+
+export interface NameItem { id: string; source: string; target: string | null; confirmed: boolean; places: number; separate: boolean; version: string }
+
+export interface Workspace {
+  name: string;
+  map_name: string;
+  version: string;
+  stage: Stage;
+  translated: number;
+  total: number;
+  selected: boolean;
+  /** 原圖的形式，匯出時相同。舊版元件沒有這一欄。 */
+  form?: "zip" | "folder";
+}
+
+export type Edited = { item: TextItem } | { conflict: true; mine: string; theirs: string | null; item: TextItem };
+export interface Problems { errors: string[]; warnings: string[] }
+/** 會留在地圖裡的英文。 */
+export interface Leftover { file: string; where: string; text: string; reason?: string | null }
+export type Checked = Problems & { leftovers: Leftover[] };
+export interface Imported { workspace: string; map_name: string; version: string; total: number; warnings: string[] }
+export interface Built { written: number; kept_english: { name: string; reason: string }[]; changed_files: number; seconds: number; report: Problems }
+export interface Exported { path: string; files: number; not_built: number }
+export interface Snapshot { id: string; time: string; note: string; translated: number }
+export interface TableChange { id: string; before: string | null; after: string }
+export interface TableImport {
+  changes: TableChange[];
+  skipped: { sheet?: string; row: number; id?: string | null; reason: string }[];
+  /** 會套用，但要請人看一下的。 */
+  notices?: { id: string; reason: string }[];
+  applied: boolean;
+}
+export interface JobView { state: "running" | "done" | "failed"; message: string; percent: number; result?: unknown; error?: string }
+
+/** 工具 → [參數, 回傳]。 */
+interface Tools {
+  progress: [{}, Progress];
+  list_workspaces: [{}, { workspaces: Workspace[] }];
+  select_workspace: [{ name: string }, { workspace: string }];
+  import_map: [{ path: string; name?: string; resource_pack?: string }, Job<Imported>];
+  list_texts: [{ filter?: Filter; kind?: "name" | "text"; query?: string; offset?: number; limit?: number }, { total: number; revision: number; items: TextItem[] }];
+  list_names: [{ offset?: number; limit?: number; query?: string }, { total: number; items: NameItem[] }];
+  edit_text: [{ id: string; translation: string; base_version: string; keep_simplified?: boolean }, Edited];
+  set_status: [{ ids: string[]; action: Action }, { changed: number }];
+  confirm_names: [{ ids?: string[]; all?: boolean }, { confirmed: number; stage: Stage }];
+  /** 省略 `batches` 是全部；上次還原沒做完時，是那份紀錄當時選的。 */
+  build: [{ batches?: number[] }, Job<Built>];
+  check: [{}, Checked];
+  export: [{ path: string }, Job<Exported>];
+  list_snapshots: [{}, { snapshots: Snapshot[] }];
+  restore: [{ id: string }, Job<Built>];
+  export_table: [{ path: string }, { rows: number; too_long: unknown[]; names_only?: boolean }];
+  /** `keep_simplified` 是確認要保留簡體字寫法的 `id`。 */
+  import_table: [{ path: string; apply: boolean; keep_simplified?: string[] }, TableImport];
+  job_status: [{ job: string }, JobView];
+}
+
+/** 背景工作的代號；`result` 只用來記住完成後的型別，實際上沒有這一欄。 */
+export interface Job<Result> { job: string; result?: Result }
+
+export const call = <T extends keyof Tools>(tool: T, args: Tools[T][0]) => callComponent<Tools[T][1]>(tool, args);
+
+/** 元件的檢查訊息是寫給 Agent 的，換成畫面上的做法。 */
+export const worded = (text: string): string => text.replace("請回傳 SKIP", "請按「不翻譯」");
+
+/** 因為簡體字被退回；人確認用字正確後可以保留（介面規格 3.2）。 */
+export const isSimplified = (reason: string): boolean => reason.includes("含有簡體字：");
+
+/** 錯誤的說明文字。 */
+export const reason = (error: unknown): string =>
+  worded(typeof error === "string" ? error : (error as Partial<Error> | null)?.message ?? "發生沒有預期的錯誤，請再試一次。");
+
+/** 元件本身不能用（沒安裝、當掉、啟動失敗），而不是工具拒絕這次操作。 */
+export const isDown = (error: unknown): boolean => (error as Partial<ComponentError> | null)?.kind === "component";
+
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** 元件在工作做到一半時停止了。重新啟動後，它不記得先前的工作。 */
+export class Interrupted extends Error {}
+
+/** 等背景工作做完，回傳結果；失敗時丟出原因。 */
+export async function finish<Result>({ job }: Job<Result>, onProgress: (message: string, percent: number) => void): Promise<Result> {
+  for (;;) {
+    const now = await call("job_status", { job }).catch((error) => { throw new Interrupted(reason(error)); });
+    if (now.state === "done") return now.result as Result;
+    if (now.state === "failed") throw new Error(now.error ?? "工作沒有完成，請再試一次。");
+    onProgress(now.message, now.percent);
+    await sleep(500);
+  }
+}

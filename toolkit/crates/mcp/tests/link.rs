@@ -1,0 +1,161 @@
+//! 和真正的子程序（假元件）連線：啟動失敗、當掉、協定不合、換工作區資料夾、結束。
+
+use std::time::{Duration, Instant};
+
+use anvilkit_component::{Home, Installer, Lock, Mode, Source};
+use anvilkit_mcp::link::{CallError, Session};
+use fake_component::Package;
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+fn lock() -> Lock {
+    Lock {
+        name: "anvill10n".into(),
+        version: "1.0.0".into(),
+        protocol: 1,
+        url: String::new(),
+        sha256: String::new(),
+        size: 0,
+    }
+}
+
+fn start(package: Package) -> (TempDir, Home, Session) {
+    let dir = tempfile::Builder::new().prefix("連線 測試").tempdir().unwrap();
+    let home = Home::at(dir.path().join("home"));
+    let folder = dir.path().join("來源");
+    package.write_folder(&folder);
+    Installer::new(&home, &lock(), &|_, _| {}).install(Source::Local(&folder)).unwrap();
+    let session = Session::new(home.clone(), lock(), Mode::Ui);
+    (dir, home, session)
+}
+
+async fn call(session: &Session, tool: &str, arguments: Value) -> Result<Value, CallError> {
+    session.call(tool.into(), arguments.as_object().unwrap().clone()).await
+}
+
+fn component_error(result: Result<Value, CallError>) -> String {
+    match result {
+        Err(CallError::Component(message)) => message,
+        other => panic!("應該是元件的錯誤：{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn calls_tools_and_keeps_the_process() {
+    let (_dir, _home, session) = start(Package::new("1.0.0", 1));
+    let first = call(&session, "component_info", json!({})).await.unwrap();
+    assert_eq!((&first["mode"], &first["protocol"]), (&json!("ui"), &json!(1)));
+    let again = call(&session, "component_info", json!({})).await.unwrap();
+    assert_eq!(first["pid"], again["pid"]);
+
+    let refused = call(&session, "progress", json!({})).await.unwrap_err();
+    assert!(matches!(&refused, CallError::Tool(m) if m.contains("請先在工具包裡選一張地圖")), "{refused:?}");
+    assert_eq!(serde_json::to_value(&refused).unwrap()["kind"], "tool");
+    session.close().await;
+}
+
+#[tokio::test]
+async fn explains_a_component_that_cannot_start() {
+    let cases = [
+        (Package::new("1.0.0", 1).option("crash_on_start", json!("缺少程式庫 demo.dll")), "缺少程式庫 demo.dll"),
+        (Package::new("1.0.0", 1).option("protocol", json!(2)), "需要協定 1，元件用的是 2"),
+    ];
+    for (package, expected) in cases {
+        let (_dir, _home, session) = start(package);
+        let message = component_error(call(&session, "progress", json!({})).await);
+        assert!(message.contains(expected) && message.contains("重新安裝"), "{message}");
+    }
+}
+
+#[tokio::test]
+async fn starts_again_after_a_crash() {
+    let (_dir, home, session) = start(Package::new("1.0.0", 1).option("crash_on_tool", json!("check")));
+    let before = call(&session, "component_info", json!({})).await.unwrap();
+    let message = component_error(call(&session, "check", json!({})).await);
+    assert!(message.contains("中途停止") && message.contains("再試一次"), "{message}");
+    let after = call(&session, "component_info", json!({})).await.unwrap();
+    assert_ne!(before["pid"], after["pid"]);
+    session.close().await;
+    // 當掉的原因留在記錄檔裡，兩次啟動各有一行。
+    let log = std::fs::read_to_string(home.logs().join("map-ui.log")).unwrap();
+    assert!(log.contains("測試用的當機") && log.matches("啟動").count() == 2, "{log}");
+}
+
+#[tokio::test]
+async fn follows_the_workspace_folder() {
+    let (dir, home, session) = start(Package::new("1.0.0", 1));
+    let map = dir.path().join("海風小鎮");
+    std::fs::create_dir(&map).unwrap();
+    let count = async || {
+        let answer = call(&session, "list_workspaces", json!({})).await.unwrap();
+        answer["workspaces"].as_array().unwrap().len()
+    };
+    call(&session, "import_map", json!({"path": map})).await.unwrap();
+    let start = Instant::now();
+    while count().await == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    home.change_settings(|s| s.workspaces = Some(dir.path().join("別處"))).unwrap();
+    assert_eq!(count().await, 0);
+    home.change_settings(|s| s.workspaces = None).unwrap();
+    assert_eq!(count().await, 1);
+    session.close().await;
+}
+
+/// 關閉後元件會自己結束；不肯結束的，10 秒後強制停止。
+#[tokio::test]
+async fn closing_ends_the_process() {
+    for (package, limit) in
+        [(Package::new("1.0.0", 1), 2), (Package::new("1.0.0", 1).option("ignore_close", json!(true)), 12)]
+    {
+        let (_dir, home, session) = start(package);
+        call(&session, "component_info", json!({})).await.unwrap();
+        // 另一個人還拿著連線，也要能結束。
+        let held = session.link().await.unwrap();
+        let start = Instant::now();
+        session.close().await;
+        assert!(start.elapsed() < Duration::from_secs(limit), "花了 {:?}", start.elapsed());
+        assert!(held.is_closed());
+        // 執行檔沒有被鎖住，代表程序真的結束了。
+        std::fs::rename(home.component(&lock()), home.path().join("移開")).unwrap();
+    }
+}
+
+/// 還在等元件回應時關閉，不必等到啟動逾時；之後還能再啟動。
+#[tokio::test]
+async fn closing_gives_up_on_a_silent_start() {
+    let (dir, home, session) = start(Package::new("1.0.0", 1).option("silent", json!(true)));
+    let started = async || {
+        let log = home.logs().join("map-ui.log");
+        let begin = Instant::now();
+        while !std::fs::read_to_string(&log).is_ok_and(|text| text.contains("啟動")) {
+            assert!(begin.elapsed() < Duration::from_secs(10), "元件沒有啟動");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let begin = Instant::now();
+        session.close().await;
+        begin.elapsed()
+    };
+    // 第二個在排隊，也要一起放棄。
+    let ((first, second), took) = tokio::join!(
+        async { tokio::join!(call(&session, "progress", json!({})), call(&session, "progress", json!({}))) },
+        started()
+    );
+    assert!(took < Duration::from_secs(2), "花了 {took:?}");
+    assert!(component_error(first).contains("啟動時被關閉"));
+    assert!(component_error(second).contains("啟動時被關閉"));
+    // 執行檔沒有被鎖住，代表子程序真的停了。kill 之後系統要一點時間收尾。
+    let (old, begin) = (home.component(&lock()), Instant::now());
+    while std::fs::rename(&old, dir.path().join("移開")).is_err() {
+        assert!(begin.elapsed() < Duration::from_secs(5), "子程序還在");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let folder = dir.path().join("好的");
+    Package::new("1.0.0", 1).write_folder(&folder);
+    Installer::new(&home, &lock(), &|_, _| {}).install(Source::Local(&folder)).unwrap();
+    call(&session, "component_info", json!({})).await.unwrap();
+    session.close().await;
+}

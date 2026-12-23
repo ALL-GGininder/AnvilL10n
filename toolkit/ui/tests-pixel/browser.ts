@@ -1,5 +1,5 @@
 // 用遠端偵錯協定（CDP）操作 Edge 或主程式的 WebView2 視窗。只用 Node 內建的 WebSocket。
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,12 +17,15 @@ export class Page {
   #waiting = new Map<number, (message: any) => void>();
   /** 主控台的錯誤與沒有接住的例外。 */
   readonly errors: string[] = [];
+  /** `answerIpc` 代替主程式回答的 command。 */
+  #answers = new Map<string, (args: any) => unknown>();
 
   private constructor(socket: WebSocket) {
     this.#socket = socket;
     socket.onmessage = ({ data }) => {
       const message = JSON.parse(data);
       if (message.id) this.#waiting.get(message.id)?.(message);
+      else if (message.method === "Runtime.bindingCalled" && message.params.name === "askTest") void this.#answer(JSON.parse(message.params.payload));
       else if (message.method === "Runtime.exceptionThrown") this.errors.push(message.params.exceptionDetails.exception?.description ?? "例外");
       else if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error") this.errors.push(JSON.stringify(message.params.args[0]));
       else if (message.method === "Log.entryAdded" && message.params.entry.level === "error") this.errors.push(message.params.entry.text);
@@ -47,6 +50,39 @@ export class Page {
     throw new Error("20 秒內連不上瀏覽器的偵錯連線");
   }
 
+  /**
+   * 代替主程式回答一個 command，用在 Windows 的選擇視窗這種測試按不到的地方。
+   * 主程式不必為了測試另外開後門；其他 command 照常送到主程式。
+   *
+   * Tauri 用頁面的 fetch 呼叫主程式，所以換掉 fetch。不用偵錯連線的攔截（Fetch.enable）：
+   * WebView2 要過一下才開始攔截這個網址，之前的呼叫會真的打開 Windows 的視窗。
+   */
+  async answerIpc(command: string, answer: (args: any) => unknown): Promise<void> {
+    if (this.#answers.size === 0) {
+      await this.send("Runtime.addBinding", { name: "askTest" });
+      await this.eval(`(() => {
+        const send = window.fetch;
+        const waiting = window.testAnswers = { commands: [], done: new Map() };
+        window.fetch = (url, init) => {
+          const command = String(url).split("ipc.localhost/")[1];
+          if (!waiting.commands.includes(command)) return send(url, init);
+          const id = crypto.randomUUID();
+          return new Promise((done) => {
+            waiting.done.set(id, (body) => done(new Response(body, { headers: { "Content-Type": "application/json", "Tauri-Response": "ok" } })));
+            window.askTest(JSON.stringify({ id, command, args: JSON.parse(init.body) }));
+          });
+        };
+      })()`);
+    }
+    this.#answers.set(command, answer);
+    await this.eval(`window.testAnswers.commands.push(${JSON.stringify(command)})`);
+  }
+
+  async #answer({ id, command, args }: { id: string; command: string; args: any }): Promise<void> {
+    const body = JSON.stringify(this.#answers.get(command)!(args) ?? null);
+    await this.eval(`window.testAnswers.done.get(${JSON.stringify(id)})(${JSON.stringify(body)})`);
+  }
+
   send(method: string, params: object = {}): Promise<any> {
     const id = ++this.#id;
     return new Promise((resolve, reject) => {
@@ -66,7 +102,7 @@ export class Page {
 
   async eval<T = unknown>(script: string): Promise<T> {
     const { result, exceptionDetails } = await this.send("Runtime.evaluate", { expression: script, awaitPromise: true, returnByValue: true, userGesture: true });
-    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? JSON.stringify(exceptionDetails.exception?.value) ?? exceptionDetails.text);
     return result.value;
   }
 
@@ -126,15 +162,35 @@ export class Page {
   }
 }
 
-export interface Browser { page: Page; stop(): Promise<void> }
+export interface Browser {
+  page: Page;
+  /** 關閉視窗，等程式自己結束。 */
+  close(): Promise<void>;
+  /** 關閉，並刪掉它的暫存資料夾。 */
+  stop(): Promise<void>;
+}
 
-/** 關閉自己開的瀏覽器，並刪掉它的暫存資料夾。 */
-async function stop(child: ChildProcess, page: Page, folder: string): Promise<void> {
-  const exited = new Promise((done) => (child.exitCode === null ? child.once("exit", done) : done(0)));
-  page.send("Browser.close").catch(() => {});
-  await Promise.race([exited, sleep(5000)]);
+const closeEdge = (child: ChildProcess, page: Page) => close(child, page, () => page.send("Browser.close").catch(() => {}));
+/** 和按視窗的關閉鈕一樣（WM_CLOSE）。不加 /F，主程式才會走正常的結束流程。 */
+const closeApp = (child: ChildProcess, page: Page) => close(child, page, () => execFile("taskkill", ["/PID", String(child.pid)], () => {}));
+
+/** 關閉自己開的程式。主程式最多等元件 10 秒，超過 15 秒還沒結束就是有問題。 */
+async function close(child: ChildProcess, page: Page, ask: () => void): Promise<void> {
+  if (child.exitCode === null) {
+    const exited = new Promise<boolean>((done) => child.once("exit", () => done(true)));
+    ask();
+    const ended = await Promise.race([exited, sleep(15_000).then(() => false)]);
+    if (!ended) {
+      child.kill();
+      page.close();
+      throw new Error("要求關閉後 15 秒，程式還沒有結束，已強制停止。");
+    }
+  }
   page.close();
-  if (child.exitCode === null) child.kill();
+}
+
+async function stop(closing: Promise<void>, folder: string): Promise<void> {
+  await closing;
   // 子程序晚一點才放開檔案。
   for (let left = 20; left > 0; left--, await sleep(250)) {
     try { return rmSync(folder, { recursive: true, force: true }); } catch { /* 再試 */ }
@@ -152,13 +208,13 @@ export async function openEdge(zoom = 1): Promise<Browser> {
     "--remote-debugging-port=0", `--force-device-scale-factor=${zoom}`, `--user-data-dir=${folder}`, "about:blank",
   ], { stdio: "ignore" });
   const page = await Page.connect(join(folder, "DevToolsActivePort"));
-  return { page, stop: () => stop(child, page, folder) };
+  return { page, close: () => closeEdge(child, page), stop: () => stop(closeEdge(child, page), folder) };
 }
 
-/** 開啟主程式的視窗。沒有打包介面的開發版會連到開發伺服器。 */
-export async function openApp(exe: string, env: Record<string, string> = {}): Promise<Browser> {
-  const folder = mkdtempSync(join(tmpdir(), "anvilkit-app-"));
+/** 開啟主程式的視窗。沒有打包介面的開發版會連到開發伺服器。`folder` 是它的資料夾，結束時會刪掉。 */
+export async function openApp(exe: string, env: Record<string, string> = {}, folder = mkdtempSync(join(tmpdir(), "anvilkit-app-"))): Promise<Browser> {
   const child = spawn(exe, [], { stdio: "ignore", env: { ...process.env, ANVILKIT_HOME: folder, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0", ...env } });
-  const page = await Page.connect(join(folder, "webview/EBWebView/DevToolsActivePort"));
-  return { page, stop: () => stop(child, page, folder) };
+  // 連不上時也要關掉，不留下沒人管的視窗。
+  const page = await Page.connect(join(folder, "webview/EBWebView/DevToolsActivePort")).catch((error) => { child.kill(); throw error; });
+  return { page, close: () => closeApp(child, page), stop: () => stop(closeApp(child, page), folder) };
 }

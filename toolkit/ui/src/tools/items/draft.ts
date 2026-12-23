@@ -1,0 +1,100 @@
+// 編輯中的物品。畫面上的每一塊都從這裡讀、往這裡寫。
+import { type Built, type Catalog, type Description, type FieldError, type Item, type Preview, type Text, previewItem } from "../../api";
+
+/** 指令的三種寫法：完整指令、只有物品參數、實體裡的寫法（計畫 G3）。 */
+export type Form = "command" | "argument" | "stack_snbt";
+
+export interface Draft {
+  item: Item;
+  version: string;
+  selector: string;
+  form: Form;
+  /** 目標版本的附魔、屬性清單。 */
+  catalog: Catalog;
+  /** 目前物品的原版數值；這個版本沒有這個物品時是 `null`。 */
+  native: Description | null;
+}
+
+/** 一段時間內的多次修改只算最後一次，而且一定照順序顯示。 */
+export function previewer(read: () => Draft, show: (preview: Preview) => void, fail: (reason: string) => void) {
+  let running: Promise<void> | null = null;
+  let again = false;
+  const run = async () => {
+    do {
+      again = false;
+      const { item, version, selector } = read();
+      try {
+        const preview = await previewItem(clean(item), version, selector);
+        if (!again) show(preview);
+      } catch (error) {
+        if (!again) fail(String(error));
+      }
+    } while (again);
+    running = null;
+  };
+  return {
+    refresh() {
+      again = true;
+      running ??= run();
+    },
+    /** 等畫面追上最後一次修改。 */
+    settled: () => running ?? Promise.resolve(),
+  };
+}
+
+const isEmpty = (value: unknown): boolean =>
+  value === undefined || value === false || (typeof value === "object" && value !== null && Object.values(value).every((v) => v === undefined));
+
+/** 去掉沒有填的欄位，代表照原版。 */
+export function clean(item: Item): Item {
+  const lore = [...(item.lore ?? [])];
+  while (lore.length > 0 && plainText(lore.at(-1)!) === "") lore.pop();
+  const all: Item = { ...item, lore, custom_name: item.custom_name && plainText(item.custom_name) !== "" ? item.custom_name : undefined };
+  // `glint` 的 false 有意義：不要發光。
+  const entries = Object.entries(all).filter(([key, value]) => key === "id" || (key === "glint" ? value !== undefined : !isEmpty(value)));
+  return Object.fromEntries(entries) as unknown as Item;
+}
+
+/** 有沒有改過任何設定。 */
+export const isTouched = (item: Item): boolean => Object.keys(clean(item)).some((key) => key !== "id" && !(key === "count" && item.count === 1));
+
+/** 全部的字，不管分成幾段。 */
+export const plainText = (value: Text): string => value.text + (value.extra ?? []).map(plainText).join("");
+
+/** 畫面底部的一則訊息。 */
+export interface Note { kind: "error" | "warning"; field: string; text: string }
+
+const FIELDS: Record<string, string> = {
+  id: "物品", count: "數量", custom_name: "名稱", lore: "敘述", enchantments: "附魔", attributes: "屬性加成", max_damage: "耐久上限",
+  damage: "損耗", max_stack_size: "堆疊上限", custom_model_data: "自訂模型資料", hidden: "隱藏說明", extra: "其他元件", selector: "給誰",
+  "base_stats.attack_damage": "攻擊傷害", "base_stats.attack_speed": "攻擊速度", version: "指令版本",
+};
+
+/** 底部只顯示第一則，所以會讓結果和預期不同的提醒要排在前面：一定要換地方貼、有設定被省略。 */
+const URGENT = ["use_command_block", "unsupported"];
+
+/** 錯誤在前，接著是一定要看到的提醒，最後是其他提醒。 */
+export function notes(preview: Preview, catalog: Catalog): Note[] {
+  const enchantment = (id: string) => catalog.enchantments.find((e) => `enchantments.${e.id}` === id.replace("minecraft:", ""))?.name;
+  /** Rust 的訊息用 ID，畫面上其他地方都是譯名。 */
+  const named = ({ field, message }: FieldError) => (field.startsWith("enchantments.")
+    ? catalog.enchantments.reduce((text, { id, name }) => text.replaceAll(`「${id}」`, `「${name}」`), message) : message);
+  const label = ({ field }: FieldError) => {
+    const [first, second] = field.split(".");
+    if (first === "enchantments") return enchantment(field) ?? second;
+    if (first === "extra") return second;
+    if (first === "lore" && second !== undefined) return `敘述第 ${Number(second) + 1} 行`;
+    if (first === "attributes") return `第 ${Number(second) + 1} 條屬性加成`;
+    return FIELDS[field] ?? FIELDS[first];
+  };
+  const line = (kind: Note["kind"]) => (at: FieldError): Note => {
+    const name = at.field === "" ? undefined : label(at);
+    const message = named(at);
+    return { kind, field: at.field, text: name === undefined || message.includes(`「${name}」`) ? message : `${name}：${message}` };
+  };
+  const order = ({ code }: { code: string }) => (URGENT.includes(code) ? URGENT.indexOf(code) : URGENT.length);
+  const warnings = [...(preview.built?.warnings ?? [])].sort((a, b) => order(a) - order(b));
+  return [...preview.errors.map(line("error")), ...warnings.map(line("warning"))];
+}
+
+export const written = (built: Built | null, form: Form): string => built?.[form] ?? "";

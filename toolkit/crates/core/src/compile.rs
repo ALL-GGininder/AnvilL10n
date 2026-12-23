@@ -30,6 +30,19 @@ pub(crate) fn compile(item: &Item, version: &str, opts: &BuildOptions) -> Result
         .run(item, opts)
 }
 
+/// 物品最後有哪些屬性：原生的加上使用者改的。說明框和指令用同一份，才不會互相對不上。
+pub(crate) fn final_modifiers(item: &Item, target: Target) -> Vec<Modifier> {
+    let natives = target.data.item(&item.id).map(|base| target.natives(base)).unwrap_or_default();
+    Compiler { target, components: vec![], removed: vec![], hide: vec![], errors: vec![], warnings: vec![] }
+        .merge_modifiers(item, &natives)
+}
+
+/// 指令真的會寫出的附魔：這個版本沒有的會省略。說明框也用這一份。
+pub(crate) fn final_enchantments(item: &Item, target: Target) -> BTreeMap<&str, u32> {
+    let all = item.enchantments.iter().map(|(id, &level)| (short_id(id), level));
+    all.filter(|(id, _)| target.accepts(Kind::Enchantment, id)).collect()
+}
+
 /// 版本不支援時的說明，附上支援的版本。
 pub(crate) fn unsupported(version: &str) -> String {
     let supported: Vec<_> = data::VERSIONS.iter().map(|v| v.version).collect();
@@ -180,7 +193,7 @@ impl Compiler {
     }
 
     fn enchantments(&mut self, item: &Item, book: bool) {
-        let mut levels: BTreeMap<&str, u32> = BTreeMap::new();
+        let mut seen: Vec<&str> = Vec::new();
         for (id, &level) in &item.enchantments {
             let field = format!("enchantments.{id}");
             let id = short_id(id);
@@ -190,9 +203,10 @@ impl Compiler {
             if !self.known(Kind::Enchantment, id, &field) {
                 continue;
             }
-            if levels.insert(id, level).is_some() {
+            if seen.contains(&id) {
                 self.error(&field, format!("附魔「{id}」重複了。"));
             }
+            seen.push(id);
             let Some(info) = self.target.data.enchantment(id) else { continue };
             if level > info.max_level && level <= MAX_ENCHANTMENT_LEVEL {
                 let message = format!("原版最高是 {} 級；指令可以超過，但生存模式拿不到。", info.max_level);
@@ -202,6 +216,7 @@ impl Compiler {
                 self.warn(&field, "not_applicable", "原版不能把這個附魔加在這種物品上；指令可以，但不一定有效果。");
             }
         }
+        let levels = final_enchantments(item, self.target);
         // 互斥只需要提醒一次，所以每一對只看前面的那個。
         for (at, a) in levels.keys().enumerate() {
             for b in levels.keys().skip(at + 1) {
@@ -243,7 +258,19 @@ impl Compiler {
 
     fn modifiers(&mut self, item: &Item, base: Option<&ItemData>) {
         let natives = base.map(|base| self.target.natives(base)).unwrap_or_default();
-        let mut list = natives.clone();
+        let list = self.merge_modifiers(item, &natives);
+        let hide = self.hides("attribute_modifiers") && !list.is_empty();
+        if list == natives && !hide {
+            return;
+        }
+        let list: Vec<_> = list.iter().map(|m| self.modifier(m)).collect();
+        let value = self.wrapped("attribute_modifiers", "modifiers", format!("[{}]", list.join(",")));
+        self.put("attribute_modifiers", value);
+    }
+
+    /// 原生屬性加上使用者改的。
+    fn merge_modifiers(&mut self, item: &Item, natives: &[Modifier]) -> Vec<Modifier> {
+        let mut list = natives.to_vec();
         let mut set_by_stats = Vec::new();
 
         for stat in &BASE_STATS {
@@ -327,14 +354,7 @@ impl Compiler {
                 }),
             }
         }
-
-        let hide = self.hides("attribute_modifiers") && !list.is_empty();
-        if list == natives && !hide {
-            return;
-        }
-        let list: Vec<_> = list.iter().map(|m| self.modifier(m)).collect();
-        let value = self.wrapped("attribute_modifiers", "modifiers", format!("[{}]", list.join(",")));
-        self.put("attribute_modifiers", value);
+        list
     }
 
     /// 遊戲用 ID 區分屬性。放進物品名稱，同時穿戴不同物品時才不會互相蓋掉。
@@ -591,7 +611,7 @@ impl Compiler {
 }
 
 /// 附魔書的附魔存在另一個元件裡，隱藏時也要用那個名稱。
-fn hidden_id(id: &str, book: bool) -> &str {
+pub(crate) fn hidden_id(id: &str, book: bool) -> &str {
     match short_id(id) {
         "enchantments" if book => "stored_enchantments",
         id => id,

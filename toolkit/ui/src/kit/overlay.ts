@@ -62,6 +62,8 @@ export interface DialogOptions {
   /** 底部的按鈕。 */
   actions: HTMLElement[];
   onClose?: () => void;
+  /** 內容要並列或很長時用寬的。裡面的 `scrollArea` 會自己捲動，按鈕一直看得到。 */
+  wide?: boolean;
 }
 
 /** 彈窗。開啟後焦點留在裡面，按 Esc 關閉。用回傳的 `close()` 關閉。 */
@@ -71,7 +73,7 @@ export function dialog(options: DialogOptions): HTMLDialogElement {
   const actions = el("div", { className: "kit-actions" }, ...options.actions);
   actions.style.setProperty("--count", String(options.actions.length));
   const node = el("dialog", { className: "kit-dialog" },
-    el("div", { className: "kit-dialog-box skin" },
+    el("div", { className: `kit-dialog-box skin${options.wide ? " kit-wide" : ""}` },
       el("div", { className: "kit-row" }, ...(options.icon ? [options.icon] : []), title),
       ...options.body.map((child) => content(child)),
       actions));
@@ -82,8 +84,8 @@ export function dialog(options: DialogOptions): HTMLDialogElement {
   });
   document.body.append(node);
   node.showModal();
-  // 有欄位時直接可以打字；否則焦點在第一顆按鈕。
-  node.querySelector<HTMLElement>("input, textarea")?.focus();
+  // 有欄位時直接可以打字；否則焦點在第一顆按鈕，不停在可以捲動的內容上。
+  (node.querySelector<HTMLElement>("input, textarea") ?? node.querySelector<HTMLElement>("button:not([disabled])"))?.focus();
   return node;
 }
 
@@ -99,6 +101,9 @@ export function toast(title: string, detail = "", seconds = 5): void {
   }
   const lines = [text(title, "warning", { wrap: true }), ...(detail ? [text(detail, "normal", { wrap: true })] : [])];
   const node = el("div", { className: "kit-toast skin" }, ...lines);
+  // 一直按「複製」時只留一則，最多三則，才不會蓋住整個右邊。
+  [...region.children].find((other) => other.textContent === node.textContent)?.remove();
+  while (region.childElementCount >= 3) region.firstElementChild!.remove();
   region.append(node);
   setTimeout(() => node.remove(), seconds * 1000);
 }

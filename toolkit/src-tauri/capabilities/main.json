@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "主視窗只需要收發事件；自己的 command 不必列在這裡。",
+  "description": "主視窗只需要收發事件、知道自己有沒有焦點；自己的 command 不必列在這裡。",
   "windows": ["main"],
-  "permissions": ["core:event:default"]
+  "permissions": ["core:event:default", "core:window:allow-is-focused"]
 }

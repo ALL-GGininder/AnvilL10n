@@ -1,8 +1,8 @@
 // 元件的行為：鍵盤操作、ARIA、回報的值。長相由 tests-pixel 檢查。
 import { beforeAll, beforeEach, expect, test, vi } from "vitest";
 import {
-  type TableRow, button, checkbox, colorButton, colorPicker, dialog, draggable, dropTarget, dropdown, enchantRow, field, filters, numberField,
-  progress, slider, slot, slotGrid, tabs, textArea, textField, toast, tooltipBox, translationTable, virtualList,
+  type TableRow, button, checkbox, colorButton, colorPicker, dialog, draggable, dropTarget, dropdown, enchantRow, entry, field, filters, numberField,
+  progress, scrollArea, searchField, slider, slot, slotGrid, tabs, textArea, textField, toast, tooltipBox, translationTable, virtualList,
 } from "../src/kit";
 
 beforeAll(() => {
@@ -355,6 +355,19 @@ test("彈窗裡有欄位時，打開就能直接打字", () => {
   expect(focused()).toBe(level.input);
 });
 
+test("彈窗沒有欄位時，焦點在第一顆按鈕，不在可以捲動的內容上", () => {
+  dialog({ title: "檢查結果", wide: true, body: [scrollArea("結果", "很長的內容")], actions: [button("關閉", () => {})] });
+  expect(focused().textContent).toBe("關閉");
+});
+
+test("清單項目：名稱、狀態和說明都讀得到，按下時通知", () => {
+  const click = vi.fn();
+  const node = show(entry("海風小鎮", "使用中", "已翻好 2／8", click));
+  for (const part of ["海風小鎮", "使用中", "已翻好 2／8"]) expect(node.textContent).toContain(part);
+  node.click();
+  expect(click).toHaveBeenCalledOnce();
+});
+
 test("通知由螢幕閱讀器讀出，時間到自動消失", () => {
   vi.useFakeTimers();
   toast("交回 40 筆", "2 筆要修改");
@@ -362,6 +375,19 @@ test("通知由螢幕閱讀器讀出，時間到自動消失", () => {
   expect([region.role, region.textContent]).toEqual(["status", "交回 40 筆2 筆要修改"]);
   vi.advanceTimersByTime(5000);
   expect(region.childElementCount).toBe(0);
+  vi.useRealTimers();
+});
+
+test("相同的通知只留一則，最多三則", () => {
+  vi.useFakeTimers();
+  const shown = () => [...document.querySelectorAll(".kit-toast")].map((node) => node.textContent);
+  for (const title of ["甲", "甲", "乙", "甲"]) toast(title);
+  expect(shown()).toEqual(["乙", "甲"]);
+  toast("丙");
+  toast("丁");
+  expect(shown()).toEqual(["甲", "丙", "丁"]);
+  vi.advanceTimersByTime(5000);
+  expect(shown()).toEqual([]);
   vi.useRealTimers();
 });
 
@@ -552,4 +578,95 @@ test("譯文表格：沒有資料時說明，內容不當成 HTML", () => {
   source.rows = [{ id: "x", where: "書本", text: "<b>a</b>", translation: "<img src=x>" }];
   node.refresh(1);
   expect([node.querySelector("img"), node.selected, node.textContent!.includes("<img src=x>")]).toEqual([null, 0, true]);
+});
+
+/** 每次查詢都由測試決定什麼時候回答。 */
+function searching() {
+  const asked: { query: string; answer: (...labels: string[]) => Promise<void> }[] = [];
+  const picked = vi.fn();
+  const control = show(searchField("目前的", {
+    label: "物品", onPick: picked,
+    search: (query) => new Promise((done) => {
+      asked.push({ query, answer: async (...labels) => {
+        done({ hits: labels.map((label) => ({ value: `id-${label}`, label })), message: labels.length === 0 ? "沒有找到" : undefined });
+        await vi.waitFor(() => {});
+      } });
+    }),
+  }));
+  const rows = () => [...document.querySelectorAll("[role=option]")].map((row) => row.textContent);
+  return { ...control, input: control.input, setValue: control.setValue, asked, picked, rows };
+}
+
+test("搜尋欄：上下鍵移動，Enter 選取，選完顯示選到的字", async () => {
+  const { input, asked, picked, rows } = searching();
+  input.focus();
+  type(input, "劍");
+  expect(asked[0].query).toBe("劍");
+  await asked[0].answer("鐵劍", "木劍");
+  expect([rows(), input.ariaExpanded]).toEqual([["鐵劍", "木劍"], "true"]);
+  press(input, "ArrowDown");
+  press(input, "ArrowDown");
+  const chosen = document.querySelector("[role=option].kit-on")!;
+  expect([chosen.textContent, input.getAttribute("aria-activedescendant")]).toEqual(["木劍", chosen.id]);
+  press(input, "Enter");
+  expect(picked.mock.calls).toEqual([["id-木劍"]]);
+  expect([input.value, rows(), input.ariaExpanded]).toEqual(["木劍", [], "false"]);
+});
+
+test("搜尋欄：只顯示最後一次查詢，注音還沒選字時不查", async () => {
+  const { input, asked, rows } = searching();
+  input.focus();
+  type(input, "鐵");
+  type(input, "鐵劍");
+  await asked[1].answer("鐵劍");
+  await asked[0].answer("鐵錠", "鐵鎬");
+  expect(rows()).toEqual(["鐵劍"]);
+
+  input.dispatchEvent(new CompositionEvent("compositionstart"));
+  type(input, "ㄇㄨ");
+  expect(asked).toHaveLength(2);
+  input.value = "木";
+  input.dispatchEvent(new CompositionEvent("compositionend"));
+  expect(asked.at(-1)!.query).toBe("木");
+});
+
+test("搜尋欄：結果還沒回來就按 Enter，回來後選第一個", async () => {
+  const { input, asked, picked } = searching();
+  input.focus();
+  type(input, "劍");
+  press(input, "Enter");
+  expect(picked).not.toHaveBeenCalled();
+  await asked[0].answer("鐵劍", "木劍");
+  expect(picked.mock.calls).toEqual([["id-鐵劍"]]);
+});
+
+test("搜尋欄：找不到時說明，Esc 恢復原來的字而且不關閉外面的彈窗", async () => {
+  const { input, asked, picked } = searching();
+  const outside = vi.fn();
+  document.body.addEventListener("keydown", outside);
+  input.focus();
+  type(input, "沒有的");
+  await asked[0].answer();
+  expect(document.querySelector(".kit-results-note")!.textContent).toBe("沒有找到");
+  press(input, "Escape");
+  document.body.removeEventListener("keydown", outside);
+  expect([input.value, document.querySelector(".kit-results"), outside.mock.calls.length, picked.mock.calls.length]).toEqual(["目前的", null, 0, 0]);
+});
+
+test("搜尋欄：正在打字時，外面換了名稱不會蓋掉", async () => {
+  const { input, setValue } = searching();
+  input.focus();
+  type(input, "打到一半");
+  setValue("新的");
+  expect(input.value).toBe("打到一半");
+  type(input, "");
+  expect(input.value).toBe("");
+  input.blur();
+  expect(input.value).toBe("新的");
+});
+
+test("選色器下面可以加上其他選項", () => {
+  const node = show(colorButton("顏色", undefined, () => {}, () => [checkbox("粗體", false, () => {})]));
+  node.click();
+  expect(document.querySelector("[role=dialog] input[type=checkbox]")).not.toBeNull();
 });

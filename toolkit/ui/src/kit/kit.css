@@ -20,7 +20,8 @@ body { overflow: hidden; image-rendering: pixelated; -webkit-user-select: none; 
 #app {
   position: relative;
   isolation: isolate;
-  overflow: hidden;
+  /* hidden 仍然會被焦點捲動，捲走後使用者沒有辦法捲回來。 */
+  overflow: clip;
   display: flex;
   flex-direction: column;
   width: calc(var(--gui-width) * var(--g));
@@ -111,6 +112,8 @@ button { appearance: none; border: 0; background: none; font: inherit; color: in
 .kit-button:disabled .t { --c: #a0a0a0; }
 .kit-square { width: 20g; padding: 0; }
 .kit-filter { justify-content: space-between; }
+.kit-entry { height: auto; min-height: 20g; padding: 5g 8g; flex-direction: column; align-items: stretch; gap: 2g; }
+.kit-entry > span:first-child { display: flex; justify-content: space-between; gap: 12g; }
 .kit-arrow { width: 7g; height: 4g; background: conic-gradient(from 135deg at 50% 100%, #fff 0 0); clip-path: polygon(0 0, 7g 0, 7g 1g, 6g 1g, 6g 2g, 5g 2g, 5g 3g, 4g 3g, 4g 4g, 3g 4g, 3g 3g, 2g 3g, 2g 2g, 1g 2g, 1g 1g, 0 1g); }
 
 /* ---------- 文字欄 ---------- */
@@ -167,7 +170,8 @@ button { appearance: none; border: 0; background: none; font: inherit; color: in
 .kit-knob { --s: var(--s-slider-handle); --w: var(--w-slider-handle); position: absolute; top: 0; left: round(down, calc((100% - 8g) * var(--part)), var(--g)); width: 8g; height: 20g; z-index: -1; }
 .kit-typing > :not(.kit-text) { visibility: hidden; }
 .kit-typing > .kit-text { position: absolute; inset: 0; cursor: auto; }
-.kit-checkbox { display: flex; align-items: center; gap: 6g; }
+/* 真正的勾選框看不見，但取得焦點時瀏覽器會捲到它的位置，所以要留在這一列裡。 */
+.kit-checkbox { position: relative; display: flex; align-items: center; gap: 6g; }
 .kit-checkbox > input { position: absolute; opacity: 0; pointer-events: none; }
 .kit-check { --s: var(--s-checkbox); --w: var(--w-checkbox); flex: none; width: 20g; height: 20g; }
 input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on); }
@@ -177,6 +181,12 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-menu { --s: var(--s-popup); --w: var(--w-popup); padding: 7g; display: flex; flex-direction: column; }
 .kit-option { flex: none; display: flex; justify-content: space-between; gap: 12g; padding: 3g 4g; }
 .kit-option.kit-on { background: #000; box-shadow: inset 0 0 0 1g var(--accent, #fff); }
+.kit-results { max-width: 260g; }
+/* 只捲動結果，下面的說明一直看得到。 */
+.kit-results > [role="listbox"] { max-height: 184g; min-height: 0; overflow: hidden auto; }
+.kit-results .kit-option { align-items: center; gap: 6g; padding: 1g 4g; }
+.kit-results .kit-option > .t + .t { margin-left: auto; }
+.kit-results-note:not(:empty) { padding: 3g 4g 1g; }
 .kit-colors { display: flex; flex-direction: column; gap: 5g; }
 .kit-swatches { display: grid; grid-template-columns: repeat(8, 1fr); gap: 1g; }
 .kit-swatch { min-width: 15g; height: 14g; border: 1g solid #000; }
@@ -209,13 +219,21 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-tip-line .t { white-space: pre; }
 .kit-tip-line:first-child:not(:only-child) { margin-bottom: 2g; }
 
+/* 轉動時會超出原來的格子，所以畫布比物品大一半。 */
+.kit-model { background: none; cursor: grab; touch-action: none; }
+.kit-model:active { cursor: grabbing; }
+.kit-model > canvas { position: absolute; inset: -25%; width: 150%; height: 150%; pointer-events: none; }
+.kit-model:focus-visible { outline: 1g solid var(--accent, #fff); outline-offset: 4g; }
+
 /* ---------- 附魔列與物品格 ---------- */
-.kit-enchant { --s: var(--s-enchant); --w: var(--w-enchant); flex: none; min-width: 108g; height: 19g; display: flex; align-items: center; gap: 5g; padding: 0 6g 0 2g; touch-action: none; }
+.kit-enchant { --s: var(--s-enchant); --w: var(--w-enchant); flex: none; min-width: 108g; max-width: 100%; height: 19g; display: flex; align-items: center; gap: 5g; padding: 0 6g 0 2g; touch-action: none; }
 .kit-enchant[aria-pressed="true"] { --s: var(--s-enchant-on); --w: var(--w-enchant-on); }
 .kit-enchant:disabled { --s: var(--s-enchant-disabled); --w: var(--w-enchant-disabled); }
 .kit-enchant .t { --c: var(--enchant-ink); }
+/* 沒有遊戲時顯示英文 ID，可能比一列還長。 */
+.kit-enchant > .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .kit-enchant:hover { outline: 1g solid var(--accent, #fff); outline-offset: -1g; }
-.kit-level { margin-left: auto; display: flex; align-items: center; gap: 3g; }
+.kit-level { flex: none; margin-left: auto; display: flex; align-items: center; gap: 3g; }
 .kit-slots { display: flex; flex-wrap: wrap; }
 .kit-slot { --s: var(--s-slot); --w: var(--w-slot); flex: none; width: 18g; height: 18g; padding: 1g; }
 .kit-slot-back, .kit-slot-front { position: absolute; inset: -3g; display: none; pointer-events: none; }
@@ -256,6 +274,9 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-stack { display: flex; flex-direction: column; gap: 4g; min-width: 0; }
 .kit-row { display: flex; align-items: center; gap: 4g; min-width: 0; }
 .kit-row > .kit-text, .kit-spacer { flex: 1; min-width: 0; }
+.kit-columns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8g; }
+.kit-page { flex: 1; min-height: 0; overflow: hidden auto; padding: 8g 0; }
+.kit-page > .kit-menu-panel { width: 320g; margin-left: round(down, calc((100% - 320g) / 2), 1g); gap: 7g; }
 .kit-menu-panel { display: flex; flex-direction: column; gap: 4g; padding: 7g 8g; min-height: 0; background: var(--u-list) 0 0 / 16g; }
 .kit-container { --s: var(--s-panel); --w: var(--w-panel); display: flex; flex-direction: column; gap: 4g; padding: 7g 7g 7g 8g; min-height: 0; }
 /* 往外留 2 個 GUI 像素，焦點框才不會被切掉。 */
@@ -270,6 +291,9 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-at-left > * { flex: 1; overflow: hidden auto; }
 .kit-at-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14g; }
 .kit-short .kit-at-main { gap: 6g; }
+/* 說明框可能很長或很寬：放得下時置中，放不下時從頭開始捲動。 */
+.kit-at-main:has(> .kit-tooltip) { overflow: auto; align-items: safe center; justify-content: safe center; padding: 6g; }
+.kit-at-main:has(> .kit-tooltip) > * { flex: none; }
 .kit-at-main > .kit-table { align-self: stretch; }
 .kit-at-right { flex: none; width: 134g; margin: 4g 4g 4g 0; min-height: 0; display: flex; flex-direction: column; }
 .kit-at-right > * { flex: 1; }
@@ -280,6 +304,13 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-dialog[open] { display: flex; align-items: center; justify-content: center; }
 .kit-dialog::backdrop { background: none; }
 .kit-dialog-box { --s: var(--s-popup); --w: var(--w-popup); width: 236g; max-height: calc(100% - 8g); overflow: hidden auto; padding: 11g 12g; display: flex; flex-direction: column; gap: 7g; }
+.kit-wide { width: min(440g, round(down, calc(100% - 16g), 2g)); }
+/* 內容多時只捲動中間，底部的按鈕一直看得到。 */
+.kit-dialog-box > * { flex: none; }
+.kit-dialog-box > .kit-scroll { flex: 0 1 auto; min-height: 60g; max-height: 150g; display: flex; flex-direction: column; gap: 4g; }
+.kit-dialog-box > .kit-scroll > * { flex: none; }
+/* 用鍵盤捲動時，外框不能壓到字。 */
+.kit-dialog-box .kit-scroll { padding: 3g; }
 .kit-actions { display: flex; gap: 6g; margin-top: 3g; }
 /* 每顆一樣寬，取整數個 GUI 像素，否則置中的字會落在半個像素上。 */
 .kit-actions > * { width: round(down, calc((100% - (var(--count) - 1) * 6g) / var(--count)), 1g); }
@@ -295,6 +326,8 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-list:focus-visible .kit-tr[aria-selected="true"] { box-shadow: inset 0 0 0 1g var(--accent, #fff); }
 .kit-list:has(.kit-tr):focus-visible { outline: none; }
 .kit-cell { min-width: 0; }
+/* 還沒翻的那一格是空的，撐滿整列才點得到。 */
+.kit-tr > .kit-cell:nth-child(3) { align-self: stretch; }
 .kit-cell .kit-text { margin: -3g 0; }
 .kit-cell .kit-text > textarea { padding: 3g 5g; min-height: calc(var(--rows) * 1lh + 6g); }
 .kit-cell .kit-mirror { inset: 3g 5g; }
