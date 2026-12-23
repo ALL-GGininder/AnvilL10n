@@ -29,12 +29,13 @@ export function popup(anchor: HTMLElement, node: HTMLElement, onClose: () => voi
   if (size.right > innerWidth) node.style.left = `${Math.max(0, at.right - size.width)}px`;
 
   const close = () => {
-    if (!node.isConnected) return;
-    const inside = node.contains(document.activeElement);
-    node.remove();
     document.removeEventListener("pointerdown", outside, true);
     document.removeEventListener("focusin", outside, true);
     document.removeEventListener("keydown", escape, true);
+    // 可能已經跟著外面的彈窗一起拿掉了。
+    if (!node.isConnected) return;
+    const inside = node.contains(document.activeElement);
+    node.remove();
     if (inside) anchor.focus();
     onClose();
   };
@@ -44,6 +45,7 @@ export function popup(anchor: HTMLElement, node: HTMLElement, onClose: () => voi
   };
   const escape = (event: KeyboardEvent) => {
     if (event.key !== "Escape") return;
+    if (!node.isConnected) return close();
     // 不讓外層的彈窗也跟著關閉。
     event.preventDefault();
     event.stopPropagation();

@@ -2,7 +2,7 @@
 //
 // `draft.ts` 是編輯中的物品，其他每個檔案是畫面的一塊。指令語法與說明框的內容都由 Rust 決定。
 import {
-  type Catalog, type Preview, type Span, type VersionInfo, describeItem, itemCatalog, searchItems, versions,
+  type Catalog, type Preview, type Span, describeItem, itemCatalog, searchItems, versions,
 } from "../../api";
 import * as kit from "../../kit";
 import { pickGame } from "../game";
@@ -25,13 +25,13 @@ const pictures = ({ source }: Catalog): string => ("game" in source ? source.gam
 export const items: kit.Tab = {
   id: "items",
   title: "物品產生器",
-  mount(panel, tools) {
+  mount(panel) {
     // 主程式沒有回應時也要說明原因，而不是一片空白。
-    start(panel, tools).catch((error) => panel.replaceChildren(kit.message("error", `物品產生器沒有載入：${reasonOf(error)}`)));
+    start(panel).catch((error) => panel.replaceChildren(kit.message("error", `物品產生器沒有載入：${reasonOf(error)}`)));
   },
 };
 
-async function start(panel: HTMLElement, tools: HTMLElement): Promise<void> {
+async function start(panel: HTMLElement): Promise<void> {
   const list = (await versions()).toReversed();
   const saved = localStorage.getItem(VERSION_KEY);
   const version = list.find((v) => v.version === saved)?.version ?? list[0].version;
@@ -189,38 +189,53 @@ async function start(panel: HTMLElement, tools: HTMLElement): Promise<void> {
     refresh();
   };
 
-  // ---------- 右上角 ----------
+  // ---------- 箭頭選單與重置 ----------
 
-  const supported = ({ support }: VersionInfo) => (support === "verified" ? { note: "已驗證", noteTone: "done" as const } : { note: "推定" });
+  // 大多數版本的狀態相同，所以寫在選單最下面，不必每個都標。
+  const inferred = list.filter(({ support }) => support !== "verified").length;
+  const some = inferred > 0 && inferred < list.length;
+  const groups: kit.OptionGroup<string>[] = [];
+  for (const { version, support } of list) {
+    if (groups.at(-1)?.label !== major(version)) groups.push({ label: major(version), options: [] });
+    groups.at(-1)!.options.push({ value: version, label: version, note: some && support !== "verified" ? "?" : undefined });
+  }
   const restore = (item: Draft["item"], selector = "@p") => {
     Object.assign(draft, { item, selector });
     return reload();
   };
-  tools.append(
+  const menu = kit.flyout("",
     kit.button("匯入指令", () => importDialog(draft.version, async ({ item, selector, warnings }) => {
       await restore(item, selector);
       if (warnings.length > 0) notesDialog("已匯入，請留意", notes({ built: { warnings } as Preview["built"], errors: [], tooltip: { lines: [], glint: false } }, draft.catalog));
       else kit.toast("已匯入", itemName());
     })),
-    kit.dropdown(list.map((v) => ({ value: v.version, label: v.version, ...supported(v) })), version, (next) => {
+    kit.sideMenu(groups, version, (next) => {
       draft.version = next;
       localStorage.setItem(VERSION_KEY, next);
+      name();
       void reload();
-    }, "指令版本："),
-    kit.button("重置", () => {
-      const reset = () => void restore({ id: draft.item.id });
-      if (!isTouched(draft.item)) return reset();
-      confirmDialog("清除全部設定？", `名稱、附魔和其他設定都會清掉，只留下「${itemName()}」。`, "清除", reset);
-    }));
+    }, "指令版本：", some ? "有 ? 的是推定" : inferred ? "以上都是推定" : ""));
+  /** 收起來時看不到版本，所以寫在箭頭的名稱裡。 */
+  const name = () => menu.setLabel(`功能，指令版本 ${draft.version}`);
+  name();
+  const clear = kit.button("重置", () => {
+    const reset = () => void restore({ id: draft.item.id });
+    if (!isTouched(draft.item)) return reset();
+    confirmDialog("清除全部設定？", `名稱、附魔和其他設定都會清掉，只留下「${itemName()}」。`, "清除", reset);
+  });
 
   panel.append(kit.screen({
     left: kit.panel("menu", notice, place, ...form.nodes),
     main: [drop, tip, missing],
     right: enchantments.node,
-    footer: [said, kit.row(command, copy)],
+    corner: menu,
+    footer: [said, kit.row(clear, command, copy)],
   }));
   draw();
 }
+
+/** 大版本：`1.21.4` 是 `1.21`，`26.4.1` 是 `26`。 */
+const major = (version: string) => /^(1\.\d+|\d+)/.exec(version)![0];
 
 /** 「亂碼」樣式：遊戲會一直換字，這裡換成一次固定的。 */
 function scrambled(span: Span): kit.TipText {

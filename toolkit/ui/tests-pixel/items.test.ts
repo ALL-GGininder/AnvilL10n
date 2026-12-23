@@ -119,8 +119,21 @@ class Screen {
 
   async pick(id: string): Promise<void> {
     await this.fill("物品", id);
-    await this.until(`document.querySelector("[role=option]") !== null`);
+    await this.until(`document.querySelector(".kit-results [role=option]") !== null`);
     await this.page.key("Enter");
+  }
+
+  /** 打開箭頭選單裡的版本，不經過滑鼠；放上去才打開的動作另外測。 */
+  async versions(): Promise<void> {
+    await this.page.eval(`document.querySelector(".kit-flyout-arrow").click()`);
+    await this.page.eval(`document.querySelector(".kit-side > button").click()`);
+    await this.page.settle();
+  }
+
+  async version(name: string): Promise<void> {
+    await this.versions();
+    await this.page.eval(`[...document.querySelectorAll(".kit-side [role=option]")].find((o) => o.querySelector(".t").textContent === ${q(name)}).click()`);
+    await this.page.settle();
   }
 
   /** 回到只有一把鐵劍。 */
@@ -161,11 +174,85 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
   test("介面風格正確，版本選單標示已驗證或推定", async () => {
     expect(await screen.page.eval("document.documentElement.dataset.theme")).toBe(theme);
     const known = await screen.invoke<{ version: string; support: string }[]>("versions", {});
-    await screen.click(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("指令版本"))`);
-    const listed = await screen.page.eval<string[]>(`[...document.querySelectorAll("[role=option]")].map((o) => [...o.querySelectorAll(".t")].map((t) => t.textContent).join(" "))`);
-    expect(listed).toEqual(known.toReversed().map(({ version, support }) => `${version} ${support === "verified" ? "已驗證" : "推定"}`));
+    await screen.versions();
+    const listed = await screen.page.eval<string[]>(`[...document.querySelectorAll(".kit-side [role=option]")].map((o) => o.textContent)`);
+    const some = known.some(({ support }) => support === "verified");
+    expect(listed).toEqual(known.toReversed().map(({ version, support }) => version + (some && support !== "verified" ? "?" : "")));
+    if (!some) expect(await screen.page.eval(`document.querySelector(".kit-side-note").textContent`)).toBe("以上都是推定");
     await screen.shot(`${theme}-版本`);
-    await screen.page.key("Escape");
+    // 按別的地方就關閉。
+    await screen.click(`document.querySelector(".kit-tooltip, .kit-tip-line")`);
+    expect(await screen.page.eval(`document.querySelector(".kit-flyout-content").hidden`)).toBe(true);
+  });
+
+  test("箭頭選單用滑鼠操作：放上去打開、移到版本往右打開、滾輪左右捲、離開就關閉，都沒有超出方框", async () => {
+    const { page } = screen;
+    const state = () => page.eval<boolean[]>(`[!document.querySelector(".kit-flyout-content").hidden, !document.querySelector(".kit-side-box").hidden]`);
+    /** 沒有按鍵的移動；`page.mouse` 的是拖曳。 */
+    const go = async (node: string) => {
+      const at = await screen.place(node);
+      await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at, button: "none", buttons: 0 });
+      return at;
+    };
+    const away = () => go(`document.querySelector(".kit-tip-line")`);
+    await away();
+    expect(await state()).toEqual([false, false]);
+    // 按著滑鼠拖東西經過時不打開。
+    const arrow = await screen.place(`document.querySelector(".kit-flyout-arrow")`);
+    await page.mouse("mouseMoved", arrow.x, arrow.y);
+    await sleep(400);
+    expect(await state()).toEqual([false, false]);
+    await away();
+    await go(`document.querySelector(".kit-flyout-arrow")`);
+    await sleep(100);
+    expect(await state()).toEqual([false, false]);
+    await sleep(300);
+    expect(await state()).toEqual([true, false]);
+    await screen.shot(`${theme}-箭頭`);
+    await go(`document.querySelector(".kit-side > button")`);
+    await sleep(400);
+    expect(await state()).toEqual([true, true]);
+    /** 方框和按鈕一樣寬、緊貼在右邊；看得到的字都在方框裡，沒有被切掉。 */
+    const layout = () => page.eval<{ left: number; width: number; cut: string[]; seen: string[]; titles: string[] }>(`(() => {
+      const [button, box, view] = [".kit-side > button", ".kit-side-box", ".kit-side-view"].map((s) => document.querySelector(s).getBoundingClientRect());
+      const inside = (t) => { const r = t.getBoundingClientRect(); return r.right > view.left + 1 && r.left < view.right - 1 ? r : null; };
+      const texts = [...document.querySelectorAll(".kit-side-view .t")].filter(inside);
+      const cut = texts.filter((t) => { const r = inside(t); return r.left < view.left - 1 || r.right > view.right + 1 || r.bottom > box.bottom; });
+      const pick = (list) => list.map((t) => t.textContent);
+      return { left: Math.round(box.left - button.right), width: Math.round(box.width - button.width), cut: pick(cut),
+        seen: pick(texts.filter((t) => t.closest(".kit-option"))), titles: pick(texts.filter((t) => t.closest(".kit-group-title"))) };
+    })()`);
+    const versions = await page.eval<string[]>(`[...document.querySelectorAll(".kit-side [role=option] .t")].map((t) => t.textContent)`);
+    expect(await layout()).toMatchObject({ left: 0, width: 0, cut: [], titles: ["26"], seen: versions.slice(0, 7) });
+    const box = await go(`document.querySelector(".kit-side-box")`);
+    const wheel = async (deltaY: number) => { await page.send("Input.dispatchMouseEvent", { type: "mouseWheel", ...box, deltaX: 0, deltaY }); await sleep(500); };
+    // 往下是往右：每格一排，標題跟著換；到底就不再動。
+    const steps: string[][] = [];
+    for (let i = 0; i < 5; i++) {
+      await wheel(100);
+      const now = await layout();
+      expect([i, now.cut]).toEqual([i, []]);
+      steps.push([now.seen[0], ...now.titles]);
+      if (i === 1) await screen.shot(`${theme}-箭頭-捲動`);
+    }
+    expect(steps).toEqual([["26.1.1", "26", "1.21"], ["1.21.11", "1.21"], ["1.21.6", "1.21"], ["1.21.1", "1.21", "1.20"], ["1.21.1", "1.21", "1.20"]]);
+    await wheel(-100);
+    expect((await layout()).seen[0]).toBe("1.21.6");
+    // 滑鼠在內容上停再久都不會關閉，離開後才關。
+    await sleep(600);
+    expect(await state()).toEqual([true, true]);
+    await away();
+    await sleep(500);
+    expect(await state()).toEqual([false, false]);
+    // 選了版本就收起來。
+    await go(`document.querySelector(".kit-flyout-arrow")`);
+    await sleep(350);
+    await go(`document.querySelector(".kit-side > button")`);
+    await sleep(350);
+    await screen.click(`[...document.querySelectorAll(".kit-side [role=option]")].find((o) => o.textContent.startsWith("26.3"))`);
+    await screen.until(`document.querySelector(".kit-side > button").textContent === "指令版本：26.3"`);
+    expect(await state()).toEqual([false, false]);
+    await screen.version("26.4.1");
   });
 
   test("改任何參數，指令和說明框一起變，複製的內容和畫面相同", async () => {
@@ -201,8 +288,7 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
 
   test("換版本就換寫法，換回來不變", async () => {
     const choose = async (version: string) => {
-      await screen.click(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("指令版本"))`);
-      await screen.click(`[...document.querySelectorAll("[role=option]")].find((o) => o.querySelector(".t").textContent === ${q(version)})`);
+      await screen.version(version);
     };
     await screen.fill("名稱", "自編");
     for (const version of ["1.21.1", "26.4.1"]) {
@@ -260,6 +346,7 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
 
   test("匯入指令：讀不懂時標出位置，讀懂後欄位、指令、說明框都換掉", async () => {
     const open = async (text: string) => {
+      await screen.page.eval(`document.querySelector(".kit-flyout-arrow").click()`);
       await screen.click(screen.button("匯入指令"));
       await screen.fill("指令", text);
       await screen.click(screen.button("匯入"));
@@ -337,13 +424,11 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
     await screen.click(screen.enchantment(lunge));
     await screen.page.key("Enter");
     await screen.until(`${screen.input("指令")}.value.includes("lunge")`);
-    await screen.click(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("指令版本"))`);
-    await screen.click(`[...document.querySelectorAll("[role=option]")].find((o) => o.querySelector(".t").textContent === "1.21.4")`);
+    await screen.version("1.21.4");
     await screen.until(`${screen.input("指令")}.value === "/give @p iron_sword"`);
     expect((await screen.tip()).join()).not.toContain("lunge");
     expect(await screen.page.eval(`document.querySelector(".kit-at-footer .kit-message").textContent`)).toContain("已省略");
-    await screen.click(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("指令版本"))`);
-    await screen.click(`[...document.querySelectorAll("[role=option]")].find((o) => o.querySelector(".t").textContent === "26.4.1")`);
+    await screen.version("26.4.1");
     await screen.until(`${screen.input("指令")}.value.includes("lunge")`);
   });
 
@@ -360,8 +445,8 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
     test("中文與英文 ID 都找得到物品", async () => {
       for (const [query, wanted] of [["鐵劍", "鐵劍 iron_sword"], ["iron_sword", "鐵劍 iron_sword"], ["測試鑽石", "測試鑽石劍 diamond_sword"]]) {
         await screen.fill("物品", query);
-        await screen.until(`[...document.querySelectorAll("[role=option]")][0]?.querySelectorAll(".t").length === 2`);
-        const first = await screen.page.eval(`[...document.querySelector("[role=option]").querySelectorAll(".t")].map((t) => t.textContent).join(" ")`);
+        await screen.until(`[...document.querySelectorAll(".kit-results [role=option]")][0]?.querySelectorAll(".t").length === 2`);
+        const first = await screen.page.eval(`[...document.querySelector(".kit-results [role=option]").querySelectorAll(".t")].map((t) => t.textContent).join(" ")`);
         expect(first, query).toBe(wanted);
         await screen.page.key("Escape");
       }
@@ -422,7 +507,9 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
     test("物品會慢慢水平旋轉；拖曳後照滑鼠的速度繼續轉，再慢下來並回到直立", async () => {
       await screen.pick("iron_sword");
       await screen.until(`Number(document.querySelector(".kit-at-main canvas")?.dataset.frames) > 0`);
-      await screen.invoke("plugin:event|emit_to", { target: { kind: "Window", label: "main" }, event: "tauri://focus", payload: null });
+      // 使用者正在用別的視窗時，失去焦點會停止繪圖，所以每次量之前都當作有焦點。
+      const awake = () => screen.invoke("plugin:event|emit_to", { target: { kind: "Window", label: "main" }, event: "tauri://focus", payload: null });
+      await awake();
       /** 在 `ms` 毫秒內的平均轉速（弧度／秒）。每格都看，轉滿一圈才不會算錯。 */
       const rate = (ms: number) => screen.page.eval<number>(`new Promise((done) => {
         const canvas = document.querySelector(".kit-at-main canvas");
@@ -444,7 +531,7 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
       })()`);
       const middle = box.y + box.width / 2;
       await screen.click(`document.querySelector(".kit-model")`);
-      await sleep(5000);
+      for (let i = 0; i < 10; i++) await awake().then(() => sleep(500));
       expect(await rate(1000)).toBeCloseTo(1, 1);
       await screen.drag({ x: box.x + 2, y: middle }, { x: box.x + box.width - 2, y: middle + box.width / 4 });
       const tilt = () => screen.page.eval<number>(`Number(document.querySelector(".kit-at-main canvas").dataset.pitch)`);
@@ -453,7 +540,7 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
       expect(fast).toBeGreaterThan(3);
       expect(slower).toBeGreaterThan(1);
       expect(slower).toBeLessThan(fast);
-      await sleep(5000);
+      for (let i = 0; i < 10; i++) await awake().then(() => sleep(500));
       expect(await rate(1000)).toBeCloseTo(1, 1);
       expect(Math.abs(await tilt())).toBeLessThan(0.02);
     });
@@ -490,7 +577,7 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
 
       await screen.fill("物品", "鐵劍");
       await screen.until(`document.querySelector(".kit-results-note")?.textContent.includes("不能用中文")`);
-      expect(await screen.page.eval(`document.querySelectorAll("[role=option]").length`)).toBe(0);
+      expect(await screen.page.eval(`document.querySelectorAll(".kit-results [role=option]").length`)).toBe(0);
       await screen.shot("builtin-中文搜尋");
       await screen.page.key("Escape");
 

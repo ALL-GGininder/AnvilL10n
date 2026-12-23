@@ -114,6 +114,8 @@ export interface ScreenParts {
   main: Nodes;
   /** 右側，通常是 `panel("container", …)`，寬 134。 */
   right?: HTMLElement;
+  /** 疊在中央的左上角，例如 `flyout`。 */
+  corner?: HTMLElement;
   /** 底部，例如指令列。 */
   footer?: Nodes;
 }
@@ -122,9 +124,10 @@ export interface ScreenParts {
 export function screen(parts: ScreenParts): HTMLDivElement {
   const place = (name: string, nodes?: Nodes) => (nodes ? [el("div", { className: `kit-at-${name}` }, ...[nodes].flat())] : []);
   const left = place("left", parts.left);
-  if (parts.leftWidth) left[0]?.style.setProperty("width", `calc(${parts.leftWidth} * var(--g))`);
+  const body = el("div", { className: "kit-body" }, ...left, ...place("main", parts.main), ...place("right", parts.right), ...place("corner", parts.corner));
+  if (parts.leftWidth) body.style.setProperty("--left", String(parts.leftWidth));
   return el("div", { className: "kit-screen" },
     ...place("header", parts.header),
-    el("div", { className: "kit-body" }, ...left, ...place("main", parts.main), ...place("right", parts.right)),
+    body,
     ...(parts.footer ? [el("div", { className: "kit-line-bottom" }), ...place("footer", parts.footer)] : []));
 }

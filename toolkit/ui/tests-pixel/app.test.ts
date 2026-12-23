@@ -47,17 +47,24 @@ describe("發佈版", () => {
     expect(page.errors).toEqual([]);
   });
 
-  test("最窄的視窗放大到 200%，最上面一排的按鈕都在畫面內，沒有疊在一起", async () => {
+  test("最窄的視窗放大到 200%，最上面一排的按鈕都在畫面內，箭頭選單打開也不超出視窗", async () => {
     const { page } = app;
     await page.send("Emulation.setDeviceMetricsOverride", { width: 480, height: 270, deviceScaleFactor: 2, mobile: false });
     try {
-      // 齒輪、兩個頁籤，和物品產生器右上角的三顆；右上角的要等版本清單讀好才有。
-      await expect.poll(() => page.eval(`[...document.querySelectorAll(".kit-top button")].filter((b) => b.offsetParent).length`)).toBe(6);
+      // 箭頭選單要等版本清單讀好才有。
+      await expect.poll(() => page.eval(`document.querySelector(".kit-side") !== null`)).toBe(true);
       await page.settle();
       const edges = await page.eval<number[]>(`[...document.querySelectorAll(".kit-top button")].filter((b) => b.offsetParent).flatMap((b) => { const { left, right } = b.getBoundingClientRect(); return [left, right]; })`);
       expect(edges).toEqual([...edges].sort((x, y) => x - y));
       expect(edges[0]).toBeGreaterThanOrEqual(0);
       expect(edges.at(-1)).toBeLessThanOrEqual(480);
+      await page.eval(`document.querySelector(".kit-flyout-arrow").click()`);
+      await page.eval(`document.querySelector(".kit-side > button").click()`);
+      const box = await page.eval<number[]>(`(({ left, top, right, bottom }) => [left, top, right, bottom])(document.querySelector(".kit-side-box").getBoundingClientRect())`);
+      const command = await page.eval<number>(`document.querySelector(".kit-at-footer").getBoundingClientRect().top`);
+      expect(box[2]).toBeLessThanOrEqual(480);
+      expect(box[3]).toBeLessThanOrEqual(command);
+      await page.eval(`document.querySelector(".kit-flyout-arrow").click()`);
     } finally {
       await page.send("Emulation.clearDeviceMetricsOverride");
     }

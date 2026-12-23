@@ -62,11 +62,13 @@ pub enum Sprite {
     Error,
     Done,
     Gear,
+    Arrow,
+    ArrowOn,
 }
 
 impl Sprite {
     /// CSS 名稱與遊戲裡的路徑；沒有路徑的一律用自製的。
-    pub const ALL: [(Self, &str, Option<&str>); 39] = {
+    pub const ALL: [(Self, &str, Option<&str>); 41] = {
         use Sprite::*;
         [
             (Button, "button", Some("gui/sprites/widget/button")),
@@ -114,6 +116,8 @@ impl Sprite {
             (Done, "done", None),
             // Java 版的材質裡沒有齒輪。
             (Gear, "gear", None),
+            (Arrow, "arrow", Some("gui/sprites/recipe_book/page_forward")),
+            (ArrowOn, "arrow-on", Some("gui/sprites/recipe_book/page_forward_highlighted")),
         ]
     };
 }

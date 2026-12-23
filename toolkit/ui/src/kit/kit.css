@@ -196,6 +196,26 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-color:is(:hover, [aria-expanded="true"]) { --s: var(--s-field-focus); --w: var(--w-field-focus); }
 .kit-color > b { display: block; height: 100%; }
 
+/* ---------- 滑鼠放上去就打開的選單 ---------- */
+.kit-flyout { display: flex; align-items: flex-start; }
+.kit-flyout-arrow > b { width: 12g; height: 17g; background: var(--u-arrow) 0 0 / 100% 100%; }
+.kit-flyout-arrow:is(:hover, :focus-visible) > b { background-image: var(--u-arrow-on); }
+.kit-flyout-content { display: flex; flex-direction: column; }
+.kit-flyout-content .kit-button { width: 106g; }
+.kit-side { position: relative; }
+.kit-side-arrow { width: 4g; height: 7g; background: #fff; clip-path: polygon(0 0, 1g 0, 1g 1g, 2g 1g, 2g 2g, 3g 2g, 3g 3g, 4g 3g, 4g 4g, 3g 4g, 3g 5g, 2g 5g, 2g 6g, 1g 6g, 1g 7g, 0 7g); }
+/* 緊貼按鈕，滑鼠移過去時才不會離開。 */
+.kit-side-box { position: absolute; top: 0; left: 100%; width: 100%; padding: 5g; gap: 3g; }
+.kit-side-view { display: flex; overflow: auto hidden; scroll-snap-type: x mandatory; }
+.kit-option-group { flex: none; }
+.kit-group-title { padding-bottom: 2g; margin-bottom: 2g; border-bottom: 1g solid #a8a8a8; }
+/* 同一組捲到後面幾排時，標題仍然看得到。 */
+.kit-group-title > .t { position: sticky; left: 4g; margin-left: 4g; }
+.kit-group-columns { display: flex; }
+.kit-column { flex: none; width: 48g; padding-bottom: 2g; scroll-snap-align: start; }
+.kit-side .kit-option { padding: 1.5g 4g; }
+.kit-side-note { padding: 0 4g; }
+
 /* ---------- 圖示、訊息、進度 ---------- */
 .kit-icon { flex: none; width: 9g; height: 9g; background: var(--image) 0 0 / 100% 100%; }
 .kit-message { display: flex; align-items: flex-start; gap: 6g; }
@@ -288,8 +308,8 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-container .kit-scroll > * + * { margin-top: 1g; }
 .kit-screen { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .kit-at-header { flex: none; padding: 6g 8g 5g; }
-.kit-body { flex: 1; min-height: 0; display: flex; gap: 4g; }
-.kit-at-left { flex: none; width: 150g; min-height: 0; display: flex; flex-direction: column; }
+.kit-body { --left: 150; position: relative; flex: 1; min-height: 0; display: flex; gap: 4g; }
+.kit-at-left { flex: none; width: calc(var(--left) * var(--g)); min-height: 0; display: flex; flex-direction: column; }
 .kit-at-left > * { flex: 1; overflow: hidden auto; }
 .kit-at-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14g; }
 .kit-short .kit-at-main { gap: 6g; }
@@ -299,6 +319,7 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-at-main > .kit-table { align-self: stretch; }
 .kit-at-right { flex: none; width: 134g; margin: 4g 4g 4g 0; min-height: 0; display: flex; flex-direction: column; }
 .kit-at-right > * { flex: 1; }
+.kit-at-corner { position: absolute; top: 4g; left: calc((var(--left) + 8) * var(--g)); z-index: 5; }
 .kit-at-footer { flex: none; padding: 5g 6g; display: flex; flex-direction: column; gap: 3g; }
 
 /* ---------- 彈窗與通知 ---------- */

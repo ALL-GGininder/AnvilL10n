@@ -30,5 +30,7 @@
   "list": "gui/menu_list_background",
   "background": "block/deepslate_bricks",
   "glint": "misc/enchanted_glint_item",
-  "book": "item/enchanted_book"
+  "book": "item/enchanted_book",
+  "arrow": "gui/sprites/recipe_book/page_forward",
+  "arrow-on": "gui/sprites/recipe_book/page_forward_highlighted"
 }

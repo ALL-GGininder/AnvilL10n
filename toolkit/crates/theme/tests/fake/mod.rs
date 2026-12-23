@@ -63,6 +63,7 @@ fn texture(sprite: Sprite, random: &mut Random) -> (Image, Option<Value>) {
         Header | Footer => (32, 2, None),
         List | Background | Book => (16, 16, None),
         Glint => (64, 64, None),
+        Arrow | ArrowOn => (12, 17, None),
         SliderHandle => (8, 20, Some([2, 3, 4, 1])),
         SlotBack | SlotFront => (24, 24, Some([4; 4])),
         TooltipBack | TooltipFrame => (100, 100, Some([10; 4])),

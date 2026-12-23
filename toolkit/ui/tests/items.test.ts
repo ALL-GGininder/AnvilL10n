@@ -376,22 +376,35 @@ function mount(changes: Record<string, (args: any) => unknown> = {}) {
     if (!answers[command]) throw new Error(`沒有預期的呼叫：${command}`);
     return answers[command](args);
   });
-  const [body, tools] = [document.createElement("div"), document.createElement("div")];
-  document.body.append(body, tools);
-  items.mount(body, tools, { setProgress() {} });
+  const body = document.createElement("div");
+  document.body.append(body);
+  items.mount(body, document.createElement("div"), { setProgress() {} });
   const command = () => [...body.querySelectorAll("input")].find((i) => i.ariaLabel === "指令")!.value;
-  return { body, tools, command };
+  return { body, command };
 }
 
-test("版本選單把每個版本標成已驗證或推定，新的在前", async () => {
-  const { tools, command } = mount();
+test("版本選單照大版本分組，新的在前；只有一部分是推定時，那幾個後面有「?」並說明意思", async () => {
+  const { body, command } = mount();
   await vi.waitFor(() => expect(command()).toContain("2.0"));
-  [...tools.querySelectorAll("button")].find((b) => b.textContent!.startsWith("指令版本"))!.click();
+  [...body.querySelectorAll("button")].find((b) => b.textContent!.startsWith("指令版本"))!.click();
   const listed = [...document.querySelectorAll("[role=option]")].map((o) => o.textContent);
-  expect(listed).toEqual(["2.0推定", "1.0已驗證"]);
+  expect(listed).toEqual(["2.0?", "1.0"]);
+  expect([...document.querySelectorAll(".kit-group-title")].map((t) => t.textContent)).toEqual(["2", "1.0"]);
+  expect(body.querySelector(".kit-side-note")!.textContent).toBe("有 ? 的是推定");
   document.querySelectorAll<HTMLElement>("[role=option]")[1].click();
   await vi.waitFor(() => expect(command()).toContain("1.0"));
   expect(localStorage.getItem("items-version")).toBe("1.0");
+  // 選好就收起來；收起來時箭頭的名稱仍然說得出版本。
+  const arrow = body.querySelector<HTMLButtonElement>(".kit-flyout-arrow")!;
+  expect([arrow.ariaExpanded, arrow.ariaLabel]).toEqual(["false", "功能，指令版本 1.0"]);
+});
+
+test("全部都是推定時只寫一行，不必每個都標", async () => {
+  const { body } = mount({ versions: () => ["1.21.4", "1.21.11", "26.4.1"].map((version) => ({ version, syntax: "a", support: "inferred" })) });
+  await vi.waitFor(() => expect(body.querySelector(".kit-side")).not.toBeNull());
+  expect([...body.querySelectorAll(".kit-side [role=option]")].map((o) => o.textContent)).toEqual(["26.4.1", "1.21.11", "1.21.4"]);
+  expect([...body.querySelectorAll(".kit-group-title")].map((t) => t.textContent)).toEqual(["26", "1.21"]);
+  expect(body.querySelector(".kit-side-note")!.textContent).toBe("以上都是推定");
 });
 
 test("有錯誤時不顯示指令，也不能複製", async () => {
@@ -461,12 +474,12 @@ test("耐久上限打小數時也說明原因", async () => {
 
 test("剛換版本就複製：等新的指令，不會複製到舊的", async () => {
   let release = () => {};
-  const { tools, command } = mount({
+  const { body, command } = mount({
     item_catalog: ({ version }) => (version === "1.0" ? new Promise((done) => { release = () => done(catalog); }) : catalog),
   });
   await vi.waitFor(() => expect(command()).toContain("2.0"));
   const copied = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
-  [...tools.querySelectorAll("button")].find((b) => b.textContent!.startsWith("指令版本"))!.click();
+  [...body.querySelectorAll("button")].find((b) => b.textContent!.startsWith("指令版本"))!.click();
   document.querySelectorAll<HTMLElement>("[role=option]")[1].click();
   button("複製指令").click();
   await new Promise((done) => setTimeout(done, 20));
@@ -478,12 +491,12 @@ test("剛換版本就複製：等新的指令，不會複製到舊的", async ()
 
 test("版本的資料晚一點才到時，正在打的物品名稱和搜尋結果都還在", async () => {
   let release = () => {};
-  const { body, tools, command } = mount({
+  const { body, command } = mount({
     item_catalog: ({ version }) => (version === "1.0" ? new Promise((done) => { release = () => done(catalog); }) : catalog),
     search_items: () => ({ items: [{ id: "bow", name: "弓", look: { layers: [], flat: false } }], total: 1, approximate: false }),
   });
   await vi.waitFor(() => expect(command()).toContain("2.0"));
-  [...tools.querySelectorAll("button")].find((b) => b.textContent!.startsWith("指令版本"))!.click();
+  [...body.querySelectorAll("button")].find((b) => b.textContent!.startsWith("指令版本"))!.click();
   document.querySelectorAll<HTMLElement>("[role=option]")[1].click();
   const search = body.querySelector<HTMLInputElement>("[role=combobox]")!;
   search.focus();

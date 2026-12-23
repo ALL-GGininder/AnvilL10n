@@ -218,7 +218,9 @@ export async function openEdge(zoom = 1): Promise<Browser> {
 
 /** 開啟主程式的視窗。沒有打包介面的開發版會連到開發伺服器。`folder` 是它的資料夾，結束時會刪掉。 */
 export async function openApp(exe: string, env: Record<string, string> = {}, folder = mkdtempSync(join(tmpdir(), "anvilkit-app-"))): Promise<Browser> {
-  const child = spawn(exe, [], { stdio: "ignore", env: { ...process.env, ANVILKIT_HOME: folder, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0", ...env } });
+  // 視窗被別的程式整個蓋住時，平常會停止繪圖，也收不到滑鼠移動；測試時不要停，才能一邊用電腦一邊測。
+  const args = "--remote-debugging-port=0 --disable-backgrounding-occluded-windows";
+  const child = spawn(exe, [], { stdio: "ignore", env: { ...process.env, ANVILKIT_HOME: folder, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: args, ...env } });
   // 連不上時也要關掉，不留下沒人管的視窗。
   const page = await Page.connect(join(folder, "webview/EBWebView/DevToolsActivePort")).catch((error) => { child.kill(); throw error; });
   return { page, pid: child.pid!, close: () => closeApp(child, page), stop: () => stop(closeApp(child, page), folder) };

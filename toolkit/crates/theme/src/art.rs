@@ -109,6 +109,8 @@ pub fn builtin(sprite: Sprite) -> (Image, Scaling) {
         Unknown => whole(unknown()),
         Info | Warning | WarningInk | Error | Done => whole(sign(sprite)),
         Gear => whole(gear()),
+        Arrow => whole(arrow(PALE, WHITE)),
+        ArrowOn => whole(arrow(rgb(0x5b8cff), rgb(0xb3ccff))),
     }
 }
 
@@ -176,6 +178,19 @@ fn unknown() -> Image {
     let mut image = slab(16, 16, [EDGE, rgb(0x93a2bd), BASE, INK], 2);
     let mark = ["..www..", ".ww.ww.", ".....ww", "....ww.", "...ww..", ".......", "...ww.."];
     image.draw(5, 5, &mark, &[('w', rgb(0x212834))]).draw(4, 4, &mark, &[('w', WHITE)]);
+    image
+}
+
+/// 往右的箭頭，左邊有亮線。
+fn arrow(fill: Rgba, light: Rgba) -> Image {
+    let mut image = Image::new(12, 17, CLEAR);
+    for y in 0..17u32 {
+        let reach = y.min(16 - y);
+        image.fill(1, y, reach + 4, y + 1, INK);
+        if reach > 0 {
+            image.fill(2, y, reach + 2, y + 1, fill).fill(2, y, 3, y + 1, light);
+        }
+    }
     image
 }
 

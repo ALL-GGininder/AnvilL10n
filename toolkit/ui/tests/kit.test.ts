@@ -1,8 +1,8 @@
 // 元件的行為：鍵盤操作、ARIA、回報的值。長相由 tests-pixel 檢查。
 import { beforeAll, beforeEach, expect, test, vi } from "vitest";
 import {
-  type TableRow, button, checkbox, colorButton, colorPicker, dialog, draggable, dropTarget, dropdown, enchantRow, entry, field, filters, numberField,
-  progress, scale, scaleChoice, scrollArea, searchField, setScale, slider, slot, slotGrid, tabs, textArea, textField, toast, tooltipBox, translationTable, virtualList,
+  type TableRow, button, checkbox, colorButton, colorPicker, dialog, draggable, dropTarget, dropdown, enchantRow, entry, field, filters, flyout, numberField,
+  progress, scale, scaleChoice, scrollArea, searchField, setScale, sideMenu, slider, slot, slotGrid, tabs, textArea, textField, toast, tooltipBox, translationTable, virtualList,
 } from "../src/kit";
 
 beforeAll(() => {
@@ -689,6 +689,122 @@ test.each([
     vi.unstubAllGlobals();
     setScale(null);
   }
+});
+
+test("彈出選單跟著畫面一起被拿掉之後，不會再攔住 Esc", () => {
+  const node = show(dropdown([{ value: "a", label: "甲" }, { value: "b", label: "乙" }], "a", () => {}));
+  node.click();
+  document.body.replaceChildren();
+  const seen = vi.fn();
+  document.body.addEventListener("keydown", seen, { once: true });
+  press(document.body, "Escape");
+  expect(seen).toHaveBeenCalledTimes(1);
+});
+
+/** 滑鼠、觸控或筆進出 `node`。 */
+const point = (node: Element, kind: "pointerenter" | "pointerleave", pointerType = "mouse", buttons = 0) =>
+  node.dispatchEvent(new PointerEvent(kind, { pointerType, buttons }));
+
+test("箭頭選單：放上去 0.2 秒才打開，離開 0.2 秒才關閉；滑過去、碰一下就走都不算", () => {
+  vi.useFakeTimers();
+  try {
+    const picked = vi.fn();
+    const node = show(flyout("功能", button("匯入指令", picked)));
+    const [arrow, content] = node.children as unknown as [HTMLButtonElement, HTMLElement];
+    const open = () => [!content.hidden, arrow.ariaExpanded];
+    expect(open()).toEqual([false, "false"]);
+    point(node, "pointerenter");
+    vi.advanceTimersByTime(190);
+    expect(open()).toEqual([false, "false"]);
+    vi.advanceTimersByTime(20);
+    expect(open()).toEqual([true, "true"]);
+    // 滑出去一下又回來，不會關閉。
+    point(node, "pointerleave");
+    vi.advanceTimersByTime(150);
+    point(node, "pointerenter");
+    vi.advanceTimersByTime(1000);
+    expect(open()).toEqual([true, "true"]);
+    // 滑鼠已經放在上面時再按一下，不會收起來。
+    arrow.dispatchEvent(new PointerEvent("click", { bubbles: true, pointerType: "mouse" }));
+    expect(open()).toEqual([true, "true"]);
+    point(node, "pointerleave");
+    vi.advanceTimersByTime(210);
+    expect(open()).toEqual([false, "false"]);
+    // 只是路過，或按著滑鼠拖東西經過。
+    point(node, "pointerenter");
+    vi.advanceTimersByTime(100);
+    point(node, "pointerleave");
+    point(node, "pointerenter", "mouse", 1);
+    vi.advanceTimersByTime(1000);
+    expect(open()).toEqual([false, "false"]);
+    // 按了裡面的按鈕就關閉。
+    arrow.click();
+    node.querySelector<HTMLButtonElement>(".kit-flyout-content button")!.click();
+    expect([picked.mock.calls.length, ...open()]).toEqual([1, false, "false"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("箭頭選單：觸控按一下打開、再按一下或按別的地方關閉；Esc 一次關一層，焦點回到按鈕", () => {
+  const side = sideMenu([{ label: "26", options: [{ value: "26.1", label: "26.1" }] }], "26.1", () => {}, "指令版本：");
+  const node = show(flyout("功能", side));
+  const other = show(button("別的", () => {}));
+  const [arrow, content] = node.children as unknown as [HTMLButtonElement, HTMLElement];
+  const [trigger, box] = side.children as unknown as [HTMLButtonElement, HTMLElement];
+  const tap = (target: Element) => {
+    target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+    target.dispatchEvent(new PointerEvent("click", { bubbles: true, pointerType: "touch" }));
+  };
+  const open = () => [!content.hidden, !box.hidden];
+  tap(arrow);
+  expect(open()).toEqual([true, false]);
+  tap(arrow);
+  expect(open()).toEqual([false, false]);
+  tap(arrow);
+  tap(trigger);
+  expect(open()).toEqual([true, true]);
+  tap(other);
+  expect(open()).toEqual([false, false]);
+  arrow.click();
+  trigger.focus();
+  press(trigger, "ArrowRight");
+  expect(open()).toEqual([true, true]);
+  press(trigger, "Escape");
+  expect([...open(), document.activeElement === trigger]).toEqual([true, false, true]);
+  press(trigger, "Escape");
+  expect([...open(), document.activeElement === arrow]).toEqual([false, false, true]);
+  // 用 Tab 離開也會關閉。
+  arrow.click();
+  trigger.focus();
+  other.focus();
+  expect(open()).toEqual([false, false]);
+});
+
+test("往右打開的選單：每排 5 個，每組從新的一排開始；方向鍵左右換排，選好才回報", () => {
+  const range = (name: string, count: number) => ({ label: name, options: Array.from({ length: count }, (_, i) => ({ value: `${name}.${i}`, label: `${name}.${i}` })) });
+  const picked = vi.fn();
+  const node = show(sideMenu([range("26", 7), range("1.21", 12), range("1.20", 2)], "26.0", picked, "版本："));
+  const trigger = node.querySelector("button")!;
+  const columns = [...node.querySelectorAll(".kit-column")].map((c) => [...c.children].map((o) => o.textContent));
+  expect(columns.map((c) => c.length)).toEqual([5, 2, 5, 5, 2, 2]);
+  expect([columns[1], columns[2][0], columns[5]]).toEqual([["26.5", "26.6"], "1.21.0", ["1.20.0", "1.20.1"]]);
+  const on = () => node.querySelector(".kit-on")!.textContent;
+  expect(trigger.textContent).toBe("版本：26.0");
+  press(trigger, "ArrowDown");
+  expect(on()).toBe("26.0");
+  for (const [key, wanted] of [["ArrowDown", "26.1"], ["ArrowDown", "26.2"], ["ArrowRight", "26.6"], ["ArrowRight", "1.21.1"], ["ArrowLeft", "26.6"], ["End", "1.20.1"], ["ArrowRight", "1.20.1"], ["Home", "26.0"], ["ArrowUp", "26.0"], ["End", "1.20.1"]]) {
+    press(trigger, key);
+    expect([key, on()]).toEqual([key, wanted]);
+  }
+  expect(picked).not.toHaveBeenCalled();
+  press(trigger, "Enter");
+  expect(picked.mock.calls).toEqual([["1.20.1"]]);
+  expect([trigger.textContent, trigger.ariaExpanded]).toEqual(["版本：1.20.1", "false"]);
+  // 選同一個不算改變。
+  trigger.click();
+  press(trigger, "Enter");
+  expect(picked).toHaveBeenCalledTimes(1);
 });
 
 test("選色器下面可以加上其他選項", () => {

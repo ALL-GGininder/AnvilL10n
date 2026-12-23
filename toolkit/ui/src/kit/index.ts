@@ -9,5 +9,6 @@ export * from "./controls";
 export * from "./display";
 export * from "./layout";
 export * from "./list";
+export * from "./menu";
 export * from "./overlay";
 export * from "./search";
