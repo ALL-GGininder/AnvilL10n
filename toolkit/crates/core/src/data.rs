@@ -46,33 +46,37 @@ pub struct VersionInfo {
     pub support: Support,
 }
 
+const fn verified(version: &'static str, syntax: Syntax) -> VersionInfo {
+    VersionInfo { version, syntax, support: Support::Verified }
+}
+
 const fn inferred(version: &'static str, syntax: Syntax) -> VersionInfo {
     VersionInfo { version, syntax, support: Support::Inferred }
 }
 
-/// 支援的 21 個正式版，舊的在前。通過伺服器驗證後才能改成 `Verified`。
+/// 支援的 21 個正式版，舊的在前。通過 `accept -- T1 --server` 和 `T4 --server` 後才能改成 `Verified`。
 pub const VERSIONS: [VersionInfo; 21] = [
     inferred("1.20.5", Syntax::V1_20_5),
-    inferred("1.20.6", Syntax::V1_20_5),
+    verified("1.20.6", Syntax::V1_20_5),
     inferred("1.21", Syntax::V1_21),
-    inferred("1.21.1", Syntax::V1_21),
+    verified("1.21.1", Syntax::V1_21),
     inferred("1.21.2", Syntax::V1_21_2),
-    inferred("1.21.3", Syntax::V1_21_2),
-    inferred("1.21.4", Syntax::V1_21_4),
+    verified("1.21.3", Syntax::V1_21_2),
+    verified("1.21.4", Syntax::V1_21_4),
     inferred("1.21.5", Syntax::V1_21_5),
     inferred("1.21.6", Syntax::V1_21_5),
     inferred("1.21.7", Syntax::V1_21_5),
-    inferred("1.21.8", Syntax::V1_21_5),
+    verified("1.21.8", Syntax::V1_21_5),
     inferred("1.21.9", Syntax::V1_21_5),
     inferred("1.21.10", Syntax::V1_21_5),
-    inferred("1.21.11", Syntax::V1_21_5),
-    inferred("26.1", Syntax::V1_21_5),
+    verified("1.21.11", Syntax::V1_21_5),
+    verified("26.1", Syntax::V1_21_5),
     inferred("26.1.1", Syntax::V1_21_5),
     inferred("26.1.2", Syntax::V1_21_5),
     inferred("26.2", Syntax::V1_21_5),
     inferred("26.3", Syntax::V1_21_5),
     inferred("26.4", Syntax::V1_21_5),
-    inferred("26.4.1", Syntax::V1_21_5),
+    verified("26.4.1", Syntax::V1_21_5),
 ];
 
 /// 查一個版本；不支援時是 `None`。

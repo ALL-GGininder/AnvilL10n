@@ -14,6 +14,8 @@ export interface ItemForm {
   problems(): FieldError[];
   /** 在出錯的欄位畫紅框。 */
   mark(preview: Preview): void;
+  /** 借給其他畫面設定物品時，和 `/give` 有關的欄位沒有用，要藏起來。 */
+  setLent(lent: boolean): void;
 }
 
 /** 隱藏說明的選項；`null` 是整個說明框。 */
@@ -216,6 +218,8 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
   const form = kit.dropdown<Form>([{ value: "command", label: "完整指令" }, { value: "argument", label: "物品參數" }, { value: "stack_snbt", label: "實體寫法" }],
     "command", (value) => set({ form: value }), "輸出：");
 
+  const giving = [kit.field("給誰", selector), form];
+
   const fields: [field: string, control: { setInvalid(reason: string | null): void }][] = [
     ["custom_name", name], ["count", count], ["damage", damage], ["max_stack_size", stack], ["custom_model_data.floats", floats],
     ["custom_model_data.strings", strings], ["selector", selector]];
@@ -228,8 +232,9 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
       heading("外觀與說明框"), glint, ...hides,
       kit.field("自訂模型資料", kit.stack(floats, strings)),
       heading("其他元件"), extra,
-      kit.field("給誰", selector), form,
+      ...giving,
     ],
+    setLent(lent) { giving.forEach((node) => { node.hidden = lent; }); },
     problems: () => [...problems].map(([field, message]) => ({ field, message })),
     draw() {
       const now = item();

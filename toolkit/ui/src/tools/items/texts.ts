@@ -13,10 +13,10 @@ export interface LineControl extends HTMLDivElement {
 }
 
 /**
- * 一行字和它的顏色按鈕。名稱與敘述在遊戲裡預設是斜體，所以「斜體」一開始就是勾選的。
+ * 一行字和它的顏色按鈕。物品的名稱與敘述在遊戲裡預設是斜體，所以「斜體」一開始就是勾選的；生物的名稱不是，`slanted` 給 `false`。
  * 匯入的字可能分成好幾段、各有顏色；只要改了字，就會變成一段。
  */
-export function textLine(label: string, value: Text | undefined, onChange: (value: Text) => void, placeholder = ""): LineControl {
+export function textLine(label: string, value: Text | undefined, onChange: (value: Text) => void, placeholder = "", slanted = true): LineControl {
   let now: Text = value ?? { text: "" };
   const set = (changes: Partial<Text>) => {
     now = { ...now, ...changes };
@@ -25,7 +25,7 @@ export function textLine(label: string, value: Text | undefined, onChange: (valu
   const box = kit.textField(plainText(now), (text) => set({ text, extra: undefined }), { label, placeholder });
   const color = kit.colorButton(`${label}的顏色與樣式`, now.color, (next) => set({ color: next }), () => {
     const boxes = STYLES.map(([style, name]) =>
-      kit.checkbox(name, now[style] ?? style === "italic", (on) => set({ [style]: on === (style === "italic") ? undefined : on })));
+      kit.checkbox(name, now[style] ?? (slanted && style === "italic"), (on) => set({ [style]: on === (slanted && style === "italic") ? undefined : on })));
     return [kit.columns(kit.stack(...boxes.slice(0, 3)), kit.stack(...boxes.slice(3)))];
   });
   // 斜體字型第一次用到才下載。打字前先準備好，否則開頭會閃過別的字型。

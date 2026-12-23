@@ -12,10 +12,11 @@ export function button(label: string, onClick: () => void, options: ButtonOption
   return node;
 }
 
-/** 清單裡可以按的一大列：左邊標題、右邊補充，下面一行說明。 */
-export function entry(title: string, note: string, detail: string, onClick: () => void): HTMLButtonElement {
+/** 清單裡可以按的一大列：左邊標題、右邊補充，下面一行說明（可以是空的）。`selected` 用在挑選其中一列。 */
+export function entry(title: string, note: string, detail: string, onClick: () => void, options: { icon?: HTMLElement; selected?: boolean } = {}): HTMLButtonElement {
   const node = el("button", { type: "button", className: "kit-button kit-entry skin", onclick: onClick },
-    el("span", {}, text(title, "normal", { wrap: true }), text(note)), text(detail, "normal", { wrap: true }));
+    el("span", {}, ...(options.icon ? [options.icon] : []), text(title, "normal", { wrap: true }), text(note)), ...(detail ? [text(detail, "normal", { wrap: true })] : []));
+  if (options.selected !== undefined) node.ariaPressed = String(options.selected);
   return node;
 }
 

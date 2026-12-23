@@ -150,14 +150,22 @@ export interface SlotOptions {
   icon: HTMLElement;
   onClick: () => void;
   selected?: boolean;
+  /** 右下角的數量；1 個不顯示，和遊戲相同。 */
+  count?: number;
 }
 
 /** 物品格，18×18。 */
 export function slot(options: SlotOptions): HTMLButtonElement {
   const node = el("button", { type: "button", className: "kit-slot skin", title: options.label, ariaLabel: options.label, onclick: options.onClick },
-    el("span", { className: "kit-slot-back skin" }), options.icon, el("span", { className: "kit-slot-front skin" }));
+    el("span", { className: "kit-slot-back skin" }), options.icon, el("span", { className: "kit-slot-front skin" }),
+    ...((options.count ?? 1) === 1 ? [] : [el("span", { className: "kit-count", ariaHidden: "true" }, text(String(options.count)))]));
   if (options.selected !== undefined) node.ariaPressed = String(options.selected);
   return node;
+}
+
+/** 一筆交易：付出的一或兩格 → 得到的一格，右邊一句補充。放在淺色面板裡。 */
+export function tradeRow(label: string, pays: HTMLElement[], gets: HTMLElement, note: string): HTMLDivElement {
+  return el("div", { className: "kit-trade", role: "group", ariaLabel: label }, ...pays, el("b", { className: "kit-trade-arrow", ariaHidden: "true" }), gets, text(note, "ink"));
 }
 
 /** 排成格子的一組物品格。方向鍵移動，Tab 直接離開。 */

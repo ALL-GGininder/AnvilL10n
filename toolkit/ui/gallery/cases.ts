@@ -60,6 +60,11 @@ export const CASES: Case[] = [
     expect: () => [field("slot", 18, 18), { image: "unknown", x: 1, y: 1, width: 16, height: 16 }] },
   { name: "選取的物品格", width: 18, height: 18, make: (kit) => kit.slot({ label: "鐵劍", icon: kit.itemIcon(null), onClick: nothing, selected: true }),
     expect: () => [field("slot", 18, 18), { skin: "slot-back", x: -3, y: -3, width: 24, height: 24 }, { image: "unknown", x: 1, y: 1, width: 16, height: 16 }, { skin: "slot-front", x: -3, y: -3, width: 24, height: 24 }] },
+  { name: "有數量的物品格", width: 18, height: 18, make: (kit) => kit.slot({ label: "鐵劍 × 12", icon: kit.itemIcon(null), count: 12, onClick: nothing }),
+    expect: () => [field("slot", 18, 18), { image: "unknown", x: 1, y: 1, width: 16, height: 16 }, { text: "12", x: 18, y: 9, color: "#FFFFFF", align: "right" }] },
+  { name: "清單的一列", width: 120, height: 38, make: (kit) => kit.entry("甲", "50%", "血量 40", nothing, { icon: kit.itemIcon(null), selected: true }),
+    expect: () => [field("button-hover", 120, 38), { image: "unknown", x: 8, y: 5, width: 16, height: 16 }, { text: "甲", x: 30, y: 8, color: "#FFFFFF" },
+      { text: "50%", x: 112, y: 8, color: "#FFFFFF", align: "right" }, { text: "血量 40", x: 8, y: 23, color: "#FFFFFF" }] },
   ...(["info", "warning", "error", "done"] as const).map((kind): Case => ({
     name: `訊息 ${kind}`, width: 120, height: 10, make: (kit) => kit.message(kind, "共 12 筆，已複製"),
     expect: () => [{ image: kind, x: 0, y: 0.5, width: 9, height: 9 },

@@ -1,10 +1,10 @@
 // 匯入指令、清除設定、列出全部提醒。
-import { type ParseError, type Parsed, parseItem } from "../../api";
+import type { ParseError } from "../../api";
 import * as kit from "../../kit";
 import type { Note } from "./draft";
 
-/** 貼上指令匯入。讀不懂時留在彈窗裡，選取出錯的地方。 */
-export function importDialog(version: string, onDone: (parsed: Parsed) => void): void {
+/** 貼上指令匯入，由 `parse` 解讀。讀不懂時留在彈窗裡，選取出錯的地方。 */
+export function importDialog<T>(version: string, placeholder: string, parse: (command: string, version: string) => Promise<T>, onDone: (parsed: T) => void): void {
   let text = "";
   const said = kit.stack();
   said.hidden = true;
@@ -13,11 +13,11 @@ export function importDialog(version: string, onDone: (parsed: Parsed) => void):
     ok.disabled = typed.trim() === "";
     area.setInvalid(null);
     said.hidden = true;
-  }, { rows: 5, label: "指令", placeholder: "貼上 /give 指令、物品參數，或 {id:…,count:…}" });
+  }, { rows: 5, label: "指令", placeholder });
   const run = async () => {
     ok.disabled = true;
     try {
-      const parsed = await parseItem(text, version);
+      const parsed = await parse(text, version);
       box.close();
       onDone(parsed);
     } catch (error) {

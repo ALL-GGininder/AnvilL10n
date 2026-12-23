@@ -50,6 +50,10 @@ function sheet() {
     section("物品格：一般、已選取", kit.slotGrid("搜尋結果", [
       kit.slot({ label: "鐵劍", icon: icon(), onClick: nothing }), kit.slot({ label: "附魔書", icon: kit.bookIcon(), onClick: nothing, selected: false }),
       kit.slot({ label: "鐵劍", icon: icon(), onClick: nothing, selected: true })]), kit.progress("進度", 64)),
+    section("交易與挑選的清單", kit.deck("交易",
+      kit.tradeRow("第 1 筆交易", [kit.slot({ label: "鐵劍 × 12", icon: icon(), count: 12, onClick: nothing }), kit.slot({ label: "沒有", icon: kit.el("b", { className: "kit-item" }), onClick: nothing })],
+        kit.slot({ label: "附魔書", icon: kit.bookIcon(), onClick: nothing, selected: true }), "不限次數"),
+      kit.entry("殭屍", "75%", "血量 40、裝備 2 件", nothing, { icon: icon(), selected: true }), kit.entry("骷髏", "25%", "", nothing, { icon: icon(), selected: false }))),
     section("容器面板與捲軸", kit.panel("container", "附魔", kit.scrollArea("附魔清單", ...["鋒利", "掠奪", "擊退", "燃燒", "耐久"].map((name) => kit.enchantRow({ name, onClick: nothing }))))),
     section("說明、提醒、錯誤、完成", kit.message("info", "照原版"), kit.message("warning", "仍可套用"), kit.message("error", "不能輸出"), kit.message("done", "已複製")),
     section("版本選單", kit.dropdown(VERSIONS, "26.4", nothing, "指令版本：")),

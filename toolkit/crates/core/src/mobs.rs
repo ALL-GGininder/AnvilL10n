@@ -191,6 +191,20 @@ pub(crate) fn weapon(mob: &str) -> Option<&'static str> {
     WEAPONS.iter().find(|(id, _)| *id == short_id(mob)).map(|(_, item)| *item)
 }
 
+/// 會影響設定的特性。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MobTraits {
+    /// 原版一定會拿的武器。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weapon: Option<&'static str>,
+    /// 有沒有幼年。
+    pub baby: bool,
+}
+
+pub fn traits(mob: &str) -> MobTraits {
+    MobTraits { weapon: weapon(mob), baby: baby(mob).is_some() }
+}
+
 /// 有生怪蛋的生物，依 ID 排序。
 fn with_egg(data: &VersionData) -> impl Iterator<Item = &str> {
     data.items.iter().filter_map(|item| item.id.strip_suffix(EGG))

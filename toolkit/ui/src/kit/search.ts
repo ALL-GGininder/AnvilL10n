@@ -17,6 +17,8 @@ export interface SearchOptions {
 
 export interface SearchControl extends HTMLDivElement {
   readonly input: HTMLInputElement;
+  /** 紅框加上原因；`null` 清除。 */
+  setInvalid(reason: string | null): void;
   /** 平常顯示的字，通常是目前選了什麼。 */
   setValue(value: string): void;
 }

@@ -82,6 +82,13 @@ export function panel(kind: "menu" | "container", ...children: Child[]): HTMLDiv
   return el("div", { className: kind === "container" ? "kit-container skin" : "kit-menu-panel" }, ...children.map((child) => content(child, tone)));
 }
 
+/** 中央的淺色面板，像遊戲的箱子和交易視窗。太高時由裡面的 `scrollArea` 捲動。 */
+export function deck(title: string, ...children: Child[]): HTMLDivElement {
+  const node = panel("container", title, ...children);
+  node.classList.add("kit-deck");
+  return node;
+}
+
 /** 由上往下排。 */
 export const stack = (...children: Child[]): HTMLDivElement => el("div", { className: "kit-stack" }, ...children.map((c) => content(c)));
 

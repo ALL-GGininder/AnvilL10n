@@ -27,7 +27,7 @@ struct Known {
 
 impl Translations {
     /// 失敗時是給人看的原因。只記成功的，所以使用者中途裝好遊戲或換資料夾，下一次就會用到。
-    fn load(&self, version: &str) -> Result<Arc<Names>, String> {
+    pub fn load(&self, version: &str) -> Result<Arc<Names>, String> {
         let game = theme::game().map_err(|e| e.to_string())?;
         // 前一次讀取當掉時，內容可以直接丟掉重讀。
         let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -41,7 +41,7 @@ impl Translations {
 }
 
 /// 物品的貼圖。和譯名用同一個遊戲版本，沒有譯名時用最新的。
-fn appearance(assets: &Assets, names: Option<&Names>, id: &str) -> Look {
+pub fn appearance(assets: &Assets, names: Option<&Names>, id: &str) -> Look {
     let version = names.map_or("latest", |names| &names.version);
     look(id, |path| assets.read(&format!("{version}/{path}")).ok())
 }
@@ -83,8 +83,8 @@ enum Source {
     },
 }
 
-fn unsupported(version: &str) -> String {
-    format!("不支援版本「{version}」。請在右上角選擇清單裡的版本。")
+pub fn unsupported(version: &str) -> String {
+    format!("不支援版本「{version}」。請在箭頭選單的「指令版本」選擇清單裡的版本。")
 }
 
 #[tauri::command(async)]
@@ -108,9 +108,9 @@ pub struct SearchReply {
 
 #[derive(Serialize)]
 pub struct ShownHit {
-    id: String,
-    name: Option<String>,
-    look: Look,
+    pub id: String,
+    pub name: Option<String>,
+    pub look: Look,
 }
 
 #[tauri::command(async)]

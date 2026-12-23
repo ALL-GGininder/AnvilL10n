@@ -158,6 +158,100 @@ export async function describeItem(id: string, version: string): Promise<Descrip
   return { ...description, look };
 }
 
+// ---------- 村民商人與生怪磚（T4） ----------
+//
+// 型別照 crates/core/src/entity.rs。沒有填的欄位代表「照原版」。
+
+export interface Trade {
+  buy: Item;
+  buy_b?: Item;
+  sell: Item;
+  /** 不填是不限次數。 */
+  max_uses?: number;
+  xp?: number;
+  no_reward?: boolean;
+  price_multiplier?: number;
+}
+
+export interface Villager {
+  kind?: "villager" | "wandering_trader";
+  name?: Text;
+  name_visible?: boolean;
+  profession?: string;
+  biome?: string;
+  level?: number;
+  trades?: Trade[];
+  facing?: number;
+  no_ai?: boolean;
+  silent?: boolean;
+  invulnerable?: boolean;
+  extra?: Record<string, string>;
+}
+
+export type EquipSlot = "mainhand" | "offhand" | "head" | "chest" | "legs" | "feet";
+
+/** `duration` 的單位是 tick，不填是永久。 */
+export interface Effect { id: string; level?: number; duration?: number; hide_particles?: boolean }
+
+export interface Mob {
+  id: string;
+  weight?: number;
+  name?: Text;
+  name_visible?: boolean;
+  health?: number;
+  attributes?: Record<string, number>;
+  equipment?: Partial<Record<EquipSlot, Item>>;
+  drop_chances?: Partial<Record<EquipSlot, number>>;
+  effects?: Effect[];
+  baby?: boolean;
+  no_ai?: boolean;
+  silent?: boolean;
+  invulnerable?: boolean;
+  glowing?: boolean;
+  persistent?: boolean;
+  extra?: Record<string, string>;
+}
+
+export interface Light { block_min?: number; block_max?: number; sky_min?: number; sky_max?: number }
+
+/** 時間的單位是 tick，20 是 1 秒。 */
+export interface Spawner {
+  mobs: Mob[];
+  delay?: number;
+  min_delay?: number;
+  max_delay?: number;
+  count?: number;
+  range?: number;
+  max_nearby?: number;
+  player_range?: number;
+  light?: Light;
+  extra?: Record<string, string>;
+}
+
+export interface EntityOptions { position: string; selector: string }
+/** 召喚或放置、給予、只有 NBT。 */
+export interface EntityBuilt { command: string; give: string; nbt: string; length_utf16: number; warnings: Notice[] }
+/** 有錯誤時 `built` 是 `null`。 */
+export interface EntityPreview { built: EntityBuilt | null; errors: FieldError[] }
+export interface ParsedEntity<T> { value: T; position?: string; selector?: string; warnings: Notice[] }
+
+export interface Named { id: string; name?: string }
+export interface EntityCatalog { professions: Named[]; biomes: Named[]; effects: Named[] }
+/** `weapon` 是原版一定會拿的武器，`baby` 是有沒有幼年。 */
+export interface MobDescription { id: string; name: string | null; look: Look; weapon?: string; baby: boolean }
+
+export const previewVillager = (value: Villager, version: string, options: EntityOptions) =>
+  invoke<EntityPreview>("preview_villager", { value, version, options });
+export const previewSpawner = (value: Spawner, version: string, options: EntityOptions) =>
+  invoke<EntityPreview>("preview_spawner", { value, version, options });
+/** 失敗時丟出 `ParseError`。 */
+export const parseVillager = (command: string, version: string) => invoke<ParsedEntity<Villager>>("parse_villager", { command, version });
+export const parseSpawner = (command: string, version: string) => invoke<ParsedEntity<Spawner>>("parse_spawner", { command, version });
+export const entityCatalog = (version: string) => invoke<EntityCatalog>("entity_catalog", { version });
+/** `query` 是空的時候列出全部。失敗時丟出原因。 */
+export const searchMobs = (query: string, version: string, limit: number) => invoke<Found>("search_mobs", { query, version, limit });
+export const describeMob = (id: string, version: string) => invoke<MobDescription>("describe_mob", { id, version });
+
 // ---------- 地圖翻譯（J1） ----------
 
 export interface ComponentStatus {

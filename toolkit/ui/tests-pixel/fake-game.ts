@@ -60,6 +60,8 @@ export const LANG = {
   "item.modifiers.mainhand": "測試：在慣用手時", "attribute.modifier.equals.0": "%s %s", "attribute.modifier.plus.0": "+%s %s",
   "attribute.name.attack_damage": "測試傷害", "attribute.name.attack_speed": "測試速度", "attribute.name.max_health": "測試生命",
   "item.unbreakable": "測試無法破壞",
+  "item.minecraft.emerald": "測試寶石", "entity.minecraft.zombie": "測試殭屍", "entity.minecraft.skeleton": "測試骷髏", "entity.minecraft.villager.cleric": "測試牧師",
+  "effect.minecraft.speed": "測試加速", "attribute.name.movement_speed": "測試移動",
 };
 
 /** 在 `root` 建立假遊戲資料夾，回傳 `root`。 */
