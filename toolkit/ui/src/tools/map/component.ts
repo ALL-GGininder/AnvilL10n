@@ -106,6 +106,12 @@ export interface Job<Result> { job: string; result?: Result }
 
 export const call = <T extends keyof Tools>(tool: T, args: Tools[T][0]) => callComponent<Tools[T][1]>(tool, args);
 
+/**
+ * 拿掉地圖名稱裡的顏色代碼（例如 `§6`）。和遊戲一樣，`§` 連同後面的一個字都不顯示；拿掉後什麼都不剩時保留原樣。
+ * 清單和匯入結果一讀進來就處理，後面的標題、訊息與預設檔名才會一致。
+ */
+export const plainName = <T extends { map_name: string }>(map: T): T => ({ ...map, map_name: map.map_name.replace(/§.?/gsu, "").trim() || map.map_name });
+
 /** 元件的檢查訊息是寫給 Agent 的，換成畫面上的做法。 */
 export const worded = (text: string): string => text.replace("請回傳 SKIP", "請按「不翻譯」");
 

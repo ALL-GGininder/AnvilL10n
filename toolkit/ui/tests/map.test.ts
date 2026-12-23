@@ -742,3 +742,41 @@ test("地圖名稱有檔名不能用的字元時，預設檔名仍然可以存",
   await wait(10);
   expect(called("pick_path").map(({ args }) => args.options.name)).toEqual(["誰在_家_？_ 第1_2章_-中文.zip", "誰在_家_？_ 第1_2章_.xlsx"]);
 });
+
+test("地圖名稱的顏色代碼不顯示，也不會寫進預設檔名", async () => {
+  world.workspaces = [workspace({ map_name: "§6§l海風§r小鎮§" })];
+  world.answers.pick_path = () => null;
+  await open();
+  expect(text()).toContain("海風小鎮");
+  expect(text()).not.toContain("§");
+  button("匯出地圖").click();
+  await wait(10);
+  expect(called("pick_path").at(-1)!.args.options.name).toBe("海風小鎮-中文.zip");
+});
+
+test("只有顏色不同的地圖，清單裡仍然分得出來；整個名稱都是代碼時照原樣顯示", async () => {
+  world.workspaces = [["map-1", "§6沉船要塞"], ["map-2", "§c沉船要塞"], ["map-3", "§6§l"]].map(([name, map_name]) => workspace({ name, map_name, selected: false }));
+  await open();
+  const entries = [...document.querySelectorAll("#panel-map button")].map((b) => b.textContent!).filter((label) => label.includes("已翻好"));
+  expect(entries).toHaveLength(3);
+  expect(entries[0]).toMatch(/^沉船要塞.*．map-1$/);
+  expect(entries[1]).toMatch(/^沉船要塞.*．map-2$/);
+  expect(entries[2]).toContain("§6§l");
+});
+
+test("匯入完成的通知也不顯示顏色代碼", async () => {
+  world.workspaces = [];
+  world.answers = {
+    pick_path: () => "D:\\下載\\Sea Town.zip",
+    import_map: () => ({ job: "job-1" }),
+    job_status: () => ({ state: "done", message: "", percent: 100, result: { workspace: "sea-town", map_name: "§6海風小鎮", version: "1.21.4", total: 3, warnings: [] } }),
+    select_workspace: (args) => { world.selected = args.name; world.workspaces = [workspace({ name: args.name })]; return { workspace: args.name }; },
+  };
+  await open();
+  button("選擇壓縮檔（zip）").click();
+  await wait(10);
+  button("匯入").click();
+  await wait(50);
+  expect(text()).toContain("海風小鎮，共 3 筆文字");
+  expect(text()).not.toContain("§");
+});

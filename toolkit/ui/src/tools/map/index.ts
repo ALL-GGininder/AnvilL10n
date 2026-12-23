@@ -8,7 +8,7 @@
 // | `dialogs.ts`、`settings.ts` | 彈窗 |
 import { componentStatus } from "../../api";
 import { type Tab, button, message, page } from "../../kit";
-import { type Workspace, call, isDown, reason } from "./component";
+import { type Workspace, call, isDown, plainName, reason } from "./component";
 import { mapPage } from "./screen";
 import { watchJobs } from "./dialogs";
 import { loadFont } from "./settings";
@@ -30,7 +30,7 @@ export const map: Tab = {
     };
     const install = async (problem?: string) => go(installPage(await componentStatus(), () => void start(), problem));
     const choose = async () => go(choosePage(await workspaces(), () => void start()));
-    const workspaces = async (): Promise<Workspace[]> => (await call("list_workspaces", {})).workspaces;
+    const workspaces = async (): Promise<Workspace[]> => (await call("list_workspaces", {})).workspaces.map(plainName);
 
     /** 依目前的狀態決定顯示哪一頁。 */
     const start = async () => {

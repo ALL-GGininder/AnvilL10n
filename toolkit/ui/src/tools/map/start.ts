@@ -2,7 +2,7 @@
 import { type ComponentStatus, componentStatus, installComponent, pickPath } from "../../api";
 import * as kit from "../../kit";
 import { agentDialog } from "../agent";
-import { type Imported, type Stage, type Workspace, call, codeOf, reason } from "./component";
+import { type Imported, type Stage, type Workspace, call, codeOf, plainName, reason } from "./component";
 import { failed, notice, runJob, snapshotsDialog } from "./dialogs";
 import { settingsDialog } from "./settings";
 
@@ -21,7 +21,7 @@ async function importMap(path: string, pack: string | null): Promise<Imported> {
   let first: string | undefined;
   for (let number = 2; ; number++) {
     try {
-      return await run(first && `${first.slice(0, 60)}-${number - 1}`);
+      return plainName(await run(first && `${first.slice(0, 60)}-${number - 1}`));
     } catch (error) {
       const taken = codeOf(error) === "workspace_exists" ? (error as { workspace?: string }).workspace : undefined;
       if (!taken || number > 100) throw error;
