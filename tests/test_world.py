@@ -145,7 +145,7 @@ def test_books_keep_their_author(patched):
     texts = translations(patched)
     assert book["author"] == "Mara Quill"
     assert book["title"] == {"raw": texts["Old Tales"]}
-    assert book["pages"] == [{"raw": texts["Once upon a time"]}]
+    assert book["pages"] == [{"raw": {"text": texts["Once upon a time"]}}]
 
 
 def test_same_item_has_the_same_name_everywhere(patched):
@@ -204,7 +204,7 @@ def test_chunks_from_older_versions_keep_their_format(tmp_path):
     sign = old["TileEntities"][0]
     assert [sign[f"Text{number}"] for number in range(1, 5)] == ['"很舊的"', '"牌子"', '{"text":""}', '{"text":""}']
     display = old["Entities"][0]["HandItems"][0]["tag"]["display"]
-    assert json.loads(display["Name"]) == translations(path)["Old Wand"]
+    assert json.loads(display["Name"]) == {"text": translations(path)["Old Wand"]}
 
 
 # ---------------------------------------------------------------- 特殊的檔案

@@ -1,13 +1,14 @@
-# AnvilL10n 設定
-
-[translate]
-# 翻譯用的模型；名稱以 agy models 列出的為準
-model = "gemini-4-hydrogen-medium"
-# 同時進行的呼叫數
-workers = 4
-# 批次翻譯工具的位置；~ 代表使用者資料夾
-batch_tool = "~/.claude/skills/rgs-core/scripts/batch.py"
+# AnvilL10n 設定；沒有這個檔案時全部使用預設值
 
 [media]
 # 重畫圖片文字用的字型
 font = "C:/Windows/Fonts/msjhbd.ttc"
+
+# 選配：加上 --engine gemini 時才用到，其他流程都不需要。地圖的文字會送到 Google
+[gemini]
+# 名稱以 agy models 列出的為準
+model = "gemini-4-hydrogen-medium"
+# 同時進行的呼叫數
+workers = 4
+# 批次翻譯工具（自備）的位置；~ 代表使用者資料夾
+batch_tool = "~/.claude/skills/rgs-core/scripts/batch.py"

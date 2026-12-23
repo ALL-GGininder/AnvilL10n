@@ -6,15 +6,15 @@
 import re
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import lru_cache
 from importlib.resources import files as resource_files
 
 from beet import Function
 from mecha import AstNode, DiagnosticError, Mecha
-from mecha.ast import AstCommand, AstMessage, AstResourceLocation
+from mecha.ast import AstCommand, AstMessage, AstObjective, AstPlayerName, AstResourceLocation
 
-from anvill10n.extract import syntax
+from anvill10n.extract import content, syntax
 from anvill10n.extract.commands import ArgumentReader, Condition, selector_conditions, selector_names, walk
 from anvill10n.pairs import SELECTOR
 from anvill10n.profiles import RELEASES, Release, detect
@@ -78,13 +78,14 @@ class Line:
 class Fragment:
     """指令中的一段文字。start、end 是在 Line.text 中的位置。
 
-    syntax 是空字串時代表用途不明，只記錄、不翻譯。
+    syntax 是空字串時代表用途不明，只記錄、不翻譯；這時 text 是它的內容。
     """
 
     kind: str
     syntax: str
     start: int
     end: int
+    text: str = ""
 
 
 def lines(source: str, release: Release) -> Iterator[Line]:
@@ -115,6 +116,18 @@ _CONTINUATION = re.compile(r"\\[\x00-\x09\x0b\x0c\x0e-\x20]*(?:\r\n|\r|\n)[\x00-
 def join_lines(fragment: str) -> str:
     """把原始檔中跨行的片段合併成一行，和 lines() 的結果相同。"""
     return _CONTINUATION.sub("", fragment)
+
+
+_VARIABLE = re.compile(r"\$\(([A-Za-z0-9_]+)\)")
+
+
+@dataclass(frozen=True)
+class Macro:
+    """巨集行：遊戲把 $(變數) 換掉之後才是指令，所以只列出文字，不翻譯。"""
+
+    text: str  # 玩家看得到的文字
+    bound: frozenset[str]  # 用在文字以外的變數，例如 function quest:talk/$(name)
+    parsed: bool = True  # 假代表看不懂這一行，文字是猜的
 
 
 # 把一行指令中的範圍（起, 訖）換算成檔案裡的位置
@@ -157,6 +170,79 @@ class CommandParser:
             return None
         return found if any(unit.text.strip() for unit in found.units()) else None
 
+    def dialog_texts(self, dialog: dict, text_format: TextFormat):
+        return syntax.dialog_texts(dialog, text_format, self)
+
+    def hover_item_texts(self, item, text_format: TextFormat):
+        return syntax.hover_item_texts(item, text_format, self)
+
+    def visible(self, text: str, *, single_words: bool = False) -> str:
+        """用途不明的字串裡，玩家可能看到的文字；如果整個字串是一條指令，只取指令裡的文字。"""
+        if self.is_macro(text):
+            return self.macro(text).text
+        if "$(" in text and self.is_macro(f"${text}") and (macro := self.macro(f"${text}")).parsed:
+            return macro.text
+        # help 後面可以接任何內容，不能當成指令
+        if not text.lstrip().startswith("help ") and self.is_valid(text):
+            found = self.texts(text)
+            return " ".join(unit.text for unit in found.units() if unit.text.strip()) if found else ""
+        return text if content.looks_like_text(text, single_words=single_words) else ""
+
+    def macro(self, text: str) -> Macro:
+        """text 是 $ 開頭的一整行。先把變數換成同樣長度的數字或字母，再照一般的指令解析。"""
+        body = text[1:].lstrip()
+        used = Counter(_VARIABLE.findall(body))
+        for filler in ("1", "a"):
+            filled = _VARIABLE.sub(lambda match: filler * len(match[0]), body)
+            if (command := self.parse(filled)) is not None:
+                shown = " ".join(
+                    part for fragment in self._fragments(command, filled)
+                    for part in self._macro_texts(fragment, body[fragment.start : fragment.end])
+                )  # fmt: skip
+                bound = used - Counter(_VARIABLE.findall(shown))
+                return Macro(re.sub(r"\s+", " ", shown).strip(), frozenset(bound))
+        return Macro(guess_text(text), frozenset(used), parsed=False)
+
+    def _macro_texts(self, fragment: Fragment, source: str) -> list[str]:
+        """source 是換掉變數之前的片段。"""
+        if not fragment.syntax:
+            return [source[1:-1] if source[:1] in ("'", '"') else source]
+        try:
+            units = syntax.parse(fragment.syntax, source, self.text_format, self).units()
+        except ComponentError:
+            return []
+        return [unit.text for unit in units if unit.text.strip()]
+
+    def listed(self, kind: str, text: str) -> str:
+        """只列出、不翻譯的字串裡，玩家看得到的文字。"""
+        if kind in ("dialog_initial", "dialog_option"):
+            return text
+        if kind == "dialog_template":
+            return self.macro(f"${text}").text
+        return self.visible(text, single_words=kind != "unknown")
+
+    def names_copied(self, text: str) -> set[str]:
+        """這行指令把實體或物品的名稱複製到哪些欄位。"""
+        command = self.parse(text) if "set" in text else None
+        nodes = walk(command) if command else ()
+        return {key for node in nodes if isinstance(node, AstCommand) and (key := self.arguments.copied_name(node))}
+
+    def scores(self, text: str) -> tuple[list[tuple[str, str]], set[str]]:
+        """（分數的名稱, 記分項目）的清單，以及顯示在側邊欄的記分項目。"""
+        holders, displayed = [], set()
+        command = self.parse(text) if "scoreboard" in text else None
+        for node in walk(command) if command else ():
+            if not isinstance(node, AstCommand) or not node.identifier.startswith("scoreboard:"):
+                continue
+            arguments = node.arguments
+            if node.identifier.startswith("scoreboard:objectives:setdisplay:slot:objective"):
+                if arguments[0].value.startswith("sidebar"):
+                    displayed.add(arguments[1].value)
+            for holder, objective in zip(arguments, arguments[1:]):
+                if isinstance(holder, AstPlayerName) and isinstance(objective, AstObjective):
+                    holders.append((holder.value, objective.value))
+        return holders, displayed
+
     def calls(self, text: str) -> list[str]:
         """這行指令呼叫或排程的函式，例如 quest:intro；不含函式標籤。"""
         command = self.parse(text)
@@ -184,8 +270,10 @@ class CommandParser:
                 message = node.arguments[-1]
                 yield Fragment("say", syntax.CHAT, message.location.pos, message.end_location.pos)
             for value, found in self.arguments.texts(node, text):
-                form = f"snbt:{found.form}" if found.form else ""
-                yield Fragment(found.kind, form, value.start, value.end)
+                if found.form:
+                    yield Fragment(found.kind, f"snbt:{found.form}", value.start, value.end)
+                elif text_shown := self.listed(found.kind, value.value):
+                    yield Fragment(found.kind, "", value.start, value.end, text_shown)
 
     def add_references(
         self, text: str, where: str, graph: ReferenceGraph, locate: LocateSpan | None = None, depth: int = 0
@@ -215,17 +303,27 @@ class CommandParser:
         for node in walk(command):
             if isinstance(node, AstCommand):
                 conditions += self.arguments.conditions(node, text)
-                if node.identifier in COMPONENTS and depth < 3:
-                    # 點擊文字後執行的指令也可能比對名稱
-                    component = node.arguments[-1]
-                    source = text[component.location.pos : component.end_location.pos]
-                    for inner in _clicked_commands(source, graph.text_format):
+                if depth < 3:  # 點擊文字後執行的指令、放下的命令方塊等，也可能比對名稱
+                    for inner in self._inner_commands(node, text):
                         self.add_references(inner, where, graph, depth=depth + 1)
         for condition in conditions:
             graph.add_value(
                 condition.node.plain(), condition.reason, where, item=condition.item, key=condition.key,
                 locate=lambda path, node=condition.node: site("snbt", node.get(*path)),
             )  # fmt: skip
+
+
+    def _inner_commands(self, node: AstCommand, text: str) -> Iterator[str]:
+        if node.identifier in COMPONENTS:
+            component = node.arguments[-1]
+            source = text[component.location.pos : component.end_location.pos]
+            try:
+                yield from content.commands_in((json_codec if self.text_format == "json" else snbt_codec).loads(source))
+            except ComponentError:
+                pass
+            return
+        for value in self.arguments.values(node, text):
+            yield from content.commands_in(value)
 
 
 class CommandTexts:
@@ -242,13 +340,11 @@ class CommandTexts:
         for fragment in sorted(fragments, key=lambda item: item.start):
             start, end = fragment.start + self.offset, fragment.end + self.offset
             if fragment.syntax:
-                text = syntax.parse(fragment.syntax, command[start:end], parser.text_format, parser.texts)
+                text = syntax.parse(fragment.syntax, command[start:end], parser.text_format, parser)
                 self.parts.append((start, end, fragment.kind, text))
 
     def units(self) -> list[Unit]:
-        return [
-            replace(unit, kind=unit.kind or kind) for _, _, kind, text in self.parts for unit in text.units()
-        ]
+        return [unit.inside(kind) for _, _, kind, text in self.parts for unit in text.units()]
 
     def rebuild(self, markups: Sequence[str]) -> str:
         remaining, result, position = list(markups), [], 0
@@ -264,23 +360,6 @@ class CommandTexts:
         return command
 
 
-def _clicked_commands(source: str, text_format: TextFormat) -> Iterator[str]:
-    codec = json_codec if text_format == "json" else snbt_codec
-    try:
-        pending = [codec.loads(source)]
-    except ComponentError:
-        return
-    while pending:
-        value = pending.pop()
-        if isinstance(value, list):
-            pending += value
-        elif isinstance(value, dict):
-            pending += value.values()
-            command = value.get("command", value.get("value"))
-            if value.get("action") == "run_command" and isinstance(command, str):
-                yield command.removeprefix("/")
-
-
 def _mecha_version(release: Release) -> str:
     """mecha 還不支援最新版時，改用它認得的最近版本。"""
     known = {path.name for path in resource_files("mecha").joinpath("resources").iterdir()}
@@ -288,6 +367,14 @@ def _mecha_version(release: Release) -> str:
         if f"{candidate.name.replace('.', '_')}.json" in known:
             return candidate.name
     raise ValueError(f"mecha 不支援 {release.name}")
+
+
+def guess_text(text: str) -> str:
+    """和 loose_text 相同；一段都找不到時，列出引號裡看起來像句子的字串。"""
+    if found := loose_text(text):
+        return found
+    quoted = (re.sub(r"\\(.)", r"\1", part[1:-1]) for part in re.findall(_QUOTED, text))
+    return " ".join(part for part in quoted if content.looks_like_text(part))
 
 
 def loose_text(text: str) -> str:

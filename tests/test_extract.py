@@ -131,7 +131,8 @@ def test_every_text_command_is_known():
         ('team modify a suffix " [VIP]"', [("team", '" [VIP]"')]),
         ('execute as @a run execute at @s run title @s actionbar "Go"', [("actionbar", '"Go"')]),
         ("title @a times 1 2 3", []),
-        ('data modify storage a:b text set value "Hidden"', []),
+        ('data modify storage a:b text set value "hidden"', []),
+        ('data modify storage a:b text set value "Hidden"', [("storage_string", '"Hidden"')]),  # 可能是名字，只列出來
         ("scoreboard players set @s coins 1", []),
     ],
 )

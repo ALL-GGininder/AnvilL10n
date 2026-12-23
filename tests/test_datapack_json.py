@@ -67,7 +67,7 @@ def texts(parser: CommandParser, command: str) -> list[tuple[str, str]]:
          [("storage_string", '"Two words"'), ("storage_text", "T")]),
         ('function quest:a {title:"Two words",id:"x"}', [("macro_argument", '"Two words"')]),
         ('dialog show @s {type:"notice",title:"T",body:[{type:"plain_message",contents:"C"}],action:{label:"OK"}}',
-         [("dialog", "T"), ("dialog", "C")]),
+         [("dialog", "T"), ("dialog", "C"), ("dialog", "OK")]),
         ("loot give @s mine 0 0 0 stick[custom_name='Tool']", []),
         ("clear @s stone[custom_name='Taken']", []),
     ],
@@ -228,7 +228,7 @@ def test_nbt_written_inside_a_json_string():
     result = json.loads(fragment.rebuild(["舊\"劍'", "生鏽"]))
     assert result.endswith(", Damage:3, HideFlags:1b}")
     display = snbt_codec.loads(result)["display"]
-    assert [json.loads(display["Name"]), json.loads(display["Lore"][0])] == ["舊\"劍'", "生鏽"]
+    assert [json.loads(display["Name"]), json.loads(display["Lore"][0])] == [{"text": "舊\"劍'"}, "生鏽"]
 
 
 def test_old_folder_names_are_used_only_by_old_versions(tmp_path):

@@ -10,11 +10,12 @@ import threading
 import time
 
 import pytest
+import tables
 from agents import REPO, agent, fake, run, select, separate, ui, work
 from build_maps import build, nbt_bytes
 from helpers import contents, product, translated_workspace
 
-from anvill10n import records, serve
+from anvill10n import records, serve, table
 from anvill10n import workspace as workspaces
 from anvill10n.cli import main
 from anvill10n.extract import extract
@@ -29,7 +30,7 @@ MAP = "snbt_1_21_8"
 AGENT_TOOLS = {"component_info", "progress", "next_batch", "submit_translations", "lookup_names"}
 UI_TOOLS = AGENT_TOOLS | {
     "list_workspaces", "select_workspace", "import_map", "list_texts", "edit_text", "set_status", "confirm_names",
-    "list_names", "build", "check", "export", "job_status", "list_snapshots", "restore",
+    "list_names", "build", "check", "export", "job_status", "list_snapshots", "restore", "export_table", "import_table",
 }  # fmt: skip
 
 
@@ -521,6 +522,28 @@ def test_edits_are_checked_too(root):
         assert (await call("set_status", ids=[item["id"]], action="release"))["changed"] == 1
         released = await item_of(call, item["id"])
         assert (released["status"], released["translation"], released["by"]) == ("pending", None, None)
+
+    run(scenario, ui(root))
+
+
+def test_a_person_can_keep_words_that_look_simplified(root, tmp_path):
+    async def scenario(call):
+        items = (await call("list_texts", limit=500))["items"]
+        item = next(i for i in items if i["text"] == "Click <1>here</1> to help her.")
+        odd = "<1>点這裡</1>幫她"
+        assert "可以選擇保留" in await call.error("edit_text", id=item["id"], translation=odd, base_version=item["version"])
+        edited = await call("edit_text", id=item["id"], translation=odd, base_version=item["version"], keep_simplified=True)
+        assert edited["item"]["translation"] == odd and "由人決定保留" in edited["item"]["reason"]
+        # 只放行簡體字，其他不合格的仍然退回
+        assert "缺少標記" in await call.error(
+            "edit_text", id=item["id"], translation="点這裡", base_version=edited["item"]["version"], keep_simplified=True)
+
+        file = str(tmp_path / "names.xlsx")
+        await call("export_table", path=file)
+        name = next(row for row in tables.rows(file, table.NAMES) if not row[3])[0]
+        tables.change(file, lambda book: [tables.put(row[3], "体育") for row in book[table.NAMES].iter_rows(min_row=2) if row[0].value == name])
+        assert (await call("import_table", path=file))["skipped"][0]["id"] == name
+        assert (await call("import_table", path=file, keep_simplified=[name]))["changes"][0]["after"] == "体育"
 
     run(scenario, ui(root))
 

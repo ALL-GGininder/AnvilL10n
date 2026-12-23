@@ -109,9 +109,11 @@ def _translated(value, names: Mapping[str, Collection[str]], text_format: TextFo
         units = fragment.units()
     except ComponentError:
         return
-    if len(units) == 1:
-        for target in sorted(names.get(units[0].markup, ())):
-            yield fragment.rebuild([target])
+    # 名稱可能直接寫，也可能寫成翻譯鍵；有其他附屬文字的不處理
+    shown = [index for index, unit in enumerate(units) if unit.is_whole or (len(units) == 1 and not unit.whole)]
+    if len(shown) == 1 and len(units) <= 2:
+        for target in sorted(names.get(units[shown[0]].markup, ())):
+            yield fragment.rebuild([target if index == shown[0] else unit.markup for index, unit in enumerate(units)])
 
 
 def _key(value) -> str:
@@ -127,7 +129,7 @@ def _key(value) -> str:
 
 def _shown(value) -> str:
     if isinstance(value, dict):
-        return _shown(value.get("text", "")) + _shown(value.get("extra", []))
+        return _shown(value.get("text", value.get("fallback", value.get("translate", "")))) + _shown(value.get("extra", []))
     if isinstance(value, list):
         return "".join(map(_shown, value))
     return value if isinstance(value, str) else ""

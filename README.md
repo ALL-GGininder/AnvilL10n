@@ -28,11 +28,20 @@
 .venv\Scripts\python.exe -m anvill10n glossary workspaces\my_map --set "Old Tom" "老湯姆" --lock
 ```
 
-翻譯。透過 Antigravity CLI 呼叫 Gemini，設定在 `anvill10n.toml`；**地圖的文字會送到 Google**。額度用完時重跑同一個指令會接續。加上 `--engine fake` 可以不連網測試流程：
+翻譯有三種方式，可以混用，都經過同一套檢查：
 
-```powershell
-.venv\Scripts\python.exe -m anvill10n translate workspaces\my_map
-```
+- **AI 助理**：見下面的「讓 AI 助理翻譯（MCP）」。
+- **Excel 表格**：匯出後改「譯文」那一欄，存檔再匯入。匯入預設只預覽，加上 `--apply` 才套用，視同你確認過的譯文。名稱還沒全部確認時只匯出名稱，確認之後再匯出一次：
+
+  ```powershell
+  .venv\Scripts\python.exe -m anvill10n export-table workspaces\my_map my_map.xlsx
+  ```
+
+  ```powershell
+  .venv\Scripts\python.exe -m anvill10n import-table workspaces\my_map my_map.xlsx --apply
+  ```
+
+- **Gemini（選配）**：`translate workspaces\my_map --engine gemini`，透過 Antigravity CLI 呼叫，要自備批次翻譯工具，並在 `anvill10n.toml` 的 `[gemini]` 設定；**地圖的文字會送到 Google**。不設定也不影響其他功能。`--engine fake` 可以不連網測試流程。
 
 產生漢化後的地圖。每次都從匯入時的原圖重新組出來，換上之前自動檢查一次；檢查發現新問題、失敗或中斷時，上一次的成品不變：
 
@@ -63,7 +72,7 @@
 ```
 
 ```powershell
-.venv\Scripts\python.exe -m anvill10n media workspaces\my_map translate
+.venv\Scripts\python.exe -m anvill10n media workspaces\my_map translate --engine gemini
 ```
 
 ```powershell
@@ -140,11 +149,21 @@ py -3.14 scripts\setup_dev.py
 .venv\Scripts\python.exe tests\make_demo.py
 ```
 
-需要完整伺服器（`server`）或呼叫 Gemini（`live`）的測試預設不執行。同意 EULA 之後，可以這樣執行伺服器測試，大約需要 8 分鐘：
+需要完整伺服器（`server`）的測試預設不執行；其餘測試都不需要網路或個人腳本。同意 EULA 之後，可以這樣執行伺服器測試，大約需要 8 分鐘：
 
 ```powershell
 .venv\Scripts\python.exe -m pytest -q -m server -rs
 ```
+
+## 第三方元件
+
+直接使用的套件列在 `pyproject.toml`，完整的鎖定版本在 `requirements.lock`。表格與簡體字規則用到：
+
+| 名稱 | 版本 | 授權 | 用途 |
+| :-- | :-- | :-- | :-- |
+| [openpyxl](https://openpyxl.readthedocs.io/) | 3.1.5 | MIT | 讀寫 `.xlsx` |
+| et_xmlfile | 2.0.0 | MIT | openpyxl 的相依套件 |
+| [OpenCC](https://github.com/BYVoid/OpenCC) 的字典 | 取自 opencc-python-reimplemented 0.1.7 | Apache 2.0 | 簡體字對照表 `hans_data.py`，用 `tools/make_hans.py` 產生；授權全文與聲明在 `src/anvill10n/licenses/` |
 
 ## 聲明
 

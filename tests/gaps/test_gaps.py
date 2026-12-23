@@ -13,6 +13,7 @@ import pytest
 from gapmap import Run, command_value, dump, pack_nbt, same_in_game, values
 
 from anvill10n import guardrail, records
+from anvill10n.cli import main
 from anvill10n.engines import FakeEngine, Replies, Reply
 from anvill10n.textcomp.markup import visible_text
 from anvill10n.translate import translate
@@ -740,6 +741,23 @@ def test_c_map_marker_matches_the_banner(fragile):
     assert marker[0]["name"] == banner
 
 
-def test_c_validate_notices_the_broken_content(fragile):
-    """上面這些被弄壞的地方，validate 至少要報告一個。"""
-    assert fragile.exit_code != 0
+def test_c_validate_passes(fragile):
+    """上面這些容易弄壞的地方都保持正確，validate 沒有新問題。"""
+    assert fragile.exit_code == 0, fragile.new_issues
+
+
+@pytest.mark.parametrize("side", ["map", "region"])
+def test_c_validate_notices_the_broken_content(tmp_path, side, capsys):
+    """程式不再自己弄壞這些地方，所以由人把一邊標成例外、改用另一個譯名；validate 要指出標記會消失。"""
+    run = Run(
+        tmp_path,
+        blocks=['{id:"minecraft:white_banner",x:5,y:60,z:5,CustomName:"North Watchtower"}'],
+        nbt={"data/map_0.dat": '{DataVersion:4440,data:{banners:[{pos:[I;5,60,5],color:"white",name:"North Watchtower"}]}}'},
+    ).translate()
+    found = run.records()
+    [record] = [record for record in found if record.source_type == side and record.raw_text_joined == "North Watchtower"]
+    record.separate, record.translation = True, "另一個名稱"
+    records.save(run.workspace, found)
+    capsys.readouterr()
+    assert main(["build", str(run.workspace)]) != 0
+    assert "標記會消失" in "".join(capsys.readouterr())

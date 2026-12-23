@@ -32,6 +32,7 @@ from anvill10n.workspace import WorkspaceError
 FOLDER = "l10n/media"
 LIST = f"{FOLDER}/pictures.json"
 KIND = "picture"
+FONT = "C:/Windows/Fonts/msjhbd.ttc"  # 預設的字型；可以在設定檔 anvill10n.toml 的 [media] 改
 
 
 @dataclass
@@ -165,7 +166,7 @@ def translate(workspace: Path, engine: Engine, official: OfficialTerms | None) -
 def render(workspace: Path, font: str) -> list[PictureItem]:
     """替有譯文的圖片產生候選圖，回傳有候選圖的項目。"""
     if not Path(font).is_file():
-        raise WorkspaceError(f"找不到字型 {font}，請修改 anvill10n.toml 的 [media] font")
+        raise WorkspaceError(f"找不到字型 {font}，請在 anvill10n.toml 的 [media] 設定 font")
     items, extractor, result = load(workspace), Extractor(workspace), []
     for item in items:
         texts = [text for text in item.texts if text.translation]

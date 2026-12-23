@@ -7,11 +7,11 @@
 import base64
 import binascii
 import re
+from collections.abc import Iterator
 
-from anvill10n.records import MANUAL, PLACEHOLDER, Record
+from anvill10n.records import MANUAL, PLACEHOLDER, PLAYER_NAME, Record
 
 HIDDEN = "（含有玩家名稱，不送給 AI）"
-REASON = "player_name"
 
 SURE, SCORE, AUTHOR = "sure", "score", "author"  # 名稱的來源
 
@@ -55,6 +55,13 @@ class Players:
             for name in _HEAD.findall(command):
                 self.add(name, SURE)
 
+    def may_be_player(self, name: str) -> bool:
+        """分數的名稱會不會是真正的玩家；要在讀完全部的指令之後呼叫。"""
+        if not (match := _NAME.fullmatch(name)):
+            return False  # 有空白或冒號等玩家名稱不能用的字元
+        plain = match[1].casefold()
+        return plain in self._sure or _UNUSUAL.fullmatch(plain) is not None or name.casefold() not in self._fake
+
     def hide(self, records: list[Record]) -> None:
         """遮住文字與位置裡的玩家名稱；要在比對機關之後執行，因為機關需要原文。"""
         names = self._sure | {name.lstrip(".*") for name in self._scores - self._fake}
@@ -77,8 +84,23 @@ class Players:
             if mentioned(str(record.anchor.get("at", ""))):
                 record.anchor["at"] = HIDDEN
             if mentioned(record.raw_text_joined):
-                record.status, record.reason = MANUAL, REASON
+                record.status, record.reason = MANUAL, PLAYER_NAME
                 record.raw_text_joined, record.markup, record.placeholders = HIDDEN, "", []
+
+
+def names_in(value) -> Iterator[tuple[str, str]]:
+    """資料包裡的玩家頭顱與書的作者：（名稱, 來源）。"""
+    if isinstance(value, list):
+        for child in value:
+            yield from names_in(child)
+    elif isinstance(value, dict):
+        for key, child in value.items():
+            short = key.removeprefix("minecraft:")
+            if short in ("SkullOwner", "profile") and (owner := head_name(child)):
+                yield owner, SURE
+            elif short == "author" and isinstance(child, str):
+                yield child, AUTHOR
+            yield from names_in(child)
 
 
 def head_name(profile) -> str | None:

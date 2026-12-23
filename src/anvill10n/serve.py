@@ -21,7 +21,7 @@ from mcp.server import MCPServer
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from anvill10n import __version__, glossary, patch, records, snapshots
+from anvill10n import __version__, glossary, patch, records, snapshots, table
 from anvill10n import progress as flow
 from anvill10n import workspace as workspaces
 from anvill10n.build import BuildResult, build, not_built, restore
@@ -325,9 +325,12 @@ def _ui_tools(tool, service: Service) -> None:
         return service.read().texts(filter, kind, query, offset, _limit(limit))
 
     @tool
-    def edit_text(id: str, translation: str, base_version: str) -> dict[str, Any]:
-        """使用者修改一筆譯文；base_version 是看到的那一筆的 version。"""
-        return service.change(lambda current: current.edit(id, translation, base_version))
+    def edit_text(id: str, translation: str, base_version: str, keep_simplified: bool = False) -> dict[str, Any]:
+        """使用者修改一筆譯文；base_version 是看到的那一筆的 version。
+
+        因為簡體字被退回，而使用者確認用字正確時，keep_simplified 填 true 再存一次。
+        """
+        return service.change(lambda current: current.edit(id, translation, base_version, keep_simplified))
 
     @tool
     def set_status(
@@ -372,10 +375,11 @@ def _ui_tools(tool, service: Service) -> None:
 
     @tool
     def check() -> dict[str, Any]:
-        """檢查最近一次產生的地圖。leftovers（殘留英文清單）還沒有實作，目前固定是空的。"""
+        """檢查最近一次產生的地圖。leftovers 是殘留英文清單：程式無法翻譯、會留在地圖裡的英文與原因。"""
         path = service.selected()
         with service.building(path):
-            return {**_problems(validate(path)), "leftovers": []}
+            report = validate(path)
+            return {**_problems(report), "leftovers": report.leftovers}
 
     @tool
     def export(path: str) -> dict[str, Any]:
@@ -391,6 +395,23 @@ def _ui_tools(tool, service: Service) -> None:
             return {"path": str(out), "files": files, "not_built": not_built(workspace)}
 
         return service.start(work)
+
+    @tool
+    def export_table(path: str) -> dict[str, Any]:
+        """把要翻譯的文字匯出成 Excel 表格（.xlsx），取代已有的檔案。名稱還沒全部確認時只有名稱（names_only）。"""
+        target = _absolute(path)
+        return service.change(lambda current: table.export_table(current, target))
+
+    @tool
+    def import_table(path: str, apply: bool = False, keep_simplified: list[str] | None = None) -> dict[str, Any]:
+        """匯入改過譯文的表格。apply 是 false 時只預覽會改變哪些；套用後視同使用者改過的譯文。
+
+        keep_simplified 是因為簡體字被退回，而使用者確認用字正確的那幾筆的 id。
+        """
+        target = _absolute(path)
+        if not apply:
+            return table.import_table(service.read(), target, False, keep_simplified or ())
+        return service.change(lambda current: table.import_table(current, target, True, keep_simplified or ()))
 
     @tool
     def list_snapshots() -> dict[str, Any]:
@@ -415,6 +436,13 @@ def _ui_tools(tool, service: Service) -> None:
         if job not in service.jobs:
             raise WorkspaceError(f"沒有這個工作：{job}；元件重新啟動後，先前的工作不會保留")
         return service.jobs[job].view()
+
+
+def _absolute(path: str) -> Path:
+    target = Path(path)
+    if not target.is_absolute():
+        raise WorkspaceError(f"表格的位置要用完整路徑：{path}")
+    return target
 
 
 def _limit(limit: int) -> int:

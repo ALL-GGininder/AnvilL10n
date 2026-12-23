@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from anvill10n import guardrail, records
+from anvill10n import guardrail, leftovers, records
 from anvill10n.extract import Extractor, itemmodel, mcfunction, world
 from anvill10n.extract.jsonfile import JsonError, LineIndex, parse
 from anvill10n.extract.packs import Pack
@@ -45,6 +45,7 @@ class Report:
     counts: dict[str, int]  # 狀態 → 筆數
     untranslated: list[dict]  # 沒有寫入譯文的文字與原因
     notices: list[str]  # 不算錯誤，但匯出前要知道的事
+    leftovers: list[dict]  # 殘留英文清單：程式無法翻譯的英文、位置與原因
 
     @property
     def new_issues(self) -> list[Issue]:
@@ -67,6 +68,8 @@ def validate(workspace: Path, built: Path | None = None, found: list[records.Rec
         checker.notices.append(f"有 {waiting} 筆譯文還沒寫入成品（沒有選到那一批、整組保留英文，或之後才改的）")
     if changed := sum(r.reason == records.NAME_CHANGED for r in found):
         checker.notices.append(f"有 {changed} 句譯文用到的名稱已變更，還沒有人確認")
+    if unread := sum(r.reason in ("damaged_chunk", "not_utf8") or (r.kind == "unparsed" and not r.raw_text_joined) for r in found):
+        checker.notices.append(f"原圖有 {unread} 個檔案或區塊讀不出來，裡面的英文沒有列進殘留英文清單")
     return Report(
         issues,
         dict(sorted(Counter("written" if record.uid in written else record.status for record in found).items())),
@@ -76,6 +79,7 @@ def validate(workspace: Path, built: Path | None = None, found: list[records.Rec
             for r in found if r.uid not in written
         ],
         checker.notices,
+        leftovers.find(found, written),
     )  # fmt: skip
 
 
@@ -112,6 +116,7 @@ class _Checker:
         yield from self._world_files()
         yield from self._pairs()
         yield from self._item_names()
+        yield from self._map_markers()
         yield from self._item_models()
         self._name_notices()
 
@@ -202,6 +207,19 @@ class _Checker:
                 variants = "、".join(f"「{shown}」{len(group)} 處" for shown, group in found.items())
                 message = f"物品「{name}」在地圖裡有不同的名稱：{variants}（例如 {rare.place}）"
                 yield Issue("name", rare.file, rare.line, message)
+
+    def _map_markers(self) -> Iterator[Issue]:
+        """地圖上的旗幟標記要和旗幟方塊同名，否則玩家打開地圖時標記會消失。"""
+        shown = {r.uid: visible_text(self.written.get(r.uid) or r.markup).strip() for r in self.patcher.records}
+        banners: dict[str, list[records.Record]] = defaultdict(list)
+        for record in self.patcher.records:
+            if record.source_type != "map" and record.kind == "entity_name" and "banner" in record.anchor.get("at", ""):
+                banners[record.raw_text_joined.strip()].append(record)
+        for record in self.patcher.records:
+            found = banners[record.raw_text_joined.strip()] if record.source_type == "map" else []
+            if found and all(shown[banner.uid] != shown[record.uid] for banner in found):
+                message = f"地圖上的標記「{shown[record.uid]}」和旗幟的名稱「{shown[found[0].uid]}」不同，標記會消失"
+                yield Issue("marker", record.file, 0, message)
 
     def _name_notices(self) -> None:
         """不算錯誤、但使用者要知道的名稱問題。"""

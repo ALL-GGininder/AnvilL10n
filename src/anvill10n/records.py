@@ -15,6 +15,7 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from anvill10n.textcomp.markup import PLACEHOLDER  # noqa: F401  其他模組由這裡取用
 from anvill10n.workspace import WorkspaceError, read_manifest
 
 STRINGS = "l10n/strings.jsonl"
@@ -37,13 +38,11 @@ SERVER_ERROR = "server_error"
 NAME_CHANGED = "name_changed"  # 譯文用到的名稱改了，由人決定要不要跟著改
 MODEL_SKIP = "model_skip"
 PERSON_SKIP = "person_skip"
+PLAYER_NAME = "player_name"
 
 # by：譯文由誰決定
 PERSON = "person"
 AGENT = "agent"
-
-# 變數與格式碼：%s、%1$s、$(名稱)、§6
-PLACEHOLDER = re.compile(r"%(?:\d+\$)?[sdf]|%%|\$\([A-Za-z0-9_]+\)|§.")
 
 
 @dataclass
@@ -98,8 +97,13 @@ def load(workspace: Path) -> list[Record]:
 
 def parse(data: bytes) -> list[Record]:
     """strings.jsonl 的內容。"""
-    lines = data.decode("utf-8").removesuffix("\n").split("\n")
-    found = [Record(**json.loads(line)) for line in lines] if lines != [""] else []
+    found = []
+    for number, line in enumerate(data.split(b"\n"), 1):  # 記事本會加上 BOM，手動編輯也常留下空行
+        line = line.removeprefix(b"\xef\xbb\xbf").strip()
+        try:
+            found += [Record(**json.loads(line))] if line else []
+        except (ValueError, TypeError) as error:
+            raise WorkspaceError(f"{STRINGS} 第 {number} 行的格式不對，請改正那一行，或重新執行 extract：{error}") from None
     for record in found:
         record.status = _OLD_STATUS.get(record.status, record.status)
     return found

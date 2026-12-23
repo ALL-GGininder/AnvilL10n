@@ -111,7 +111,7 @@ def test_only_comparable_texts_are_marked():
     ]
     found.append(record("[ OPEN ]\nOld Key", "sign", line=2))
     found.append(record("Old Key", "item_name", line=3, status=records.SKIP))
-    graph.mark(found, lambda record: True, complete=True)
+    graph.mark(found, lambda record: True, complete=True, wholes={})
     assert [r.status for r in found] == ["pending"] * 3 + ["logic_bound"] * 5 + ["skip"]
     assert {(r.risk, r.reason) for r in found if r.status == "logic_bound"} == {("LOGIC_BOUND", "selector_name")}
 

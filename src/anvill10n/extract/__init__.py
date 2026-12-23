@@ -3,22 +3,24 @@
 import hashlib
 import json
 import re
-from collections.abc import Iterator
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from anvill10n import records
-from anvill10n.extract import content, itemmodel, mcfunction, syntax, world
+from anvill10n.extract import content, itemmodel, mcfunction, players, syntax, world
 from anvill10n.extract.jsonfile import JsonError, LineIndex, Node, parse
 from anvill10n.extract.packs import Pack, find_packs
 from anvill10n.extract.players import Players
+from anvill10n.glossary import NAME_KINDS
 from anvill10n.nbt import NbtError
 from anvill10n.nbt import parse as parse_nbt
 from anvill10n.nbt.container import NbtFile, RegionFile, open_container
 from anvill10n.profiles import PROFILES, Profile, Release, release_for
 from anvill10n.records import PLACEHOLDER, Record
-from anvill10n.refgraph import PAIR_KINDS, ReferenceGraph, swap_site
+from anvill10n.refgraph import COMPARABLE, PAIR_KINDS, ReferenceGraph, swap_site
 from anvill10n.textcomp import ComponentError
+from anvill10n.textcomp.markup import TRANSLATE_KEY
 from anvill10n.textcomp.model import TextFormat
 from anvill10n.workspace import locate, map_files, read_manifest, verify_original
 
@@ -39,7 +41,20 @@ _RENAMED = {
 }
 _SINGULAR_FORMAT = 45
 _LANG = re.compile(r"assets/([^/]+)/lang/en_us\.json")
+_ANY_LANG = re.compile(r"assets/([^/]+)/lang/(\w+)\.json")
+_CREDITS = "assets/minecraft/texts/credits.json"
+_TEXT_FILE = re.compile(r"assets/minecraft/texts/(splashes|end|postcredits)\.txt")
+_SOUNDS = re.compile(r"assets/([^/]+)/sounds\.json")
+_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_TOKEN = re.compile(r"[A-Za-z0-9_.+\-]+")
 
+# 只列出、不翻譯的原因；其他的是 unknown_use
+_LISTED = {
+    "score_holder": "score_holder",
+    "dialog_initial": "input_value",
+    "dialog_option": "input_value",
+    "dialog_template": "macro",
+}
 
 GRAPH = "l10n/graph.json"  # 函式之間的呼叫關係，以及被機關拿來比對的文字
 # 可以只替換名稱的語法 → pairs.swap 使用的容器
@@ -116,6 +131,13 @@ class Extractor:
         self.references = ReferenceGraph(self.profile.text_format)
         self.players = Players()
         self.sources: dict[str, tuple[str, object]] = {}  # 名稱類紀錄的 uid →（語法, 原文）
+        self.lang_keys = self._lang_keys()
+        self.wholes: dict[str, str] = {}  # 有一部分用翻譯鍵寫成的文字：uid → 完整的內容
+        self.named_by_key: set[str] = set()  # 名稱是翻譯鍵，而且語言檔有這個鍵：由語言檔翻譯，地圖裡的不會改
+        self._copied: set[str] = {"CustomName"}  # 內容是名稱的欄位；function … with entity 直接有 CustomName
+        self._macros: list[tuple[str, str, frozenset[str]]] = []  # （位置, 整行, 用在文字以外的變數）
+        self._displayed: set[str] = set()  # 顯示在側邊欄的記分項目
+        self._holders: dict[str, list[tuple[str, Record]]] = {}  # 分數的名稱 → [（記分項目, 紀錄）]
 
     def run(self) -> ExtractResult:
         result = ExtractResult([])
@@ -127,10 +149,13 @@ class Extractor:
                 result.records += self._data_files(pack, result.ignored)
             else:
                 result.records += self._lang(pack)
+                result.records += self._resource_texts(pack)
                 self._item_models(pack)
         result.records += self._world(result)
+        result.records += self._score_holders()
+        self._macro_names(result.records)
         complete = not any(r.reason in ("damaged_chunk", "not_utf8") for r in result.records)
-        self.references.mark(result.records, self._can_swap, complete)
+        self.references.mark(result.records, self._can_swap, complete, self.wholes)
         self.players.hide(result.records)
         for file, targets in sorted(self._calls.items()):
             found = [self._functions_by_id[name] for name in targets if name in self._functions_by_id]
@@ -147,6 +172,10 @@ class Extractor:
 
     def _can_swap(self, record: Record) -> bool:
         """顯示的名稱能不能只替換文字、其餘不變。"""
+        if record.anchor.get("hover"):  # 滑鼠提示裡的物品沒有機關會比對，照一般的方式換上譯名
+            return True
+        if record.raw_text_joined.strip() in self.named_by_key:
+            return False
         form, source = self.sources.get(record.uid, ("", None))
         try:
             swap_site({"form": form}, source, record.raw_text_joined, "名")
@@ -192,15 +221,23 @@ class Extractor:
                 ignored.append(file)
                 continue
             source = _Source(self, file, registry, f"{registry} {match[1]}:{match[3]}")
+            if registry == "worldgen":
+                registry = f"worldgen/{match[3].partition('/')[0]}"
 
             def fields(root: Node, registry=registry, file=file, source=source):
+                value = root.plain()
+                for command in content.commands_in(value):
+                    self._read_command(command, file)
+                for name, origin in players.names_in(value):
+                    self.players.add(name, origin)
                 for condition in [root] if registry == "predicate" else content.conditions_in(root):
                     self.references.add_value(
                         condition.plain(), "json_predicate", file,
                         locate=lambda path, node=condition: source.json_site(node.get(*path)),
                     )  # fmt: skip
-                for found in content.find_in_registry(registry, root.plain()):
-                    yield found.kind, f"json:{found.form}", None, root.get(*found.path)
+                found = list(content.find_in_registry(registry, value))
+                for item in (*found, *content.unknown_texts(value, found)):
+                    yield item.kind, f"json:{item.form}" if item.form else "", None, root.get(*item.path)
 
             yield from source.json_fields(fields)
 
@@ -226,6 +263,8 @@ class Extractor:
             return
         for line in mcfunction.lines(source.text, self.release):
             where = f"{file}:{line.number}"
+            self._read_scores(source, line.text, line.number, line.source_span(0, len(line.text)))
+            self._copied |= self.commands.names_copied(line.text)
             self.players.read_command(line.text)
             self.commands.add_references(
                 line.text, where, self.references,
@@ -234,9 +273,11 @@ class Extractor:
                 },
             )  # fmt: skip
             if self.commands.is_macro(line.text):
-                if text := mcfunction.loose_text(line.text):
+                macro = self.commands.macro(line.text)
+                self._macros.append((where, line.text, macro.bound))
+                if macro.text:
                     span = line.source_span(0, len(line.text))
-                    yield source.note(line.number, span, "macro", records.MANUAL, "macro", text)
+                    yield source.note(line.number, span, "macro", records.MANUAL, "macro", macro.text)
                 continue
             fragments = self.commands.fragments(line.text)
             if fragments is None:
@@ -247,12 +288,66 @@ class Extractor:
                 span = line.source_span(fragment.start, fragment.end)
                 text = line.text[fragment.start : fragment.end]
                 if not fragment.syntax:
-                    yield source.note(line.number, span, fragment.kind, records.MANUAL, "unknown_use", text)
+                    reason = _LISTED.get(fragment.kind, "unknown_use")
+                    yield source.note(line.number, span, fragment.kind, records.MANUAL, reason, fragment.text)
                     continue
                 try:
                     yield from source.fragment(line.number, span, fragment.kind, fragment.syntax, text)
                 except ComponentError:
                     yield source.unparsed_line(line)
+
+    # ------------------------------------------------------------ 分數的名稱、巨集用到的名稱
+
+    def _read_command(self, command: str, where: str) -> None:
+        """資料裡的指令：登記比對的文字與玩家名稱。位置不固定，所以用到的名稱都不能改寫。"""
+        self.players.read_command(command)
+        self._copied |= self.commands.names_copied(command)
+        if self.commands.is_macro(command):
+            self._macros.append((where, command, self.commands.macro(command).bound))
+        self.commands.add_references(command, where, self.references)
+
+    def _read_scores(self, source: "_Source", command: str, line: int, span: tuple[int, int]) -> None:
+        holders, displayed = self.commands.scores(command)
+        self._displayed |= displayed
+        for name, objective in holders:
+            self._add_holder(name, objective, lambda: source.note(
+                line, span, "score_holder", records.MANUAL, _LISTED["score_holder"], name,
+            ))  # fmt: skip
+
+    def _add_holder(self, name: str, objective: str, note: Callable[[], Record]) -> None:
+        """實體的 UUID，以及 # 開頭（不顯示）的不列。"""
+        if name[:1] == "#" or not re.search(r"[A-Za-z]{2}", name) or _UUID.fullmatch(name):
+            return
+        known = self._holders.setdefault(name, [])
+        if objective not in (other for other, _ in known):
+            known.append((objective, note()))
+
+    def _score_holders(self) -> Iterator[Record]:
+        """顯示在側邊欄的假玩家名稱。所有指令都要一起改，所以只列出來；同一個名稱只列一次。"""
+        for name, found in self._holders.items():
+            if not self.players.may_be_player(name):
+                yield from [record for objective, record in found if objective in self._displayed][:1]
+
+    def _macro_names(self, found: list[Record]) -> None:
+        """名稱複製到 storage 之後，巨集可能拿來組成函式名稱等代號；用到的名稱不能翻譯。"""
+        names = {record.raw_text_joined.strip() for record in found if record.kind in PAIR_KINDS}
+        for where, line, bound in self._macros:
+            for variable in bound & self._copied:
+                calls = re.findall(rf"\bfunction\s+(?!#)([^\s{{]*\$\({variable}\)[^\s{{]*)", line)
+                if calls and line.count(f"$({variable})") == sum(call.count(f"$({variable})") for call in calls):
+                    used = {name for call in calls for name in names if self._calls_function(call, variable, name)}
+                else:
+                    used = {name for name in names if _TOKEN.fullmatch(name)}
+                for name in used:
+                    self.references.add(name, "macro_variable", where)
+
+    def _calls_function(self, call: str, variable: str, name: str) -> bool:
+        parts = re.split(r"(\$\(\w+\))", call)
+        pattern = "".join(
+            re.escape(name) if part == f"$({variable})" else ".*" if part.startswith("$(") else re.escape(part)
+            for part in parts
+        )
+        return any(re.fullmatch(pattern, function) for function in self._functions_by_id)
 
     def _pack_meta(self, file: str) -> Iterator[Record]:
         source = _Source(self, file, "pack_mcmeta", "資料包或資源包的說明")
@@ -317,8 +412,16 @@ class Extractor:
                 )  # fmt: skip
             elif isinstance(item, world.PlayerName):
                 self.players.add(item.name, item.source)
+            elif isinstance(item, world.Displayed):
+                self._displayed.add(item.objective)
+            elif isinstance(item, world.ScoreHolder):
+                text = world.WorldText("score_holder", "", (item.path,), item.name, "記分板的分數")
+                self._add_holder(
+                    item.name, item.objective, lambda text=text: source.world_text(chunk, text, text_format)[0]
+                )
             elif isinstance(item, world.CommandText):
                 self.players.read_command(item.text)
+                self._copied |= self.commands.names_copied(item.text)
                 offset = re.match(r"\s*/?", item.text).end()
                 locate = None
                 if item.path is not None:
@@ -326,9 +429,72 @@ class Extractor:
                     locate = lambda start, end, place=place: {**place, "command": [start + offset, end + offset]}
                 self.commands.add_references(item.text[offset:], item.where, self.references, locate)
                 if item.path is not None:
+                    source.hint = item.where
+                    self._read_command_block_scores(source, chunk, item, offset)
                     yield from source.command_block(chunk, item, offset)
-            else:
+            elif item.form or item.kind == "score_holder":
                 yield from source.world_text(chunk, item, text_format)
+            elif text := self.commands.listed(item.kind, item.value):
+                yield from source.world_text(chunk, replace(item, value=text), text_format)
+
+    def _read_command_block_scores(self, source: "_Source", chunk: int, item: world.CommandText, offset: int) -> None:
+        holders, displayed = self.commands.scores(item.text[offset:])
+        self._displayed |= displayed
+        for name, objective in holders:
+            text = world.WorldText("score_holder", "", (item.path,), name, item.where)
+            self._add_holder(name, objective, lambda text=text: source.world_text(chunk, text, "snbt")[0])
+
+    # ------------------------------------------------------------ 資源包
+
+    def _lang_keys(self) -> set[str]:
+        """資源包的語言檔裡所有的鍵。"""
+        found: set[str] = set()
+        for pack in self.packs:
+            for name, file in pack.files.items() if not pack.is_data else ():
+                if _ANY_LANG.fullmatch(name):
+                    found |= self._keys(file)
+        return found
+
+    def _keys(self, file: str | None) -> set[str]:
+        try:
+            root = parse(self.read(file).removeprefix("\ufeff")) if file else None
+        except (ComponentError, UnicodeDecodeError, FileNotFoundError):
+            return set()
+        return set(root.value) if root and isinstance(root.value, dict) else set()
+
+    def _resource_texts(self, pack: Pack) -> Iterator[Record]:
+        """字幕、標題畫面的短句、終界詩與製作名單；其他地區的英文語言檔只列出來。"""
+        for name, file in pack.files.items():
+            if match := _SOUNDS.fullmatch(name):
+                yield from self._resource_json(file, f"音效字幕 {match[1]}", content.sound_subtitles)
+            elif name == _CREDITS:
+                yield from self._resource_json(file, "製作名單", content.credits)
+            elif match := _TEXT_FILE.fullmatch(name):
+                yield from _Source(self, file, "resource_text", f"texts/{match[1]}.txt").text_lines(match[1])
+            elif (match := _ANY_LANG.fullmatch(name)) and match[2].startswith("en_") and match[2] != "en_us":
+                yield from self._other_english(pack, file, match[1])
+
+    def _resource_json(self, file: str, hint: str, find) -> Iterator[Record]:
+        def fields(root: Node):
+            value = root.plain()
+            for name in content.credited_names(value):
+                self.players.add(name, players.AUTHOR)
+            for item in find(value):
+                yield item.kind, f"json:{item.form}", None, root.get(*item.path)
+
+        yield from _Source(self, file, "resource_text", hint).json_fields(fields)
+
+    def _other_english(self, pack: Pack, file: str, namespace: str) -> Iterator[Record]:
+        """只寫在 en_gb.json 等檔案裡的鍵；繁體中文的玩家看不到這個檔案，會直接看到鍵的名稱。"""
+        known = self._keys(pack.files.get(f"assets/{namespace}/lang/en_us.json"))
+        known |= self._existing_translations(pack, namespace)
+
+        def fields(root: Node):
+            for key, node in root.value.items() if isinstance(root.value, dict) else ():
+                if key not in known and isinstance(node.value, str) and skip_reason(node.value) is None:
+                    yield "other_locale", "", key, node
+
+        yield from _Source(self, file, "lang", f"語言檔 {namespace}").json_fields(fields)
 
     def _lang(self, pack: Pack) -> Iterator[Record]:
         for name, file in pack.files.items():
@@ -348,12 +514,7 @@ class Extractor:
                 yield record
 
     def _existing_translations(self, pack: Pack, namespace: str) -> set[str]:
-        file = pack.files.get(f"assets/{namespace}/lang/zh_tw.json")
-        try:
-            root = parse(self.read(file).removeprefix("\ufeff")) if file else None
-        except (ComponentError, UnicodeDecodeError):
-            return set()
-        return set(root.value) if root and isinstance(root.value, dict) else set()
+        return self._keys(pack.files.get(f"assets/{namespace}/lang/zh_tw.json"))
 
 
 class _Source:
@@ -392,19 +553,36 @@ class _Source:
             if node is None:
                 continue
             start, end = node.start + offset, node.end + offset
+            if not form:
+                if text := node.value if kind == "other_locale" else self.extractor.commands.listed(kind, node.value):
+                    reason = kind if kind == "other_locale" else _LISTED.get(kind, "unknown_use")
+                    yield self.note(line(start), (start, end), kind, records.MANUAL, reason, text)
+                continue
             try:
                 yield from self.fragment(line(start), (start, end), kind, form, self.text[start:end], key)
             except ComponentError:
-                text = self.text[start:end]
-                yield self.note(line(start), (start, end), "unparsed", records.UNPARSED, "syntax_error", text)
+                yield _unreadable(
+                    lambda text: self.note(line(start), (start, end), "unparsed", records.UNPARSED, "syntax_error", text),
+                    self.text[start:end],
+                )
 
     def fragment(
         self, line: int, span: tuple[int, int], kind: str, form: str, text: str, key: str | None = None
     ) -> list[Record]:
         extra = {} if key is None else {"key": key}
         commands = self.extractor.commands
-        fragment = syntax.parse(form, text, self.extractor.profile.text_format, commands.texts)
+        fragment = syntax.parse(form, text, self.extractor.profile.text_format, commands)
         return self._units(fragment, kind, form, span, {"line": line}, extra, text)
+
+    def text_lines(self, kind: str) -> Iterator[Record]:
+        """純文字檔，一行一筆。"""
+        if self.text is None:
+            yield self.failure(1, "not_utf8")
+            return
+        for match in re.finditer(r"[^\r\n]+", self.text):
+            start = match.start() + (1 if match[0].startswith("\ufeff") else 0)
+            line = self.text.count("\n", 0, start) + 1
+            yield from self.fragment(line, (start, match.end()), kind, syntax.LINE, self.text[start : match.end()])
 
     def json_site(self, node: Node) -> dict:
         """JSON 檔裡一個值的位置。"""
@@ -419,9 +597,10 @@ class _Source:
         place = {"line": 0, "at": item.where, "chunk": chunk, "paths": paths, "format": text_format}
         if not item.form:
             anchor = {**place, "kind": item.kind, "unit": 0}
-            return [self._record(anchor, None, "", item.value, "", status=records.MANUAL, reason="unknown_use")]
+            reason = _LISTED.get(item.kind, "unknown_use")
+            return [self._record(anchor, None, "", item.value, "", status=records.MANUAL, reason=reason)]
         try:
-            fragment = syntax.open_value(item.form, item.value, text_format, self.extractor.commands.texts)
+            fragment = syntax.open_value(item.form, item.value, text_format, self.extractor.commands)
             return self._units(fragment, item.kind, f"nbt:{item.form}", None, place, {}, item.value)
         except ComponentError:
             anchor = {**place, "kind": "unparsed", "unit": 0}
@@ -441,24 +620,28 @@ class _Source:
 
         fragments = commands.fragments(body)
         if fragments is None:
-            text = mcfunction.loose_text(body) or body[:200]
-            yield note("unparsed", records.UNPARSED, "syntax_error", text)
+            yield _unreadable(lambda text: note("unparsed", records.UNPARSED, "syntax_error", text), body)
             return
         for fragment in fragments:
             text = body[fragment.start : fragment.end]
             if not fragment.syntax:
-                yield note(fragment.kind, records.MANUAL, "unknown_use", text, fragment.start, fragment.end)
+                reason = _LISTED.get(fragment.kind, "unknown_use")
+                yield note(fragment.kind, records.MANUAL, reason, fragment.text, fragment.start, fragment.end)
                 continue
             here = {**place, "command": [fragment.start + offset, fragment.end + offset]}
             try:
-                texts = syntax.parse(fragment.syntax, text, commands.text_format, commands.texts)
+                texts = syntax.parse(fragment.syntax, text, commands.text_format, commands)
                 yield from self._units(texts, fragment.kind, fragment.syntax, None, here, {}, text)
             except ComponentError:
-                yield note("unparsed", records.UNPARSED, "syntax_error", text, fragment.start, fragment.end)
+                yield _unreadable(
+                    lambda text: note("unparsed", records.UNPARSED, "syntax_error", text, fragment.start, fragment.end),
+                    text,
+                )
 
     def damaged(self, chunk: int, message: str) -> Record:
         """無法讀取的區塊；內容原樣保留。"""
         anchor = {"line": 0, "at": f"區塊 {chunk}", "chunk": chunk, "kind": "unparsed", "unit": 0}
+        anchor["no_text"] = True
         return self._record(anchor, None, "", message, "", status=records.UNPARSED, reason="damaged_chunk")
 
     def _units(self, fragment, kind: str, form: str, span, place: dict, extra: dict, source) -> list[Record]:
@@ -466,23 +649,35 @@ class _Source:
         for index, unit in enumerate(fragment.units()):
             if not unit.text.strip():
                 continue
-            anchor = {**place, "kind": unit.kind or kind, "unit": index, **extra}
+            is_outer = not unit.owner  # 直接在這個片段裡，不是滑鼠提示或指令裡的
+            unit = unit.inside(kind)
+            is_name = unit.is_whole and unit.owner in NAME_KINDS  # {"translate": "Boss Key"} 和直接寫 Boss Key 一樣是名稱
+            if unit.kind == TRANSLATE_KEY and unit.text in self.extractor.lang_keys:
+                if is_name:
+                    self.extractor.named_by_key.add(unit.text.strip())
+                continue  # 語言檔裡有這個鍵，由語言檔翻譯
+            anchor = {**place, "kind": unit.owner if is_name else unit.kind, "unit": index, **extra}
             if unit.fonts:
                 anchor["fonts"] = [list(item) for item in unit.fonts]
+            if unit.hover:
+                anchor["hover"] = True
             reason = skip_reason(unit.text)
             record = self._record(
                 anchor, span, form, unit.text, unit.markup,
                 status=records.SKIP if reason else records.PENDING, reason=reason,
             )  # fmt: skip
             found.append(record)
-            if index == 0 and record.kind in PAIR_KINDS and form in PAIR_FORMS:
+            if unit.whole and not is_name and unit.owner in COMPARABLE | NAME_KINDS:
+                self.extractor.wholes[record.uid] = unit.whole
+            if (index == 0 or (is_name and is_outer)) and record.kind in PAIR_KINDS and form in PAIR_FORMS:
                 self.extractor.sources[record.uid] = PAIR_FORMS[form], source
         return found
 
     def unparsed_line(self, line: mcfunction.Line) -> Record:
-        text = mcfunction.loose_text(line.text) or line.text[:200]
         span = line.source_span(0, len(line.text))
-        return self.note(line.number, span, "unparsed", records.UNPARSED, "syntax_error", text)
+        return _unreadable(
+            lambda text: self.note(line.number, span, "unparsed", records.UNPARSED, "syntax_error", text), line.text
+        )
 
     def note(self, line: int, span, kind: str, status: str, reason: str, text: str) -> Record:
         """只記錄、不翻譯的內容。"""
@@ -512,6 +707,15 @@ class _Source:
             placeholders=PLACEHOLDER.findall(markup),
             **fields,
         )
+
+
+def _unreadable(note: Callable[[str], Record], source: str) -> Record:
+    """看不懂的內容：記下看起來會顯示的文字；找不到時記下原文，並註明那不是文字。"""
+    text = mcfunction.guess_text(source)
+    record = note(text or source[:200])
+    if not text:
+        record.anchor["no_text"] = True
+    return record
 
 
 def skip_reason(text: str) -> str | None:

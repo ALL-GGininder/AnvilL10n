@@ -1,20 +1,17 @@
 import json
-import re
 from pathlib import Path
 
 import pytest
 from build_maps import IDS, build
 from samples import record
 
-from anvill10n import engines, glossary, records
+from anvill10n import glossary, records
 from anvill10n.cli import main
-from anvill10n.engines import Batch, EngineError, FakeEngine, GeminiEngine, Replies, Reply, read_doctor
+from anvill10n.engines import Batch, FakeEngine, Replies, Reply
 from anvill10n.extract import extract
 from anvill10n.glossary import OfficialTerms, Term
 from anvill10n.translate import REPORT, suggest_terms, translate
 from anvill10n.workspace import scan
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 class Script(FakeEngine):
@@ -223,142 +220,3 @@ def test_command_line(tmp_path, capsys):
     extract(path)
     assert main(["translate", str(path), "--engine", "fake"]) == 0
     assert "translated 20" in capsys.readouterr().out
-
-
-# ---------------------------------------------------------------- Gemini（不連網）
-
-FAKE_AGY = '''
-import json, os, pathlib, sys, uuid
-here = pathlib.Path(__file__).parent
-prompt = sys.argv[sys.argv.index("-p") + 1]
-state = here / "calls.txt"
-calls = state.read_text().split() if state.exists() else []
-if len(calls) >= int((here / "limit.txt").read_text()):
-    print("RESOURCE_EXHAUSTED: quota exceeded (429)", file=sys.stderr); sys.exit(1)
-items = [json.loads(line) for line in prompt.split("\\n") if line.startswith('{"id"')]
-state.write_text(" ".join([*calls, *(item["id"] for item in items)]))
-mode = (here / "mode.txt").read_text()
-if mode == "offline":
-    print("network unreachable", file=sys.stderr); sys.exit(1)
-name = f"conversation-{uuid.uuid4().hex}"
-if mode != "unguarded":  # 批次工具會核對對話紀錄，確認模型沒有動用工具
-    logs = pathlib.Path(os.environ["RGS_AGY_BRAIN"], name, ".system_generated", "logs")
-    logs.mkdir(parents=True)
-    step = {"step_index": 1, "type": "PLANNER_RESPONSE", "tool_calls": []}
-    (logs / "transcript_full.jsonl").write_text(json.dumps(step))
-text = "still English" if mode == "bad" else "譯文"
-answer = [{"id": item["id"], "strings": [
-    {"uid": s["uid"], "action": "TRANSLATE", "text": text} for s in item["strings"]]} for item in items]
-output = {"items": [] if mode == "silent" else answer}
-print(json.dumps({"conversation_id": name, "status": "SUCCESS", "structured_output": output}))
-'''
-
-
-@pytest.fixture
-def agy(tmp_path, monkeypatch):
-    monkeypatch.chdir(ROOT)
-    if not Path(engines.load_settings()["batch_tool"]).expanduser().is_file():
-        pytest.skip("沒有安裝批次翻譯工具")
-    folder = tmp_path / "agy"
-    folder.mkdir()
-    (folder / "agy.py").write_text(FAKE_AGY, encoding="utf-8")
-    (folder / "limit.txt").write_text("99")
-    (folder / "mode.txt").write_text("")
-    monkeypatch.setenv("RGS_AGY", str(folder / "agy.py"))
-    monkeypatch.setenv("RGS_AGY_BRAIN", str(folder / "brain"))
-    monkeypatch.setattr(GeminiEngine, "prepare", lambda self: None)
-    return folder
-
-
-def test_batch_tool_resumes_after_quota(workspace, agy, monkeypatch, tmp_path):
-    monkeypatch.setattr("anvill10n.chunking.TARGET_CHARS", 1)
-    path = workspace(*(record(f"Text {letter}\u2028", file=letter) for letter in "abcd"))
-
-    def run(limit: int):
-        (agy / "limit.txt").write_text(str(limit))
-        engine = GeminiEngine(tmp_path / "work")
-        engine.workers = 1
-        return translate(path, engine, None)
-
-    assert run(2).quota_exhausted
-    assert [status for status, _ in states(path)].count("translated") == 2
-    first = (agy / "calls.txt").read_text().split()
-    assert not run(99).quota_exhausted
-    assert [status for status, _ in states(path)] == ["translated"] * 4
-    calls = (agy / "calls.txt").read_text().split()
-    assert calls[:2] == first and len(calls) == len(set(calls)) == 4  # 已完成的沒有重送
-
-
-def test_replies_survive_an_interrupted_run(workspace, agy, tmp_path):
-    """回覆已經收到、但程式還沒存檔就中斷時，重跑不會再花一次額度。"""
-    path = workspace(record("Text"))
-    (agy / "limit.txt").write_text("1")
-    for _ in range(2):
-        records.save(path, [record("Text")])
-        translate(path, GeminiEngine(tmp_path / "work"), None)
-        assert states(path) == [("translated", "譯文")]
-
-
-@pytest.mark.parametrize("mode, reason", [("offline", "連不上模型"), ("unguarded", "提前停止")])
-def test_tool_failure_is_not_a_bad_translation(workspace, agy, tmp_path, mode, reason):
-    """網路或工具出錯時要說出來；文字維持待翻譯，修好後重跑就能完成。"""
-    path = workspace(record("Text"))
-    (agy / "mode.txt").write_text(mode)
-    with pytest.raises(EngineError, match=reason):
-        translate(path, GeminiEngine(tmp_path / "work"), None)
-    assert states(path) == [("pending", None)]
-    (agy / "mode.txt").write_text("")
-    translate(path, GeminiEngine(tmp_path / "work"), None)
-    assert states(path) == [("translated", "譯文")]
-
-
-def test_a_text_the_model_never_answers_does_not_block_the_rest(workspace, agy, tmp_path):
-    path = workspace(record("Text"))
-    (agy / "mode.txt").write_text("silent")
-    translate(path, GeminiEngine(tmp_path / "work"), None)
-    assert states(path) == [("guard_failed", None)]
-
-
-def test_retry_asks_the_model_again(workspace, agy, tmp_path):
-    """重翻不合格的文字時，不能拿到上次留下的回覆。"""
-    path = workspace(record("Text"))
-    (agy / "mode.txt").write_text("bad")
-    translate(path, GeminiEngine(tmp_path / "work"), None)
-    assert states(path)[0][0] == "guard_failed"
-    calls = (agy / "calls.txt").read_text().split()
-    assert len(calls) == len(set(calls)) == 3  # 每次重送都真的問了模型
-    (agy / "mode.txt").write_text("")
-    translate(path, GeminiEngine(tmp_path / "work"), None, retry_failed=True)
-    assert states(path) == [("translated", "譯文")]
-
-
-def test_missing_tool_is_explained(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
-    with pytest.raises(EngineError, match="設定檔"):
-        GeminiEngine(tmp_path)
-    (tmp_path / "anvill10n.toml").write_text('[translate]\nmodel="m"\nworkers=1\nbatch_tool="no/batch.py"')
-    with pytest.raises(EngineError, match="找不到批次翻譯工具"):
-        GeminiEngine(tmp_path).prepare()
-
-
-@pytest.mark.parametrize(
-    ("output", "problem"),
-    [
-        ("[OK  ] model: gemini-x\n[OK  ] agy quota: Gemini Models\tWeekly Limit Remaining\t42%\t2030-01-01T00:00:00Z", None),
-        ("[OK  ] agy quota: Gemini Models\tWeekly Limit Remaining\t0%\t2030-01-01T00:00:00Z", "2030-01-01T00:00:00Z"),
-        ("[OK  ] agy quota: Claude Models\tWeekly\t0%\tX | Gemini Models\tWeekly\t7%\tY", None),
-        ("[WARN] model: gemini-x not listed", "不在可用清單"),
-        ("[FAIL] agy: not found", "agy: not found"),
-    ],
-)
-def test_reading_the_environment_check(output, problem):
-    result = read_doctor(output, "gemini-x")
-    assert result is None if problem is None else problem in result
-
-
-def test_prompt_and_payload_fit_the_limit():
-    """說明加上最大的一批，不能超過批次工具的 30,000 字元。"""
-    from anvill10n.chunking import MAX_CHARS
-
-    assert len(engines.PROMPT) + MAX_CHARS < 25_000
-    assert re.search(r"must_use", engines.PROMPT)

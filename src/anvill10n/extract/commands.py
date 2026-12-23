@@ -2,7 +2,7 @@
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from mecha import AstNode
 from mecha.ast import (
@@ -52,6 +52,10 @@ def _is_nbt(node) -> bool:
     return isinstance(node, (AstNbtCompound, AstNbtList, AstNbtValue))
 
 
+_REGISTRIES = {"loot_table": "loot_table", "loot_modifier": "item_modifier", "dialog": "dialog"}
+_COPIED = {"CustomName", "custom_name", "item_name", "Name"}  # 名稱在 NBT 路徑裡的最後一段
+
+
 class ArgumentReader:
     """依 mecha 的指令規格，判斷每個參數的用途。"""
 
@@ -76,22 +80,16 @@ class ArgumentReader:
         name = command.identifier
         is_loot = name.startswith("loot:")
         for argument, parser in zip(command.arguments, self.parsers(name)):
-            if is_loot:
-                if parser == "loot_table" and _is_nbt(argument):  # 直接寫在指令裡的戰利品表
-                    node = nbt_node(argument, text)
-                    yield from _locate(node, content.find_in_registry("loot_table", node.plain()))
-                # 其他參數是用來計算掉落物的工具，不是給玩家的物品
-            elif parser == "item_stack" and isinstance(argument, AstItemStack):
+            if is_loot and parser != "loot_table":
+                continue  # 用來計算掉落物的工具，不是給玩家的物品
+            if parser == "item_stack" and isinstance(argument, AstItemStack):
                 yield from self._item(argument, text)
             elif parser == "block_state" and isinstance(argument, AstBlock) and argument.data_tags:
                 node = nbt_node(argument.data_tags, text)
-                yield from _locate(node, content.find_texts(node.plain()))
-            elif parser == "loot_modifier" and _is_nbt(argument):
+                yield from _with_unknown(node, content.find_texts(node.plain()))
+            elif parser in _REGISTRIES and _is_nbt(argument):  # 直接寫在指令裡，和資料包的檔案結構相同
                 node = nbt_node(argument, text)
-                yield from _locate(node, content.find_in_registry("item_modifier", node.plain()))
-            elif parser == "dialog" and _is_nbt(argument):
-                node = nbt_node(argument, text)
-                yield from _locate(node, content.find_in_registry("dialog", node.plain()))
+                yield from _with_unknown(node, content.find_in_registry(_REGISTRIES[parser], node.plain()))
             elif parser in ("nbt_compound_tag", "nbt_tag") and _is_nbt(argument):
                 yield from self._nbt(command, nbt_node(argument, text))
 
@@ -101,24 +99,26 @@ class ArgumentReader:
             value = getattr(component, "value", None)
             if value is not None and _is_nbt(value):
                 node = nbt_node(value, text)
-                wrapped = {_path_of(component.key): node.plain()}
-                for found in content.find_texts(wrapped, item=item):
-                    yield from _locate(node, [Found(found.kind, found.path[1:], found.form)])
+                key = _path_of(component.key)
+                found = list(content.find_texts({key: node.plain()}, item=item))
+                unknown = content.unknown_texts({key: node.plain()}, found)
+                yield from _locate(node, [replace(entry, path=entry.path[1:]) for entry in (*found, *unknown)])
         if stack.data_tags:
             node = nbt_node(stack.data_tags, text)
-            yield from _locate(node, content.find_texts(node.plain(), item=item))
+            yield from _with_unknown(node, content.find_texts(node.plain(), item=item))
 
     def _nbt(self, command: AstCommand, node: Node) -> Iterator[tuple[Node, Found]]:
         name, value = command.identifier, node.plain()
         if name.startswith("summon:"):
-            yield from _locate(node, content.find_texts(value, entity=_path_of(command.arguments[0])))
+            entity = _path_of(command.arguments[0])
+            found = list(content.find_texts(value, entity=entity))
+            yield from _locate(node, [*found, *content.unknown_texts(value, found, entity=entity)])
         elif name.startswith("function:"):
-            yield from _loose_strings(node, "macro_argument")
+            yield from _locate(node, _named("macro_argument", content.unknown_texts(value, [], free=True)))
         elif name.startswith(("data:merge:storage", "data:modify:storage")):
             found = list(content.find_in_storage(value))
             yield from _locate(node, found)
-            covered = [item.path for item in found]
-            yield from _loose_strings(node, "storage_string", covered)
+            yield from _locate(node, _named("storage_string", content.unknown_texts(value, found, free=True)))
         elif name.startswith(("data:merge:", "data:modify:")):
             entity = "text_display" if ":entity:" in name else ""
             keys = _path_keys(command) if name.startswith("data:modify:") else []
@@ -126,9 +126,10 @@ class ArgumentReader:
                 keys = [*keys, 0]
             for key in reversed(keys):  # 補上路徑，才看得出這個值是什麼
                 value = [value] if isinstance(key, int) else {key: value}
-            for found in content.find_texts(value, entity=entity):
-                if list(found.path[: len(keys)]) == keys:
-                    yield from _locate(node, [Found(found.kind, found.path[len(keys) :], found.form)])
+            found = list(content.find_texts(value, entity=entity))
+            for entry in (*found, *content.unknown_texts(value, found)):
+                if list(entry.path[: len(keys)]) == keys:
+                    yield from _locate(node, [replace(entry, path=entry.path[len(keys) :])])
 
     # ------------------------------------------------------------ 拿來比對的文字
 
@@ -156,10 +157,33 @@ class ArgumentReader:
             elif parser == "nbt_tag" and command.identifier.startswith("data:modify:storage") and _is_nbt(argument):
                 # 存進 storage 的字串常用來和名稱比對
                 node = nbt_node(argument, text)
-                covered = [found.path for found in content.find_in_storage(node.plain())]
-                for path, child in node.walk():
-                    if isinstance(child.value, str) and not _inside(path, covered):
-                        yield Condition("string_literal", child)
+                value = node.plain()
+                for path, _ in content.uncovered(value, list(content.find_in_storage(value))):
+                    yield Condition("string_literal", node.get(*path))
+
+    # ------------------------------------------------------------ 其他用途
+
+    def values(self, command: AstCommand, text: str) -> Iterator:
+        """指令裡直接寫的物品、方塊、實體等資料；裡面可能還有指令。"""
+        for argument in command.arguments:
+            if isinstance(argument, AstItemStack):
+                for component in argument.arguments:
+                    if _is_nbt(value := getattr(component, "value", None)):
+                        yield {_path_of(component.key): nbt_node(value, text).plain()}
+            if tags := getattr(argument, "data_tags", None):
+                yield nbt_node(tags, text).plain()
+            elif _is_nbt(argument):
+                yield nbt_node(argument, text).plain()
+
+    def copied_name(self, command: AstCommand) -> str | None:
+        """data modify … 把名稱複製到別處時，新的欄位名稱；巨集之後可以用 $(欄位) 取用。"""
+        if not re.match(r"data:modify:.*:set:(?:from|string):", command.identifier):
+            return None
+        paths = [argument for argument in command.arguments if isinstance(argument, AstNbtPath)]
+        keys = [[str(n.value).removeprefix("minecraft:") for n in p.components if isinstance(n, AstNbtPathKey)] for p in paths]
+        if len(keys) == 2 and keys[0] and keys[1] and keys[1][-1] in _COPIED:
+            return keys[0][-1]
+        return None
 
 
 @dataclass(frozen=True)
@@ -216,12 +240,11 @@ def _locate(node: Node, found: Iterator[Found] | list[Found]) -> Iterator[tuple[
             yield target, item
 
 
-def _inside(path: tuple, covered: list[tuple]) -> bool:
-    return any(path[: len(prefix)] == prefix for prefix in covered)
+def _with_unknown(node: Node, found: Iterator[Found]) -> Iterator[tuple[Node, Found]]:
+    """認得的文字，再加上其他看起來像英文的字串。"""
+    known = list(found)
+    yield from _locate(node, [*known, *content.unknown_texts(node.plain(), known)])
 
 
-def _loose_strings(node: Node, kind: str, covered: list[tuple] = ()) -> Iterator[tuple[Node, Found]]:
-    """用途不明、但看起來像句子的字串；只記錄，讓使用者判斷。"""
-    for path, child in node.walk():
-        if isinstance(child.value, str) and content.looks_like_sentence(child.value) and not _inside(path, covered):
-            yield child, Found(kind, path, "")
+def _named(kind: str, found: Iterator[Found]) -> Iterator[Found]:
+    return (replace(item, kind=kind) for item in found)

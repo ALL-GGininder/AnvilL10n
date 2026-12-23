@@ -5,6 +5,7 @@
     python tools/accept.py A1 package --workspace <…>
     python tools/accept.py A1 agent
     python tools/accept.py A2 --workspace <…>                    重建的時間，以及還原後是否逐檔相同
+    python tools/accept.py A3 excel [--workspace <…>]             用本機的 Excel 開啟、修改、存檔表格
 
 暫存檔放在 cache/accept（不進 repo），可以用 --out 換位置。只輸出數字，不輸出地圖的文字。指定的工作區只讀取，會先複製到 --out。agent 只用測試裡自編的
 地圖，因為內容會送給模型。
@@ -17,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -32,7 +34,9 @@ from anvill10n.build import restore  # noqa: E402
 from anvill10n.extract import GRAPH, extract  # noqa: E402
 from anvill10n.glossary import NAME_KINDS  # noqa: E402
 from anvill10n.engines import FakeEngine  # noqa: E402
+from anvill10n.guardrail import normalize  # noqa: E402
 from anvill10n.progress import Progress, dumps  # noqa: E402
+from anvill10n.table import export_table, import_table  # noqa: E402
 from anvill10n.translate import translate  # noqa: E402
 
 MAX_SECONDS = 3  # 每次提交的上限
@@ -302,7 +306,96 @@ def rebuilding(arguments: argparse.Namespace) -> bool:
     return max(times) <= MAX_BUILD and equal and again and not first[0].report.new_issues
 
 
-STEPS = {"A1": {"speed": speed, "package": package, "agent": agent}, "A2": {"build": rebuilding}}
+# ---------------------------------------------------------------- 表格與 Excel
+
+# 改成這些內容，確認 Excel 不會動到它們
+TYPED = ("=開始 1/2", "001 號房", "+5 攻擊，-3 防禦")
+
+
+def excel(arguments: argparse.Namespace) -> bool:
+    """模擬使用者用 Excel 改表格；真人操作仍要另外確認。真實地圖只用譯文檔的複本。"""
+    out = fresh(arguments.out / "excel")
+    path = workspaces.scan(build(arguments.map, out / "source"), out / "root", "demo", prepare=extract).path
+    results = [excel_round(path, out / "demo.xlsx", "自編地圖")]
+    if arguments.workspace:
+        copy = out / "real"
+        shutil.copytree(arguments.workspace / "l10n", copy / "l10n")
+        manifest = copy / workspaces.MANIFEST
+        content = json.loads(manifest.read_text(encoding="utf-8"))
+        manifest.write_text(json.dumps({**content, "format": workspaces.FORMAT}), encoding="utf-8")
+        try:
+            results.append(excel_round(copy, out / "real.xlsx", "真實地圖"))
+        finally:  # 含有地圖的文字，不留下
+            workspaces.remove_tree(copy)
+            (out / "real.xlsx").unlink(missing_ok=True)
+    return all(results)
+
+
+def excel_round(path: Path, file: Path, label: str) -> bool:
+    translate(path, FakeEngine(), None)
+    current = Progress(path)
+    current.confirm_names()
+    single = [e.main for e in current.entries() if not e.is_name and len(e.records) == 1 and e.main.raw_text_joined == e.main.markup]
+    plain = [r for r in single if not r.placeholders and "\n" not in r.markup and r.kind != "lang"]
+    for record, text in zip(plain[3:], ("=1+1 等於二", "@所有人", "-1 分", "TRUE 是真的", "'引號", "1e5 個", "2026-12-23 開始")):
+        current.decide(record, text)
+    current.save()
+    before = {record.uid: vars(record) for record in records.load(path)}
+    started = time.perf_counter()
+    result = export_table(Progress(path), file)
+    print(f"{label}：匯出 {result['rows']} 列，太長 {len(result['too_long'])} 筆，{time.perf_counter() - started:.1f} 秒")
+
+    def refused(action) -> bool:
+        try:
+            action()
+        except workspaces.WorkspaceError as error:
+            return "先在 Excel 關閉" in str(error)
+        return False
+
+    with excel_file(file) as book:
+        asked = refused(lambda: import_table(Progress(path), file, False)) and refused(lambda: export_table(Progress(path), file))
+        book.Save()
+    print(f"  Excel 開著時匯入和匯出{'都提示先關閉' if asked else '沒有提示先關閉'}")
+    untouched = import_table(Progress(path), file, False)
+    print(f"  只開啟再存檔：改變 {len(untouched['changes'])} 筆，不能套用 {len(untouched['skipped'])} 列")
+
+    wanted = {record.uid: text for record, text in zip(plain, TYPED)}
+    with excel_file(file) as book:
+        sheet = book.Worksheets("其他文字")
+        for uid, text in wanted.items():
+            sheet.Cells(sheet.Columns(1).Find(What=uid, LookAt=1).Row, 4).Value = text
+        book.Save()
+    started = time.perf_counter()
+    preview = import_table(Progress(path), file, False)
+    applied = import_table(Progress(path), file, True)
+    after = {record.uid: vars(record) for record in records.load(path)}
+    changed = {uid for uid in after if after[uid] != before[uid]}
+    # 開頭與結尾的空白會照原文補上
+    right = changed == set(wanted) and all(after[uid]["translation"] == normalize(after[uid]["markup"], wanted[uid]) for uid in changed)
+    padded = sum(after[uid]["translation"] != wanted[uid] for uid in changed)
+    print(f"  改 3 筆：預覽 {len(preview['changes'])} 筆，套用 {len(applied['changes'])} 筆，不能套用 {len(applied['skipped'])} 列，{time.perf_counter() - started:.1f} 秒")
+    print(f"  譯文檔有 {len(changed)} 筆不同，{'就是改的那 3 筆，內容相同' if right else '和改的不一致'}（{padded} 筆照原文補了前後空白）")
+    return asked and right and untouched["changes"] == untouched["skipped"] == [] and len(changed) == len(applied["changes"]) == 3
+
+
+@contextmanager
+def excel_file(file: Path):
+    """用另外啟動的隱藏 Excel 開啟；只關閉自己啟動的那一個。"""
+    from win32com.client import DispatchEx
+
+    program = DispatchEx("Excel.Application")
+    try:
+        program.Visible = program.DisplayAlerts = program.EnableEvents = False
+        book = program.Workbooks.Open(str(file), UpdateLinks=0)
+        try:
+            yield book
+        finally:
+            book.Close(SaveChanges=False)
+    finally:
+        program.Quit()
+
+
+STEPS = {"A1": {"speed": speed, "package": package, "agent": agent}, "A2": {"build": rebuilding}, "A3": {"excel": excel}}
 NEED_MAP = ("speed", "build")
 
 

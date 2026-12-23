@@ -68,8 +68,18 @@ _REASONS = {
     "damaged_chunk": "區塊損壞，無法讀取",
     "not_utf8": "檔案不是 UTF-8 編碼",
     "syntax_error": "格式無法解析",
-    "player_name": "含有玩家名稱，不送給 AI，保留原文",
+    records.PLAYER_NAME: "含有玩家名稱，不送給 AI，保留原文",
+    "score_holder": "這是記分板上分數的名稱，所有用到的指令都要一起改，所以保留原文",
+    "input_value": "這是輸入框的預設值或選項的代號，按下按鈕後會交給指令，所以保留原文",
+    "other_locale": "只寫在其他地區的英文語言檔，en_us.json 沒有這個鍵",
 }
+
+
+def reason_of(record: Record) -> str | None:
+    """沒有翻譯的原因，給人看的說明。"""
+    if record.status == records.LOGIC_BOUND:
+        return "機關會比對這段文字，翻譯會讓機關失效，所以保留原文"
+    return _REASONS.get(record.reason, record.reason)
 
 
 def dumps(value) -> str:
@@ -130,6 +140,29 @@ class Name:
         return all(r.status == records.TRANSLATED or _is_kept(r) for r in self.records)
 
 
+@dataclass(frozen=True)
+class Entry:
+    """可以由人翻譯的一項：一個名稱，或一段文字（內容相同的物品說明只算一項）。
+
+    同名但樣式不同、譯名套不上去的地方另外算一項，要自己寫標記。
+    """
+
+    main: Record  # 代表這一項
+    records: list[Record]
+    is_name: bool
+    name: Name | None  # 譯文都放不回地圖的名稱沒有
+
+    @property
+    def is_kept(self) -> bool:
+        """已經決定保留原文。"""
+        return _is_kept(self.main)
+
+    @property
+    def is_variant(self) -> bool:
+        """同名但樣式不同的另一種寫法；譯名要和主要的那一項相同。"""
+        return self.name is not None and all(record is not self.name.main for record in self.records)
+
+
 def names_in(found: Iterable[Record], terms: Mapping[str, Term]) -> dict[str, Name]:
     """要翻譯的名稱：Record.name → Name。同名的都算同一個，標成例外的除外。
 
@@ -155,6 +188,11 @@ def names_in(found: Iterable[Record], terms: Mapping[str, Term]) -> dict[str, Na
 
 def _source(record: Record) -> str:
     return record.raw_text_joined.strip()
+
+
+def _is_replaceable(record: Record) -> bool:
+    """名稱的原文完整出現一次，可以直接換成譯名。"""
+    return record.markup.count(_source(record)) == 1
 
 
 def _is_kept(record: Record) -> bool:
@@ -201,6 +239,11 @@ class Progress:
             records.save(self.workspace, self.found)
         save_state(self.workspace, self.state)
         self.revision = records.revision(self.workspace)
+
+    def identify(self) -> None:
+        """讓識別碼固定下來；還沒有存過進度時，每次讀到的都不同。"""
+        if not (self.workspace / STATE).exists():
+            save_state(self.workspace, self.state)
 
     @property
     def names(self) -> dict[str, Name]:
@@ -481,7 +524,7 @@ class Progress:
         if target == source:
             self._keep_original(record, by)
             return True
-        text = record.markup.replace(source, target) if record.markup.count(source) == 1 else ""
+        text = record.markup.replace(source, target) if _is_replaceable(record) else ""
         if not text or guardrail.check(record.markup, text, record.kind, None, target):
             return False
         self._accept(record, text, by)
@@ -489,25 +532,63 @@ class Progress:
 
     # ------------------------------------------------------------ 使用者的修改
 
-    def edit(self, uid: str, translation: str, base_version: str) -> dict:
+    def edit(self, uid: str, translation: str, base_version: str, keep_simplified: bool = False) -> dict:
         """人改譯文。base_version 是看到的版本；中途被改過時不寫入，兩份都回傳讓人選。"""
         record = self._record(uid)
         if version_of(record) != base_version:
             return {"conflict": True, "mine": translation, "theirs": record.translation, "item": self.view(record)}
+        if problems := self.decide(record, translation, keep_simplified=keep_simplified):
+            raise WorkspaceError("譯文沒有儲存：" + "；".join(problems))
+        self._save(terms=record.kind in NAME_KINDS)
+        return {"item": self.view(record)}
+
+    def decide(
+        self, record: Record, translation: str, *, follow: bool = False, keep_simplified: bool = False
+    ) -> list[str]:
+        """人決定一筆譯文，還不存檔；回傳不合格的原因，沒有問題才會改變。
+
+        follow 用於同名的另一種樣式：譯名要和已經決定的相同，不能反過來改掉整組。
+        keep_simplified 是人看過退回的原因，確認要保留像簡體字的寫法。
+        """
         if not (_is_translatable(record) or record.reason in _UNUSABLE):
-            raise WorkspaceError(f"這段文字不能修改：{self.view(record)['reason']}")
+            return [f"這段文字不能修改：{self.view(record)['reason']}"]
         text = guardrail.normalize(record.markup, translation)
         # 人可以不照名稱表，其他檢查和 Agent 相同，否則寫不回地圖
-        if problems := guardrail.check(record.markup, text, record.kind):
-            raise WorkspaceError("譯文沒有儲存：" + "；".join(problems))
+        exact = self._decided(record) if follow else None
+        if problems := guardrail.check(record.markup, text, record.kind, exact=exact, keep_simplified=keep_simplified):
+            hint = "（確定沒有寫錯時，可以選擇保留）"
+            return [problem + hint if problem.startswith(guardrail.SIMPLIFIED) else problem for problem in problems]
         if record.kind in NAME_KINDS:
             self._decide_name(record, text)
-            self._save(terms=True)
         else:
             for same in self._group(record):
                 self._accept(same, text, PERSON, confirmed=True)
-            self._save()
-        return {"item": self.view(record)}
+        return []
+
+    def keep(self, record: Record, *, follow: bool = False) -> list[str]:
+        """人決定不翻譯，還不存檔；名稱等於把譯名改回原文，用到舊譯名的句子也要跟著改。
+
+        follow 和回傳值與 decide 相同。
+        """
+        is_shared_name = record.kind in NAME_KINDS and not record.separate
+        old = self._decided(record) if is_shared_name else None
+        if follow and old not in (None, _source(record)):
+            return [f"這個名稱在其他地方已譯為「{old}」，要照用，不能單獨不翻譯"]
+        for same in self._group(record):
+            self._keep_original(same, PERSON)
+        if is_shared_name:
+            self.set_term(_source(record), _source(record), locked=True, old=old)
+        return []
+
+    def mark_old_names(self, record: Record) -> bool:
+        """人填的譯文如果用到改名之前的譯名，標成待人確認；回傳有沒有用到。"""
+        shown = visible_text(record.translation)
+        terms = map(self.terms.get, mentioned(glossary.locked(self.terms.values()), visible_text(record.markup)))
+        if not any(t.previous and t.previous in shown and _uses_old_name(shown, t.previous, t.target) for t in terms):
+            return False
+        for same in self._group(record):
+            same.reason = records.NAME_CHANGED
+        return True
 
     def _decide_name(self, record: Record, text: str) -> None:
         """人決定的譯名視同確認過，並讓用到舊譯名的句子跟著改。"""
@@ -571,9 +652,9 @@ class Progress:
             term.locked = bool(term.target)
             if not term.target or not (name := names.get(term.source)):
                 continue
-            # 還沒翻的不用處理，取批或翻譯時會照用
             if name.target not in (None, term.target) or any(r.status == records.GUARD_FAILED for r in name.records):
                 self._spread(name.main, term.target, PERSON)
+        self.apply_names()  # 還沒翻的也立刻套用；只用表格翻譯的人不會取批，不能等到那時候
 
     def save(self) -> None:
         self._save(terms=True)
@@ -680,15 +761,36 @@ class Progress:
 
     # ------------------------------------------------------------ 查詢
 
+    def entries(self) -> list[Entry]:
+        """可以由人翻譯的文字；共用譯文的只算一項。"""
+        names, found = self.names, {}
+        for record in self.found:
+            if record.status == records.SKIP and not _is_kept(record):
+                continue  # 抽取時就判斷不需要翻譯
+            if not (_is_translatable(record) or record.reason in _UNUSABLE):
+                continue
+            if record.kind in NAME_KINDS:
+                key = (record.name, None if _is_replaceable(record) else record.markup)
+            else:
+                key = (record.kind, record.markup) if record.kind in SHARED_KINDS else record.uid
+            found.setdefault(key, []).append(record)
+        entries = []
+        for group in found.values():
+            is_name = group[0].kind in NAME_KINDS
+            name = names.get(group[0].name) if is_name else None
+            main = next((record for record in group if name and record is name.main), group[0])
+            entries.append(Entry(main, group, is_name, name))
+        return entries
+
     def view(self, record: Record, names: Mapping[str, Name] | None = None) -> dict:
         is_name = record.kind in NAME_KINDS
         confirmed = record.confirmed
         if is_name:
             name = (self.names if names is None else names).get(record.name)
             confirmed = name is not None and name.confirmed
-        reason = record.reason
-        if record.status == records.LOGIC_BOUND:
-            reason = "機關會比對這段文字，翻譯會讓機關失效，所以保留原文"
+        reason = reason_of(record)
+        if record.status == records.TRANSLATED and not reason:  # 合格但值得看一下的
+            reason = "；".join(guardrail.notices(record.markup, record.translation)) or None
         return {
             "id": record.uid,
             "kind": "name" if is_name else "text",
@@ -697,7 +799,7 @@ class Progress:
             "text": record.markup or record.raw_text_joined,
             "translation": record.translation,
             "status": status_of(record),
-            "reason": _REASONS.get(reason, reason),
+            "reason": reason,
             "by": record.by,
             "confirmed": confirmed,
             "separate": record.separate,

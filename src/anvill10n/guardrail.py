@@ -6,6 +6,7 @@ from collections.abc import Mapping
 
 import mutf8
 
+from anvill10n import hans
 from anvill10n.glossary import NAME_KINDS, mentioned
 from anvill10n.textcomp.markup import MarkupError, split_markup, tags_of, visible_text
 
@@ -13,7 +14,7 @@ SIGN_LINES = 4
 MAX_STRING_BYTES = 65_535  # NBT 字串的上限（Modified UTF-8）
 
 # 這些類型由遊戲代入參數，% 有特殊意義
-FORMAT_KINDS = {"lang", "fallback"}
+FORMAT_KINDS = {"lang", "fallback", "translate_key"}
 
 _FORMAT = re.compile(r"%(?:(\d+)\$)?([A-Za-z%])")
 _SECTION = re.compile(r"§.?", re.DOTALL)
@@ -38,11 +39,13 @@ def check(
     kind: str,
     locked: Mapping[str, str] | None = None,
     exact: str | None = None,
+    *,
+    keep_simplified: bool = False,
 ) -> list[str]:
     """回傳譯文的所有問題，沒有問題就是空清單。
 
     source 與 text 都是標記文字；locked 是已鎖定的譯名；exact 有值時，去掉標記後必須與它
-    完全相同（同一個名稱的不同樣式）。
+    完全相同（同一個名稱的不同樣式）。keep_simplified 是人確認過，要保留像簡體字的寫法。
     """
     if not text.strip():
         return ["譯文是空的"]
@@ -50,14 +53,18 @@ def check(
         split_markup(text, tags_of(source))
     except MarkupError as error:
         return [str(error)]
+    original, plain = visible_text(source), visible_text(text)
+    terms = mentioned(locked or {}, original)
     problems = [
         *_characters(source, text),
         *_placeholders(source, text, kind),
         *_layout(source, text, kind),
-        *_language(source, text),
     ]
-    original, plain = visible_text(source), visible_text(text)
-    for term in mentioned(locked or {}, original):
+    if not _CHINESE.search(text):
+        problems.append("譯文沒有中文；不需要翻譯時請回傳 SKIP")
+    elif not keep_simplified:
+        problems += _simplified(source, plain, [*(locked[term] for term in terms), *([exact.strip()] if exact else [])])
+    for term in terms:
         if locked[term] not in plain:
             problems.append(f"「{term}」必須譯為「{locked[term]}」")
     if exact is not None and plain.strip() != exact.strip():
@@ -138,21 +145,27 @@ def _layout(source: str, text: str, kind: str) -> list[str]:
     return problems
 
 
-def _language(source: str, text: str) -> list[str]:
-    if not _CHINESE.search(text):
-        return ["譯文沒有中文；不需要翻譯時請回傳 SKIP"]
-    simplified = sorted({c for c in _CHINESE.findall(text) if c not in source and _is_simplified(c)})
-    return [f"疑似簡體字：{''.join(simplified)}"] if simplified else []
+SIMPLIFIED = "含有簡體字："
 
 
-def _is_simplified(character: str) -> bool:
-    """台灣的 Big5 沒有、但中國的 GB2312 有的字。"""
-    return not _encodes(character, "cp950") and _encodes(character, "gb2312")
+def _simplified(source: str, shown: str, decided: list[str]) -> list[str]:
+    """譯文裡的簡體字；已經決定的譯名（decided）一定要照用，所以不再檢查。"""
+    for target in decided:
+        shown = shown.replace(target, " ")
+    found = _added(source, hans.simplified(shown))
+    return [SIMPLIFIED + "、".join(found)] if found else []
 
 
-def _encodes(character: str, encoding: str) -> bool:
-    try:
-        character.encode(encoding)
-    except UnicodeEncodeError:
-        return False
-    return True
+def notices(source: str, text: str) -> list[str]:
+    """不影響合格與否的提醒，請人看一下。合格的譯文還有簡體字，代表是人決定保留的。"""
+    shown = visible_text(text)
+    kept, found = _added(source, hans.simplified(shown)), _added(source, hans.suspicious(shown))
+    return [
+        *([f"{SIMPLIFIED}{'、'.join(kept)}，由人決定保留"] if kept else []),
+        *([f"可能是簡體字：{'、'.join(found)}，請確認"] if found else []),
+    ]
+
+
+def _added(source: str, found: list[str]) -> list[str]:
+    """原文就有的不算。"""
+    return [item for item in found if item.partition("→")[0] not in source]

@@ -77,6 +77,11 @@ _CONTENTS = {
 }
 _TYPES = {"translatable": "translate"}  # type 欄位的寫法與上面不同的
 _NOT_STYLE = {"type", "extra"}.union(*_CONTENTS.values())
+CONTENT_FIELDS = frozenset(_NOT_STYLE)
+STYLE_FIELDS = frozenset({
+    "color", "font", "bold", "italic", "underlined", "strikethrough", "obfuscated", "shadow_color", "insertion",
+    "clickEvent", "hoverEvent", "click_event", "hover_event",
+})  # fmt: skip
 
 
 @dataclass(frozen=True)

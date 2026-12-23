@@ -13,12 +13,12 @@ Message.rebuild 依標記放回去。原文裡剛好長得像標記的文字，�
 """
 
 import re
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import Protocol
 
 from anvill10n.textcomp import json_codec, snbt_codec
-from anvill10n.textcomp.model import ComponentError, Segment, TextFormat, dumps, flatten
+from anvill10n.textcomp.model import CONTENT_FIELDS, ComponentError, Segment, TextFormat, dumps, flatten
 
 _TAG = r"<(/?)([0-9]+)(/?)>"
 _TAG_LIKE = re.compile(r"(\\*)(</?[0-9]+/?>)")
@@ -29,6 +29,15 @@ _READABLE_FONTS = {"default", "minecraft:default", "uniform", "minecraft:uniform
 
 _EVENTS = {"json": "hoverEvent", "snbt": "hover_event"}
 CLICK_EVENTS = {"json": "clickEvent", "snbt": "click_event"}
+
+# 附屬文字的類型；_READ 裡的由 CommandReader 讀取
+TRANSLATE_KEY = "translate_key"  # 直接拿英文當翻譯鍵
+FALLBACK = "fallback"  # 沒有這個翻譯鍵時顯示的文字
+RUN, DIALOG, HOVER_ITEM = "command", "dialog", "hover_item"
+_READ = {RUN, DIALOG, HOVER_ITEM}
+# 變數與格式碼：%s、%1$s、$(名稱)、§6
+_ARGUMENT = re.compile(r"%(?:(\d+)\$)?s|%%")
+PLACEHOLDER = re.compile(r"%(?:\d+\$)?[sdf]|%%|\$\([A-Za-z0-9_]+\)|§.")
 
 
 class MarkupError(ValueError):
@@ -43,6 +52,18 @@ class Unit:
     markup: str
     text: str  # 玩家看到的文字；不能翻譯的部分以 {類型} 表示
     fonts: tuple[tuple[str, str], ...] = ()  # 使用自訂字型而沒有送翻的部分：（字型, 文字）
+    hover: bool = False  # 滑鼠提示裡的物品：只是顯示，機關比對不到
+    owner: str = ""  # 屬於哪一種文字，例如物品名稱裡的翻譯鍵是 item_name；空字串代表由外層決定
+    whole: str = ""  # 用翻譯鍵寫成的文字，沒有語言檔時的完整內容；機關比對的是它
+
+    def inside(self, kind: str, *, hover: bool = False) -> "Unit":
+        """放在 kind 這種文字裡。"""
+        return replace(self, kind=self.kind or kind, owner=self.owner or kind, hover=self.hover or hover)
+
+    @property
+    def is_whole(self) -> bool:
+        """整則訊息就是一個翻譯鍵（或它的 fallback），等於直接寫這段文字。"""
+        return self.kind in (TRANSLATE_KEY, FALLBACK) and self.text == self.whole and "%" not in self.text
 
 
 @dataclass(frozen=True)
@@ -60,8 +81,14 @@ class Texts(Protocol):
     def rebuild(self, markups: Sequence[str]): ...
 
 
-# 讀取點擊後執行的指令；沒有文字時回傳 None
-CommandReader = Callable[[str], Texts | None]
+class CommandReader(Protocol):
+    """讀取點擊事件與滑鼠提示裡的內容；沒有文字或無法解析時回傳 None。"""
+
+    def texts(self, command: str) -> Texts | None: ...
+
+    def dialog_texts(self, dialog: dict, text_format: TextFormat) -> Texts | None: ...
+
+    def hover_item_texts(self, item, text_format: TextFormat) -> Texts | None: ...
 
 
 class Message:
@@ -74,12 +101,13 @@ class Message:
         *,
         plain: bool = False,
         commands: CommandReader | None = None,
+        keep_object: bool = False,
     ) -> None:
         """value 是解析後的元件。
 
         text_format 決定事件欄位的名稱（hoverEvent 或 hover_event），依地圖版本而定，與 value
         原本存成 JSON 或 SNBT 無關。plain 表示這裡只能放純字串，例如語言檔的內容。commands 用來
-        讀取點擊後執行的指令，沒有提供時不處理。
+        讀取點擊後執行的指令、開啟的對話框，以及滑鼠提示裡的物品，沒有提供時不處理。keep_object 表示原本是物件時，不能寫成清單。
         """
         if plain and not isinstance(value, str):
             raise ComponentError("這裡只能是純字串")
@@ -87,8 +115,12 @@ class Message:
             segments = list(flatten(value))
             self._runs = _tagged([(segment, "") for segment in segments] if plain else _split(segments))
             self._nested = [] if plain else list(_Nested.find(self._runs, text_format, commands))
+            has_key = any(segment.kind == "translate" for segment in segments)
+            self._whole = "".join(map(_said, segments)) if has_key else ""
         except RecursionError as error:
             raise ComponentError("文字元件巢狀太深") from error
+        self._is_compound = isinstance(value, dict)
+        self._keep_object = self._is_compound and keep_object
         self._base = next((run.segment.style for run in self._runs if run.tag is None), {})
 
     @classmethod
@@ -100,10 +132,14 @@ class Message:
     def units(self) -> list[Unit]:
         """訊息本身，接著是滑鼠提示等附屬的文字。"""
         fonts = tuple((str(r.segment.style["font"]), r.segment.text) for r in self._runs if r.label == "font")
-        units = [Unit("", self._markup(), self._text(), fonts)]
+        units = [Unit("", self._markup(), self._text(), fonts, whole=self._whole)]
         for nested in self._nested:
             [own, *deeper] = nested.message.units()
-            units += [replace(own, kind=own.kind or nested.kind), *deeper]
+            found = [replace(own, kind=own.kind or nested.kind), *deeper]
+            if nested.owner == "content":  # 參數、翻譯鍵是這則訊息的一部分
+                units += [unit if unit.owner else replace(unit, whole=self._whole) for unit in found]
+            else:
+                units += [unit.inside(nested.kind) for unit in found]
         return units
 
     def rebuild(self, markups: Sequence[str]):
@@ -118,8 +154,10 @@ class Message:
             translated.append((nested, nested.message.rebuild(remaining[:count])))
             remaining = remaining[count:]
         parts = [_translate_nested(segment, translated).component() for segment in segments]
+        if self._keep_object:
+            return _compound(parts)
         if len(parts) == 1:
-            return parts[0]
+            return {"text": parts[0]} if self._is_compound and isinstance(parts[0], str) else parts[0]
         return ["", *parts] if parts else ""
 
     def _markup(self) -> str:
@@ -151,6 +189,37 @@ class Message:
                 style = self._base if piece.tag is None else runs[piece.tag].segment.style
                 segments.append(Segment("text", {"text": piece.text}, style))
         return segments
+
+
+def _compound(parts: list) -> dict:
+    """幾段內容合成一個物件。"""
+    first, *rest = [{"text": part} if isinstance(part, str) else part for part in parts or [""]]
+    if not rest:
+        return first
+    style = {key for key in first if key not in CONTENT_FIELDS}
+    if all(style <= part.keys() for part in rest):  # 其餘的繼承第一段的樣式之後，都會被自己的蓋掉
+        return {**first, "extra": parts[1:]}
+    return {"text": "", "extra": parts}
+
+
+def _said(segment: Segment) -> str:
+    """一段內容沒有語言檔時的文字；選擇器等內容以 {類型} 表示。"""
+    if segment.kind != "translate":
+        return segment.text or f"{{{segment.kind}}}"
+    arguments = segment.content.get("with")
+    position = iter(range(len(arguments) if isinstance(arguments, list) else 0))
+
+    def argument(match: re.Match) -> str:
+        if match[0] == "%%":
+            return "%"
+        index = int(match[1]) - 1 if match[1] else next(position, -1)
+        try:
+            return "".join(map(_said, flatten(arguments[index]))) if index >= 0 else match[0]
+        except (ComponentError, LookupError, TypeError):
+            return match[0]
+
+    fallback = segment.content.get("fallback")
+    return _ARGUMENT.sub(argument, fallback if isinstance(fallback, str) else str(segment.content["translate"]))
 
 
 # ---------------------------------------------------------------- 讀取標記
@@ -265,9 +334,10 @@ class _Nested:
                 if key in seen:
                     continue
                 seen.add(key)
-                if kind != "command":
-                    yield cls(kind, Message(value, text_format, plain=kind == "fallback", commands=commands), *key)
-                elif commands and (texts := commands(value)):
+                if kind not in _READ:
+                    plain = kind in (FALLBACK, TRANSLATE_KEY)
+                    yield cls(kind, Message(value, text_format, plain=plain, commands=commands), *key)
+                elif texts := read_event(kind, value, text_format, commands):
                     yield cls(kind, texts, *key)
 
     def matches(self, segment: Segment) -> bool:
@@ -288,7 +358,9 @@ def _nested_paths(segment: Segment, text_format: TextFormat) -> Iterator[tuple[s
     content = segment.content
     if segment.kind == "translate":
         if isinstance(content.get("fallback"), str):
-            yield "fallback", "content", ("fallback",)
+            yield FALLBACK, "content", ("fallback",)
+        elif is_literal_key(content["translate"]):
+            yield TRANSLATE_KEY, "content", ("translate",)
         arguments = content.get("with")
         if isinstance(arguments, list):
             for index, argument in enumerate(arguments):
@@ -297,8 +369,8 @@ def _nested_paths(segment: Segment, text_format: TextFormat) -> Iterator[tuple[s
     if isinstance(content.get("separator"), (str, dict, list)):
         yield "separator", "content", ("separator",)
 
-    if path := clicked_command(segment.style, text_format):
-        yield "command", "style", path
+    if clicked := clicked_content(segment.style, text_format):
+        yield clicked[0], "style", clicked[1]
 
     event = _EVENTS[text_format]
     hover = segment.style.get(event)
@@ -311,16 +383,43 @@ def _nested_paths(segment: Segment, text_format: TextFormat) -> Iterator[tuple[s
         path = (event, "contents", "name") if isinstance(hover.get("contents"), dict) else (event, "name")
         if _has(segment.style, path):
             yield "hover", "style", path
+    elif hover.get("action") == "show_item":  # 1.21.5 起，物品的欄位直接寫在事件裡
+        yield HOVER_ITEM, "style", (event, field) if field else (event,)
 
 
-def clicked_command(style: dict, text_format: TextFormat) -> tuple | None:
-    """點擊後執行的指令在樣式中的位置；沒有時回傳 None。"""
+def clicked_content(style: dict, text_format: TextFormat) -> tuple[str, tuple] | None:
+    """點擊後執行的指令，或直接寫在裡面的對話框：（類型, 在樣式中的位置）；沒有時回傳 None。"""
     event = CLICK_EVENTS[text_format]
     click = style.get(event)
-    if not isinstance(click, dict) or click.get("action") != "run_command":
+    if not isinstance(click, dict) or not isinstance(click.get("action"), str):
         return None
+    action = click["action"].removeprefix("minecraft:")
+    if action == "show_dialog" and isinstance(click.get("dialog"), dict):
+        return DIALOG, (event, "dialog")
     field = "command" if "command" in click else "value"
-    return (event, field) if isinstance(click.get(field), str) else None
+    return (RUN, (event, field)) if action == "run_command" and isinstance(click.get(field), str) else None
+
+
+def read_event(kind: str, value, text_format: TextFormat, commands: CommandReader | None) -> Texts | None:
+    """點擊事件或滑鼠提示的內容裡，要翻譯的文字。"""
+    if commands is None:
+        return None
+    if kind == RUN:
+        return commands.texts(value)
+    return (commands.dialog_texts if kind == DIALOG else commands.hover_item_texts)(value, text_format)
+
+
+def is_literal_key(key) -> bool:
+    """翻譯鍵其實是直接寫的英文；語言檔裡沒有這個鍵時，遊戲會把它原樣顯示出來。
+
+    真正的翻譯鍵用句點分段，沒有空白，例如 quest.start。
+    """
+    if not isinstance(key, str):
+        return False
+    text = PLACEHOLDER.sub(" ", key).strip()
+    if re.search(r"\s", key.strip()):
+        return re.search(r"[A-Za-z]{2,}", text) is not None
+    return re.fullmatch(r"[A-Z][a-z]+['’a-z]*[!?.:…]*", text) is not None
 
 
 def _has(fields: dict, path: tuple) -> bool:

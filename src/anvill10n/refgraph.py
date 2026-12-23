@@ -11,7 +11,7 @@
 
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 
 from anvill10n import pairs, records
@@ -78,10 +78,11 @@ class ReferenceGraph:
             for step in path:
                 inner = inner[step]
             try:
-                text = open_value(found.form, inner, text_format or self.text_format).units()[0].text
+                own = open_value(found.form, inner, text_format or self.text_format).units()[0]
             except ComponentError:
                 continue
             covered.append(path)
+            text = own.whole or own.text  # 用翻譯鍵寫的名稱，比對的是翻譯鍵本身
             self.add(text, reason, where, locate(path) if found.kind in PAIR_KINDS else None)
             if "\n" in text:
                 for line in text.split("\n"):
@@ -123,14 +124,19 @@ class ReferenceGraph:
 
     # ------------------------------------------------------------ 決定怎麼處理
 
-    def mark(self, found: Iterable[Record], can_swap: Callable[[Record], bool], complete: bool) -> None:
+    def mark(
+        self, found: Iterable[Record], can_swap: Callable[[Record], bool], complete: bool, wholes: Mapping[str, str]
+    ) -> None:
         """標出被比對的文字。
 
+        wholes 是只有一部分用翻譯鍵寫成的文字：uid → 完整的內容。被比對時無法一起改，整則都保留原文。
         can_swap 判斷顯示的一邊能不能只替換名稱；complete 為假代表地圖有讀不到的內容，無法
         確定已經找到所有的比對條件，這時全部保留原文。
         """
         by_text: dict[str, list[Record]] = defaultdict(list)
         for record in found:
+            if record.status == records.PENDING and (whole := wholes.get(record.uid)) and (reason := self.reason_for(whole)):
+                record.status, record.reason, record.risk = records.LOGIC_BOUND, reason, "LOGIC_BOUND"
             if record.status == records.PENDING and record.kind in COMPARABLE:
                 by_text[record.raw_text_joined.strip()].append(record)
         for text, group in by_text.items():

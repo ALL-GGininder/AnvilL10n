@@ -26,14 +26,14 @@ from anvill10n.textcomp.markup import visible_text
 from anvill10n.workspace import RAW, WorkspaceError, read_original
 
 BATCHES = {
-    1: "語言檔與資料包、資源包的說明",
+    1: "語言檔、字幕等資源包的文字，與資料包、資源包的說明",
     2: "資料包中顯示給玩家的文字",
     3: "世界存檔：告示牌、書、容器、實體、記分板",
     4: "命令方塊的文字，以及機關使用的名稱（顯示與比對一起改）",
 }
 MAX_COMMAND = 32_500  # 命令方塊的指令長度上限
-_WORLD = ("region", "entities", "level", "scoreboard", "playerdata", "storage", "structure")
-_BATCH_OF = {"lang": 1, "pack_mcmeta": 1, **dict.fromkeys(_WORLD, 3)}  # 其餘都是資料包的內容，屬於第 2 批
+_WORLD = ("region", "entities", "level", "scoreboard", "playerdata", "storage", "structure", "map")
+_BATCH_OF = {"lang": 1, "pack_mcmeta": 1, "resource_text": 1, **dict.fromkeys(_WORLD, 3)}  # 其餘都是資料包的內容，屬於第 2 批
 _UNUSABLE = (records.REBUILD_FAILED, records.SERVER_ERROR)  # 先前就放不回去的譯文
 _LANG = re.compile(r".*assets/[^/]+/lang/en_us\.json")
 
@@ -322,10 +322,17 @@ class Patcher:
 
     def _rebuild_text(self, source: str, group: list[Record]) -> str:
         """用譯文重建指令或文字檔裡的一個片段。"""
-        if group[0].risk == "LOGIC_BOUND":
+        if _is_pair(group[0]):
             return self._swap(group[0], source)
         text_format = self.extractor.profile.text_format
-        return _rebuild(syntax.parse(group[0].syntax, source, text_format, self.extractor.commands.texts), group)
+        return self._rebuilt(syntax.parse(group[0].syntax, source, text_format, self.extractor.commands), group)
+
+    def _rebuilt(self, fragment: syntax.Fragment, group: list[Record]):
+        """滑鼠提示裡的物品名稱如果和機關的名稱相同，也用同一個譯名。"""
+        for record in group:
+            if record.risk == "LOGIC_BOUND" and record.raw_text_joined not in self.names:
+                raise _NameFailed([record.name])
+        return _rebuild(fragment, group)
 
     def _done(self, group: Iterable[Record]) -> None:
         for record in group:
@@ -382,10 +389,12 @@ class Patcher:
         paths = [tuple(path) for path in anchor["paths"]]
         values = [_plain_at(root, path) for path in paths]
         value = values[0] if len(paths) == 1 else values
-        if group[0].risk == "LOGIC_BOUND":
+        if _is_pair(group[0]):
             replace_at(root, paths[0], self._swap(group[0], value))
             return
-        changed = _rebuild(syntax.open_value(form, value, anchor["format"], self.extractor.commands.texts), group)
+        changed = self._rebuilt(syntax.open_value(form, value, anchor["format"], self.extractor.commands), group)
+        if anchor["format"] == "json":
+            changed = syntax.same_type_lists(changed)
         outputs = [changed] if len(paths) == 1 else changed
         for output in outputs:  # 全部轉換成功才動手，避免只改到一半
             from_plain(output)
@@ -407,7 +416,7 @@ class Patcher:
                 text = self._swap_condition(name, site, source)
             else:
                 group = groups[start, end]
-                name = group[0].raw_text_joined if group[0].risk == "LOGIC_BOUND" else None
+                name = group[0].raw_text_joined if _is_pair(group[0]) else None
                 try:
                     text = self._rebuild_text(source, group)
                 except (ComponentError, MarkupError):
@@ -472,6 +481,11 @@ class Patcher:
                 if effective == file:
                     return pack.files.get(name.replace("en_us.json", "zh_tw.json"))
         return None
+
+
+def _is_pair(record: Record) -> bool:
+    """機關會比對的名稱：只替換名稱本身。滑鼠提示裡的物品只是顯示，和一般文字一樣處理。"""
+    return record.risk == "LOGIC_BOUND" and not record.anchor.get("hover")
 
 
 def _plain_at(root: Tag, path: tuple):

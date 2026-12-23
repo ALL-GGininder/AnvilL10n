@@ -8,9 +8,9 @@ from collections.abc import Sequence
 from contextlib import nullcontext
 from pathlib import Path
 
-from anvill10n import __version__, glossary, records, snapshots, visual
+from anvill10n import __version__, glossary, guardrail, records, snapshots, table, visual
 from anvill10n.build import BuildResult, CheckFailed, build, not_built, restore
-from anvill10n.engines import CONFIG, Engine, EngineError, FakeEngine, GeminiEngine, load_settings
+from anvill10n.engines import OPTIONAL, Engine, EngineError, create
 from anvill10n.extract import extract
 from anvill10n.media import pictures
 from anvill10n.media.ocr import OcrUnavailable, WindowsOcr
@@ -19,6 +19,7 @@ from anvill10n.profiles import UnsupportedVersion, release_for
 from anvill10n.progress import Progress
 from anvill10n.server import MinecraftNotFound, ServerError
 from anvill10n.servercheck import check_server, heal
+from anvill10n.settings import load_settings
 from anvill10n.translate import suggest_terms, translate
 from anvill10n.validate import REPORT, Report, validate
 from anvill10n.workspace import WorkspaceError, build_lock, describe, export, lock, read_manifest, scan, tidy
@@ -47,16 +48,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     command.add_argument("workspace", type=Path)
     command.add_argument("--set", nargs=2, action="append", default=[], metavar=("原文", "譯名"), help="填入譯名")
     command.add_argument("--lock", action="store_true", help="確認並鎖定所有已填的譯名與已翻好的名稱")
-    command.add_argument("--suggest", action="store_true", help="請模型建議還沒填的譯名")
+    command.add_argument("--suggest", action="store_true", help="請選配的翻譯引擎建議還沒填的譯名")
     _engine_options(command)
     command.set_defaults(run=_glossary)
 
-    command = commands.add_parser("translate", help="翻譯抽取出來的文字")
+    command = commands.add_parser("translate", help="用選配的翻譯引擎翻譯；用 AI 助理或表格時不需要")
     command.add_argument("workspace", type=Path)
     command.add_argument("--limit", type=int, help="最多翻譯幾筆，用來試翻")
     command.add_argument("--retry-failed", action="store_true", help="連同先前不合格的一起重翻")
     _engine_options(command)
     command.set_defaults(run=_translate)
+
+    command = commands.add_parser("export-table", help="把要翻譯的文字匯出成 Excel 表格")
+    command.add_argument("workspace", type=Path, help="工作區；也接受舊版程式建立的，用來搬移譯文")
+    command.add_argument("table", type=Path, help="表格的位置（.xlsx），不能在工作區裡面")
+    command.add_argument("--overwrite", action="store_true", help="取代已有的檔案")
+    command.set_defaults(run=_export_table, locks=False, any_version=True)
+
+    command = commands.add_parser("import-table", help="匯入改過譯文的表格；預設只預覽")
+    command.add_argument("workspace", type=Path)
+    command.add_argument("table", type=Path)
+    command.add_argument("--apply", action="store_true", help="確認預覽的內容之後，真的套用")
+    command.add_argument(
+        "--keep-simplified", nargs="+", default=[], metavar="ID",
+        help="因為簡體字被退回，但你確認用字正確的編號（表格的第一欄）",
+    )  # fmt: skip
+    command.set_defaults(run=_import_table)
 
     command = commands.add_parser("build", help="從原圖重新產生漢化後的地圖，並檢查一次")
     command.add_argument("workspace", type=Path)
@@ -125,7 +142,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     workspace = getattr(arguments, "workspace", None)
     try:
-        if workspace:
+        if workspace and not getattr(arguments, "any_version", False):
             read_manifest(workspace)
             tidy(workspace)
         # build 等指令自己決定什麼時候鎖住譯文，其他的從頭到尾都鎖住
@@ -145,14 +162,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _engine_options(command: argparse.ArgumentParser) -> None:
-    command.add_argument("--engine", choices=["gemini", "fake"], default="gemini", help="fake 只供離線測試")
-    command.add_argument("--model", help=f"模型名稱；預設寫在 {CONFIG}")
+    command.add_argument("--engine", choices=[*OPTIONAL, "fake"], help="選配的翻譯引擎，要另外設定；fake 只供離線測試")
+    command.add_argument("--model", help="引擎使用的模型；預設寫在 anvill10n.toml")
 
 
 def _engine(arguments: argparse.Namespace) -> Engine:
-    if arguments.engine == "fake":
-        return FakeEngine()
-    return GeminiEngine((arguments.workspace / "translate").resolve(), arguments.model)
+    return create(arguments.engine, (arguments.workspace / "translate").resolve(), arguments.model)
 
 
 def _official(workspace: Path) -> glossary.OfficialTerms | None:
@@ -199,6 +214,8 @@ def _glossary(arguments: argparse.Namespace) -> None:
     progress = Progress(workspace)
     for source, target in arguments.set:
         progress.set_term(source, target, locked=False)
+        for notice in guardrail.notices(source, target):
+            print(f"  注意 {target}：{notice}")
     if arguments.lock:
         progress.lock_terms()
     progress.save()
@@ -221,8 +238,49 @@ def _translate(arguments: argparse.Namespace) -> None:
     print(f"共 {report.requested} 筆：" + "、".join(f"{k} {v}" for k, v in report.counts.items()))
     for failure in report.failures[:10]:
         print(f"  不合格 {failure['place']}：{failure['reason']}")
+    translated = [record for record in records.load(arguments.workspace) if record.translation]
+    doubtful = [(record, notice) for record in translated for notice in guardrail.notices(record.markup, record.translation)]
+    for record, notice in doubtful[:10]:
+        print(f"  注意 {record.place}：{notice}")
     if report.quota_exhausted:
         raise EngineError("額度用完，已完成的部分都已存檔；額度重置後重跑同一個指令會接續")
+
+
+def _export_table(arguments: argparse.Namespace) -> None:
+    workspace, path = arguments.workspace, arguments.table
+    old = table.is_old(workspace)
+    if path.exists() and not arguments.overwrite:
+        raise WorkspaceError(f"已經有這個檔案，請換一個名稱，或加上 --overwrite 取代它：{path}")
+    with nullcontext() if old else lock(workspace):
+        result = table.export_table(Progress(workspace), path, everything=old)
+    print(f"匯出 {result['rows']} 列：{path}")
+    if result["names_only"]:
+        print("名稱還沒全部確認，所以只有名稱；確認之後再匯出一次，就會有其他文字")
+    for item in result["too_long"]:
+        print(f"  太長，沒有匯出 {item['where']}：{item['length']} 字元（{item['id']}）")
+    if old:
+        print("這是舊版程式建立的工作區。請用目前的程式重新匯入地圖並抽取，再用 import-table 匯入這個表格")
+
+
+def _import_table(arguments: argparse.Namespace) -> None:
+    result = table.import_table(
+        Progress(arguments.workspace), arguments.table, arguments.apply, arguments.keep_simplified
+    )
+    changes, skipped = result["changes"], result["skipped"]
+    print(f"{'已套用' if arguments.apply else '會改變'} {len(changes)} 筆")
+    for item in [] if arguments.apply else changes:
+        before, after = (str(text or "（沒有譯文）").replace("\n", " ") for text in (item["before"], item["after"]))
+        print(f"  {before[:40]} → {after[:40]}")
+    if skipped:
+        print(f"沒有套用 {len(skipped)} 列：")
+    for item in skipped:
+        print(f"  第 {item['row']} 列，{item['reason']}")
+    if any(guardrail.SIMPLIFIED in item["reason"] for item in skipped):
+        print("  確定用字正確、要保留的，加上 --keep-simplified 和那一列的編號再匯入一次")
+    for item in result["notices"]:
+        print(f"注意：{item['id']} {item['reason']}")
+    if changes and not arguments.apply:
+        print("這是預覽，還沒有改變任何內容；確認之後加上 --apply 套用")
 
 
 def _build(arguments: argparse.Namespace) -> None:
@@ -262,6 +320,7 @@ def _show_report(workspace: Path, report: Report) -> None:
     reasons = Counter((item["status"], item["reason"]) for item in report.untranslated)
     for (status, reason), count in reasons.most_common():
         print(f"  未寫入譯文 {count} 筆：{status}" + (f"（{reason}）" if reason else ""))
+    print(f"殘留英文清單 {len(report.leftovers)} 筆：程式無法翻譯、會留在地圖裡的英文，位置與原因在完整報告的 leftovers")
     print(f"完整報告：{workspace / REPORT}")
 
 
@@ -309,7 +368,7 @@ def _media(arguments: argparse.Namespace) -> None:
     elif arguments.step == "translate":
         print(f"翻譯了 {pictures.translate(workspace, _engine(arguments), _official(workspace))} 段")
     elif arguments.step == "render":
-        for item in pictures.render(workspace, load_settings("media")["font"]):
+        for item in pictures.render(workspace, load_settings("media").get("font", pictures.FONT)):
             print(f"  {item.id}  {folder / f'{item.id}.preview.png'}" + ("（已確認）" if item.is_approved else ""))
             if item.warning:
                 print(f"      注意：{item.warning}")
