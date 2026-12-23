@@ -415,7 +415,7 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
       expect(await kind()).toContain("--u-unknown");
     });
 
-    test("物品會慢慢水平旋轉；拖曳後照滑鼠的速度繼續轉，再慢下來", async () => {
+    test("物品會慢慢水平旋轉；拖曳後照滑鼠的速度繼續轉，再慢下來並回到直立", async () => {
       await screen.pick("iron_sword");
       await screen.until(`Number(document.querySelector(".kit-at-main canvas")?.dataset.frames) > 0`);
       await screen.invoke("plugin:event|emit_to", { target: { kind: "Window", label: "main" }, event: "tauri://focus", payload: null });
@@ -442,13 +442,16 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
       await screen.click(`document.querySelector(".kit-model")`);
       await sleep(5000);
       expect(await rate(1000)).toBeCloseTo(1, 1);
-      await screen.drag({ x: box.x + 2, y: middle }, { x: box.x + box.width - 2, y: middle });
+      await screen.drag({ x: box.x + 2, y: middle }, { x: box.x + box.width - 2, y: middle + box.width / 4 });
+      const tilt = () => screen.page.eval<number>(`Number(document.querySelector(".kit-at-main canvas").dataset.pitch)`);
+      expect(await tilt()).toBeGreaterThan(0.5);
       const [fast, slower] = [await rate(200), await rate(200)];
       expect(fast).toBeGreaterThan(3);
       expect(slower).toBeGreaterThan(1);
       expect(slower).toBeLessThan(fast);
       await sleep(5000);
       expect(await rate(1000)).toBeCloseTo(1, 1);
+      expect(Math.abs(await tilt())).toBeLessThan(0.02);
     });
 
     test("失去焦點 1 秒後停止繪圖，回來再繼續", async () => {

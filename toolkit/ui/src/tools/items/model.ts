@@ -247,6 +247,7 @@ class Stage {
     this.frames++;
     canvas.dataset.frames = String(this.frames);
     canvas.dataset.yaw = yaw.toFixed(4);
+    canvas.dataset.pitch = pitch.toFixed(4);
   }
 }
 
@@ -287,8 +288,8 @@ export function itemModel(): ModelControl {
     node.replaceChildren(stage.canvas);
   };
 
-  const rotate = (yaw: number, pitch: number) => {
-    spin.to(yaw, pitch);
+  const home = () => {
+    spin.home();
     stage?.redraw();
   };
   // 介面材質換了，流光也要換。
@@ -316,13 +317,14 @@ export function itemModel(): ModelControl {
       }, { signal });
     }
   });
-  node.addEventListener("dblclick", () => rotate(0, 0));
+  node.addEventListener("dblclick", home);
   node.addEventListener("keydown", (event) => {
     const step = { ArrowLeft: [-0.2, 0], ArrowRight: [0.2, 0], ArrowUp: [0, -0.2], ArrowDown: [0, 0.2] }[event.key];
     if (!stage || (!step && event.key !== "Home")) return;
     event.preventDefault();
-    if (step) rotate(spin.yaw + step[0], spin.pitch + step[1]);
-    else rotate(0, 0);
+    if (!step) return home();
+    spin.nudge(step[0], step[1]);
+    stage.redraw();
   });
 
   return Object.assign(node, {
