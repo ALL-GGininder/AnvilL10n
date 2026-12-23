@@ -90,7 +90,9 @@ export function entityPage<T extends object>(shell: Shell, type: EntityKind<T>):
     selector.setInvalid(reason("selector"));
     view.mark(all);
   };
-  const preview = latest(() => type.preview(type.clean(value), shell.version, options), show, (reason) => bottom.fail(reason));
+  /** 只送出目前輸出方式用得到的；看不到的欄位打錯了，不能擋住指令。 */
+  const used = (): EntityOptions => ({ position: form === "command" ? options.position : ABOVE, selector: form === "give" ? options.selector : "@p" });
+  const preview = latest(() => type.preview(type.clean(value), shell.version, used()), show, (reason) => bottom.fail(reason));
 
   // ---------- 左側共用的欄位 ----------
 

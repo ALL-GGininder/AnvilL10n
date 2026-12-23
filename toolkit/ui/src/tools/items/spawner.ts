@@ -10,7 +10,7 @@ import { textLine } from "./texts";
 const SLOTS: [EquipSlot, string][] = [["mainhand", "主手"], ["offhand", "副手"], ["head", "頭"], ["chest", "身體"], ["legs", "腿"], ["feet", "腳"]];
 /** 遊戲每秒 20 tick；畫面上用秒。 */
 const TICKS = 20;
-const NATIVE = { min_delay: 200, max_delay: 800, count: 4, range: 4, max_nearby: 6, player_range: 16 };
+const NATIVE = { delay: 20, min_delay: 200, max_delay: 800, count: 4, range: 4, max_nearby: 6, player_range: 16 };
 /** 原版掉落裝備的機率（%）。 */
 const DROP = 8.5;
 const MAX_LIGHT = 15;
@@ -47,10 +47,11 @@ function view(editor: Editor<Spawner>): View {
   type Rule = keyof typeof NATIVE;
   const rule = (label: string, key: Rule, options: { min?: number; max?: number } = {}) =>
     fields.number(label, () => key, (value) => change({ [key]: value }), { placeholder: String(NATIVE[key]), max: 32767, ...options });
-  const seconds = (label: string, key: "min_delay" | "max_delay") =>
+  const seconds = (label: string, key: "min_delay" | "max_delay" | "delay") =>
     fields.number(label, () => key, (value) => change({ [key]: value === undefined ? undefined : Math.round(value * TICKS) }),
       { placeholder: String(NATIVE[key] / TICKS), whole: false, step: 0.5, max: 1638 });
-  const delays = { min_delay: seconds("最短間隔", "min_delay"), max_delay: seconds("最長間隔", "max_delay") };
+  const delays = { min_delay: seconds("最短間隔", "min_delay"), max_delay: seconds("最長間隔", "max_delay"), delay: seconds("第一次生成", "delay") };
+  const DELAYS = ["min_delay", "max_delay", "delay"] as const;
   const rules = {
     count: rule("每次幾隻", "count", { min: 1 }), range: rule("生成範圍", "range"),
     max_nearby: rule("附近上限", "max_nearby", { min: 1 }), player_range: rule("玩家距離", "player_range", { min: -1 }),
@@ -80,10 +81,10 @@ function view(editor: Editor<Spawner>): View {
     lightNote.replaceChildren(kit.text(now === "native" ? "怪物要在暗處、站得住的地方才會生成。" : "不再看原版的條件，白天和任何方塊上都能生成。", "muted", { wrap: true }));
     for (const key of Object.keys(limits) as (keyof Light)[]) limits[key].setNumber(light?.[key]);
   };
-  const extra = extraEditor(() => read().extra ?? {}, (next) => change({ extra: next }), "Delay=0");
+  const extra = extraEditor(() => read().extra ?? {}, (next) => change({ extra: next }), "keepPacked=0b");
   const drawLeft = () => {
     const now = read();
-    for (const key of ["min_delay", "max_delay"] as const) delays[key].setNumber(now[key] === undefined ? undefined : now[key] / TICKS);
+    for (const key of DELAYS) delays[key].setNumber(now[key] === undefined ? undefined : now[key] / TICKS);
     for (const key of ["count", "range", "max_nearby", "player_range"] as const) rules[key].setNumber(now[key]);
     drawLight();
     extra.draw();
@@ -338,6 +339,7 @@ function view(editor: Editor<Spawner>): View {
   return {
     left: [
       heading("生成間隔（秒）"), kit.columns(kit.field("最短", delays.min_delay), kit.field("最長", delays.max_delay)),
+      kit.field("放下後，第一次生成要等", delays.delay),
       heading("數量與範圍（格）"), kit.columns(kit.field("每次幾隻", rules.count), kit.field("生成範圍", rules.range)),
       kit.columns(kit.field("附近上限", rules.max_nearby), kit.field("玩家距離", rules.player_range)),
       kit.text("玩家距離填 -1 是不限。", "muted", { wrap: true }),
@@ -368,7 +370,7 @@ function view(editor: Editor<Spawner>): View {
     },
     mark(errors) {
       const reason = (path: string) => errors.find((e) => e.field === path || e.field.startsWith(`${path}.`))?.message ?? null;
-      for (const key of ["min_delay", "max_delay"] as const) delays[key].setInvalid(reason(key));
+      for (const key of DELAYS) delays[key].setInvalid(reason(key));
       for (const key of ["count", "range", "max_nearby", "player_range"] as const) rules[key].setInvalid(reason(key));
       search.setInvalid(reason(`mobs.${at}.id`));
       name.setInvalid(reason(`mobs.${at}.name`));

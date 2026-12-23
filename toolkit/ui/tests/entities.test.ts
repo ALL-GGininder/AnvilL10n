@@ -228,6 +228,18 @@ test("只和給予有關的提醒，選了給予才出現", async () => {
   await vi.waitFor(() => expect([command(), said()]).toEqual(["內容", []]));
 });
 
+test("看不到的欄位打錯了，不會擋住指令", async () => {
+  const { asked } = await open("村民商人");
+  type(input("座標"), "亂填");
+  await vi.waitFor(() => expect(asked.at(-1)!.options).toEqual({ position: "亂填", selector: "@p" }));
+  await choose("輸出：", "給予生怪蛋");
+  await vi.waitFor(() => expect(asked.at(-1)!.options).toEqual({ position: "~ ~1 ~", selector: "@p" }));
+  type(input("給誰"), "@a");
+  await vi.waitFor(() => expect(asked.at(-1)!.options.selector).toBe("@a"));
+  await choose("輸出：", "只有 NBT");
+  await vi.waitFor(() => expect(asked.at(-1)!.options).toEqual({ position: "~ ~1 ~", selector: "@p" }));
+});
+
 test("匯入後欄位全部換掉，重置要先確認", async () => {
   const { value } = await open("村民商人", {
     parse_villager: () => ({ value: { name: { text: "匯入的店" }, profession: "cleric", trades: [{ buy: { id: "diamond" }, sell: { id: "bow" } }] }, position: "1 2 3", warnings: [] }),
@@ -272,7 +284,8 @@ test("間隔用秒填，送出的是 tick；清空就照原版", async () => {
   const { value } = await open("生怪磚");
   type(input("最短間隔"), "0.5");
   type(input("最長間隔"), "3");
-  await vi.waitFor(() => expect(value<Spawner>()).toMatchObject({ min_delay: 10, max_delay: 60 }));
+  type(input("第一次生成"), "0");
+  await vi.waitFor(() => expect(value<Spawner>()).toMatchObject({ min_delay: 10, max_delay: 60, delay: 0 }));
   type(input("最短間隔"), "");
   await vi.waitFor(() => expect(value<Spawner>()).not.toHaveProperty("min_delay"));
 });
