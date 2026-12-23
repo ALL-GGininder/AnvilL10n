@@ -232,10 +232,12 @@ async def _use(ui: Session, agent: Session, source: Path, root: Path, look: Call
         seen.append(answer)
         return answer
 
-    seen.append([(await call("component_info"))["mode"] for call in (ui, agent)])
+    seen.append([await call("component_info") for call in (ui, agent)])
     await done("import_map", path=str(source), name="demo")
     seen.append(await agent.error("next_batch"))  # 還沒有選地圖
     await ask(ui, "select_workspace", name="demo")
+    await ask(ui, "list_workspaces")
+    seen.append((await ui.job("import_map", path=str(source), name="demo"))["code"])  # 同名的已經存在
     seen.append((await work(agent))["stage"])
     await ask(ui, "list_names")
     await ask(ui, "confirm_names", all=True)
@@ -250,12 +252,12 @@ async def _use(ui: Session, agent: Session, source: Path, root: Path, look: Call
     await ask(ui, "check")
     await done("export", path=str(root / "first"))
     [item] = (await ask(ui, "list_texts", query=PERSON))["items"][:1]
-    await ask(ui, "edit_text", id=item["id"], translation="又改了一次", base_version=item["version"])
+    await ask(ui, "edit_text", id=item["id"], translation="又改了一次", base_version=item["version"], workspace="demo")
     await done("build")
     await done("export", path=str(root / "second"))
     snapshots = (await ui("list_snapshots"))["snapshots"]
     seen.append(len(snapshots))
-    await done("restore", id=snapshots[-1]["id"])
+    await done("restore", id=snapshots[-1]["id"], workspace="demo")
     await done("export", path=str(root / "restored"))
     await ask(agent, "progress")
     look()
@@ -316,7 +318,11 @@ def _answer(program: Path | None, root: Path, environment: dict[str, str]) -> fl
         server = separate("ui", root)
 
     async def scenario(call: Session) -> float:
-        assert (await call("component_info"))["protocol"] == 1
+        info = await call("component_info")
+        assert info["protocol"] == 1
+        if program:  # 執行檔自己說的版本要和 component.json 相同
+            manifest = json.loads((program.parent / package.MANIFEST).read_text(encoding="utf-8"))
+            assert {key: info[key] for key in ("name", "version", "protocol")} == {key: manifest[key] for key in ("name", "version", "protocol")}
         return time.perf_counter() - started
 
     started = time.perf_counter()

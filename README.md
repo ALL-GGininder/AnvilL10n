@@ -173,7 +173,7 @@ py -3.14 scripts\setup_dev.py
 - 不包含選配的 Gemini、測試工具與 numpy。程式不使用 Git。
 - 做完會檢查：檔案只來自本專案、`.venv` 與 Python，每個套件都有授權文字，沒有本機的路徑或使用者名稱。有一項不對就失敗。
 - **公開散佈前要加上 `--release`**。有些套件把別人的程式庫編進 `.pyd`，它們的授權文字放在 `tools/licenses/static/<名稱>.txt`；沒有 `--release` 時只列出還缺的，加上後有缺就失敗，不產生 zip。
-- 換元件版本時，改 `src/anvill10n/__init__.py` 和 `pyproject.toml` 的版本。
+- 換元件版本時，只改 `src/anvill10n/__init__.py`；`component.json`、`component_info` 與 `pyproject.toml` 都從那裡讀。
 
 執行檔沒有簽章，**有些防毒軟體會擋下剛做好的程式**（例如從 PowerShell 啟動時出現「存取被拒」），這時可以改從命令提示字元啟動。
 

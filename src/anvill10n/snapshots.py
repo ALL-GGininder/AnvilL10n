@@ -179,6 +179,20 @@ def finish_restore(workspace: Path) -> None:
         prune(workspace)
 
 
+def unfinished_restore(workspace: Path) -> dict | None:
+    """還沒做完的還原；沒有時是 None。譯文換到一半，或已經換好但成品還沒換上，都算。
+
+    batches 是快照當時的批次；記號或那份快照損壞，要改選另一份時是 None。
+    """
+    try:
+        return {"batches": get(workspace, json.loads(records.read_shared(workspace / RESTORING))["id"]).batches}
+    except FileNotFoundError:
+        batches = restored_batches(workspace)
+        return None if batches is None else {"batches": batches}
+    except (WorkspaceError, ValueError, KeyError, TypeError):
+        return {"batches": None}
+
+
 def restored_batches(workspace: Path) -> list[int] | None:
     """還原後還沒換上成品時，快照當時的批次；否則是 None。"""
     try:

@@ -1,6 +1,6 @@
 [project]
 name = "anvill10n"
-version = "1.0.0"
+dynamic = ["version"]
 description = "把 Minecraft Java 版英文地圖漢化成台灣繁體中文的工具"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -21,6 +21,12 @@ build = ["pyinstaller==6.22.3"]
 
 [project.scripts]
 anvill10n = "anvill10n.cli:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.dynamic]
+version = { attr = "anvill10n.__version__" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

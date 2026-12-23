@@ -4,11 +4,15 @@ import json
 import re
 import subprocess
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
 import pytest
+from agents import run, ui
 from build_maps import build
+
+from anvill10n import __version__
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
@@ -97,7 +101,7 @@ def test_local_paths_are_found(tmp_path, code):
     assert package.local_paths(tmp_path) == ["library.zip/module.pyc", "library.zip/other.pyc", "program.dll"]
 
 
-def test_libraries_inside_packages_have_licenses(tmp_path):
+def test_libraries_inside_packages_have_licenses(tmp_path, monkeypatch):
     """編進 .pyd 的程式庫：有文字的要附上，沒有的要列出來，不能當作齊全。"""
     used = {name: package.distribution(name) for name in ("cryptography", "pydantic_core", "rpds-py", "lz4")}
     folder = tmp_path / package.LICENSES
@@ -109,10 +113,36 @@ def test_libraries_inside_packages_have_licenses(tmp_path):
     assert any("asn1 " in line and "BSD-3-Clause" in line for line in lines)
     assert any("foldhash" in line and "static/foldhash.txt" in line for line in lines)
     assert not any(" syn " in line or "pyo3-macros" in line for line in lines)  # 不會編進去
+    assert package.missing_licenses(tmp_path) == []  # 公開散佈前必須齊全
+    # 通用的全文沒有個別的著作權聲明；zmij 附的 MIT 授權檔原本就沒有寫
+    for name in named - {"static/Apache-2.0.txt", "static/LLVM-exception.txt", "static/zmij.txt"}:
+        assert "Copyright" in (folder / name).read_text(encoding="utf-8"), name  # 各自的著作權聲明
+
+    monkeypatch.setattr(package, "STATIC", tmp_path / "empty")
+    (tmp_path / "empty").mkdir()
+    for name in ("Apache-2.0.txt", "LLVM-exception.txt"):
+        (tmp_path / "empty" / name).write_text("x")
+    lines = package._static(folder / "static", used)
+    (folder / "README.txt").write_text("\n".join(lines), encoding="utf-8")
     missing = package.missing_licenses(tmp_path)
-    assert len(missing) == sum(package.MISSING in line for line in lines)
-    for line in missing:
-        assert not (package.STATIC / f"{line.split('內的 ')[1].split('：')[0].split()[0]}.txt").exists()
+    assert missing and any("asn1 " in line for line in missing) and any("lz4 內的 lz4：" in line for line in missing)
+
+
+def test_version_has_one_source(tmp_path):
+    """component_info、component.json、執行檔的說明與 pyproject.toml 都是同一個版本。"""
+    (tmp_path / "a.txt").write_text("x")
+    manifest = package.manifest(tmp_path)
+
+    async def scenario(call):
+        return await call("component_info")
+
+    info = run(scenario, ui(tmp_path))
+    assert {key: info[key] for key in ("name", "version", "protocol")} == {key: manifest[key] for key in ("name", "version", "protocol")}
+    assert info["version"] == __version__ == "1.0.0"
+    assert f"'FileVersion', '{__version__}'" in package._version_info(__version__)
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert "version" not in project["project"] and "version" in project["project"]["dynamic"]
+    assert project["tool"]["setuptools"]["dynamic"]["version"] == {"attr": "anvill10n.__version__"}
 
 
 def test_release_needs_every_license(tmp_path, monkeypatch, capsys):

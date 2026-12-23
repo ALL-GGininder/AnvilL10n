@@ -56,6 +56,16 @@ NOT_SELECTED = "請先在工具包裡選一張地圖"
 _EXPECTED = (WorkspaceError, UnsupportedVersion, MinecraftNotFound)
 
 
+class WorkspaceChanged(WorkspaceError):
+    """目前選的不是呼叫的人以為的那張地圖。"""
+
+    code = "workspace_changed"
+
+    def __init__(self, wanted: str, selected: str) -> None:
+        super().__init__(f"目前選的地圖是「{selected}」，不是「{wanted}」，所以沒有寫入任何內容。請重新整理，選回「{wanted}」再試")
+        self.workspace = selected
+
+
 class Translation(TypedDict):
     id: str
     text: str
@@ -70,13 +80,15 @@ class Job:
     percent: int = 0
     result: dict | None = None
     error: str | None = None
+    code: str | None = None  # 錯誤的固定代碼；workspace 是和錯誤有關的工作區
+    workspace: str | None = None
 
     def report(self, message: str, percent: int) -> None:
         self.message, self.percent = message, percent
 
     def view(self) -> dict:
         content = {"state": self.state, "message": self.message, "percent": self.percent}
-        return content | {key: value for key in ("result", "error") if (value := getattr(self, key)) is not None}
+        return content | {key: value for key in ("result", "error", "code", "workspace") if (value := getattr(self, key)) is not None}
 
 
 @dataclass
@@ -113,14 +125,18 @@ class Service:
             return None
         return name if isinstance(name, str) else None
 
-    def selected(self) -> Path:
+    def selected(self, expected: str | None = None) -> Path:
+        """目前的工作區；給了 expected 而不是同一個時拒絕。"""
         name = self.selected_name()
         try:
-            if name:
-                return self.path_of(name)
+            path = self.path_of(name) if name else None
         except WorkspaceError:
-            pass
-        raise WorkspaceError(NOT_SELECTED)
+            path = None
+        if path is None:
+            raise WorkspaceError(NOT_SELECTED)
+        if expected is not None and path.name.casefold() != expected.casefold():
+            raise WorkspaceChanged(expected, path.name)
+        return path
 
     def select(self, name: str) -> None:
         self.path_of(name)
@@ -134,13 +150,15 @@ class Service:
         """讀取成品時使用。"""
         return workspaces.build_lock(path, WAIT, self.closing.is_set)
 
-    def read(self) -> Progress:
+    def read(self, expected: str | None = None) -> Progress:
         """只查詢時不用等別人；檔案都是整份替換，讀到的一定完整。"""
-        return Progress(self.selected())
+        return Progress(self.selected(expected))
 
-    def change(self, action: Callable[[Progress], dict]) -> dict:
-        path = self.selected()
+    def change(self, action: Callable[[Progress], dict], expected: str | None = None) -> dict:
+        path = self.selected(expected)
         with self.locked(path):
+            if expected is not None:
+                self.selected(expected)  # 等的時候可能換了地圖
             return action(Progress(path))
 
     # ------------------------------------------------------------ 背景工作
@@ -159,6 +177,8 @@ class Service:
             result = work(job)
         except Exception as error:
             job.error = job.message = self.explain(error)
+            if isinstance(error, WorkspaceError):
+                job.code, job.workspace = error.code, error.workspace
             job.state = "failed"
         else:
             job.result = result
@@ -210,7 +230,11 @@ def create_server(service: Service) -> MCPServer:
             try:
                 answer = function(*arguments, **options)
             except Exception as error:
-                return CallToolResult(content=[TextContent(type="text", text=service.explain(error))], is_error=True)
+                message = service.explain(error)
+                details = None
+                if isinstance(error, WorkspaceError) and error.code:
+                    details = {"code": error.code, "message": message, "workspace": error.workspace}
+                return CallToolResult(content=[TextContent(type="text", text=message)], structured_content=details, is_error=True)
             # 地圖裡可能有不成對的代理字元，無法編碼成 UTF-8
             text = flow.dumps(answer).encode("utf-8", "replace").decode()
             return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=json.loads(text))
@@ -235,8 +259,9 @@ def _common_tools(tool, service: Service) -> None:
 
     @tool
     def progress() -> dict[str, Any]:
-        """目前的階段與各種狀態的筆數。"""
-        return service.read().summary()
+        """目前的階段與各種狀態的筆數。unfinished_restore 不是 null 時，還原還沒做完。"""
+        current = service.read()
+        return current.summary() | {"unfinished_restore": snapshots.unfinished_restore(current.workspace)}
 
     @tool
     def next_batch(
@@ -263,6 +288,10 @@ def _common_tools(tool, service: Service) -> None:
         return service.read().lookup(query, limit)
 
 
+# 寫入的工具都可以指定；介面顯示的地圖和目前選的不同時（例如另一個視窗換了地圖），不會寫錯張
+Expected = Annotated[str | None, Field(description="要寫入的工作區名稱；目前選的不是它時拒絕，不寫入。省略時不核對")]
+
+
 def _ui_tools(tool, service: Service) -> None:
     @tool
     def list_workspaces() -> dict[str, Any]:
@@ -274,11 +303,12 @@ def _ui_tools(tool, service: Service) -> None:
             try:
                 service.path_of(path.name)
                 info, summary = workspaces.read_manifest(path), Progress(path).summary()
-            except (WorkspaceError, OSError, ValueError, TypeError):
+            except (WorkspaceError, OSError, ValueError, TypeError, KeyError):
                 continue  # 不是這個工具建立的，或還沒有抽取文字
             found.append(
                 {
-                    "name": path.name, "map_name": info["name"], "version": info["version"], "stage": summary["stage"],
+                    "name": path.name, "map_name": info["name"], "version": info["version"], "form": info["source"]["kind"],
+                    "stage": summary["stage"],
                     "translated": summary["counts"]["translated"], "total": summary["counts"]["total"],
                     "selected": path.name == selected,
                 }
@@ -325,25 +355,29 @@ def _ui_tools(tool, service: Service) -> None:
         return service.read().texts(filter, kind, query, offset, _limit(limit))
 
     @tool
-    def edit_text(id: str, translation: str, base_version: str, keep_simplified: bool = False) -> dict[str, Any]:
+    def edit_text(
+        id: str, translation: str, base_version: str, keep_simplified: bool = False, workspace: Expected = None
+    ) -> dict[str, Any]:
         """使用者修改一筆譯文；base_version 是看到的那一筆的 version。
 
         因為簡體字被退回，而使用者確認用字正確時，keep_simplified 填 true 再存一次。
         """
-        return service.change(lambda current: current.edit(id, translation, base_version, keep_simplified))
+        return service.change(lambda current: current.edit(id, translation, base_version, keep_simplified), workspace)
 
     @tool
     def set_status(
-        ids: list[str], action: Literal["confirm", "release", "skip", "unskip", "separate", "join"]
+        ids: list[str],
+        action: Literal["confirm", "release", "skip", "unskip", "separate", "join"],
+        workspace: Expected = None,
     ) -> dict[str, Any]:
         """confirm 同意譯文；release 交還給 Agent 重翻；skip 不翻譯；unskip 恢復翻譯。
 
         separate 把這幾處名稱標成例外（同名但意思不同，各自有譯名）；join 併回同名的。
         """
-        return service.change(lambda current: {"changed": current.set_status(ids, action)})
+        return service.change(lambda current: {"changed": current.set_status(ids, action)}, workspace)
 
     @tool
-    def confirm_names(ids: list[str] | None = None, all: bool = False) -> dict[str, Any]:
+    def confirm_names(ids: list[str] | None = None, all: bool = False, workspace: Expected = None) -> dict[str, Any]:
         """確認名稱的譯名；全部確認後才會開始翻譯其他文字。"""
         if not ids and not all:
             raise WorkspaceError("請指定要確認的名稱，或用 all 確認全部")
@@ -351,7 +385,7 @@ def _ui_tools(tool, service: Service) -> None:
         def confirm(current: Progress) -> dict:
             return {"confirmed": current.confirm_names(None if all else ids), "stage": current.stage()}
 
-        return service.change(confirm)
+        return service.change(confirm, workspace)
 
     @tool
     def list_names(offset: int = 0, limit: int = 100, query: str = "") -> dict[str, Any]:
@@ -359,14 +393,14 @@ def _ui_tools(tool, service: Service) -> None:
         return service.read().name_list(query, offset, _limit(limit))
 
     @tool
-    def _build(batches: list[int] | None = None) -> dict[str, Any]:
+    def _build(batches: list[int] | None = None, workspace: Expected = None) -> dict[str, Any]:
         """從原始地圖重新產生：寫入指定的批次，檢查沒有新問題才換掉舊的。
 
         batches 省略時是全部；上次還原沒有做完時，是還原的那幾批。
         """
         if unknown := sorted(set(batches or ()) - set(patch.BATCHES)):
             raise WorkspaceError(f"沒有第 {unknown[0]} 批；可用的是 {'、'.join(map(str, patch.BATCHES))}")
-        path = service.selected()
+        path = service.selected(workspace)  # 工作開始後固定在這張地圖，之後換地圖也不影響
 
         def work(job: Job) -> dict:
             return _built(build(path, batches, wait=WAIT, cancelled=service.closing.is_set, notify=job.report))
@@ -382,36 +416,38 @@ def _ui_tools(tool, service: Service) -> None:
             return {**_problems(report), "leftovers": report.leftovers}
 
     @tool
-    def export(path: str) -> dict[str, Any]:
+    def export(path: str, workspace: Expected = None) -> dict[str, Any]:
         """把最近一次產生的地圖匯出成原本的形式（資料夾或 zip）；不會覆蓋已有的檔案。"""
-        workspace, target = service.selected(), Path(path)
+        source, target = service.selected(workspace), Path(path)
         if not target.is_absolute():
             raise WorkspaceError("匯出位置要用完整路徑")
 
         def work(job: Job) -> dict:
             job.report("匯出", 20)
-            out = workspaces.export(workspace, target, WAIT)
+            out = workspaces.export(source, target, WAIT)
             files = sum(item.is_file() for item in out.rglob("*")) if out.is_dir() else 1
-            return {"path": str(out), "files": files, "not_built": not_built(workspace)}
+            return {"path": str(out), "files": files, "not_built": not_built(source)}
 
         return service.start(work)
 
     @tool
-    def export_table(path: str) -> dict[str, Any]:
+    def export_table(path: str, workspace: Expected = None) -> dict[str, Any]:
         """把要翻譯的文字匯出成 Excel 表格（.xlsx），取代已有的檔案。名稱還沒全部確認時只有名稱（names_only）。"""
         target = _absolute(path)
-        return service.change(lambda current: table.export_table(current, target))
+        return service.change(lambda current: table.export_table(current, target), workspace)
 
     @tool
-    def import_table(path: str, apply: bool = False, keep_simplified: list[str] | None = None) -> dict[str, Any]:
+    def import_table(
+        path: str, apply: bool = False, keep_simplified: list[str] | None = None, workspace: Expected = None
+    ) -> dict[str, Any]:
         """匯入改過譯文的表格。apply 是 false 時只預覽會改變哪些；套用後視同使用者改過的譯文。
 
         keep_simplified 是因為簡體字被退回，而使用者確認用字正確的那幾筆的 id。
         """
         target = _absolute(path)
         if not apply:
-            return table.import_table(service.read(), target, False, keep_simplified or ())
-        return service.change(lambda current: table.import_table(current, target, True, keep_simplified or ()))
+            return table.import_table(service.read(workspace), target, False, keep_simplified or ())
+        return service.change(lambda current: table.import_table(current, target, True, keep_simplified or ()), workspace)
 
     @tool
     def list_snapshots() -> dict[str, Any]:
@@ -420,9 +456,9 @@ def _ui_tools(tool, service: Service) -> None:
         return {"snapshots": [{"id": s.id, "time": s.time, "note": s.note, "translated": s.translated} for s in found]}
 
     @tool
-    def _restore(id: str) -> dict[str, Any]:
+    def _restore(id: str, workspace: Expected = None) -> dict[str, Any]:
         """換回快照當時的譯文、名稱、圖片與批次，並重新產生地圖；目前的狀態會先存成新的快照。"""
-        path = service.selected()
+        path = service.selected(workspace)
         snapshots.get(path, id)
 
         def work(job: Job) -> dict:

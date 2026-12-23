@@ -12,7 +12,7 @@ import time
 import pytest
 import tables
 from agents import REPO, agent, fake, run, select, separate, ui, work
-from build_maps import build, nbt_bytes
+from build_maps import build, nbt_bytes, zip_folder
 from helpers import contents, product, translated_workspace
 
 from anvill10n import records, serve, table
@@ -246,6 +246,193 @@ def test_only_one_job_at_a_time(root, monkeypatch):
         assert "沒有第 9 批" in await call.error("build", batches=[9])
 
     run(scenario, ui(root))
+
+
+# ---------------------------------------------------------------- 指定工作區
+
+
+async def refused(call, tool: str, **arguments) -> dict:
+    """被拒絕的呼叫附上的代碼與說明；和文字相同。"""
+    result = await call.client.call_tool(tool, arguments)
+    assert result.is_error, result.structured_content
+    assert result.structured_content["message"] == result.content[0].text
+    return result.structured_content
+
+
+def test_writing_to_another_map_is_refused(root, tmp_path):
+    """介面以為還在 other，但目前選的是 demo：每個寫入的工具都要拒絕，兩張地圖都不變。"""
+    shutil.copytree(root / "demo", root / "other")
+
+    async def scenario(call):
+        [name] = (await call("list_names", limit=1))["items"]
+        [text] = (await call("list_texts", kind="text", filter="pending", limit=1))["items"]
+        await call.result("build")
+        await call("export_table", path=str(tmp_path / "table.xlsx"))
+        calls = {
+            "edit_text": {"id": name["id"], "translation": "新的譯名", "base_version": name["version"]},
+            "set_status": {"ids": [text["id"]], "action": "skip"},
+            "confirm_names": {"all": True},
+            "build": {"batches": [1]},
+            "restore": {"id": "0001"},
+            "export": {"path": str(tmp_path / "out")},
+            "export_table": {"path": str(tmp_path / "again.xlsx")},
+            "import_table": {"path": str(tmp_path / "table.xlsx"), "apply": True},
+        }
+        listed = {tool.name: tool.input_schema for tool in (await call.client.list_tools()).tools}
+        assert {name for name, schema in listed.items() if "workspace" in schema["properties"]} == set(calls)
+        assert not any("workspace" in schema.get("required", ()) for schema in listed.values())
+        before = contents(root)
+        for tool, arguments in calls.items():
+            for wrong in ("other", "", "missing"):
+                answer = await refused(call, tool, **arguments, workspace=wrong)
+                assert (answer["code"], answer["workspace"]) == ("workspace_changed", "demo")
+                assert "沒有寫入" in answer["message"]
+        assert contents(root) == before and sorted(item.name for item in tmp_path.glob("*.xlsx")) == ["table.xlsx"]
+        assert not (tmp_path / "out").exists()
+        # 指定對的，或像以前一樣不指定，都照常寫入
+        assert (await call("edit_text", **calls["edit_text"], workspace="demo"))["item"]["translation"] == "新的譯名"
+        assert (await call("set_status", **calls["set_status"], workspace="demo"))["changed"] == 1
+        assert (await call("set_status", ids=[text["id"]], action="unskip"))["changed"] == 1
+        await call("export_table", **calls["export_table"], workspace="demo")
+        await call("import_table", **calls["import_table"], workspace="demo")
+        for tool in ("build", "restore", "export"):
+            await call.result(tool, **calls[tool], workspace="demo")
+
+    other = contents(root / "other")
+    run(scenario, ui(root))
+    assert contents(root / "other") == other
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_changing_the_map_while_waiting_to_write(root, named):
+    """核對之後、輪到寫入之前換了地圖：有指定的拒絕；沒指定的和以前一樣，寫進呼叫時選的那一張。"""
+    shutil.copytree(root / "demo", root / "other")
+    before, other = files(root / "demo"), files(root / "other")
+    process = holder(root / "demo")
+
+    async def scenario(call):
+        [name] = (await call("list_names", limit=1))["items"]
+        arguments = {"id": name["id"], "translation": "新的譯名", "base_version": name["version"]}
+        action = refused(call, "edit_text", **arguments, workspace="demo") if named else call("edit_text", **arguments)
+        waiting = asyncio.create_task(action)
+        await asyncio.sleep(1)
+        assert not waiting.done()
+        await call("select_workspace", name="other")
+        process.kill()
+        return await waiting
+
+    try:
+        answer = run(scenario, ui(root))
+    finally:
+        process.kill()
+        process.communicate()
+    if named:
+        assert (answer["code"], answer["workspace"]) == ("workspace_changed", "other")
+        assert files(root / "demo") == before
+    else:
+        assert answer["item"]["translation"] == "新的譯名" and files(root / "demo") != before
+    assert files(root / "other") == other
+
+
+def test_a_job_stays_with_its_map(root):
+    """工作開始之後才換地圖：照樣寫進原本那一張。"""
+    shutil.copytree(root / "demo", root / "other")
+    other = contents(root / "other")
+    process = holder(root / "demo")
+
+    async def scenario(call):
+        job = (await call("build", workspace="demo"))["job"]
+        await call("select_workspace", name="other")
+        process.kill()
+        while (status := await call("job_status", job=job))["state"] == "running":
+            await asyncio.sleep(0.05)
+        assert status["state"] == "done", status
+
+    try:
+        run(scenario, ui(root))
+    finally:
+        process.kill()
+        process.communicate()
+    assert (root / "demo/built/build.json").exists()
+    assert contents(root / "other") == other
+
+
+# ---------------------------------------------------------------- 介面要分辨的狀態
+
+
+def test_list_tells_zip_from_folder(root, tmp_path):
+    world = build("json_1_21_4", tmp_path / "source")
+    zip_folder(world, tmp_path / "map.zip")
+
+    async def scenario(call):
+        await call.result("import_map", path=str(tmp_path / "map.zip"), name="zipped")
+        found = (await call("list_workspaces"))["workspaces"]
+        assert {item["name"]: item["form"] for item in found} == {"demo": "folder", "zipped": "zip"}
+
+    run(scenario, ui(root))
+
+
+def test_existing_name_has_a_code(root, tmp_path, monkeypatch):
+    world = build("json_1_21_4", tmp_path / "source")
+    original = serve.extract
+
+    def slow(building):
+        """匯入到一半時，另一個程序先建立了同名的工作區。"""
+        original(building)
+        shutil.copytree(root / "demo", root / "late")
+
+    async def scenario(call):
+        before = contents(root)
+        status = await call.job("import_map", path=str(world), name="demo")
+        assert (status["state"], status["code"], status["workspace"]) == ("failed", "workspace_exists", "demo")
+        assert status["error"] == f"工作區已經存在：{root / 'demo'}"
+        assert contents(root) == before
+        with monkeypatch.context() as patch:
+            patch.setattr(serve, "extract", slow)
+            status = await call.job("import_map", path=str(world), name="late")
+        assert (status["code"], status["workspace"]) == ("workspace_exists", "late")
+        assert contents(root / "late") == contents(root / "demo") and not list(root.glob(".tmp-*"))
+        # 其他的錯誤沒有代碼，成功時也沒有
+        assert not {"code", "workspace"} & (await call.job("import_map", path=str(tmp_path / "missing"))).keys()
+        assert not {"code", "workspace"} & (await call.job("import_map", path=str(world), name="fine")).keys()
+        assert (await call.client.call_tool("job_status", {"job": "job-99"})).structured_content is None
+
+    run(scenario, ui(root))
+
+
+def test_progress_tells_about_an_unfinished_restore(root, monkeypatch):
+    path = root / "demo"
+
+    def blocked(workspace):
+        raise workspaces.WorkspaceError("舊的成品正被使用")
+
+    async def scenario(person, helper):
+        async def unfinished():
+            answers = [(await call("progress"))["unfinished_restore"] for call in (person, helper)]
+            assert answers[0] == answers[1]
+            return answers[0]
+
+        assert await unfinished() is None
+        await person.result("build", batches=[1, 2])
+        await person.result("build")
+        assert await unfinished() is None
+        with monkeypatch.context() as patch:
+            patch.setattr(workspaces, "swap_in", blocked)
+            assert (await person.job("restore", id="0001"))["state"] == "failed"
+        assert await unfinished() == {"batches": [1, 2]}
+        await person.result("build")  # 省略 batches：把還原做完
+        assert await unfinished() is None and read_build(path)["batches"] == [1, 2]
+
+        # 換譯文換到一半就中斷：只有記號
+        (path / workspaces.RESTORING).write_text(json.dumps({"id": "0002", "restores": 9, "revision": 99}))
+        assert await unfinished() == {"batches": [1, 2, 3, 4]}
+        for damaged in ("", "{}", "[]", '{"id": "0099"}'):
+            (path / workspaces.RESTORING).write_text(damaged)
+            assert await unfinished() == {"batches": None}
+        await person.result("restore", id="0002")
+        assert await unfinished() is None
+
+    run(scenario, ui(root), agent(root))
 
 
 # ---------------------------------------------------------------- 名稱先翻

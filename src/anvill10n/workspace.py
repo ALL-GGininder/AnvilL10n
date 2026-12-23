@@ -75,7 +75,24 @@ _ZIP_ERRORS = (
 
 
 class WorkspaceError(Exception):
-    """無法完成操作；訊息直接顯示給使用者。"""
+    """無法完成操作；訊息直接顯示給使用者。
+
+    code 是介面要分辨的錯誤才有的固定代碼，列在 docs/介面規格.md；訊息的句子可以改，代碼不能改。
+    workspace 是和這個錯誤有關的工作區名稱。
+    """
+
+    code: str | None = None
+    workspace: str | None = None
+
+
+class WorkspaceExists(WorkspaceError):
+    """同名的工作區已經存在。"""
+
+    code = "workspace_exists"
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(f"工作區已經存在：{path}")
+        self.workspace = path.name
 
 
 class Busy(WorkspaceError):
@@ -142,7 +159,7 @@ def scan(
         digest = container.digest()
         target = workspaces / _workspace_name(name, source, digest)
         if target.exists():
-            raise WorkspaceError(f"工作區已經存在：{target}")
+            raise WorkspaceExists(target)
         workspaces.mkdir(parents=True, exist_ok=True)
         budget = _Budget(shutil.disk_usage(workspaces).free)
         container.reserve(budget)
@@ -173,7 +190,12 @@ def scan(
             _set_read_only(building / ORIGINAL)
             if prepare:
                 prepare(building)
-            rename(building, target)
+            try:
+                rename(building, target)
+            except OSError as error:
+                if target.exists():  # 匯入的時候，另一個程序先建立了同名的工作區
+                    raise WorkspaceExists(target) from error
+                raise
         except BaseException:
             remove_tree(building)
             raise

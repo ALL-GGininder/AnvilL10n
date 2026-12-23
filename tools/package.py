@@ -11,8 +11,8 @@
 同樣的原始碼與套件，每次做出來的檔案都相同。做完會檢查：打包進去的檔案只來自本專案、.venv 與
 Python；每個套件都有授權文字；沒有本機的路徑。有一項不對就失敗。
 
-編進 .pyd 裡的程式庫，授權文字放在 tools/licenses/static/<名稱>.txt。還缺的會列出來；公開散佈前用
---release 檢查，有缺就失敗。
+編進 .pyd 裡的程式庫，授權文字放在 tools/licenses/static/<名稱>.txt，照抄 crates.io 上同一個版本附的檔案。
+還缺的會列出來；公開散佈前用 --release 檢查，有缺就失敗。
 """
 
 import argparse
@@ -61,8 +61,6 @@ def system_only() -> dict[str, str]:
 def build(out: Path, work: Path) -> Path:
     """做出元件資料夾，回傳它的位置。out 裡的舊結果會被取代。"""
     from anvill10n import __version__
-    from anvill10n.serve import NAME as SERVER
-    from anvill10n.serve import PROTOCOL
 
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
@@ -85,15 +83,23 @@ def build(out: Path, work: Path) -> Path:
 
     _tidy(folder)
     _licenses(folder, _sources(work / "work/component", work))
-    files = {path.relative_to(folder).as_posix(): path for path in sorted(folder.rglob("*")) if path.is_file()}
-    manifest = {
-        "name": SERVER, "version": __version__, "protocol": PROTOCOL, "entry": f"{NAME}.exe",
-        "files": {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()},
-    }  # fmt: skip
-    (folder / MANIFEST).write_text(json.dumps(manifest, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    (folder / MANIFEST).write_text(json.dumps(manifest(folder), ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     if found := local_paths(folder):
         raise PackageError("有本機的路徑：" + "、".join(found))
     return folder
+
+
+def manifest(folder: Path) -> dict:
+    """component.json 的內容；名稱、版本與協定版本和 component_info 是同一個來源。"""
+    from anvill10n import __version__
+    from anvill10n.serve import NAME as SERVER
+    from anvill10n.serve import PROTOCOL
+
+    files = {path.relative_to(folder).as_posix(): path for path in sorted(folder.rglob("*")) if path.is_file()}
+    return {
+        "name": SERVER, "version": __version__, "protocol": PROTOCOL, "entry": f"{NAME}.exe",
+        "files": {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in files.items()},
+    }  # fmt: skip
 
 
 def _discard(folder: Path) -> None:
