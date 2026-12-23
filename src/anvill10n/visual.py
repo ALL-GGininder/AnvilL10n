@@ -23,7 +23,6 @@ from anvill10n.nbt import parse as parse_nbt
 from anvill10n.nbt.container import NbtFile
 from anvill10n.records import write_atomic
 from anvill10n.server import minecraft_dir
-from anvill10n.workspace import commit
 
 TODO = "l10n/visual_todo.json"
 BATCH = 150  # 一次送進 OCR 的圖片數
@@ -92,7 +91,6 @@ def find(
             (todo.maps if is_map else todo.textures).append(Picture(file, size, texts))
     text = json.dumps(asdict(todo), ensure_ascii=False, indent=1)
     write_atomic(workspace / TODO, f"{text}\n".encode("utf-8", "replace"))
-    commit(workspace, "visual: 更新視覺待辦")
     return todo
 
 
@@ -130,7 +128,7 @@ def _textures(extractor: Extractor) -> Iterator[tuple[str, bool, Callable[[], Im
         for name, file in sorted(pack.files.items()):
             if not _TEXTURE.fullmatch(name) or _SURFACE.search(name):
                 continue
-            data = extractor.files[file].read_bytes()
+            data = extractor.read_bytes(file)
             try:
                 size = Image.open(io.BytesIO(data)).size
             except (OSError, ValueError, Image.DecompressionBombError):
@@ -170,8 +168,8 @@ def map_colors(data: bytes) -> bytes | None:
 
 
 def _maps(extractor: Extractor) -> Iterator[tuple[str, bool, Callable[[], Image.Image]]]:
-    for file, path in sorted(extractor.files.items()):
-        if _MAP.fullmatch(file) and (colors := map_colors(path.read_bytes())) and any(colors):
+    for file in sorted(extractor.files):
+        if _MAP.fullmatch(file) and (colors := map_colors(extractor.read_bytes(file))) and any(colors):
             yield file, True, lambda colors=colors: mapart.decode(colors)
 
 

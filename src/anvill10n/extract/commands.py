@@ -74,10 +74,14 @@ class ArgumentReader:
     def texts(self, command: AstCommand, text: str) -> Iterator[tuple[Node, Found]]:
         """（文字所在的節點, 說明）。"""
         name = command.identifier
-        if name.startswith("loot:"):
-            return  # 參數是用來計算掉落物的工具
+        is_loot = name.startswith("loot:")
         for argument, parser in zip(command.arguments, self.parsers(name)):
-            if parser == "item_stack" and isinstance(argument, AstItemStack):
+            if is_loot:
+                if parser == "loot_table" and _is_nbt(argument):  # 直接寫在指令裡的戰利品表
+                    node = nbt_node(argument, text)
+                    yield from _locate(node, content.find_in_registry("loot_table", node.plain()))
+                # 其他參數是用來計算掉落物的工具，不是給玩家的物品
+            elif parser == "item_stack" and isinstance(argument, AstItemStack):
                 yield from self._item(argument, text)
             elif parser == "block_state" and isinstance(argument, AstBlock) and argument.data_tags:
                 node = nbt_node(argument.data_tags, text)
@@ -139,6 +143,9 @@ class ArgumentReader:
                         yield Condition("item_predicate", nbt_node(value, text), _path_of(key), item)
                 if argument.data_tags:
                     yield Condition("item_predicate", nbt_node(argument.data_tags, text), None, item)
+            elif parser == "loot_table" and _is_nbt(argument):
+                for node in content.conditions_in(nbt_node(argument, text)):
+                    yield Condition("json_predicate", node)
             elif parser == "block_predicate" and isinstance(argument, AstBlock) and argument.data_tags:
                 yield Condition("block_predicate", nbt_node(argument.data_tags, text))
             elif isinstance(argument, AstNbtPath):

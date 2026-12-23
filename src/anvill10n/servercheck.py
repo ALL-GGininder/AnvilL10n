@@ -14,14 +14,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from anvill10n import records
+from anvill10n.build import build
 from anvill10n.engines import Engine
 from anvill10n.extract import Extractor, mcfunction
-from anvill10n.glossary import OfficialTerms
-from anvill10n.patch import Patcher, apply, batch_of
+from anvill10n.glossary import NAME_KINDS, OfficialTerms
 from anvill10n.records import Record, write_atomic
 from anvill10n.server import LogEntry, Server, require_eula
 from anvill10n.translate import translate
-from anvill10n.workspace import baseline_file, commit, export_world, remove_tree
+from anvill10n.workspace import BUILT, export_world, lock, read_build, remove_tree
 
 REPORT = "l10n/server_report.json"
 MAX_ROUNDS = 3
@@ -136,11 +136,10 @@ def heal(
         blamed = _blame(workspace, issues, found)
         if not blamed:
             break  # 找不到對應的譯文，無法自動修復
-        blamed, files = _with_pairs(workspace, blamed, found)
+        blamed = _with_names(blamed, found)
         rounds += 1
         last = rounds > MAX_ROUNDS
         progress(f"第 {rounds} 輪：{len(issues)} 個錯誤，" + ("改回原文" if last else f"重翻 {len(blamed)} 筆"))
-        batches = {batch_of(record) for record, _ in blamed.values()}
         feedback = {}
         for uid, (record, issue) in blamed.items():
             feedback[uid] = (record.translation, [f"遊戲無法載入這個譯文：{issue.message[:300]}"])
@@ -148,53 +147,48 @@ def heal(
             record.status, record.reason = (records.MANUAL, records.SERVER_ERROR) if last else (records.PENDING, None)
             if last:
                 reverted.append(record)
-        records.save(workspace, found)
-        if not last:
-            translate(workspace, engine, official, feedback=feedback, only=set(feedback))
-        for batch in sorted(batches):
-            apply(workspace, batch, files=files)
+        with lock(workspace):
+            records.save(workspace, found)
+            if not last:
+                translate(workspace, engine, official, feedback=feedback, only=set(feedback))
+        build(workspace, read_build(workspace)["batches"])
         issues, before = check_server(workspace, before)
         if last:
             break
-    commit(workspace, f"heal: {rounds} 輪，剩下 {len(issues)} 個錯誤")
     return HealResult(rounds, issues, reverted)
 
 
-def _with_pairs(
-    workspace: Path, blamed: dict[str, tuple[Record, ServerIssue]], found: list[Record]
-) -> tuple[dict[str, tuple[Record, ServerIssue]], set[str]]:
-    """機關使用的名稱要整組一起退回；同時回傳所有需要重新產生的檔案。"""
-    names = {r.raw_text_joined: issue for r, issue in blamed.values() if r.risk == "LOGIC_BOUND"}
+def _with_names(
+    blamed: dict[str, tuple[Record, ServerIssue]], found: list[Record]
+) -> dict[str, tuple[Record, ServerIssue]]:
+    """同名的地方譯名要一致，所以整組一起退回。"""
+    names = {record.name: issue for record, issue in blamed.values() if record.kind in NAME_KINDS}
     whole = dict(blamed)
     for record in found:
-        if record.risk == "LOGIC_BOUND" and record.raw_text_joined in names and record.translation:
-            whole.setdefault(record.uid, (record, names[record.raw_text_joined]))
-    files = {record.file for record, _ in whole.values()}
-    if names:
-        files |= {site["file"] for name, sites in Patcher(workspace).pairs.items() if name in names for site in sites}
-    return whole, files
+        if record.kind in NAME_KINDS and record.name in names and record.translation:
+            whole.setdefault(record.uid, (record, names[record.name]))
+    return whole
 
 
 def _blame(workspace: Path, issues: list[ServerIssue], found: list[Record]) -> dict[str, tuple[Record, ServerIssue]]:
     """每個錯誤對應到哪些已寫入的譯文。"""
-    extractor = Extractor(workspace)
-    blamed = {}
+    built, original = Extractor(workspace, workspace / BUILT), Extractor(workspace)
+    written, blamed = read_build(workspace)["written"], {}
     for issue in issues:
         if issue.file is None:
             continue
-        candidates = [r for r in found if r.file == issue.file and r.status == records.PATCHED]
+        candidates = [r for r in found if r.file == issue.file and r.uid in written]
         if issue.line is not None:
-            original = _original_line(workspace, extractor, issue.file, issue.line)
-            candidates = [r for r in candidates if r.line == original] or candidates
+            line = _original_line(built, original, issue.file, issue.line)
+            candidates = [r for r in candidates if r.line == line] or candidates
         blamed |= {record.uid: (record, issue) for record in candidates}
     return blamed
 
 
-def _original_line(workspace: Path, extractor: Extractor, file: str, line: int) -> int | None:
-    """把目前檔案的行號換算成原圖的行號；續行合併後行數會減少，但第幾個指令不變。"""
-    path = extractor.files[file]
-    current = [item.number for item in mcfunction.lines(path.read_bytes().decode("utf-8"), extractor.release)]
-    before = baseline_file(workspace, path).decode("utf-8")
-    original = [item.number for item in mcfunction.lines(before, extractor.release)]
+def _original_line(built: Extractor, original: Extractor, file: str, line: int) -> int | None:
+    """把成品的行號換算成原圖的行號；續行合併後行數會減少，但第幾個指令不變。"""
+    current, before = (
+        [item.number for item in mcfunction.lines(extractor.read(file), extractor.release)] for extractor in (built, original)
+    )  # fmt: skip
     position = sum(number <= line for number in current) - 1
-    return original[position] if 0 <= position < len(original) else None
+    return before[position] if 0 <= position < len(before) else None

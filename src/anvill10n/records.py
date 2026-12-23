@@ -3,7 +3,7 @@
 欄位沿用原計畫書第 4 節，差別是譯文存成標記文字（translation），不是文字元件：
 模型不會看到也不能修改元件的結構。
 
-file、line、span 都以剛匯入的地圖（baseline）為準，不隨翻譯改變。
+file、line、span 都以原圖為準，不隨翻譯改變。譯文有沒有寫進成品記在成品的 build.json。
 """
 
 import hashlib
@@ -18,16 +18,17 @@ from pathlib import Path
 from anvill10n.workspace import WorkspaceError, read_manifest
 
 STRINGS = "l10n/strings.jsonl"
-REVISION = "l10n/revision"  # 每次寫入譯文或名詞表就加 1，讓介面知道內容有變
+REVISION = "l10n/revision"  # 每次寫入譯文或名稱表就加 1，讓介面知道內容有變
 
 PENDING = "pending"  # 等待翻譯
 TRANSLATED = "translated"  # 已有通過檢查的譯文
 GUARD_FAILED = "guard_failed"  # 重試後譯文仍不合格
-PATCHED = "patched"  # 譯文已寫入地圖
 SKIP = "skip"  # 不需要翻譯
 LOGIC_BOUND = "logic_bound"  # 原文被地圖的機關拿來比對，單獨翻譯會弄壞地圖
 MANUAL = "manual"  # 程式無法安全處理，需要人工判斷
 UNPARSED = "unparsed"  # 無法解析
+
+_OLD_STATUS = {"patched": TRANSLATED}  # 舊版把寫入過的另外標記；讀取舊檔時換成現在的狀態
 
 # reason 使用的代號；其他的值是給人看的說明
 TOO_LONG = "too_long"
@@ -64,7 +65,8 @@ class Record:
     reason: str | None = None
     translation: str | None = None
     by: str | None = None  # PERSON 的譯文，Agent 不能覆蓋
-    confirmed: bool = False  # 人看過並同意的譯文；名稱是否確認記在名詞表
+    confirmed: bool = False  # 人看過並同意的譯文；名稱是否確認記在名稱表
+    separate: bool = False  # 名稱的例外：和同名的其他地方意思不同，自己有一個譯名
 
     @property
     def kind(self) -> str:
@@ -73,6 +75,12 @@ class Record:
     @property
     def line(self) -> int:
         return self.anchor["line"]
+
+    @property
+    def name(self) -> str:
+        """名稱在名稱表裡的鍵；標成例外的自己一組。"""
+        source = self.raw_text_joined.strip()
+        return f"{source}\0{self.uid}" if self.separate else source
 
     @property
     def place(self) -> str:
@@ -85,8 +93,16 @@ def load(workspace: Path) -> list[Record]:
     if not path.exists():
         read_manifest(workspace)  # 不是工作區時，錯誤訊息要說清楚
         raise WorkspaceError("還沒有抽取文字，請先執行 extract")
-    lines = read_shared(path).decode("utf-8").removesuffix("\n").split("\n")
-    return [Record(**json.loads(line)) for line in lines] if lines != [""] else []
+    return parse(read_shared(path))
+
+
+def parse(data: bytes) -> list[Record]:
+    """strings.jsonl 的內容。"""
+    lines = data.decode("utf-8").removesuffix("\n").split("\n")
+    found = [Record(**json.loads(line)) for line in lines] if lines != [""] else []
+    for record in found:
+        record.status = _OLD_STATUS.get(record.status, record.status)
+    return found
 
 
 def save(workspace: Path, records: Iterable[Record]) -> None:

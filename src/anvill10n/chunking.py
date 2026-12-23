@@ -1,7 +1,7 @@
 """把待翻譯的文字分成一批一批。
 
 同一個檔案、同一段對話鏈的文字放在同一批，讓模型看得到前後文。重複的文字只翻一次：
-名稱與物品說明在整張地圖共用一個譯文，其餘只在同一批、同一種類型內共用。
+名稱、物品說明與書的內文在整張地圖共用一個譯文，其餘只在同一批、同一種類型內共用。
 """
 
 import hashlib
@@ -31,6 +31,7 @@ class Task:
     text: str  # 標記文字
     uids: list[str] = field(default_factory=list)
     same_as: str | None = None  # 名稱與這個 Task 相同但標記不同；譯名要一致
+    separate: bool = False  # 名稱的例外：不沿用其他地方的譯名
 
     def payload(self) -> dict:
         return {"uid": self.uid, "kind": self.kind, "where": self.hint, "text": self.text}
@@ -92,22 +93,27 @@ def chunk(found: Iterable[Record], calls: Mapping[str, list[str]]) -> tuple[list
 
 def _shared_tasks(found: Iterable[Record]) -> dict[str, Task]:
     """全地圖共用譯文的紀錄 uid → Task。"""
-    groups: dict[tuple[bool, str], dict[str, Task]] = defaultdict(dict)
+    groups: dict[tuple[str, str], dict[str, Task]] = defaultdict(dict)
     result = {}
     for record in found:
         if record.kind not in SHARED_KINDS:
             continue
-        variants = groups[record.kind in NAME_KINDS, record.raw_text_joined.strip()]
+        variants = groups[shared_kind(record.kind), record.name]
         task = variants.setdefault(record.markup, _new_task(record))
         task.uids.append(record.uid)
         result[record.uid] = task
-    for (is_name, _), variants in groups.items():
-        if not is_name:
+    for (kind, _), variants in groups.items():
+        if kind != "name":
             continue  # 說明文字較長，樣式不同時不要求逐字相同
         first, *others = sorted(variants.values(), key=lambda task: (task.text.count("<"), len(task.text)))
         for task in others:
             task.same_as = first.uid
     return result
+
+
+def shared_kind(kind: str) -> str:
+    """不同類型的名稱共用譯名，例如生怪蛋與實體；其他類型各自共用。"""
+    return "name" if kind in NAME_KINDS else kind
 
 
 def _tasks(found: list[Record], shared: Mapping[str, Task]) -> list[Task]:
@@ -124,7 +130,7 @@ def _tasks(found: list[Record], shared: Mapping[str, Task]) -> list[Task]:
 
 
 def _new_task(record: Record) -> Task:
-    return Task(record.uid, record.kind, record.context_hint, record.markup)
+    return Task(record.uid, record.kind, record.context_hint, record.markup, separate=record.separate)
 
 
 def _scenes(files: list[str], calls: Mapping[str, list[str]]) -> list[list[str]]:

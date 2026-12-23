@@ -102,9 +102,8 @@ class Run:
         assert main(["translate", str(self.workspace), "--engine", "fake"]) == 0
         return self
 
-    def apply(self, *batches: int) -> "Run":
-        for batch in batches or (1, 2, 3, 4):
-            assert main(["apply", str(self.workspace), "--batch", str(batch)]) == 0
+    def build(self, *batches: int) -> "Run":
+        assert main(["build", str(self.workspace), "--batches", *map(str, batches or (1, 2, 3, 4))]) == 0
         return self
 
     def validate(self) -> int:
@@ -127,7 +126,7 @@ class Run:
         return records.load(self.workspace)
 
     def complete(self) -> "Run":
-        self.translate().apply()
+        self.translate().build()
         self.exit_code = self.validate()
         self.final = self.export()
         return self

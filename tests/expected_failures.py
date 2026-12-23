@@ -4,54 +4,6 @@ conftest.py 會把它們標成 xfail(strict=True)：修好之後測試會失敗�
 """
 
 EXPECTED_FAILURES = {
-    "A2：第 9 項，藥水名稱是翻譯鍵的一部分": [
-        "test_a1_potion_suffix_is_not_text_in_chest[0-swift_brew]",
-        "test_a1_potion_suffix_is_not_text_in_chest[1-Swiftness]",
-        "test_a1_potion_suffix_is_not_text_in_command[0-swift_brew]",
-        "test_a1_potion_suffix_is_not_text_in_command[1-Swiftness]",
-    ],
-    "A2：第 10 項，storage 的清單要逐元素處理": [
-        "test_c_storage_list_keeps_its_length_in_command[0-3]",
-        "test_c_storage_list_keeps_its_length_in_command[1-2]",
-        "test_c_storage_list_keeps_its_length_in_dat[lines-3]",
-        "test_c_storage_list_keeps_its_length_in_dat[options-2]",
-    ],
-    "A2：第 12 項，鑰匙沒抽到": [
-        "test_a2d_the_key_still_opens_the_vault[inline_loot]",
-        "test_a2d_the_key_still_opens_the_vault[trial_spawner]",
-    ],
-    "A2：第 14 項，惡意 zip 寫到資料夾外": [
-        "test_6b_server_copy_stays_in_its_folder[drive]",
-        "test_6b_server_copy_stays_in_its_folder[root]",
-    ],
-    "A2：第 15 項，部分還原": [
-        "test_5a_statuses_match_the_map[2]",
-        "test_5a_statuses_match_the_map[3]",
-        "test_5b_remaining_batches_can_be_applied[2]",
-        "test_5b_remaining_batches_can_be_applied[3]",
-        "test_5c_rollback_to_an_older_translation",
-    ],
-    "A2：第 16 項，暫存檔蓋掉同名的地圖檔": [
-        "test_2h_map_file_named_like_our_temporary_file",
-    ],
-    "A2：第 17 項，區塊扇區重疊": [
-        "test_6l_overlapping_sectors[both]",
-        "test_6l_overlapping_sectors[first_only]",
-    ],
-    "A2：拿掉 Git 之後不再發生": [
-        "test_2d_validate_result_is_shown_despite_index_lock",
-        "test_6t_server_baseline_ignores_gitattributes",
-    ],
-    "A2：同一本書的內文要共用譯文": [
-        "test_a2_identical_books_stay_identical",
-    ],
-    "A2：匯出時的特殊檔名與過長路徑": [
-        "test_6d_server_copy_with_awkward_names[a:b]",
-        "test_6d_server_copy_with_awkward_names[long/long/long]",
-        "test_6d_server_copy_with_awkward_names[what?.png]",
-        "test_7c_files_added_later_land_in_the_same_folder",
-        "test_7e_long_names_in_a_folder_map",
-    ],
     "A3：第 4 節，簡體字規則": [
         "test_a3_short_simplified_text_is_rejected[体力不足]",
         "test_a3_short_simplified_text_is_rejected[后面有虫]",
@@ -99,7 +51,6 @@ EXPECTED_FAILURES = {
         "test_bc_text_is_listed[item_replace_trim]",
         "test_bc_text_is_listed[item_trim]",
         "test_bc_text_is_listed[loot_attribute_display]",
-        "test_bc_text_is_listed[loot_inline_table]",
         "test_bc_text_is_listed[macro_argument_single_word]",
         "test_bc_text_is_listed[macro_lore]",
         "test_bc_text_is_listed[macro_sign]",
@@ -121,8 +72,6 @@ EXPECTED_FAILURES = {
         "test_bc_text_is_listed[summon_painting-format_unverified]",
         "test_bc_text_is_listed[translate_key_is_english]",
         "test_bc_text_is_listed[translate_key_is_english_sign]",
-        "test_bc_text_is_listed[trial_spawner_entity]",
-        "test_bc_text_is_listed[trial_spawner_equipment]",
     ],
     "A3：第 4 節，漏抽，匯出後仍是英文": [
         "test_bc_text_is_translated[book_filtered]",
@@ -145,7 +94,6 @@ EXPECTED_FAILURES = {
         "test_bc_text_is_translated[item_replace_trim]",
         "test_bc_text_is_translated[item_trim]",
         "test_bc_text_is_translated[loot_attribute_display]",
-        "test_bc_text_is_translated[loot_inline_table]",
         "test_bc_text_is_translated[map_banner_name]",
         "test_bc_text_is_translated[objective_number_format]",
         "test_bc_text_is_translated[painting_entity_variant-format_unverified]",
@@ -158,8 +106,6 @@ EXPECTED_FAILURES = {
         "test_bc_text_is_translated[summon_painting-format_unverified]",
         "test_bc_text_is_translated[translate_key_is_english]",
         "test_bc_text_is_translated[translate_key_is_english_sign]",
-        "test_bc_text_is_translated[trial_spawner_entity]",
-        "test_bc_text_is_translated[trial_spawner_equipment]",
         "test_c_map_marker_matches_the_banner",
     ],
     "A3：第 4 節，固定不翻的名稱": [
@@ -173,14 +119,8 @@ EXPECTED_FAILURES = {
         "test_c_validate_notices_the_broken_content",
     ],
     "A3：第 4 節，錯誤訊息要說清楚": [
-        "test_2b_deleted_file_gives_a_clear_message",
-        "test_2e_disk_full_gives_a_clear_message",
-        "test_2g_file_open_in_another_program",
         "test_2i_strings_edited_by_hand[blank_line]",
         "test_2i_strings_edited_by_hand[bom]",
         "test_2i_strings_edited_by_hand[syntax]",
-    ],
-    "A3：第 4 節，匯出前提醒還有譯文沒寫入": [
-        "test_7f_untranslated_text_is_mentioned_on_export",
     ],
 }

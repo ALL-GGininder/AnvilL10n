@@ -1,6 +1,6 @@
 """MCP 伺服器：工具包的介面與 AI 助理都透過它操作，規格見 docs/介面規格.md。
 
-agent 模式只有取批、提交譯文與查詢；不能寫入地圖、匯出、還原，也不能換工作區。ui 模式另外
+agent 模式只有取批、提交譯文與查詢；不能產生地圖、匯出、還原，也不能換工作區。ui 模式另外
 有使用者的操作。標準輸出只有協定訊息，記錄寫到標準錯誤。
 """
 
@@ -11,7 +11,6 @@ import json
 import re
 import sys
 import threading
-import time
 import traceback
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -22,15 +21,16 @@ from mcp.server import MCPServer
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from anvill10n import __version__, glossary, patch, records
+from anvill10n import __version__, glossary, patch, records, snapshots
 from anvill10n import progress as flow
 from anvill10n import workspace as workspaces
+from anvill10n.build import BuildResult, build, not_built, restore
 from anvill10n.extract import extract
 from anvill10n.profiles import UnsupportedVersion, release_for
 from anvill10n.progress import Progress
 from anvill10n.records import write_atomic
 from anvill10n.server import MinecraftNotFound
-from anvill10n.validate import REPORT, validate
+from anvill10n.validate import REPORT, Report, validate
 from anvill10n.workspace import Busy, WorkspaceError
 
 NAME = "anvill10n"
@@ -63,7 +63,7 @@ class Translation(TypedDict):
 
 @dataclass
 class Job:
-    """背景執行的工作：匯入、寫入地圖、匯出。"""
+    """背景執行的工作：匯入、產生地圖、匯出、還原。"""
 
     state: str = "running"
     message: str = "準備中"
@@ -127,7 +127,12 @@ class Service:
         write_atomic(self.root / SELECTED, f"{json.dumps({'workspace': name})}\n".encode())
 
     def locked(self, path: Path):
+        """讀寫譯文時使用。"""
         return workspaces.lock(path, WAIT, self.closing.is_set)
+
+    def building(self, path: Path):
+        """讀取成品時使用。"""
+        return workspaces.build_lock(path, WAIT, self.closing.is_set)
 
     def read(self) -> Progress:
         """只查詢時不用等別人；檔案都是整份替換，讀到的一定完整。"""
@@ -168,6 +173,9 @@ class Service:
             return f"這張地圖正在使用中（例如正在寫入），等了 {WAIT} 秒還沒結束。沒有寫入任何內容，請稍後再試"
         if isinstance(error, _EXPECTED):
             message = str(error)
+        elif isinstance(error, OSError):
+            traceback.print_exception(error)
+            message = workspaces.describe(error)
         else:
             traceback.print_exception(error)
             message = f"發生沒有預期的錯誤，請再試一次；仍然失敗時請回報（{type(error).__name__}：{error}）"
@@ -207,6 +215,7 @@ def create_server(service: Service) -> MCPServer:
             text = flow.dumps(answer).encode("utf-8", "replace").decode()
             return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=json.loads(text))
 
+        run.__name__ = function.__name__.lstrip("_")  # build、restore 和匯入的函式同名，前面加了底線
         del run.__wrapped__  # 避免回傳型別被換回原本的 dict
         run.__signature__ = inspect.signature(function).replace(return_annotation=CallToolResult)
         run.__annotations__ = {**function.__annotations__, "return": CallToolResult}
@@ -321,8 +330,13 @@ def _ui_tools(tool, service: Service) -> None:
         return service.change(lambda current: current.edit(id, translation, base_version))
 
     @tool
-    def set_status(ids: list[str], action: Literal["confirm", "release", "skip", "unskip"]) -> dict[str, Any]:
-        """confirm 同意譯文；release 交還給 Agent 重翻；skip 不翻譯；unskip 恢復翻譯。"""
+    def set_status(
+        ids: list[str], action: Literal["confirm", "release", "skip", "unskip", "separate", "join"]
+    ) -> dict[str, Any]:
+        """confirm 同意譯文；release 交還給 Agent 重翻；skip 不翻譯；unskip 恢復翻譯。
+
+        separate 把這幾處名稱標成例外（同名但意思不同，各自有譯名）；join 併回同名的。
+        """
         return service.change(lambda current: {"changed": current.set_status(ids, action)})
 
     @tool
@@ -342,60 +356,56 @@ def _ui_tools(tool, service: Service) -> None:
         return service.read().name_list(query, offset, _limit(limit))
 
     @tool
-    def build(batches: list[int] | None = None) -> dict[str, Any]:
-        """從原始地圖重新產生：寫入指定的批次（預設全部），再檢查一次。"""
-        wanted = sorted(set(patch.BATCHES if batches is None else batches))
-        if unknown := [batch for batch in wanted if batch not in patch.BATCHES]:
+    def _build(batches: list[int] | None = None) -> dict[str, Any]:
+        """從原始地圖重新產生：寫入指定的批次，檢查沒有新問題才換掉舊的。
+
+        batches 省略時是全部；上次還原沒有做完時，是還原的那幾批。
+        """
+        if unknown := sorted(set(batches or ()) - set(patch.BATCHES)):
             raise WorkspaceError(f"沒有第 {unknown[0]} 批；可用的是 {'、'.join(map(str, patch.BATCHES))}")
         path = service.selected()
 
         def work(job: Job) -> dict:
-            started, files, failed, written = time.monotonic(), set(), [], 0
-            with service.locked(path):
-                job.report("還原成原始地圖", 5)
-                workspaces.rollback(path)
-                patch.sync_after_rollback(path)
-                for index, batch in enumerate(wanted):
-                    job.report(f"寫入第 {batch} 批：{patch.BATCHES[batch]}", 15 + 15 * index)
-                    result = patch.apply(path, batch)
-                    files.update(result.files)
-                    failed += result.failed
-                    written += result.patched
-                job.report("檢查", 80)
-                report = _check(path)
-            return {
-                "written": written,
-                "kept_english": [
-                    {"name": record.raw_text_joined, "reason": "譯文放不回地圖，保留原文"} for record in failed
-                ],
-                "changed_files": len(files),
-                "seconds": round(time.monotonic() - started, 1),
-                "report": {key: report[key] for key in ("errors", "warnings")},
-            }
+            return _built(build(path, batches, wait=WAIT, cancelled=service.closing.is_set, notify=job.report))
 
         return service.start(work)
 
     @tool
     def check() -> dict[str, Any]:
-        """檢查目前的地圖內容，並列出還是英文的文字。"""
+        """檢查最近一次產生的地圖。leftovers（殘留英文清單）還沒有實作，目前固定是空的。"""
         path = service.selected()
-        with service.locked(path):
-            return _check(path)
+        with service.building(path):
+            return {**_problems(validate(path)), "leftovers": []}
 
     @tool
     def export(path: str) -> dict[str, Any]:
-        """匯出成原本的形式（資料夾或 zip）；不會覆蓋已有的檔案。"""
+        """把最近一次產生的地圖匯出成原本的形式（資料夾或 zip）；不會覆蓋已有的檔案。"""
         workspace, target = service.selected(), Path(path)
         if not target.is_absolute():
             raise WorkspaceError("匯出位置要用完整路徑")
 
         def work(job: Job) -> dict:
-            with service.locked(workspace):
-                job.report("匯出", 20)
-                out = workspaces.export(workspace, target)
-                waiting = sum(record.status == records.TRANSLATED for record in records.load(workspace))
+            job.report("匯出", 20)
+            out = workspaces.export(workspace, target, WAIT)
             files = sum(item.is_file() for item in out.rglob("*")) if out.is_dir() else 1
-            return {"path": str(out), "files": files, "not_built": waiting}
+            return {"path": str(out), "files": files, "not_built": not_built(workspace)}
+
+        return service.start(work)
+
+    @tool
+    def list_snapshots() -> dict[str, Any]:
+        """每次產生地圖時保存的狀態，新的在前。"""
+        found = snapshots.list_all(service.selected())
+        return {"snapshots": [{"id": s.id, "time": s.time, "note": s.note, "translated": s.translated} for s in found]}
+
+    @tool
+    def _restore(id: str) -> dict[str, Any]:
+        """換回快照當時的譯文、名稱、圖片與批次，並重新產生地圖；目前的狀態會先存成新的快照。"""
+        path = service.selected()
+        snapshots.get(path, id)
+
+        def work(job: Job) -> dict:
+            return _built(restore(path, id, wait=WAIT, cancelled=service.closing.is_set, notify=job.report))
 
         return service.start(work)
 
@@ -411,8 +421,17 @@ def _limit(limit: int) -> int:
     return max(1, min(limit, MAX_LIMIT))
 
 
-def _check(workspace: Path) -> dict:
-    report = validate(workspace)
+def _built(result: BuildResult) -> dict:
+    return {
+        "written": result.written,
+        "kept_english": result.kept_english,
+        "changed_files": len(result.files),
+        "seconds": result.seconds,
+        "report": _problems(result.report),
+    }
+
+
+def _problems(report: Report) -> dict:
     existing = len(report.issues) - len(report.new_issues)
     warnings = list(report.notices)
     if existing:
@@ -420,11 +439,6 @@ def _check(workspace: Path) -> dict:
     return {
         "errors": [f"{issue.file}:{issue.line}：{issue.message}" for issue in report.new_issues],
         "warnings": warnings,
-        "leftovers": [
-            {"file": item["file"], "where": item["place"], "text": item["text"]}
-            for item in report.untranslated
-            if item["reason"] not in ("already_chinese", "no_letters", "has_zh_tw")
-        ],
     }
 
 
@@ -451,6 +465,8 @@ def run(mode: str, root: Path, fixed: str | None = None) -> None:
     root.mkdir(parents=True, exist_ok=True)
     if mode == "ui":
         workspaces.remove_abandoned(root)
+        for manifest in root.glob(f"*/{workspaces.MANIFEST}"):
+            workspaces.tidy(manifest.parents[1])
     service = Service(mode, root, fixed)
     sys.stdin = io.TextIOWrapper(io.BufferedReader(_Input(service.closing)), encoding="utf-8")
     create_server(service).run("stdio")

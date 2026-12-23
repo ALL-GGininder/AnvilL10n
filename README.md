@@ -34,15 +34,17 @@
 .venv\Scripts\python.exe -m anvill10n translate workspaces\my_map
 ```
 
-寫入地圖，一次一批（1：語言檔與說明，2：資料包的文字，3：告示牌、書、容器等世界存檔內容，4：命令方塊的文字與機關使用的名稱）：
-
-機關會拿來比對的名稱（例如「手上拿著 Old Key 才開門」），顯示與比對會在第 4 批一起改；只要有一處改不動，整組就保留英文。
+產生漢化後的地圖。每次都從匯入時的原圖重新組出來，換上之前自動檢查一次；檢查發現新問題、失敗或中斷時，上一次的成品不變：
 
 ```powershell
-.venv\Scripts\python.exe -m anvill10n apply workspaces\my_map --batch 1
+.venv\Scripts\python.exe -m anvill10n build workspaces\my_map
 ```
 
-檢查漢化後的地圖：
+預設四批全選，也可以用 `--batches 1 2` 只選其中幾批（1：語言檔與說明，2：資料包的文字，3：告示牌、書、容器等世界存檔內容，4：命令方塊的文字與機關使用的名稱）。
+
+同一個名稱在所有地方的譯名都相同。只要有一處改不動，整組就保留英文，並列在結果裡；機關會拿來比對的名稱（例如「手上拿著 Old Key 才開門」）也一樣。
+
+再檢查一次目前的成品：
 
 ```powershell
 .venv\Scripts\python.exe -m anvill10n validate workspaces\my_map
@@ -54,7 +56,7 @@
 .venv\Scripts\python.exe -m anvill10n visual workspaces\my_map
 ```
 
-把圖片裡的英文重畫成中文。`render` 會產生原圖與候選圖的對照，**你逐張看過並確認編號之後才會寫入**：
+把圖片裡的英文重畫成中文。`render` 會產生原圖與候選圖的對照，**你逐張看過並用 `approve` 確認編號之後，下次 `build` 才會寫入**：
 
 ```powershell
 .venv\Scripts\python.exe -m anvill10n media workspaces\my_map prepare
@@ -74,16 +76,20 @@
 .venv\Scripts\python.exe -m anvill10n validate workspaces\my_map --server
 ```
 
-把工作區匯出成原本的形式，結果在 `workspaces\my_map\out`：
+把成品匯出成原本的形式，結果在 `workspaces\my_map\out`：
 
 ```powershell
 .venv\Scripts\python.exe -m anvill10n export workspaces\my_map
 ```
 
-還原成剛匯入時的內容：
+每次 `build` 都會存一份快照（譯文、名稱、圖片與選擇的批次），保留最近 20 份。先列出，再用編號還原；還原前會自動保存目前的狀態，所以可以再換回來：
 
 ```powershell
-.venv\Scripts\python.exe -m anvill10n rollback workspaces\my_map
+.venv\Scripts\python.exe -m anvill10n snapshots workspaces\my_map
+```
+
+```powershell
+.venv\Scripts\python.exe -m anvill10n restore workspaces\my_map 0001
 ```
 
 支援 1.17～1.21.11；26.1～26.4.1 是實驗性支援。其他版本會拒絕匯入。
@@ -92,8 +98,8 @@
 
 `serve` 指令會啟動 MCP 伺服器，分成兩種模式：
 
-- `--mode agent` 給 AI 助理：`component_info`、`progress`、`next_batch`、`submit_translations`、`lookup_names`。助理只能取批、提交譯文和查詢，不能寫入地圖、匯出、還原或換地圖，也不能覆蓋你改過的譯文。
-- `--mode ui` 給工具包的介面，另外有匯入、修改、確認名稱、寫入、檢查與匯出。
+- `--mode agent` 給 AI 助理：`component_info`、`progress`、`next_batch`、`submit_translations`、`lookup_names`。助理只能取批、提交譯文和查詢，不能產生地圖、匯出、還原或換地圖，也不能覆蓋你改過的譯文。
+- `--mode ui` 給工具包的介面，另外有匯入、修改、確認名稱、產生地圖、檢查、匯出、快照與還原。
 
 程式會記住哪些還沒翻好，中斷後重新連線就能接續。流程見[使用說明](docs/usage.md)的「讓 AI 助理翻譯」。設定範例，`--workspace` 是工作區的名稱：
 
@@ -112,7 +118,7 @@
 
 ## 開發環境
 
-需要 Python 3.14 以上與 Git。部分測試會用到本機已安裝的 Minecraft（1.19.3、1.21.4、1.21.8），沒有安裝時會自動略過。
+需要 Python 3.14 以上；元件執行時不使用 Git。部分測試會用到本機已安裝的 Minecraft（1.19.3、1.21.4、1.21.8），沒有安裝時會自動略過。
 
 建立環境：
 

@@ -4,6 +4,7 @@
     python tools/accept.py A1 speed --workspace <…>
     python tools/accept.py A1 package --workspace <…>
     python tools/accept.py A1 agent
+    python tools/accept.py A2 --workspace <…>                    重建的時間，以及還原後是否逐檔相同
 
 暫存檔放在 cache/accept（不進 repo），可以用 --out 換位置。只輸出數字，不輸出地圖的文字。指定的工作區只讀取，會先複製到 --out。agent 只用測試裡自編的
 地圖，因為內容會送給模型。
@@ -24,15 +25,19 @@ sys.path.insert(0, str(REPO / "tests"))
 from agents import fake, run, select, separate, work  # noqa: E402
 from build_maps import IDS, build  # noqa: E402
 
-from anvill10n import records  # noqa: E402
+from anvill10n import records, snapshots  # noqa: E402
 from anvill10n import workspace as workspaces  # noqa: E402
+from anvill10n.build import build as rebuild  # noqa: E402
+from anvill10n.build import restore  # noqa: E402
 from anvill10n.extract import GRAPH, extract  # noqa: E402
 from anvill10n.glossary import NAME_KINDS  # noqa: E402
+from anvill10n.engines import FakeEngine  # noqa: E402
 from anvill10n.progress import Progress, dumps  # noqa: E402
-from anvill10n.validate import validate  # noqa: E402
+from anvill10n.translate import translate  # noqa: E402
 
 MAX_SECONDS = 3  # 每次提交的上限
 MAX_ANSWER = 45  # 任何工具的回應時間上限
+MAX_BUILD = 40  # 重建一次的上限
 EXECUTABLE = "anvill10n-component"
 MODEL = "haiku"
 OUT = REPO / "cache/accept"
@@ -44,12 +49,27 @@ def fresh(folder: Path) -> Path:
     return folder
 
 
+def copied(source: Path, target: Path) -> Path:
+    """複製工作區；舊版的配置（原圖直接放在 map/）改成目前的，譯文保留。"""
+    shutil.copytree(source, target, ignore=shutil.ignore_patterns(".git", ".lock", ".build.lock"))
+    path = target / workspaces.MANIFEST
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    if manifest["format"] < workspaces.FORMAT:
+        (target / workspaces.ORIGINAL).mkdir()
+        for name in ("map", "outer", "packs"):
+            if (target / name).exists():
+                (target / name).rename(target / workspaces.ORIGINAL / name)
+        path.write_text(json.dumps({**manifest, "format": workspaces.FORMAT}), encoding="utf-8")
+        extract(target)  # 會核對原圖，寫過譯文的舊工作區不能用
+    return target
+
+
 # ---------------------------------------------------------------- 提交的時間
 
 
 def speed(arguments: argparse.Namespace) -> bool:
     root = fresh(arguments.out / "speed")
-    shutil.copytree(arguments.workspace, root / "demo")
+    copied(arguments.workspace, root / "demo")
     select(root)
     pending = Progress(root / "demo").pending
     times = {"next_batch": [], "submit_translations": []}
@@ -104,12 +124,11 @@ def package(arguments: argparse.Namespace) -> bool:
 
     maps = [build(map_id, out / "maps" / map_id) for map_id in IDS]
     if arguments.workspace:
-        copy = out / "original"
-        shutil.copytree(arguments.workspace, copy)
-        workspaces.rollback(copy)
+        copy = copied(arguments.workspace, out / "original")
+        workspaces.remove_tree(copy / workspaces.BUILT)
         maps.append(workspaces.export(copy, out / "maps/real.zip"))
     environment = system_only()
-    print(f"PATH 有 {environment['PATH'].count(os.pathsep) + 1} 個資料夾，都是系統資料夾或 Git")
+    print(f"PATH 有 {environment['PATH'].count(os.pathsep) + 1} 個資料夾，都是系統資料夾")
     same = 0
     for number, source in enumerate(maps):
         name = f"map{number}"
@@ -148,12 +167,11 @@ def bundle(out: Path) -> Path:
 
 
 def system_only() -> dict[str, str]:
-    """只剩系統資料夾與 Git 的環境，確認不需要另外安裝 Python。"""
+    """只剩系統資料夾的環境，確認不需要另外安裝 Python 或 Git。"""
     system = Path(os.environ["SystemRoot"])
-    git = Path(shutil.which("git")).parent
     keep = ("SystemRoot", "SystemDrive", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "ComSpec", "PATHEXT")
     return {key: os.environ[key] for key in keep if key in os.environ} | {
-        "PATH": os.pathsep.join(map(str, (system / "System32", system, git)))
+        "PATH": os.pathsep.join(map(str, (system / "System32", system)))
     }
 
 
@@ -203,17 +221,9 @@ def agent(arguments: argparse.Namespace) -> bool:
     names = sum(r.kind in NAME_KINDS and r.status == records.TRANSLATED for r in found)
     print(f"最後：stage {summary['stage']}，{summary['counts']}（名稱 {names} 筆）")
     print(f"用量：{usage}；每批 {batches} 字元")
-    report = built(path)
+    report = rebuild(path).report
     print(f"寫入地圖後的新問題：{len(report.new_issues)} 個")
     return summary["stage"] == "done" and summary["counts"]["pending"] == 0 and not report.new_issues
-
-
-def built(path: Path):
-    from anvill10n.patch import BATCHES, apply
-
-    for batch in BATCHES:
-        apply(path, batch)
-    return validate(path)
 
 
 def claude(config: Path, log: Path, usage: dict[str, int], batches: list[int]) -> bool:
@@ -249,28 +259,75 @@ def claude(config: Path, log: Path, usage: dict[str, int], batches: list[int]) -
     return True
 
 
-STEPS = {"speed": speed, "package": package, "agent": agent}
+# ---------------------------------------------------------------- 重建與還原
+
+
+def rebuilding(arguments: argparse.Namespace) -> bool:
+    path = copied(arguments.workspace, fresh(arguments.out / "build") / "demo")
+    translate(path, FakeEngine(), None)
+    size = workspaces.verify_original(path)
+    print(f"原圖 {size / 1024**2:.0f} MB，{len(workspaces.original_hashes(path))} 個檔案；{len(records.load(path))} 筆文字")
+
+    def product() -> dict[str, str]:
+        return workspaces.read_build(path)["files"]
+
+    times, first = [], None
+    for number in range(3):
+        workspaces.remove_tree(path / workspaces.BUILT)  # 真的重做一次，不沿用
+        result = rebuild(path)
+        times.append(result.seconds)
+        first = first or (result, product())
+        same = product() == first[1]
+        print(f"第 {number + 1} 次重建：{result.seconds} 秒，寫入 {result.written} 筆，改了 {len(result.files)} 個檔案，{'逐檔相同' if same else '不同'}")
+        if not same:
+            return False
+    reasons: dict[str, int] = {}
+    for item in first[0].kept_english:
+        reasons[item["reason"]] = reasons.get(item["reason"], 0) + 1
+    print(f"保留英文 {reasons}；新問題 {len(first[0].report.new_issues)} 個")
+
+    partial = rebuild(path, [1, 2])
+    before = product()
+    back = restore(path, first[0].snapshot)
+    times += [partial.seconds, back.seconds]
+    equal = product() == first[1]
+    restore(path, snapshots.list_all(path)[0].id)
+    print(f"只選兩批：{partial.seconds} 秒；還原：{back.seconds} 秒，和當時{'逐檔相同' if equal else '不同'}")
+    again = product() == before
+    stored = sum(f.stat().st_size for f in (path / snapshots.FOLDER).rglob("*") if f.is_file())
+    print(f"再還原一次{'和還原前逐檔相同' if again else '不同'}；{len(snapshots.list_all(path))} 份快照共 {stored / 1024**2:.1f} MB")
+    started = time.perf_counter()
+    workspaces.export(path)
+    print(f"匯出：{time.perf_counter() - started:.1f} 秒；重建最長 {max(times)} 秒（上限 {MAX_BUILD} 秒）")
+    return max(times) <= MAX_BUILD and equal and again and not first[0].report.new_issues
+
+
+STEPS = {"A1": {"speed": speed, "package": package, "agent": agent}, "A2": {"build": rebuilding}}
+NEED_MAP = ("speed", "build")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("milestone", choices=["A1"])
-    parser.add_argument("step", choices=[*STEPS], nargs="?", help="省略時執行全部")
+    parser.add_argument("milestone", choices=[*STEPS])
+    parser.add_argument("step", choices=[step for steps in STEPS.values() for step in steps], nargs="?", help="省略時執行全部")
     parser.add_argument("--workspace", type=Path, help="真實地圖的工作區；只讀取")
     parser.add_argument("--out", type=Path, default=OUT, help="暫存資料夾；預設是 %(default)s")
     parser.add_argument("--map", choices=IDS, default="snbt_1_21_8", help="agent 使用的測試地圖")
     arguments = parser.parse_args()
-    if arguments.step == "speed" and not arguments.workspace:
-        parser.error("speed 需要 --workspace")
+    steps = STEPS[arguments.milestone]
+    if arguments.step and arguments.step not in steps:
+        parser.error(f"{arguments.milestone} 沒有 {arguments.step}")
+    if arguments.step in NEED_MAP and not arguments.workspace:
+        parser.error(f"{arguments.step} 需要 --workspace")
     arguments.out = arguments.out.resolve()
     results = {}
-    for step in [arguments.step] if arguments.step else STEPS:
+    for step in [arguments.step] if arguments.step else steps:
         print(f"== {step}", flush=True)
-        if step == "speed" and not arguments.workspace:
+        if step in NEED_MAP and not arguments.workspace:
             print("沒有執行：要用 --workspace 指定真實地圖的工作區")
             results[step] = False
         else:
-            results[step] = STEPS[step](arguments)
+            results[step] = steps[step](arguments)
         print("通過" if results[step] else "沒有通過", flush=True)
     return 0 if all(results.values()) else 1
 

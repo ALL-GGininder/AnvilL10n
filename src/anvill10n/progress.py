@@ -1,7 +1,11 @@
 """翻譯進度：發下一批、收譯文、名稱確認，以及使用者的修改。
 
 由程式記錄哪些還沒翻好，Agent 不用自己翻頁。先發名稱；使用者確認全部名稱後才發其他文字，
-之後的譯文一定要照用確認過的譯名（記在名詞表，鎖定的就是確認過的）。
+之後的譯文一定要照用確認過的譯名。
+
+名稱獨立記在名稱表（glossary）：每個名稱只有一個譯名，只審一次，由 apply_names 套用到所有
+同名的地方；鎖定的就是確認過的。同名但意思不同的地方可以標成例外（Record.separate），自己有
+一個譯名，不記在名稱表。
 
 同一筆退回 MAX_REJECTED 次，或發出 MAX_ISSUED 次仍沒有合格譯文，就留給使用者處理。
 
@@ -14,7 +18,7 @@ import re
 import secrets
 from collections import Counter
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from anvill10n import glossary, guardrail, records
@@ -46,7 +50,6 @@ STALE = "地圖已經切換或還原過，這一批作廢，沒有寫入任何�
 PENDING, TRANSLATED, WAITS, FAILED, SKIPPED, UNSUPPORTED = (
     "pending", "translated", "person", "failed", "skip", "unsupported",
 )  # fmt: skip
-_READY = (records.TRANSLATED, records.PATCHED)
 _KEPT = (records.MODEL_SKIP, records.PERSON_SKIP)  # 由 Agent 或人決定保留原文；其他的 skip 是抽取時自動判斷的
 _UNUSABLE = (records.REBUILD_FAILED, records.SERVER_ERROR)  # 譯文不能用，要換一種寫法
 _REASONS = {
@@ -106,7 +109,7 @@ def save_state(workspace: Path, state: State) -> None:
 
 @dataclass
 class Name:
-    """一個名稱，以及地圖裡用到它的每一處。"""
+    """一個名稱，以及地圖裡用到它的每一處；標成例外的地方自己是一個 Name。"""
 
     source: str
     records: list[Record]
@@ -119,27 +122,34 @@ class Name:
         return min(self.records, key=lambda r: (r.markup.count("<"), len(r.markup)))
 
     @property
+    def separate(self) -> bool:
+        return self.records[0].separate
+
+    @property
     def is_complete(self) -> bool:
-        return all(r.status in _READY or _is_kept(r) for r in self.records)
+        return all(r.status == records.TRANSLATED or _is_kept(r) for r in self.records)
 
 
 def names_in(found: Iterable[Record], terms: Mapping[str, Term]) -> dict[str, Name]:
-    """要翻譯的名稱：原文 → Name。同名的都算同一個。
+    """要翻譯的名稱：Record.name → Name。同名的都算同一個，標成例外的除外。
 
     決定保留原文的名稱也在裡面，譯名就是原文：Agent 不能自己決定不翻，要由人確認。
     """
     names: dict[str, Name] = {}
     for record in found:
         if record.kind in NAME_KINDS and _is_translatable(record) and (record.status != records.SKIP or _is_kept(record)):
-            names.setdefault(_source(record), Name(_source(record), [])).records.append(record)
+            names.setdefault(record.name, Name(_source(record), [])).records.append(record)
     for name in names.values():
-        shown = {_shown(r) for r in name.records if r.status in _READY}
+        shown = {_shown(r) for r in name.records if r.status == records.TRANSLATED}
         if len(shown) == 1:
             [name.target] = shown
         elif not shown and name.is_complete:
             name.target = name.source
         term = terms.get(name.source)
-        name.confirmed = name.is_complete and term is not None and term.locked and term.target == name.target
+        if name.separate:
+            name.confirmed = name.is_complete and all(r.confirmed for r in name.records)
+        else:
+            name.confirmed = name.is_complete and term is not None and term.locked and term.target == name.target
     return names
 
 
@@ -174,7 +184,7 @@ def _uses_old_name(text: str, old: str | None, new: str) -> bool:
 
 
 class Progress:
-    """一個工作區目前的譯文、名詞表與進度。"""
+    """一個工作區目前的譯文、名稱表與進度。"""
 
     def __init__(self, workspace: Path) -> None:
         self.workspace = workspace
@@ -235,7 +245,8 @@ class Progress:
     # ------------------------------------------------------------ Agent：取批
 
     def next_batch(self, max_items: int, official: OfficialTerms | None) -> dict:
-        self._use_decided_names()
+        if self.apply_names():  # 已經有譯名的不必再請 Agent 翻譯
+            self._save(terms=True)
         self._give_up(
             [r for r in self.found if r.status == records.PENDING and self.state.issued.get(r.uid, 0) >= MAX_ISSUED]
         )
@@ -258,7 +269,7 @@ class Progress:
         tasks.sort(key=self._times_issued)  # 還沒發過的優先，連續取批時才會往後走
         room, chosen = MAX_CHARS - len(dumps(answer)), []
         known = {source: term.target for source, term in self.terms.items() if term.target}
-        known |= {source: name.target for source, name in self.names.items() if name.target}
+        known |= {name.source: name.target for name in self.names.values() if name.target and not name.separate}
         for task in tasks[: max(1, min(max_items, MAX_ITEMS))]:
             item = self._item(task, known, official)
             room -= len(dumps(item)) + 1
@@ -278,12 +289,36 @@ class Progress:
     def _times_issued(self, task: Task) -> int:
         return max(self.state.issued.get(uid, 0) for uid in task.uids)
 
-    def _use_decided_names(self) -> None:
-        """名詞表裡已經確認的名稱直接套用，不必再請 Agent 翻譯。"""
+    def apply_names(self) -> bool:
+        """把每個名稱的譯名套用到所有同名的地方；回傳有沒有改變。
+
+        確認過的譯名以名稱表為準；還沒確認的，以各處一致的譯文為準，並記到名稱表。各處的譯文不同
+        又還沒確認時不猜測，留給人決定；產生地圖時整組保留英文。
+        """
+        before = [(r.status, r.translation, r.reason, r.by) for r in self.found], [replace(t) for t in self.terms.values()]
         decided = glossary.locked(self.terms.values())
-        waiting = [r for r in self.found if r.status == records.PENDING and r.kind in NAME_KINDS and _source(r) in decided]
-        if any([self._adapt(record, decided[_source(record)], PERSON) for record in waiting]):
-            self._save()
+        for record in self.found:  # 換了譯名，先前放不下的可以再試
+            if record.kind in NAME_KINDS and not record.separate and record.reason == records.REBUILD_FAILED:
+                if (target := decided.get(_source(record))) and target != _shown(record):
+                    self._reopen(record)
+        for name in self.names.values():
+            if name.separate or not (target := decided.get(name.source, name.target)):
+                continue
+            by = PERSON if name.source in decided else AGENT
+            for record in name.records:
+                same = record.status == records.TRANSLATED and _shown(record) == target
+                if not same and not (_is_kept(record) and target == name.source):
+                    self._adapt(record, target, by)
+            self._remember(name.main, target, len(name.records))
+        return before != ([(r.status, r.translation, r.reason, r.by) for r in self.found], list(self.terms.values()))
+
+    def _remember(self, record: Record, target: str, places: int = 0) -> None:
+        """把還沒確認的譯名記到名稱表；places 是已知的處數。"""
+        if not record.separate:
+            term = self.terms.setdefault(_source(record), Term(_source(record)))
+            if not term.locked:
+                term.target = target
+            term.count = term.count or places or len(self._same_name(record))
 
     def _give_up(self, found: list[Record]) -> None:
         for record in found:
@@ -309,10 +344,10 @@ class Progress:
 
     def _decided(self, record: Record) -> str | None:
         """這個名稱已經決定的譯名；同名的都要一樣。"""
-        term = self.terms.get(_source(record))
+        term = None if record.separate else self.terms.get(_source(record))
         if term and term.locked and term.target:
             return term.target
-        return next((_shown(r) for r in self._same_name(record) if r.status in _READY), None)
+        return next((_shown(r) for r in self._same_name(record) if r.status == records.TRANSLATED), None)
 
     # ------------------------------------------------------------ Agent：提交
 
@@ -335,7 +370,7 @@ class Progress:
             else:
                 rejected.append({"id": uid, **result})
         if accepted or any(not item["left"] for item in rejected):
-            self._save()
+            self._save(terms=True)
         elif rejected:
             save_state(self.workspace, self.state)
         return {"accepted": accepted, "rejected": rejected, "stage": self.stage(), "remaining": self.pending}
@@ -361,6 +396,8 @@ class Progress:
             for record in self._same_name(group[0]) if task.kind in NAME_KINDS else group:
                 if record.status == records.PENDING:
                     self._keep_original(record, AGENT)
+            if task.kind in NAME_KINDS:
+                self._remember(group[0], task.text.strip())
             return None
         text = guardrail.normalize(task.text, text)
         shown, source = visible_text(text), visible_text(task.text)
@@ -380,6 +417,7 @@ class Progress:
             self._accept(record, text, AGENT)
         if task.kind in NAME_KINDS:
             self._spread(group[0], shown.strip(), AGENT)
+            self._remember(group[0], shown.strip())
         return None
 
     def _reject(self, group: list[Record], text: str, reason: str, used: int) -> dict:
@@ -412,9 +450,12 @@ class Progress:
         record.reason = records.PERSON_SKIP if by == PERSON else records.MODEL_SKIP
 
     def _same_name(self, record: Record) -> list[Record]:
+        """同名的紀錄；標成例外的只有自己。譯文放不回去的要由人重新決定，所以只和同樣情況的一起處理。"""
+        unusable = record.reason in _UNUSABLE
         return [
             r for r in self.found
-            if r.kind in NAME_KINDS and _is_translatable(r) and _source(r) == _source(record)
+            if r.kind in NAME_KINDS and r.name == record.name
+            and (_is_translatable(r) or (unusable and r.reason in _UNUSABLE))
             and (r.status != records.SKIP or _is_kept(r) or record.status == records.SKIP)
         ]  # fmt: skip
 
@@ -429,9 +470,9 @@ class Progress:
     def _spread(self, decided: Record, target: str, by: str) -> None:
         """把決定好的譯名套用到同名但樣式不同的地方；套不上去的留在待翻。"""
         for record in self._same_name(decided):
-            if record.status in _READY and _shown(record) == target:
+            if record.status == records.TRANSLATED and _shown(record) == target:
                 record.by = PERSON if by == PERSON else record.by
-            elif not self._adapt(record, target, by) and (by == PERSON or record.status in _READY):
+            elif not self._adapt(record, target, by) and (by == PERSON or record.status == records.TRANSLATED):
                 self._reopen(record)
 
     def _adapt(self, record: Record, target: str, by: str) -> bool:
@@ -456,7 +497,7 @@ class Progress:
         if not (_is_translatable(record) or record.reason in _UNUSABLE):
             raise WorkspaceError(f"這段文字不能修改：{self.view(record)['reason']}")
         text = guardrail.normalize(record.markup, translation)
-        # 人可以不照名詞表，其他檢查和 Agent 相同，否則寫不回地圖
+        # 人可以不照名稱表，其他檢查和 Agent 相同，否則寫不回地圖
         if problems := guardrail.check(record.markup, text, record.kind):
             raise WorkspaceError("譯文沒有儲存：" + "；".join(problems))
         if record.kind in NAME_KINDS:
@@ -471,7 +512,13 @@ class Progress:
     def _decide_name(self, record: Record, text: str) -> None:
         """人決定的譯名視同確認過，並讓用到舊譯名的句子跟著改。"""
         source, target = _source(record), visible_text(text).strip()
+        if record.separate:
+            self._accept(record, text, PERSON, confirmed=True)
+            return
         old = self._decided(record)
+        for same in self._same_name(record):
+            if same.reason in _UNUSABLE:
+                self._reopen(same)
         for same in self._same_name(record):
             if same.markup == record.markup:
                 self._accept(same, text, PERSON)
@@ -482,7 +529,8 @@ class Progress:
     def set_term(self, source: str, target: str, *, locked: bool, old: str | None = None) -> None:
         """決定一個名詞的譯名；和之前（old）不同時，用到舊譯名的句子要重新處理。"""
         term = self.terms.setdefault(source, Term(source))
-        old = old or term.target or term.previous
+        # 交還給 Agent 重翻的名稱，舊譯名留在 previous，要到再次確認時才比對
+        old = old or (term.target if term.target != target else None) or (None if term.locked else term.previous)
         term.target, term.locked = target, locked
         term.count = term.count or sum(_source(r) == source for r in self.found)
         if old and old != target:
@@ -498,7 +546,7 @@ class Progress:
         # 和提交時的檢查一致，只看已確認的名詞；還沒決定的候選詞（例如 Amber Key Shop）不能蓋住 Amber Key
         decided = {*glossary.locked(self.terms.values()), source}
         for record in self.found:
-            if record.kind in NAME_KINDS or record.status not in _READY:
+            if record.kind in NAME_KINDS or record.status != records.TRANSLATED:
                 continue
             used = mentioned(decided, visible_text(record.markup))
             if source not in used:
@@ -513,11 +561,11 @@ class Progress:
                 self._reopen(record)
 
     def lock_terms(self) -> None:
-        """確認名詞表裡所有已填的譯名，以及已經翻好的名稱。"""
+        """確認名稱表裡所有已填的譯名，以及已經翻好的名稱。"""
         names = self.names
         for name in names.values():
             term = self.terms.get(name.source)
-            if name.is_complete and name.target and not (term and term.target):
+            if name.is_complete and name.target and (name.separate or term is None or term.target in (None, name.target)):
                 self._settle(name)
         for term in self.terms.values():
             term.locked = bool(term.target)
@@ -534,10 +582,10 @@ class Progress:
         """確認名稱；省略 uids 時確認全部已有譯名的。回傳確認的數量。"""
         names = self.names
         if uids is not None:
-            wanted = {_source(self._record(uid)) for uid in uids}
-            if missing := [source for source in wanted if source not in names or not names[source].is_complete]:
-                raise WorkspaceError(f"「{missing[0]}」還沒有合格的譯名，不能確認；請先填寫，或交還給 Agent")
-            names = {source: names[source] for source in wanted}
+            wanted = {self._record(uid).name: self._record(uid) for uid in uids}
+            if missing := [record for name, record in wanted.items() if name not in names or not names[name].is_complete]:
+                raise WorkspaceError(f"「{_source(missing[0])}」還沒有合格的譯名，不能確認；請先填寫，或交還給 Agent")
+            names = {name: names[name] for name in wanted}
         ready = [name for name in names.values() if name.is_complete and name.target and not name.confirmed]
         for name in ready:
             self._settle(name)
@@ -547,18 +595,30 @@ class Progress:
 
     def _settle(self, name: Name) -> None:
         """人同意這個名稱目前的譯名；譯名就是原文時，代表同意不翻譯。"""
+        if name.separate:
+            for record in name.records:
+                record.confirmed = True
+            return
         if any(map(_is_kept, name.records)):
             self._spread(name.main, name.target, PERSON if name.target == name.source else AGENT)
         self.set_term(name.source, name.target, locked=True)
 
     def set_status(self, uids: Collection[str], action: str) -> int:
-        """confirm 同意譯文；release 交還給 Agent 重翻；skip 不翻譯；unskip 恢復。回傳改變的筆數。"""
+        """confirm 同意譯文；release 交還給 Agent 重翻；skip 不翻譯；unskip 恢復。
+
+        separate 把一處名稱標成例外（同名但意思不同），join 併回同名的。回傳改變的筆數。
+        """
+        if action in ("separate", "join"):
+            count = sum(self._set_separate(record, action == "separate") for record in map(self._record, uids))
+            if count:
+                self._save(terms=True)
+            return count
         chosen = {same.uid: same for uid in uids for same in self._group(self._record(uid))}
         changed = [record for record in chosen.values() if self._applies(record, action)]
-        names = {_source(record): self._decided(record) for record in changed if record.kind in NAME_KINDS}
+        names = {record.name: self._decided(record) for record in changed if record.kind in NAME_KINDS}
         if action == "confirm":
-            for source in names:
-                if (name := self.names.get(source)) and name.is_complete and name.target:
+            for key in names:
+                if (name := self.names.get(key)) and name.is_complete and name.target:
                     self._settle(name)
         for record in changed:
             if action == "confirm":
@@ -572,6 +632,8 @@ class Progress:
             else:
                 self._reopen(record)
         for source, old in names.items():
+            if "\0" in source:
+                continue  # 例外不記在名稱表
             if action == "skip":  # 等於把譯名改回原文，用到舊譯名的句子也要跟著改
                 self.set_term(source, source, locked=True, old=old)
             elif action != "confirm":
@@ -580,10 +642,29 @@ class Progress:
             self._save(terms=bool(names))
         return len(changed)
 
+    def _set_separate(self, record: Record, separate: bool) -> bool:
+        if record.kind not in NAME_KINDS:
+            raise WorkspaceError("只有名稱可以標成例外；這一筆是一般文字，可以直接修改")
+        if record.risk == "LOGIC_BOUND":
+            raise WorkspaceError(f"機關會比對「{_source(record)}」，所有地方要一起改，不能標成例外")
+        if record.separate == separate:
+            return False
+        record.separate, record.confirmed = separate, False
+        if not separate and (target := self._decided_elsewhere(record)) and not self._adapt(record, target, AGENT):
+            self._reopen(record)
+        return True
+
+    def _decided_elsewhere(self, record: Record) -> str | None:
+        term = self.terms.get(_source(record))
+        if term and term.target:
+            return term.target
+        others = (r for r in self._same_name(record) if r is not record and r.status == records.TRANSLATED)
+        return next(map(_shown, others), None)
+
     @staticmethod
     def _applies(record: Record, action: str) -> bool:
         if action == "confirm":
-            return record.status in _READY or record.reason == records.MODEL_SKIP
+            return record.status == records.TRANSLATED or record.reason == records.MODEL_SKIP
         if action == "unskip":
             return record.status == records.SKIP
         if record.status == records.SKIP:
@@ -603,7 +684,7 @@ class Progress:
         is_name = record.kind in NAME_KINDS
         confirmed = record.confirmed
         if is_name:
-            name = (self.names if names is None else names).get(_source(record))
+            name = (self.names if names is None else names).get(record.name)
             confirmed = name is not None and name.confirmed
         reason = record.reason
         if record.status == records.LOGIC_BOUND:
@@ -619,6 +700,7 @@ class Progress:
             "reason": _REASONS.get(reason, reason),
             "by": record.by,
             "confirmed": confirmed,
+            "separate": record.separate,
             "version": version_of(record),
         }
 
@@ -643,21 +725,21 @@ class Progress:
             "items": [
                 {
                     "id": name.main.uid, "source": name.source, "target": name.target, "confirmed": name.confirmed,
-                    "places": len(name.records), "version": version_of(name.main),
+                    "places": len(name.records), "separate": name.separate, "version": version_of(name.main),
                 }
                 for name in found[max(0, offset) : max(0, offset) + limit]
             ],
         }  # fmt: skip
 
     def lookup(self, query: str = "", limit: int = 50) -> dict:
-        """名稱與名詞表裡已有譯名的詞。"""
+        """名稱表裡已有譯名的詞。"""
         known = {
             term.source: {"source": term.source, "target": term.target, "confirmed": term.locked}
             for term in self.terms.values()
             if term.target
         }
         for name in self.names.values():
-            if name.target:
+            if name.target and not name.separate:
                 known[name.source] = {"source": name.source, "target": name.target, "confirmed": name.confirmed}
         found = [item for item in known.values() if _matches(query, item["source"], item["target"])]
         return {"names": list(_within(found[: max(1, limit)], MAX_CHARS - 20))}
@@ -685,7 +767,7 @@ def status_of(record: Record) -> str:
         return WAITS
     if record.status == records.PENDING:
         return PENDING
-    if record.status in _READY:
+    if record.status == records.TRANSLATED:
         return TRANSLATED
     if record.status == records.SKIP:
         return SKIPPED

@@ -6,7 +6,6 @@
 import asyncio
 import atexit
 import gzip
-import io
 import json
 import os
 import re
@@ -25,19 +24,20 @@ import driver
 import pytest
 from agents import agent, fake, run, select, ui
 from build_maps import build, nbt_bytes, region_bytes, save_level, zip_folder
-from helpers import contents, edit_zip, git, translated_workspace
+from helpers import built, contents, edit, product, put_product, translated_workspace
 
-from anvill10n import patch, records
+from anvill10n import glossary, patch, records, snapshots
 from anvill10n import workspace as ws
+from anvill10n.build import build as rebuild
+from anvill10n.build import not_built, restore
 from anvill10n.cli import main
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
+from anvill10n.glossary import NAME_KINDS, Term
 from anvill10n.nbt.region import Region
-from anvill10n.patch import apply, sync_after_rollback
-from anvill10n.profiles import UnsupportedVersion
 from anvill10n.translate import translate
 from anvill10n.validate import validate
-from anvill10n.workspace import WorkspaceError, baseline_file, export, map_files, rollback, scan
+from anvill10n.workspace import WorkspaceError, export, scan
 
 HERE = Path(__file__).resolve().parent
 MAP = "snbt_1_21_8"
@@ -82,25 +82,25 @@ def pair_workspace(tmp_path: Path) -> Path:
 
 
 def state(path: Path) -> dict:
-    """要和沒中斷時相同的東西：地圖、文字紀錄、寫入紀錄。"""
-    return {
-        "map": contents(path / "map"),
-        "strings": (path / records.STRINGS).read_bytes(),
-        "applied": json.loads((path / patch.APPLIED).read_text(encoding="utf-8")),
-    }
+    """要和沒中斷時相同的東西：成品與文字紀錄。"""
+    return {"product": product(path), "strings": (path / records.STRINGS).read_bytes()}
 
 
 @cache
 def _reference(batches: tuple[int, ...], pairs: bool) -> dict:
     folder = _shared_folder() / f"reference-{'-'.join(map(str, batches))}-{pairs}"
     path = (pair_workspace if pairs else workspace)(folder)
-    for batch in batches:
-        apply(path, batch)
+    rebuild(path, batches)
     return state(path)
 
 
 def reference(*batches: int, pairs: bool = False) -> dict:
     return _reference(batches, pairs)
+
+
+def leftovers(path: Path) -> list[str]:
+    """中斷後不該留下的暫存。"""
+    return [item.name for item in path.iterdir() if item.name.startswith(".tmp-") or item.name in (ws.NEW, ws.OLD, ws.RESTORING)]
 
 
 def cli(*arguments) -> subprocess.CompletedProcess:
@@ -135,24 +135,18 @@ class Paused:
         return self.process.returncode, output
 
 
-def interrupted_apply(monkeypatch, path: Path, batch: int, stage: str, error=KeyboardInterrupt) -> None:
-    originals = patch.write_atomic, patch.commit, records.save, FakeEngine.translate
+def interrupted(stage: str, action, error=KeyboardInterrupt) -> None:
+    """執行 action，到了 stage 就丟出例外。"""
 
     def stop():
         raise error
 
-    driver.install(stage, stop)
-    try:
-        with pytest.raises(error if isinstance(error, type) else type(error)):
-            apply(path, batch)
-    finally:
-        patch.write_atomic, patch.commit, records.save, FakeEngine.translate = originals
+    with driver.installed(stage, stop), pytest.raises((KeyboardInterrupt, WorkspaceError)):
+        action()
 
 
 def edit_records(path: Path, change) -> list:
-    found = records.load(path)
-    touched = [record for record in found if change(record)]
-    records.save(path, found)
+    touched = edit(path, change)
     assert touched
     return touched
 
@@ -170,61 +164,67 @@ def run_main(capsys, *arguments) -> tuple[int, str]:
 
 # ================================================================ 1 中斷
 
-STAGES = ["save", "write:0", "write:1", "tmp:1", "applied", "commit"]
+STAGES = ["capture", "write:0", "write:1", "write:5", "check", "ready", "swap"]
 
 
-@pytest.mark.parametrize("batch", [1, 2, 3, 4])
+@pytest.mark.parametrize("batches", [(1,), (2, 4), (1, 2, 3, 4)], ids=str)
 @pytest.mark.parametrize("stage", STAGES)
-def test_1a_rerun_after_exception_gives_the_same_result(stage, batch, tmp_path, monkeypatch):
+def test_1a_rerun_after_exception_gives_the_same_result(stage, batches, tmp_path):
     path = pair_workspace(tmp_path)
-    interrupted_apply(monkeypatch, path, batch, stage)
-    apply(path, batch)
-    assert state(path) == reference(batch, pairs=True)
-    assert git(path, "status", "--porcelain") == ""
+    interrupted(stage, lambda: rebuild(path, batches))
+    assert product(path) == []  # 還沒有成品，也不能出現半成品
+    rebuild(path, batches)
+    assert state(path) == reference(*batches, pairs=True)
+    assert leftovers(path) == []
 
 
 @pytest.mark.parametrize("stage", STAGES)
-def test_1b_rerun_after_kill_gives_the_same_result(stage, tmp_path):
+def test_1b_a_killed_build_leaves_the_old_product(stage, tmp_path):
+    """強制結束：舊的成品不變，下次啟動清掉暫存，再按一次就會完成。"""
     path = pair_workspace(tmp_path)
-    for batch in (1, 2, 3):
-        apply(path, batch)
-    Paused(tmp_path, stage, "apply", path, "--batch", 4).kill()
-    result = cli("apply", path, "--batch", 4)
+    rebuild(path, [1, 2, 3])
+    old = state(path)
+    Paused(tmp_path, stage, "build", path).kill()
+    ws.tidy(path)
+    assert state(path) == old
+    assert leftovers(path) in ([], [ws.NEW])
+    result = cli("build", path)
     assert result.returncode == 0, result.stderr
     assert state(path) == reference(1, 2, 3, 4, pairs=True)
+    assert leftovers(path) == []
 
 
 @pytest.mark.parametrize("command", ["validate", "export"])
-@pytest.mark.parametrize("stage", ["write:0", "write:1", "applied"])
-@pytest.mark.parametrize("batch", [2, 4])
-def test_1c_half_applied_map_is_reported(batch, stage, command, tmp_path):
-    """中斷後直接 validate 或 export：不能安靜地當成已完成。"""
-    if stage == "applied" and command == "export":
-        pytest.skip("地圖檔都已寫好，匯出的內容是完整的")
+@pytest.mark.parametrize("stage", ["write:1", "ready", "swap"])
+def test_1c_other_commands_after_a_kill_use_the_old_product(stage, command, tmp_path):
     path = pair_workspace(tmp_path)
-    Paused(tmp_path, stage, "apply", path, "--batch", batch).kill()
+    rebuild(path, [2])
+    complete = contents(export(path, tmp_path / "complete"))
+    Paused(tmp_path, stage, "build", path).kill()
     result = cli(command, path)
-    done = contents(path / "map") == reference(batch, pairs=True)["map"]
-    assert done or warned(result.returncode, result.stdout + result.stderr), result.stdout
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert product(path) == reference(2, pairs=True)["product"]
+    if command == "export":
+        [exported] = (path / "out").iterdir()
+        assert contents(exported) == complete
 
 
-def test_1d_leftover_temporary_file_is_not_exported(tmp_path, monkeypatch):
+def test_1d_the_ui_server_cleans_up_when_it_starts(tmp_path):
     path = workspace(tmp_path)
-    interrupted_apply(monkeypatch, path, 2, "tmp:1")
-    with pytest.raises(WorkspaceError, match="apply --batch 2"):
-        export(path)
-    apply(path, 2)
-    exported = export(path)
-    names = [name for name, _ in contents(exported)] + [
-        name for _, inner in contents(exported) if isinstance(inner, list) for name, _ in inner
-    ]
-    assert [name for name in names if name.endswith(".tmp")] == []
+    rebuild(path, [1])
+    old = product(path)
+    Paused(tmp_path, "check", "build", path).kill()
+    assert [name for name in leftovers(path) if name.startswith(".tmp-")]
+    command = [sys.executable, "-X", "utf8", "-m", "anvill10n", "serve", "--mode", "ui", "--workspaces", path.parent]
+    subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, cwd=HERE)
+    assert leftovers(path) == [] and product(path) == old
 
 
-def test_1e_translation_edited_after_interruption_can_be_applied(tmp_path, monkeypatch):
-    """寫到一半中斷，改了一句譯文再重跑：檔案是這個工具自己寫的，不能說是別的程式改過。"""
+def test_1e_translation_edited_after_interruption_is_used(tmp_path):
+    """新的成品做好、還沒換上就中斷，之後又改了一句：不能換上過時的那一份。"""
     path = workspace(tmp_path)
-    interrupted_apply(monkeypatch, path, 2, "applied")
+    interrupted("ready", lambda: rebuild(path))
+    assert leftovers(path) == [ws.NEW]
 
     def change(record):
         if record.raw_text_joined == "Chapter One":
@@ -232,32 +232,8 @@ def test_1e_translation_edited_after_interruption_can_be_applied(tmp_path, monke
             return True
 
     edit_records(path, change)
-    apply(path, 2)
-    assert "第一章" in (path / INTRO).read_text(encoding="utf-8")
-
-
-def test_1f_next_batch_after_interruption(tmp_path, monkeypatch):
-    """第 2 批寫完、沒記錄就中斷，接著直接執行第 4 批（共用 shop.mcfunction）。"""
-    path = workspace(tmp_path)
-    interrupted_apply(monkeypatch, path, 2, "applied")
-    apply(path, 4)
-    apply(path, 2)
-    assert state(path)["map"] == contents(path / "map") == reference(2, 4)["map"]
-
-
-@pytest.mark.parametrize("stage", ["write:1", "applied"])
-def test_1g_rollback_after_interruption_recovers(stage, tmp_path, monkeypatch):
-    path = workspace(tmp_path)
-    apply(path, 1)
-    interrupted_apply(monkeypatch, path, 2, stage)
-    rollback(path)
-    sync_after_rollback(path)
-    [source] = (tmp_path / "source").iterdir()
-    assert contents(export(path)) == contents(source)
-    assert "patched" not in {r.status for r in records.load(path)}
-    for batch in (1, 2, 3, 4):
-        apply(path, batch)
-    assert state(path) == reference(1, 2, 3, 4)
+    rebuild(path)
+    assert "第一章" in built(path, INTRO).read_text(encoding="utf-8")
 
 
 def test_1h_killed_translate_keeps_finished_rounds(tmp_path):
@@ -277,80 +253,112 @@ def _reset(record) -> bool:
 # ================================================================ 2 手動修改與寫入失敗
 
 
-@pytest.mark.parametrize(("batch", "file"), [(2, SHOP), (3, REGION), (4, REGION), (1, LANG)])
-@pytest.mark.parametrize("when", ["before", "after"])
-def test_2a_edited_files_are_not_overwritten(when, batch, file, tmp_path, capsys):
+@pytest.mark.parametrize("file", [SHOP, REGION, LANG])
+def test_2a_a_product_changed_by_another_program(file, tmp_path, capsys):
+    """成品被改過：validate 要指出來，重新產生就會恢復。"""
     path = workspace(tmp_path)
-    if when == "after" or file == LANG:  # zh_tw.json 是新增的，匯入時沒有
-        apply(path, batch)
-    target = path / file
+    rebuild(path)
+    before, target = product(path), built(path, file)
     target.write_bytes(target.read_bytes() + b"\n")
-    before = contents(path / "map"), (path / records.STRINGS).read_bytes()
-    code, output = run_main(capsys, "apply", path, "--batch", batch)
-    assert code == 1 and Path(file).name in output
-    assert (contents(path / "map"), (path / records.STRINGS).read_bytes()) == before
+    code, output = run_main(capsys, "validate", path)
+    assert code == 1 and Path(file).name in output and "請重新產生" in output
+    rebuild(path)
+    assert product(path) == before
+
+
+@pytest.mark.parametrize("command", ["build", "restore", "extract"])
+@pytest.mark.parametrize("damage", ["edited", "deleted"])
+def test_2b_a_changed_original_stops_everything(damage, command, tmp_path, capsys):
+    path = workspace(tmp_path)
+    rebuild(path, [1])
+    before = state(path)
+    original = path / ws.ORIGINAL / SHOP
+    original.chmod(0o600)
+    original.write_text("say edited by hand") if damage == "edited" else original.unlink()
+    code, output = run_main(capsys, command, path, *(["0001"] if command == "restore" else []))
+    assert code == 1 and "shop.mcfunction" in output and "重新匯入" in output
+    assert state(path) == before and leftovers(path) == []
 
 
 def test_2b_deleted_file_gives_a_clear_message(tmp_path, capsys):
     path = workspace(tmp_path)
-    (path / SHOP).unlink()
-    code, output = run_main(capsys, "apply", path, "--batch", 2)
-    assert code == 0 or "shop.mcfunction" in output
-
-
-def test_2c_stale_index_lock(tmp_path, capsys):
-    path = workspace(tmp_path)
-    (path / ".git/index.lock").write_bytes(b"")
-    code, output = run_main(capsys, "apply", path, "--batch", 2)
-    assert code == 1 and "index.lock" in output
-    (path / ".git/index.lock").unlink()
-    assert main(["apply", str(path), "--batch", "2"]) == 0
-    assert state(path) == reference(2)
-    assert git(path, "status", "--porcelain") == ""
+    (path / ws.ORIGINAL / SHOP).chmod(0o600)
+    (path / ws.ORIGINAL / SHOP).unlink()
+    code, output = run_main(capsys, "build", path)
+    assert code == 1 and "shop.mcfunction" in output
 
 
 def test_2d_validate_result_is_shown_despite_index_lock(tmp_path, capsys):
+    """工作區裡剛好有 Git 留下的鎖也沒關係：這個工具不使用 Git。"""
     path = workspace(tmp_path)
-    apply(path, 2)
+    (path / ".git").mkdir()
     (path / ".git/index.lock").write_bytes(b"")
+    assert run_main(capsys, "build", path)[0] == 0
     code, output = run_main(capsys, "validate", path)
-    assert "index.lock" in output and "新問題" in output
+    assert code == 0 and "新問題 0 個" in output
+    assert [item.name for item in (path / ".git").iterdir()] == ["index.lock"]
 
 
-def test_2e_disk_full_gives_a_clear_message(tmp_path, monkeypatch, capsys):
+def test_2e_disk_full_gives_a_clear_message(tmp_path, capsys):
     path = workspace(tmp_path)
-    originals = patch.write_atomic, patch.commit, records.save, FakeEngine.translate
+    rebuild(path, [1])
+    before = state(path)
 
     def full():
         raise OSError(28, "No space left on device")
 
-    driver.install("write:2", full)
-    try:
-        code, output = run_main(capsys, "apply", path, "--batch", 2)
-        assert code == 1 and "錯誤" in output
-    finally:
-        patch.write_atomic, patch.commit, records.save, FakeEngine.translate = originals
+    with driver.installed("write:2", full):
+        code, output = run_main(capsys, "build", path)
+    assert code == 1 and "磁碟空間不足" in output and "沒有變動" in output
+    assert state(path) == before and leftovers(path) == []
+    rebuild(path)
+    assert state(path) == reference(1, 2, 3, 4)
 
 
-def test_2f_disk_full_then_rerun(tmp_path, monkeypatch):
+def test_2e_disk_full_while_saving_the_snapshot(tmp_path, capsys):
     path = workspace(tmp_path)
-    interrupted_apply(monkeypatch, path, 2, "write:2", OSError(28, "No space left on device"))
-    apply(path, 2)
-    assert state(path) == reference(2)
+    rebuild(path, [1])
+    edit_records(path, lambda r: r.raw_text_joined == "Chapter One" and (setattr(r, "translation", "第二版"), True))
+    before = state(path)
+
+    def full():
+        raise OSError(28, "No space left on device")
+
+    with driver.installed("snapshot", full):
+        code, output = run_main(capsys, "build", path)
+    assert code == 1 and "磁碟空間不足" in output and "請清出空間" in output and "沒有變動" in output
+    assert state(path) == before and leftovers(path) == []
+    rebuild(path)
+    assert "第二版" in built(path, INTRO).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("command", ["build", "restore"])
+def test_2f_low_disk_space_is_noticed_before_anything_is_written(command, tmp_path, monkeypatch, capsys):
+    path = workspace(tmp_path)
+    rebuild(path, [1])
+    before, taken = state(path), snapshots.list_all(path)
+    usage = type("Usage", (), {"free": ws.verify_original(path) * 2 - 1})
+    monkeypatch.setattr(ws.shutil, "disk_usage", lambda _path: usage)
+    code, output = run_main(capsys, command, path, *(["0001"] if command == "restore" else []))
+    assert code == 1 and "磁碟空間不足" in output and "請清出空間" in output
+    assert (state(path), snapshots.list_all(path)) == (before, taken)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="只有 Windows 會鎖住開啟中的檔案")
 def test_2g_file_open_in_another_program(tmp_path):
-    """別的程式正開著地圖檔（例如 NBT 編輯器）：訊息要清楚，關閉後可以重跑，不留暫存檔。"""
+    """成品正被別的程式開著：舊的不變、保留新的，關閉後再按一次就換上。"""
     path = workspace(tmp_path)
-    with (path / SHOP).open("rb"):
-        result = cli("apply", path, "--batch", 2)
-    leftovers = [p.name for p in (path / "map").rglob("*.tmp")]
-    again = cli("apply", path, "--batch", 2)
-    assert again.returncode == 0 and state(path) == reference(2)
-    assert "Traceback" not in result.stderr
-    assert result.returncode == 1 and "shop.mcfunction" in result.stderr
-    assert leftovers == []
+    rebuild(path, [2])
+    before = state(path)
+    with built(path, SHOP).open("rb"):
+        result = cli("build", path)
+        assert state(path) == before
+    assert result.returncode == 1 and "Traceback" not in result.stderr
+    assert "請關閉遊戲" in result.stderr and "已經做好並保留" in result.stderr
+    assert leftovers(path) == [ws.NEW]
+    with driver.installed("write:0", lambda: pytest.fail("已經做好的不必重做")):
+        rebuild(path)
+    assert state(path) == reference(1, 2, 3, 4) and leftovers(path) == []
 
 
 def test_2h_map_file_named_like_our_temporary_file(tmp_path):
@@ -360,10 +368,10 @@ def test_2h_map_file_named_like_our_temporary_file(tmp_path):
         (world / "level.dat.tmp").write_bytes(b"belongs to the map")
 
     path = translated_workspace(MAP, tmp_path, change)
-    for batch in (1, 2, 3, 4):
-        apply(path, batch)
-    assert (path / "map/level.dat.tmp").exists()
-    assert (path / "map/level.dat.tmp").read_bytes() == b"belongs to the map"
+    rebuild(path)
+    exported = export(path)
+    assert (exported / "level.dat").read_bytes() != (path / "original/map/level.dat").read_bytes()
+    assert (exported / "level.dat.tmp").read_bytes() == b"belongs to the map"
 
 
 @pytest.mark.parametrize("damage", ["syntax", "bom", "blank_line"])
@@ -381,7 +389,7 @@ def test_2i_strings_edited_by_hand(damage, tmp_path, capsys):
     else:
         file.write_bytes(data + b"\n")
     try:
-        code, output = run_main(capsys, "apply", path, "--batch", 2)
+        code, output = run_main(capsys, "build", path)
     except json.JSONDecodeError as error:
         pytest.fail(f"未處理的例外：{error}")
     assert code == 0 or "strings.jsonl" in output
@@ -390,65 +398,49 @@ def test_2i_strings_edited_by_hand(damage, tmp_path, capsys):
 # ================================================================ 3 併發
 
 
-def test_3a_apply_does_not_lose_translations_made_meanwhile(tmp_path):
-    """apply 讀了 strings.jsonl 之後、存回去之前，translate 完成並回報成功。"""
+def waiting_texts(path: Path) -> list:
+    """把第 3 批改回待翻。"""
+    return edit_records(path, lambda r: patch.batch_of(r) == 3 and r.kind not in NAME_KINDS and r.status == "translated" and _reset(r))
+
+
+@pytest.mark.parametrize("stage", ["write:1", "check", "ready"])
+def test_3a_translating_while_building(stage, tmp_path):
+    """重建只在複製輸入時鎖住譯文：同時可以繼續翻譯，翻好的不會遺失，也不會混進這次的成品。"""
     path = workspace(tmp_path)
-    late = edit_records(path, lambda r: patch.batch_of(r) == 3 and r.status == "translated" and _reset(r))
-    paused = Paused(tmp_path, "save", "apply", path, "--batch", 2)
+    late = waiting_texts(path)
+    paused = Paused(tmp_path, stage, "build", path)
     other = cli("translate", path, "--engine", "fake")
     code, output = paused.resume()
+    assert (other.returncode, code) == (0, 0), other.stderr + output
     translated = {r.uid for r in records.load(path) if r.translation}
-    lost = [r.uid for r in late if r.uid not in translated]
-    assert other.returncode or code or not lost, f"兩個指令都回報成功，但遺失 {len(lost)}/{len(late)} 筆譯文"
+    assert {r.uid for r in late} <= translated
+    assert not {r.uid for r in late} & set(ws.read_build(path)["written"])
+    rebuild(path)
+    assert state(path) == reference(1, 2, 3, 4)
 
 
-def test_3b_translate_does_not_undo_an_apply_made_meanwhile(tmp_path):
-    """translate 等模型回覆時（可能好幾小時）執行 apply，之後再寫第 4 批：第 2 批的譯文不能從地圖消失。"""
+def test_3b_building_while_a_command_translates(tmp_path):
+    """translate 等模型回覆時執行 build：要嘛拒絕，要嘛譯文與成品都正確。"""
     path = workspace(tmp_path)
-    edit_records(path, lambda r: patch.batch_of(r) == 3 and r.status == "translated" and _reset(r))
+    waiting_texts(path)
     paused = Paused(tmp_path, "engine", "translate", path, "--engine", "fake")
-    applied = cli("apply", path, "--batch", 2)
-    shop = (path / SHOP).read_text(encoding="utf-8")
-    code, output = paused.resume()
-    fourth = cli("apply", path, "--batch", 4)
-    if applied.returncode or code or fourth.returncode:
-        return  # 有拒絕同時執行就沒問題
-    after = (path / SHOP).read_text(encoding="utf-8")
-    assert "Rusty Sword" not in shop
-    assert "Rusty Sword" not in after, "第 4 批把第 2 批已寫入的譯文改回英文，而且沒有任何警告"
+    result = cli("build", path)
+    assert paused.resume()[0] == 0
+    assert result.returncode == 1 and "另一個指令正在使用" in result.stderr
+    rebuild(path)
+    assert state(path) == reference(1, 2, 3, 4)
 
 
-def test_3c_status_matches_the_map_after_translate_and_apply(tmp_path):
-    path = workspace(tmp_path)
-    edit_records(path, lambda r: patch.batch_of(r) == 3 and r.status == "translated" and _reset(r))
-    paused = Paused(tmp_path, "engine", "translate", path, "--engine", "fake")
-    applied = cli("apply", path, "--batch", 2)
-    code, output = paused.resume()
-    states = {r.status for r in records.load(path) if patch.batch_of(r) == 2 and r.translation}
-    assert applied.returncode or code or states == {"patched"}
-
-
-def test_3d_export_during_apply(tmp_path):
+@pytest.mark.parametrize("command", ["export", "validate", "build"])
+def test_3d_only_one_program_uses_the_product(command, tmp_path):
     path = pair_workspace(tmp_path)
-    paused = Paused(tmp_path, "write:1", "apply", path, "--batch", 4)
-    result = cli("export", path)
-    paused.resume()
-    [exported] = [p for p in (path / "out").iterdir()] if (path / "out").exists() else [None]
-    if warned(result.returncode, result.stdout + result.stderr):
-        return
-    complete = contents(export(path, tmp_path / "complete"))
-    assert contents(exported) == complete, "匯出回報成功，但內容是寫到一半的地圖"
-
-
-def test_3e_two_applies_at_once(tmp_path):
-    path = workspace(tmp_path)
-    paused = Paused(tmp_path, "save", "apply", path, "--batch", 4)
-    other = cli("apply", path, "--batch", 2)
-    code, output = paused.resume()
-    if other.returncode or code:
-        return
-    after = (path / SHOP).read_text(encoding="utf-8")
-    assert "Rusty Sword" not in after, "兩個 apply 都回報成功，但第 2 批的譯文從地圖消失"
+    rebuild(path, [2])
+    paused = Paused(tmp_path, "write:1", "build", path)
+    result = cli(command, path)
+    assert result.returncode == 1 and "另一個指令正在使用" in result.stderr
+    assert not (path / "out").exists()
+    assert paused.resume()[0] == 0
+    assert state(path) == reference(1, 2, 3, 4, pairs=True)
 
 
 def test_3f_two_translates_at_once(tmp_path):
@@ -469,10 +461,11 @@ def test_3f_two_translates_at_once(tmp_path):
 
 
 def test_3g_mcp_and_command_line(tmp_path):
-    """AI 助理透過 MCP 提交譯文的同時，使用者在命令列執行 apply。"""
+    """AI 助理透過 MCP 提交譯文的同時，使用者在命令列執行 build。"""
     path = workspace(tmp_path)
-    late = edit_records(path, lambda r: patch.batch_of(r) == 3 and r.status == "translated" and _reset(r))
-    paused = Paused(tmp_path, "save", "apply", path, "--batch", 2)
+    assert main(["glossary", str(path), "--lock"]) == 0  # 名稱都確認過，Agent 才會拿到對話
+    late = waiting_texts(path)
+    paused = Paused(tmp_path, "capture", "build", path)
 
     async def submit(call):
         waiting = asyncio.create_task(call("next_batch", max_items=100))
@@ -488,51 +481,36 @@ def test_3g_mcp_and_command_line(tmp_path):
     found = {r.uid: r for r in records.load(path)}
     assert accepted and all(found[uid].translation for uid in accepted)
     assert {r.uid for r in late} >= set(accepted)
-    assert any(r.status == "patched" for r in found.values())
+    assert ws.read_build(path)["written"] and not set(accepted) & set(ws.read_build(path)["written"])
 
 
 # ================================================================ 4 順序與批次
 
 
-@pytest.mark.parametrize("order", [(4, 2, 1, 3), (4, 3, 2, 1), (2, 4, 1, 3), (3, 1, 4, 2), (1, 2, 3, 4, 1, 2, 3, 4)])
+@pytest.mark.parametrize("order", [(4, 2, 1, 3), (4, 3, 2, 1), (1, 2, 3, 4, 1, 2, 3, 4)], ids=str)
 def test_4a_order_does_not_matter(order, tmp_path):
     path = pair_workspace(tmp_path)
-    for batch in order:
-        assert apply(path, batch).failed == []
+    result = rebuild(path, order)
+    assert result.failed == [] and result.report.new_issues == []
     assert state(path) == reference(1, 2, 3, 4, pairs=True)
-    assert validate(path).new_issues == []
 
 
 def test_4b_only_batch_4(tmp_path):
     path = pair_workspace(tmp_path)
-    result = apply(path, 4)
-    assert result.failed == [] and validate(path).new_issues == []
-    text = (path / SHOP).read_text(encoding="utf-8")
+    result = rebuild(path, [4])
+    assert result.failed == [] and result.report.new_issues == []
+    text = built(path, SHOP).read_text(encoding="utf-8")
     assert "Rusty Sword" in text and "Blacksmith" not in text
-
-
-def test_4c_failed_validation_is_still_reported_after_the_next_batch(tmp_path, capsys):
-    path = workspace(tmp_path)
-    apply(path, 1)
-    notes = path / "map/datapacks/extras/data/extras/function/broken.mcfunction"
-    notes.write_text("say {\nnot a command\n", encoding="utf-8")
-    assert run_main(capsys, "validate", path)[0] == 1
-    run_main(capsys, "apply", path, "--batch", 4)
-    code, output = run_main(capsys, "validate", path)
-    assert code == 1 and "broken.mcfunction" in output
 
 
 def test_4d_extract_again_keeps_translations(tmp_path):
     path = workspace(tmp_path)
     before = {r.uid: (r.status, r.translation) for r in records.load(path)}
-    for batch in (1, 2, 3, 4):
-        apply(path, batch)
-    with pytest.raises(WorkspaceError, match="rollback"):
-        extract(path)
-    rollback(path)
-    sync_after_rollback(path)
-    extract(path)
+    rebuild(path)
+    extract(path)  # 讀的是原圖，不受成品影響
     assert {r.uid: (r.status, r.translation) for r in records.load(path)} == before
+    rebuild(path)
+    assert state(path) == reference(1, 2, 3, 4)
 
 
 @pytest.mark.parametrize("text", ["=== 100% ===", "Chapter One"])
@@ -556,8 +534,7 @@ def test_4e_extract_again_keeps_manual_decisions(text, tmp_path):
 
 def test_4f_edited_translation_replaces_the_old_one(tmp_path):
     path = workspace(tmp_path)
-    for batch in (1, 2, 3, 4):
-        apply(path, batch)
+    rebuild(path)
     old = {}
 
     def change(record):
@@ -568,12 +545,11 @@ def test_4f_edited_translation_replaces_the_old_one(tmp_path):
 
     touched = edit_records(path, change)
     assert len(touched) == 4
-    for batch in (1, 2, 3, 4):
-        apply(path, batch)
+    rebuild(path)
     assert validate(path).new_issues == []
-    assert old["Chapter One"] not in (path / INTRO).read_text(encoding="utf-8")
-    assert old["Follow the smoke to the north."] not in (path / LANG).read_text(encoding="utf-8")
-    chunks = b"".join(data for _, data in Region((path / REGION).read_bytes(), "r.0.-1.mca", None).chunks())
+    assert old["Chapter One"] not in built(path, INTRO).read_text(encoding="utf-8")
+    assert old["Follow the smoke to the north."] not in built(path, LANG).read_text(encoding="utf-8")
+    chunks = b"".join(data for _, data in Region(built(path, REGION).read_bytes(), "r.0.-1.mca", None).chunks())
     assert old["Supply Box"].encode() not in chunks and old["The gate opens"].encode() not in chunks
     assert chunks.count("新的譯文".encode()) == 2
 
@@ -594,7 +570,7 @@ REVERTS = {
 @pytest.mark.parametrize("status", ["skip", "pending"])
 @pytest.mark.parametrize("case", REVERTS)
 def test_4g_reverted_record_goes_back_to_the_original_text(case, status, tmp_path):
-    """已寫入後把一筆改回 skip／pending 再 apply：地圖要還原成原文，和從來沒寫過一樣。"""
+    """已寫入後把一筆改回 skip／pending 再產生：地圖要還原成原文，和從來沒寫過一樣。"""
     batch, file, chosen = REVERTS[case]
 
     def change(record):
@@ -604,24 +580,23 @@ def test_4g_reverted_record_goes_back_to_the_original_text(case, status, tmp_pat
 
     never = workspace(tmp_path / "never")
     edit_records(never, change)
-    apply(never, batch)
+    rebuild(never, [batch])
     path = workspace(tmp_path / "used")
-    apply(path, batch)
+    rebuild(path, [batch])
     edit_records(path, change)
-    result = apply(path, batch)
+    result = rebuild(path, [batch])
     if case == "whole_lang_file":  # 沒有 zh_tw.json，或每個鍵都是原文，效果相同
-        chinese = json.loads((path / file).read_bytes()) if (path / file).exists() else {}
-        english = json.loads((path / file).with_name("en_us.json").read_bytes())
+        chinese = json.loads(built(path, file).read_bytes()) if built(path, file).exists() else {}
+        english = json.loads(built(path, file.replace("zh_tw", "en_us")).read_bytes())
         assert all(english[key] == value for key, value in chinese.items()), result
         return
-    assert (path / file).read_bytes() == (never / file).read_bytes(), f"apply 沒有錯誤，更新的檔案：{result.files}"
+    assert built(path, file).read_bytes() == built(never, file).read_bytes(), result.files
 
 
 def test_4h_reverted_pair_goes_back_everywhere(tmp_path):
     """成對改寫的名稱改回 skip：顯示與比對兩邊都要回到原文。"""
     path = pair_workspace(tmp_path)
-    for batch in (1, 2, 3, 4):
-        apply(path, batch)
+    rebuild(path)
 
     def change(record):
         if record.risk == "LOGIC_BOUND" and record.translation:
@@ -629,10 +604,10 @@ def test_4h_reverted_pair_goes_back_everywhere(tmp_path):
             return True
 
     edit_records(path, change)
-    apply(path, 4)
-    chunks = b"".join(data for _, data in Region((path / REGION).read_bytes(), "r.0.-1.mca", None).chunks())
-    gate = (path / "map/datapacks/extras/data/extras/function/gate.mcfunction").read_text(encoding="utf-8")
-    shop = (path / SHOP).read_text(encoding="utf-8")
+    rebuild(path, [4])
+    chunks = b"".join(data for _, data in Region(built(path, REGION).read_bytes(), "r.0.-1.mca", None).chunks())
+    gate = built(path, "map/datapacks/extras/data/extras/function/gate.mcfunction").read_text(encoding="utf-8")
+    shop = built(path, SHOP).read_text(encoding="utf-8")
     issues = [issue.message for issue in validate(path).new_issues]
     assert chunks.count(b"Silver Coin") == 2
     assert '"Silver Coin"' in gate, f"函式還在比對中文名稱，但物品已經改回英文；validate 的新問題：{issues}"
@@ -640,7 +615,7 @@ def test_4h_reverted_pair_goes_back_everywhere(tmp_path):
 
 
 def test_4j_pair_with_different_translations_stays_consistent(tmp_path):
-    """已寫入後，把同名的兩個物品改成不同的譯名：整組要一起退回原文，兩邊仍要一致。"""
+    """已寫入後，把同名的兩個物品改成不同的譯名：整組要一起保留英文，兩邊仍要一致。"""
 
     def change_world(world):
         add_pair_across_files(world)
@@ -648,8 +623,7 @@ def test_4j_pair_with_different_translations_stays_consistent(tmp_path):
         give.write_bytes(b'give @p gold_nugget[custom_name="Silver Coin"]\n')
 
     path = translated_workspace(MAP, tmp_path, change_world)
-    for batch in (1, 2, 3, 4):
-        apply(path, batch)
+    rebuild(path)
 
     def change(record):
         if record.raw_text_joined == "Silver Coin" and record.source_type == "region":
@@ -657,73 +631,52 @@ def test_4j_pair_with_different_translations_stays_consistent(tmp_path):
             return True
 
     edit_records(path, change)
-    result = apply(path, 4)
-    chunks = b"".join(data for _, data in Region((path / REGION).read_bytes(), "r.0.-1.mca", None).chunks())
-    folder = path / "map/datapacks/extras/data/extras/function"
+    result = rebuild(path, [4])
+    chunks = b"".join(data for _, data in Region(built(path, REGION).read_bytes(), "r.0.-1.mca", None).chunks())
+    folder = "map/datapacks/extras/data/extras/function"
     places = {
         "箱子裡的物品": chunks.count(b"Silver Coin") == 2,
-        "函式的比對條件": "Silver Coin" in (folder / "gate.mcfunction").read_text(encoding="utf-8"),
-        "函式給的物品": "Silver Coin" in (folder / "reward.mcfunction").read_text(encoding="utf-8"),
+        "函式的比對條件": "Silver Coin" in built(path, f"{folder}/gate.mcfunction").read_text(encoding="utf-8"),
+        "函式給的物品": "Silver Coin" in built(path, f"{folder}/reward.mcfunction").read_text(encoding="utf-8"),
     }
     issues = [issue.message for issue in validate(path).new_issues]
-    assert result.failed and len(set(places.values())) == 1, f"是原文嗎：{places}；validate 的新問題：{issues}"
+    assert set(places.values()) == {True} and issues == [], f"是原文嗎：{places}；validate 的新問題：{issues}"
+    assert {"name": "Silver Coin", "reason": patch.NAME_IS_MIXED} in result.kept_english
 
 
-def test_4i_validate_reports_leftover_translations(tmp_path):
-    """改回 skip 但地圖還留著譯文時，validate 至少要說出來。"""
+# ================================================================ 5 還原
+
+
+def restored(tmp_path: Path, keep: int) -> tuple[Path, dict]:
+    """依序多選一批，產生四次，再還原到只有前 keep 批的那一次。"""
     path = workspace(tmp_path)
-    apply(path, 1)
-
-    def change(record):
-        if record.file == "datapacks/extras/pack.mcmeta":
-            record.status, record.translation = records.SKIP, None
-            return True
-
-    edit_records(path, change)
-    apply(path, 1)
-    original = baseline_file(path, path / "map/datapacks/extras/pack.mcmeta")
-    clean = (path / "map/datapacks/extras/pack.mcmeta").read_bytes() == original
-    assert clean or validate(path).new_issues
-
-
-# ================================================================ 5 部分 rollback
-
-
-def rolled_back(tmp_path: Path, keep: int) -> tuple[Path, dict, list]:
-    """依序寫入 1～4 批後，還原到第 keep 批剛寫完的 commit。"""
-    path = workspace(tmp_path)
-    for batch in (1, 2, 3, 4):
-        apply(path, batch)
-        if batch == keep:
-            commit = git(path, "rev-parse", "HEAD")
-            before, content = {r.uid: r.status for r in records.load(path)}, contents(path / "map")
-    rollback(path, commit)
-    sync_after_rollback(path)
-    assert contents(path / "map") == content
-    return path, before, content
+    before = {}
+    for last in range(1, 5):
+        result = rebuild(path, range(1, last + 1))
+        before[result.snapshot] = state(path)
+    name = sorted(before)[keep - 1]
+    restore(path, name)
+    return path, before[name]
 
 
 @pytest.mark.parametrize("keep", [1, 2, 3])
 def test_5a_statuses_match_the_map(keep, tmp_path):
-    path, before, _ = rolled_back(tmp_path, keep)
-    after = {r.uid: r.status for r in records.load(path)}
-    different = [r.place for r in records.load(path) if before[r.uid] != after[r.uid]]
-    assert different == [], f"{len(different)} 筆的狀態和地圖不一致"
+    path, before = restored(tmp_path, keep)
+    assert state(path) == before == reference(*range(1, keep + 1))
+    assert not_built(path) > 0
 
 
 @pytest.mark.parametrize("keep", [1, 2, 3])
 def test_5b_remaining_batches_can_be_applied(keep, tmp_path):
-    path, _, _ = rolled_back(tmp_path, keep)
-    for batch in range(keep + 1, 5):
-        apply(path, batch)
-    assert contents(path / "map") == reference(1, 2, 3, 4)["map"]
+    path, _ = restored(tmp_path, keep)
+    rebuild(path)
+    assert state(path) == reference(1, 2, 3, 4)
 
 
 def test_5c_rollback_to_an_older_translation(tmp_path):
-    """還原到改譯文之前的版本，再 apply 一次：不能說檔案被別的程式改過。"""
+    """還原到改譯文之前的狀態，再還原一次能回到改過之後。"""
     path = workspace(tmp_path)
-    apply(path, 2)
-    commit = git(path, "rev-parse", "HEAD")
+    first = rebuild(path, [2])
 
     def change(record):
         if record.raw_text_joined == "Chapter One":
@@ -731,42 +684,102 @@ def test_5c_rollback_to_an_older_translation(tmp_path):
             return True
 
     edit_records(path, change)
-    apply(path, 2)
-    rollback(path, commit)
-    sync_after_rollback(path)
-    apply(path, 2)
-    assert "第二版" in (path / INTRO).read_text(encoding="utf-8")
-
-
-@pytest.mark.parametrize("keep", [1, 2, 3])
-def test_5e_starting_again_from_batch_1_recovers(keep, tmp_path):
-    path, _, _ = rolled_back(tmp_path, keep)
-    for batch in (1, 2, 3, 4):
-        apply(path, batch)
-    assert state(path) == reference(1, 2, 3, 4)
-
-
-def test_5f_rollback_killed_before_the_records_are_updated(tmp_path):
-    path = workspace(tmp_path)
-    for batch in (1, 2, 3, 4):
-        apply(path, batch)
-    rollback(path)  # 還沒執行 sync_after_rollback 就中斷
-    assert main(["rollback", str(path)]) == 0
-    assert "patched" not in {r.status for r in records.load(path)}
-    for batch in (1, 2, 3, 4):
-        apply(path, batch)
-    assert state(path) == reference(1, 2, 3, 4)
+    rebuild(path, [2])
+    later = state(path)
+    restore(path, first.snapshot)
+    assert "第二版" not in built(path, INTRO).read_text(encoding="utf-8")
+    assert "第二版" not in {r.translation for r in records.load(path)}
+    restore(path, snapshots.list_all(path)[0].id)
+    assert "第二版" in built(path, INTRO).read_text(encoding="utf-8")
+    assert state(path) == later
 
 
 @pytest.mark.parametrize("keep", [1, 3])
-def test_5d_export_after_rollback(keep, tmp_path):
-    path, _, content = rolled_back(tmp_path, keep)
+def test_5d_export_after_restore(keep, tmp_path):
+    path, _ = restored(tmp_path, keep)
     assert validate(path).new_issues == []
-    exported = [(name, data) for name, data in contents(export(path)) if name != "stats"]
-    names = {name for name, _ in exported}
-    assert {name for name, data in content if data is not None} <= {
-        *names, *(f"{name}/{inner}" for name, data in exported if isinstance(data, list) for inner, _ in data)
-    }  # fmt: skip
+    never = workspace(tmp_path / "never")
+    rebuild(never, range(1, keep + 1))
+    assert contents(export(path)) == contents(export(never))
+
+
+@pytest.mark.parametrize("stage", ["replace", "half", "write:1", "ready", "swap"])
+def test_5f_a_killed_restore_is_finished_later(stage, tmp_path):
+    """還原到一半被強制結束：譯文不能新舊混在一起，再執行任何指令就會做完。"""
+    path = workspace(tmp_path)
+    first = rebuild(path, [2])
+    old = state(path)
+    edit_records(path, lambda r: r.raw_text_joined == "Chapter One" and (setattr(r, "translation", "第二版"), True))
+    glossary.save(path, [Term("Lantern", "燈籠", True)])
+    rebuild(path)
+    product_before = product(path)
+    Paused(tmp_path, stage, "restore", path, first.snapshot).kill()
+    ws.tidy(path)
+    assert product(path) == product_before
+    with ws.lock(path):
+        assert (path / records.STRINGS).read_bytes() == old["strings"]
+        assert (path / glossary.GLOSSARY).exists() is False or glossary.load(path) != [Term("Lantern", "燈籠", True)]
+    assert main(["build", str(path)]) == 0  # 沒有另外選批次，沿用快照當時的
+    assert state(path) == old and leftovers(path) == []
+    assert ws.read_build(path)["batches"] == [2]
+    rebuild(path)
+    assert ws.read_build(path)["batches"] == [1, 2, 3, 4]  # 還原做完之後，預設又是全部
+
+
+@pytest.mark.skipif(os.name != "nt", reason="只有 Windows 會鎖住開啟中的檔案")
+def test_5g_building_again_finishes_a_restore_blocked_by_the_game(tmp_path, capsys):
+    """還原時舊的成品被占用：照訊息關閉後再按一次產生，要得到快照當時的成品。"""
+    path = workspace(tmp_path)
+    first = rebuild(path, [2])
+    old = state(path)
+    rebuild(path)
+    with built(path, SHOP).open("rb"):
+        code, output = run_main(capsys, "restore", path, first.snapshot)
+    assert code == 1 and "再按一次產生" in output
+    assert run_main(capsys, "build", path)[0] == 0
+    assert state(path) == old
+
+
+def test_5h_disk_full_while_restoring(tmp_path, capsys):
+    """還原到一半磁碟滿：說明原因與下一步，仍能列出快照；清出空間後接著做完。"""
+    path = workspace(tmp_path)
+    first = rebuild(path, [2])
+    old = state(path)
+    edit_records(path, lambda r: r.raw_text_joined == "Chapter One" and (setattr(r, "translation", "第二版"), True))
+    rebuild(path)
+    complete = product(path)
+
+    def full():
+        raise OSError(28, "No space left on device")
+
+    for command in (["restore", path, first.snapshot], ["build", path], ["translate", path, "--engine", "fake"]):
+        with driver.installed("strings", full):
+            code, output = run_main(capsys, *command)
+        assert code == 1 and "磁碟空間不足" in output and "請清出空間" in output and "還原還沒做完" in output
+        assert product(path) == complete
+    with driver.installed("strings", full):
+        code, output = run_main(capsys, "snapshots", path)
+    assert code == 0 and first.snapshot in output
+    assert run_main(capsys, "build", path)[0] == 0
+    assert state(path) == old
+
+
+def test_5i_another_snapshot_can_be_used_when_a_restore_cannot_be_finished(tmp_path, capsys):
+    path = workspace(tmp_path)
+    first = rebuild(path, [2])
+    second = rebuild(path)
+    old = state(path)
+    edit_records(path, lambda r: r.raw_text_joined == "Chapter One" and (setattr(r, "translation", "第二版"), True))
+    third = rebuild(path)
+    edit_records(path, lambda r: r.raw_text_joined == "Chapter One" and (setattr(r, "translation", "第三版"), True))
+    interrupted("replace", lambda: restore(path, third.snapshot))
+    file = path / "snapshots/data" / f"{snapshots.get(path, third.snapshot).files[records.STRINGS]}.gz"
+    file.write_bytes(b"x")
+    code, output = run_main(capsys, "build", path)
+    assert code == 1 and "請選另一份" in output
+    assert run_main(capsys, "restore", path, second.snapshot)[0] == 0
+    assert state(path) == old and leftovers(path) == []
+    assert first.snapshot in [item.id for item in snapshots.list_all(path)]
 
 
 # ================================================================ 6 特殊或惡意的輸入
@@ -792,10 +805,14 @@ def whole_flow(source: Path, workspaces: Path) -> Path:
     path = scan(source, workspaces, "demo").path
     extract(path)
     translate(path, FakeEngine(), None)
-    for batch in (1, 2, 3, 4):
-        apply(path, batch)
-    assert validate(path).new_issues == []
+    assert rebuild(path).report.new_issues == []
     return path
+
+
+def written(path: Path) -> list[str]:
+    """寫進成品的原文。"""
+    uids = ws.read_build(path)["written"]
+    return [r.raw_text_joined for r in records.load(path) if r.uid in uids]
 
 
 UNSAFE = ["../evil.txt", "World/../../evil.txt", "/evil.txt", "C:/evil.txt", "C:evil.txt", "..\\evil.txt",
@@ -886,7 +903,7 @@ def test_6f_symbolic_link_entry_stays_a_plain_file(tmp_path):
         info.create_system, info.external_attr = 3, 0o120777 << 16
         file.writestr(info, "../../../outside")
     path = scan(source, tmp_path / "workspaces").path
-    assert not (path / "map/link").is_symlink() and (path / "map/link").read_bytes() == b"../../../outside"
+    assert not built(path, "map/link").is_symlink() and built(path, "map/link").read_bytes() == b"../../../outside"
     exported = export(path)
     assert contents(exported) == contents(source)
     with zipfile.ZipFile(exported) as file:
@@ -998,11 +1015,11 @@ REGIONS = {
 def test_6k_damaged_region_is_kept_and_the_rest_translated(case, tmp_path):
     data = REGIONS[case]()
     path = whole_flow(region_world(tmp_path, data), tmp_path / "workspaces")
-    after = (path / "map/region/r.0.0.mca").read_bytes()
+    after = built(path, "map/region/r.0.0.mca").read_bytes()
     if case in ("empty", "short_header"):
         assert after == data
         return
-    names = [r.raw_text_joined for r in records.load(path) if r.status == "patched"]
+    names = written(path)
     assert "Alpha Box" in names or case == "location_in_header" 
     assert any(r.reason == "damaged_chunk" for r in records.load(path)) 
     assert after[3 * 4096 : 4 * 4096] == data[3 * 4096 : 4 * 4096], "損壞的區塊要原樣保留"
@@ -1035,9 +1052,9 @@ def test_6l_overlapping_sectors(second, tmp_path):
         return True
 
     edit_records(path, change)
-    apply(path, 3)
+    rebuild(path, [3])
     print("validate 的新問題：", [issue.message for issue in validate(path).new_issues])
-    region = Region((path / "map/region/r.0.0.mca").read_bytes(), "r.0.0.mca", None)
+    region = Region(built(path, "map/region/r.0.0.mca").read_bytes(), "r.0.0.mca", None)
     after = dict(region.chunks())
     assert region.problems == [], "其中一個區塊被另一個蓋掉了"
     assert (second or "Beta Box").encode() in after[1]
@@ -1058,38 +1075,23 @@ def external_world(world: Path) -> None:
     (world / "region/c.0.-32.mcc").write_bytes(raw)
 
 
-def test_6m_external_chunk_applied_twice(tmp_path):
-    """重複執行 apply 的結果要相同；內容放在 .mcc 的區塊也一樣。"""
+def test_6m_external_chunk_built_twice(tmp_path):
+    """重複產生的結果要相同；內容放在 .mcc 的區塊也一樣。"""
     path = translated_workspace(MAP, tmp_path, external_world)
-    first = apply(path, 3)
+    first = rebuild(path, [3])
     assert first.failed == []
     assert "map/region/c.0.-32.mcc" in first.files
-    before = contents(path / "map")
-    second = apply(path, 3)
-    assert [r.raw_text_joined for r in second.failed] == []
-    assert contents(path / "map") == before
+    before = product(path)
+    ws.remove_tree(path / ws.BUILT)
+    assert rebuild(path, [3]).failed == []
+    assert product(path) == before
 
 
 def test_6n_external_chunk_with_the_next_batch(tmp_path):
     path = translated_workspace(MAP, tmp_path, external_world)
-    apply(path, 3)
-    assert [r.raw_text_joined for r in apply(path, 4).failed] == []
-    content = (path / "map/region/c.0.-32.mcc").read_bytes()
+    assert rebuild(path, [3, 4]).failed == []
+    content = built(path, "map/region/c.0.-32.mcc").read_bytes()
     assert b"Huge Vault" not in content and b"The vault opens" not in content
-
-
-def test_6o_external_chunk_with_an_edited_translation(tmp_path):
-    path = translated_workspace(MAP, tmp_path, external_world)
-    apply(path, 3)
-
-    def change(record):
-        if record.raw_text_joined == "Huge Vault":
-            record.translation = "新的金庫"
-            return True
-
-    edit_records(path, change)
-    apply(path, 3)
-    assert "新的金庫".encode() in (path / "map/region/c.0.-32.mcc").read_bytes()
 
 
 def pair_in_external_chunk(world: Path) -> None:
@@ -1113,15 +1115,14 @@ def pair_in_external_chunk(world: Path) -> None:
     path.write_bytes(raw.replace(old, new))
 
 
-@pytest.mark.parametrize("order", [(4,), (4, 4), (4, 3), (1, 2, 3, 4, 1, 2, 3, 4)])
+@pytest.mark.parametrize("order", [(4,), (3, 4), (1, 2, 3, 4)], ids=str)
 def test_6u_pair_in_an_external_chunk_stays_consistent(order, tmp_path):
-    """箱子裡的物品名稱與函式的比對條件，重複執行 apply 之後仍要一致，否則機關會壞掉。"""
+    """箱子裡的物品名稱與函式的比對條件，不論選了哪幾批都要一致，否則機關會壞掉。"""
     path = translated_workspace(MAP, tmp_path, pair_in_external_chunk)
-    for batch in order:
-        apply(path, batch)
+    rebuild(path, order)
     [name] = {r.translation for r in records.load(path) if r.raw_text_joined == "Silver Coin"}
-    gate = (path / "map/datapacks/extras/data/extras/function/gate.mcfunction").read_text(encoding="utf-8")
-    item = (path / "map/region/c.0.-32.mcc").read_bytes()
+    gate = built(path, "map/datapacks/extras/data/extras/function/gate.mcfunction").read_text(encoding="utf-8")
+    item = built(path, "map/region/c.0.-32.mcc").read_bytes()
     in_gate, in_item = "Silver Coin" not in gate, b"Silver Coin" not in item
     issues = [issue.message for issue in validate(path).new_issues]
     assert in_gate == in_item, f"函式已翻譯：{in_gate}，物品已翻譯：{in_item}；validate 的新問題：{issues}"
@@ -1133,9 +1134,9 @@ def test_6p_deep_nbt(depth, tmp_path):
                          + b"\x0a\x00\x01a" * depth + b"\x00" * (depth + 1) + b"\x00")  # fmt: skip
     data = region_bytes({0: chunk("Alpha Box"), 1: deep})
     path = whole_flow(region_world(tmp_path, data), tmp_path / "workspaces")
-    after = (path / "map/region/r.0.0.mca").read_bytes()
+    after = built(path, "map/region/r.0.0.mca").read_bytes()
     assert after[3 * 4096 :] == data[3 * 4096 :]
-    assert "Alpha Box" in [r.raw_text_joined for r in records.load(path) if r.status == "patched"]
+    assert "Alpha Box" in written(path)
 
 
 def _deep_text(form: str, depth: int) -> dict[str, bytes]:
@@ -1157,7 +1158,7 @@ def _deep_text(form: str, depth: int) -> dict[str, bytes]:
 def test_6q_deep_text_does_not_stop_everything(form, depth, tmp_path):
     source = make_zip(tmp_path / "map.zip", _deep_text(form, depth))
     path = whole_flow(source, tmp_path / "workspaces")
-    assert "Hello there" in [r.raw_text_joined for r in records.load(path) if r.status == "patched"]
+    assert "Hello there" in written(path)
 
 
 def test_6r_several_worlds(tmp_path):
@@ -1185,24 +1186,15 @@ def with_git_files(world: Path) -> None:
 def test_6s_git_files_in_the_map_do_not_matter(tmp_path):
     path = translated_workspace(MAP, tmp_path, with_git_files)
     [source] = (tmp_path / "source").iterdir()
-    for file, stored in map_files(path).items():
-        assert baseline_file(path, stored) == stored.read_bytes(), file
     assert contents(export(path)) == contents(source)
     shutil.rmtree(path / "out")
-    for batch in (1, 2, 3, 4):
-        apply(path, batch)
-    assert git(path, "status", "--porcelain", "--ignored", "--", "map", "l10n") == ""
-    changed = export(path)
-    before, after = dict(contents(source)), dict(contents(changed))
+    rebuild(path)
+    before, after = dict(contents(source)), dict(contents(export(path)))
     assert {n for n in before if n.startswith(".git") and before[n] != after[n]} == set()
-    shutil.rmtree(path / "out")
-    rollback(path)
-    sync_after_rollback(path)
-    assert contents(export(path)) == contents(source)
 
 
 def test_6t_server_baseline_ignores_gitattributes(tmp_path):
-    """validate --server 的原圖用 git archive 取出；地圖的 export-ignore、export-subst 不能影響它。"""
+    """validate --server 的原圖不能受地圖裡的 export-ignore、export-subst 影響。"""
     path = translated_workspace(MAP, tmp_path, with_git_files)
     [source] = (tmp_path / "source").iterdir()
     ws.export_world(path, tmp_path / "original", original=True)
@@ -1222,7 +1214,7 @@ def test_7a_existing_output_is_not_overwritten(form, tmp_path, capsys):
     path = scan(source, tmp_path / "workspaces", "demo").path
     first = export(path)
     before = contents(first)
-    for extra in ([], ["--out", first], ["--out", source], ["--out", path / "map"]):
+    for extra in ([], ["--out", first], ["--out", source], ["--out", path / "original"]):
         code, output = run_main(capsys, "export", path, *extra)
         assert code == 1 and "已經有東西" in output
     assert contents(first) == before
@@ -1257,8 +1249,7 @@ def test_7c_files_added_later_land_in_the_same_folder(tmp_path):
     """世界資料夾名稱沒有 UTF-8 標示時，新增的檔案（例如 .mcc）要用相同的位元組，解壓後才會在同一個資料夾。"""
     source = russian(tmp_path)
     path = scan(source, tmp_path / "workspaces").path
-    (path / "map/region").mkdir()
-    (path / "map/region/c.0.0.mcc").write_bytes(b"new")
+    put_product(path, {"map/region/c.0.0.mcc": b"new"})
     names = raw_names(export(path))
     assert {name.split(b"/")[0] for name, _ in names} == {"Карта".encode("cp866")}
 
@@ -1292,11 +1283,58 @@ def test_7e_long_names_in_a_folder_map(tmp_path):
         shutil.rmtree(short)
 
 
+def test_7g_a_killed_export_with_long_names_does_not_block_the_next_one(tmp_path):
+    """匯出到一半被強制結束，暫存裡有超過 260 字的路徑：之後的指令要能清掉它。"""
+    source = Path(tempfile.mkdtemp(prefix="n"))
+    try:
+        save_level(source / "level.dat", "Test", 4440, "1.21.8")
+        folder = source / ("d" * 60)
+        folder.mkdir()
+        (folder / ("n" * (250 - len(str(folder.resolve())) - 5) + ".txt")).write_bytes(b"x")
+        path = scan(source, tmp_path / "workspaces-with-a-longer-name", "demo").path
+    finally:
+        ws.remove_tree(source)
+    assert cli("extract", path).returncode == 0
+    assert cli("build", path).returncode == 0
+    Paused(tmp_path, "exported", "export", path).kill()
+    [left] = (path / "out").iterdir()
+    assert left.name.startswith(".tmp-")
+    assert max(len(str(item)) for item in ws._long(left).rglob("*")) > 264
+    for command in ("build", "validate", "export"):
+        result = cli(command, path)
+        assert result.returncode == 0, result.stderr
+    assert not left.exists()
+
+
+@pytest.mark.parametrize("damage", ["original", "edited", "deleted", "added", "build_json"])
+def test_7h_a_changed_original_or_product_is_not_exported(damage, tmp_path, capsys):
+    """原圖或成品被別的程式動過時不匯出，也不能悄悄改用英文原檔。"""
+    path = workspace(tmp_path)
+    rebuild(path)
+    target = built(path, SHOP)
+    if damage == "original":
+        target = path / ws.ORIGINAL / SHOP
+        target.chmod(0o600)
+    if damage == "deleted":
+        target.unlink()
+    elif damage == "added":
+        target.with_name("extra.mcfunction").write_text("say hi")
+    elif damage == "build_json":
+        (path / ws.BUILT / ws.BUILD).write_text("{")
+    else:
+        target.write_text("say tampered")
+    code, output = run_main(capsys, "export", path)
+    assert code == 1 and ("重新匯入" if damage == "original" else "重新產生") in output
+    assert not (path / "out").exists() or not list((path / "out").iterdir())
+    if damage != "original":
+        assert run_main(capsys, "build", path)[0] == 0
+        assert run_main(capsys, "export", path)[0] == 0
+
+
 def test_7f_untranslated_text_is_mentioned_on_export(tmp_path):
     """有譯文還沒寫入（例如漏跑第 4 批）時，匯出要提醒。"""
     path = workspace(tmp_path)
-    for batch in (1, 2, 3):
-        apply(path, batch)
+    rebuild(path, [1, 2, 3])
     result = cli("export", path)
     assert warned(result.returncode, result.stdout + result.stderr), result.stdout
 

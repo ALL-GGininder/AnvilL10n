@@ -8,19 +8,20 @@ from collections.abc import Sequence
 from contextlib import nullcontext
 from pathlib import Path
 
-from anvill10n import __version__, glossary, records, visual
+from anvill10n import __version__, glossary, records, snapshots, visual
+from anvill10n.build import BuildResult, CheckFailed, build, not_built, restore
 from anvill10n.engines import CONFIG, Engine, EngineError, FakeEngine, GeminiEngine, load_settings
 from anvill10n.extract import extract
 from anvill10n.media import pictures
 from anvill10n.media.ocr import OcrUnavailable, WindowsOcr
-from anvill10n.patch import BATCHES, apply, sync_after_rollback
+from anvill10n.patch import BATCHES
 from anvill10n.profiles import UnsupportedVersion, release_for
 from anvill10n.progress import Progress
 from anvill10n.server import MinecraftNotFound, ServerError
 from anvill10n.servercheck import check_server, heal
 from anvill10n.translate import suggest_terms, translate
-from anvill10n.validate import REPORT, validate
-from anvill10n.workspace import BASELINE, WorkspaceError, commit, export, lock, read_manifest, rollback, scan
+from anvill10n.validate import REPORT, Report, validate
+from anvill10n.workspace import WorkspaceError, build_lock, describe, export, lock, read_manifest, scan, tidy
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -42,7 +43,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     command.add_argument("workspace", type=Path)
     command.set_defaults(run=_extract)
 
-    command = commands.add_parser("glossary", help="列出地圖的專有名詞，並鎖定已填好的譯名")
+    command = commands.add_parser("glossary", help="列出地圖的名稱表，並鎖定已填好的譯名")
     command.add_argument("workspace", type=Path)
     command.add_argument("--set", nargs=2, action="append", default=[], metavar=("原文", "譯名"), help="填入譯名")
     command.add_argument("--lock", action="store_true", help="確認並鎖定所有已填的譯名與已翻好的名稱")
@@ -57,43 +58,50 @@ def main(argv: Sequence[str] | None = None) -> int:
     _engine_options(command)
     command.set_defaults(run=_translate)
 
-    command = commands.add_parser("apply", help="把譯文寫進地圖")
+    command = commands.add_parser("build", help="從原圖重新產生漢化後的地圖，並檢查一次")
     command.add_argument("workspace", type=Path)
     batches = "；".join(f"{number}：{name}" for number, name in BATCHES.items())
-    command.add_argument("--batch", type=int, required=True, choices=BATCHES, help=batches)
-    command.set_defaults(run=_apply)
+    command.add_argument(
+        "--batches", type=int, nargs="+", choices=BATCHES, metavar="N",
+        help=f"這次要包含哪幾批，預設全部；上次還原沒有做完時，預設是還原的那幾批。{batches}",
+    )  # fmt: skip
+    command.set_defaults(run=_build, locks=False)
 
     command = commands.add_parser("validate", help="檢查漢化後的地圖")
     command.add_argument("workspace", type=Path)
     command.add_argument("--server", action="store_true", help="另外用測試伺服器載入地圖，比對原圖的記錄檔")
     command.add_argument("--fix", action="store_true", help="把造成伺服器錯誤的譯文退回重翻（搭配 --server）")
     _engine_options(command)
-    command.set_defaults(run=_validate)
+    command.set_defaults(run=_validate, locks=False)
 
     command = commands.add_parser("visual", help="列出需要人工看過的排版、字型、圖片與音訊")
     command.add_argument("workspace", type=Path)
     command.add_argument("--no-images", action="store_true", help="不檢查圖片裡的英文")
     command.set_defaults(run=_visual)
 
-    command = commands.add_parser("media", help="把圖片裡的英文重畫成中文；要由你逐張確認才會寫入")
+    command = commands.add_parser("media", help="把圖片裡的英文重畫成中文；你逐張確認過的，產生地圖時會寫入")
     command.add_argument("workspace", type=Path)
     command.add_argument(
-        "step", choices=["prepare", "translate", "render", "approve", "apply"],
-        help="prepare 建立清單；translate 翻譯；render 產生候選圖；approve 確認；apply 寫入確認過的",
+        "step", choices=["prepare", "translate", "render", "approve"],
+        help="prepare 建立清單；translate 翻譯；render 產生候選圖；approve 確認",
     )  # fmt: skip
     command.add_argument("ids", nargs="*", help="approve 要確認的圖片編號")
     _engine_options(command)
     command.set_defaults(run=_media)
 
-    command = commands.add_parser("export", help="把工作區匯出成原本的形式")
+    command = commands.add_parser("export", help="把漢化後的地圖匯出成原本的形式")
     command.add_argument("workspace", type=Path)
     command.add_argument("--out", type=Path, help="匯出位置；預設在工作區的 out 資料夾")
-    command.set_defaults(run=_export)
+    command.set_defaults(run=_export, locks=False)
 
-    command = commands.add_parser("rollback", help="把地圖內容還原到先前的版本")
+    command = commands.add_parser("snapshots", help=f"列出快照；每次 build 存一份，保留最近 {snapshots.MAX_SNAPSHOTS} 份")
     command.add_argument("workspace", type=Path)
-    command.add_argument("--to", default=BASELINE, help="commit 或標籤；預設是剛匯入時的狀態")
-    command.set_defaults(run=_rollback)
+    command.set_defaults(run=_snapshots, locks=False)
+
+    command = commands.add_parser("restore", help="換回快照當時的譯文、名稱、圖片與批次，並重新產生地圖")
+    command.add_argument("workspace", type=Path)
+    command.add_argument("id", help="快照的編號，見 snapshots")
+    command.set_defaults(run=_restore, locks=False)
 
     command = commands.add_parser("serve", help="啟動 MCP 伺服器，讓工具包或 AI 助理使用（透過標準輸入輸出）")
     command.add_argument(
@@ -117,10 +125,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     workspace = getattr(arguments, "workspace", None)
     try:
-        with lock(workspace) if workspace else nullcontext():
+        if workspace:
+            read_manifest(workspace)
+            tidy(workspace)
+        # build 等指令自己決定什麼時候鎖住譯文，其他的從頭到尾都鎖住
+        with lock(workspace) if workspace and getattr(arguments, "locks", True) else nullcontext():
             arguments.run(arguments)
     except (WorkspaceError, UnsupportedVersion, EngineError, ServerError, MinecraftNotFound, OcrUnavailable) as error:
-        print(f"錯誤：{error}", file=sys.stderr)
+        message = str(error)
+        if isinstance(error, CheckFailed):
+            _show_report(workspace, error.report)
+            message = message.split("\n")[0]  # 後面是問題的清單，上面已經列過
+        print(f"錯誤：{message}", file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(f"錯誤：{describe(error)}", file=sys.stderr)
         return 1
     return 0
 
@@ -183,16 +202,15 @@ def _glossary(arguments: argparse.Namespace) -> None:
     if arguments.lock:
         progress.lock_terms()
     progress.save()
-    commit(workspace, "glossary: 更新名詞表")
     names = progress.names
     for term in [*progress.terms.values(), *(glossary.Term(name) for name in names if name not in progress.terms)]:
         name = names.get(term.source)
-        target = term.target or (name and name.target)  # 名稱可能已經翻好，還沒寫進名詞表
+        target = term.target or (name and name.target)  # 名稱可能已經翻好，還沒寫進名稱表
         state = "已鎖定" if term.locked else "未確認" if target else "未填"
         target = "保留原文" if target == term.source else target
         count = term.count or (len(name.records) if name else 0)
         print(f"  {count:4}  {term.source} → {target or '？'}（{state}）")
-    print(f"名詞表：{workspace / glossary.GLOSSARY}")
+    print(f"名稱表：{workspace / glossary.GLOSSARY}")
 
 
 def _translate(arguments: argparse.Namespace) -> None:
@@ -207,15 +225,31 @@ def _translate(arguments: argparse.Namespace) -> None:
         raise EngineError("額度用完，已完成的部分都已存檔；額度重置後重跑同一個指令會接續")
 
 
-def _apply(arguments: argparse.Namespace) -> None:
-    result = apply(arguments.workspace, arguments.batch)
-    print(f"第 {arguments.batch} 批：寫入 {result.patched} 筆，更新 {len(result.files)} 個檔案")
-    for record in result.failed:
-        print(f"  無法組回，保留原文 {record.place}：{record.raw_text_joined[:60]}")
+def _build(arguments: argparse.Namespace) -> None:
+    _show_build(arguments.workspace, build(arguments.workspace, arguments.batches))
+
+
+def _show_build(workspace: Path, result: BuildResult) -> None:
+    batches = "、".join(map(str, result.batches)) or "0"
+    print(f"第 {batches} 批：寫入 {result.written} 筆譯文，更新 {len(result.files)} 個檔案（{result.seconds} 秒）")
+    for item in result.kept_english[:20]:
+        print(f"  保留英文 {item['name'][:60]}：{item['reason']}")
+    if len(result.kept_english) > 20:
+        print(f"  ……另有 {len(result.kept_english) - 20} 項")
+    _show_report(workspace, result.report)
 
 
 def _validate(arguments: argparse.Namespace) -> None:
-    report = validate(arguments.workspace)
+    with build_lock(arguments.workspace):
+        report = validate(arguments.workspace)
+    _show_report(arguments.workspace, report)
+    if report.new_issues:
+        raise WorkspaceError("檢查沒有通過")
+    if arguments.server:
+        _validate_on_server(arguments)
+
+
+def _show_report(workspace: Path, report: Report) -> None:
     print("狀態：" + "、".join(f"{status} {count}" for status, count in report.counts.items()))
     existing = len(report.issues) - len(report.new_issues)
     print(f"新問題 {len(report.new_issues)} 個，原圖就有的問題 {existing} 個")
@@ -228,11 +262,7 @@ def _validate(arguments: argparse.Namespace) -> None:
     reasons = Counter((item["status"], item["reason"]) for item in report.untranslated)
     for (status, reason), count in reasons.most_common():
         print(f"  未寫入譯文 {count} 筆：{status}" + (f"（{reason}）" if reason else ""))
-    print(f"完整報告：{arguments.workspace / REPORT}")
-    if report.new_issues:
-        raise WorkspaceError("檢查沒有通過")
-    if arguments.server:
-        _validate_on_server(arguments)
+    print(f"完整報告：{workspace / REPORT}")
 
 
 def _validate_on_server(arguments: argparse.Namespace) -> None:
@@ -284,13 +314,10 @@ def _media(arguments: argparse.Namespace) -> None:
             if item.warning:
                 print(f"      注意：{item.warning}")
         print("請逐張看過，再用 media approve 加上編號確認")
-    elif arguments.step == "approve":
+    else:
         if not arguments.ids:
             raise WorkspaceError("請列出要確認的圖片編號")
-        print(f"已確認 {len(pictures.approve(workspace, arguments.ids))} 張")
-    else:
-        files = pictures.apply(workspace)
-        print(f"寫入 {len(files)} 張確認過的圖片")
+        print(f"已確認 {len(pictures.approve(workspace, arguments.ids))} 張；下次 build 會寫入地圖")
 
 
 def _serve(arguments: argparse.Namespace) -> None:
@@ -301,9 +328,17 @@ def _serve(arguments: argparse.Namespace) -> None:
 
 def _export(arguments: argparse.Namespace) -> None:
     print(f"已匯出：{export(arguments.workspace, arguments.out)}")
+    if (arguments.workspace / records.STRINGS).exists() and (waiting := not_built(arguments.workspace)):
+        print(f"注意：有 {waiting} 筆譯文還沒寫入這份地圖；要包含它們，請先執行 build 再匯出")
 
 
-def _rollback(arguments: argparse.Namespace) -> None:
-    revision = rollback(arguments.workspace, arguments.to)
-    sync_after_rollback(arguments.workspace)
-    print(f"已還原到 {arguments.to}" if revision else "內容相同，不需要還原")
+def _snapshots(arguments: argparse.Namespace) -> None:
+    for item in snapshots.list_all(arguments.workspace):
+        batches = "、".join(map(str, item.batches))
+        print(f"  {item.id}  {item.time}  {item.note}（第 {batches} 批，已翻譯 {item.translated} 筆）")
+
+
+def _restore(arguments: argparse.Namespace) -> None:
+    result = restore(arguments.workspace, arguments.id)
+    print(f"已還原成快照 {arguments.id}；還原前的狀態也存成了快照，可以再換回來")
+    _show_build(arguments.workspace, result)

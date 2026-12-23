@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -20,9 +20,7 @@ from anvill10n.records import PLACEHOLDER, Record
 from anvill10n.refgraph import PAIR_KINDS, ReferenceGraph, swap_site
 from anvill10n.textcomp import ComponentError
 from anvill10n.textcomp.model import TextFormat
-from anvill10n.workspace import (
-    WorkspaceError, changed_since_baseline, commit, finish_change, map_files, read_manifest,
-)  # fmt: skip
+from anvill10n.workspace import locate, map_files, read_manifest, verify_original
 
 _CHINESE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]")
 _LETTERS = re.compile(r"[A-Za-z\u00c0-\u024f]+")
@@ -64,12 +62,8 @@ class ExtractResult:
 
 
 def extract(workspace: Path) -> ExtractResult:
-    """抽取文字並存檔。先前已有的譯文會保留。"""
-    read_manifest(workspace)  # 不是工作區時，在這裡就說清楚
-    if changed := changed_since_baseline(workspace):
-        raise WorkspaceError(
-            f"地圖內容和剛匯入時不同（{len(changed)} 個檔案，例如 {changed[0]}），請先執行 rollback 再抽取"
-        )
+    """從原圖抽取文字並存檔。先前已有的譯文會保留。"""
+    verify_original(workspace)
     result = Extractor(workspace).run()
     if (workspace / records.STRINGS).exists():
         _keep_translations(result.records, records.load(workspace))
@@ -77,8 +71,6 @@ def extract(workspace: Path) -> ExtractResult:
     content = {"calls": result.calls, "references": result.references, "pairs": result.pairs}
     graph = json.dumps(content, ensure_ascii=False, indent=1)
     records.write_atomic(workspace / GRAPH, f"{graph}\n".encode())
-    commit(workspace, f"extract: {len(result.records)} 筆文字")
-    finish_change(workspace)  # 地圖和匯入時相同，沒有寫到一半的內容
     return result
 
 
@@ -97,21 +89,23 @@ def _keep_translations(new: list[Record], old: list[Record]) -> None:
         return record.translation is not None or settled or by_hand
 
     done = {record.uid: record for record in old if is_settled(record)}
+    separate = {record.uid for record in old if record.separate}
     for record in new:
+        record.separate = record.uid in separate and record.risk != "LOGIC_BOUND"
         previous = done.get(record.uid)
         # skip 的文字使用者可以自己填譯文；其他狀態（例如 logic_bound）改了也寫不進去
         if previous and previous.markup == record.markup and record.status in (records.PENDING, records.SKIP):
             record.translation = previous.translation
-            # 地圖已經還原成原文，所以先前寫入過的也要重新寫入
-            patched = previous.status == records.PATCHED
-            record.status = records.TRANSLATED if patched else previous.status
-            record.reason = previous.reason
+            record.status, record.reason = previous.status, previous.reason
             record.by, record.confirmed = previous.by, previous.confirmed
 
 
 class Extractor:
-    def __init__(self, workspace: Path) -> None:
+    """讀取原圖；built 有值時改讀成品，成品裡沒有的檔案仍用原圖。"""
+
+    def __init__(self, workspace: Path, built: Path | None = None) -> None:
         manifest = read_manifest(workspace)
+        self.workspace, self.built = workspace, built
         self.files = map_files(workspace)
         self.profile: Profile = next(p for p in PROFILES if p.id == manifest["profile"])
         self.release: Release = release_for(manifest["data_version"])
@@ -160,8 +154,14 @@ class Extractor:
             return False
         return True
 
+    def path(self, file: str) -> Path:
+        return locate(self.workspace, self.files[file], self.built)
+
+    def read_bytes(self, file: str) -> bytes:
+        return self.path(file).read_bytes()
+
     def read(self, file: str) -> str:
-        return self.files[file].read_bytes().decode("utf-8")
+        return self.read_bytes(file).decode("utf-8")
 
     # ------------------------------------------------------------ 各種來源
 
@@ -217,7 +217,7 @@ class Extractor:
     def model_files(self, pack: Pack) -> list[str]:
         """資源包裡依物品內容選擇模型的檔案。"""
         files = [file for name, file in pack.files.items() if itemmodel.FILE.fullmatch(name)]
-        return [file for file in files if self.files[file].exists() and b"component" in self.files[file].read_bytes()]
+        return [file for file in files if b"component" in self.read_bytes(file)]
 
     def _function(self, file: str, function: str) -> Iterator[Record]:
         source = _Source(self, file, "mcfunction", f"函式 {function}")
@@ -264,7 +264,7 @@ class Extractor:
 
     def _world(self, result: ExtractResult) -> Iterator[Record]:
         inactive = {file for pack in self.packs for file in pack.ignored}
-        for file, path in sorted(self.files.items()):
+        for file in sorted(self.files):
             kind = world.source_type(file, self.profile)
             if kind is None or file in inactive or file.startswith("@packs/"):
                 continue
@@ -273,7 +273,7 @@ class Extractor:
                     result.ignored.append(file)
                     continue
             source = _Source(self, file, kind, "", decode=False)
-            container = self.open_container(file, path.read_bytes())
+            container = self.open_container(file, self.read_bytes(file))
             for chunk, data in container.items():
                 if kind in ("region", "entities") and not world.may_have_text(data):
                     continue
@@ -281,13 +281,18 @@ class Extractor:
             for chunk, message in container.problems:
                 yield source.damaged(chunk, message)
 
-    def open_container(
-        self, file: str, data: bytes, read: Callable[[str], bytes] | None = None
-    ) -> NbtFile | RegionFile:
-        """read 讀取同資料夾的 .mcc 檔，參數是工作區裡的檔案；省略時讀目前的內容。"""
+    def open_container(self, file: str, data: bytes) -> NbtFile | RegionFile:
+        """data 是 file 的內容；同資料夾的 .mcc 檔也從同一份地圖讀取。"""
         folder = file.rpartition("/")[0]
-        read = read or (lambda external: self.files[external].read_bytes())
-        return open_container(Path(file).name, data, lambda name: read(f"{folder}/{name}"))
+
+        def read(name: str) -> bytes:
+            if f"{folder}/{name}" in self.files:
+                return self.read_bytes(f"{folder}/{name}")
+            # 譯文變長後新增的檔案，原圖裡沒有
+            beside = self.files[file].rpartition("/")[0]
+            return locate(self.workspace, f"{beside}/{name}", self.built).read_bytes()
+
+        return open_container(Path(file).name, data, read)
 
     def _nbt(self, source: "_Source", kind: str, chunk: int, data: bytes) -> Iterator[Record]:
         try:
@@ -361,7 +366,7 @@ class _Source:
         self.file = file
         self.source_type = source_type
         self.hint = hint
-        data = extractor.files[file].read_bytes()
+        data = extractor.read_bytes(file)
         self.sha256 = records.sha256(data)
         self.text = None
         if not decode:

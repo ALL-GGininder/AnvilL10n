@@ -144,13 +144,13 @@ def differing(found):
 
 @pytest.fixture(scope="module")
 def shared(tmp_path_factory):
-    """依序套用四批，記下每一步之後的內容與 validate 的結果。"""
+    """依序多選一批，記下每一步之後的內容與 validate 的結果。"""
     run = Run(folder(tmp_path_factory, "shared"), **shared_content())
     run.steps = {}
     run.before = run.export()
     run.translate()
     for batch in (1, 2, 3, 4):
-        run.apply(batch)
+        run.build(*range(1, batch + 1))
         code = run.validate()
         run.steps[batch] = {"world": run.export(), "code": code, "issues": run.new_issues}
     return run
@@ -180,7 +180,7 @@ class Varied(FakeEngine):
 def shared_varied(tmp_path_factory):
     run = Run(folder(tmp_path_factory, "varied"), **shared_content())
     translate(run.workspace, Varied(), None)
-    return run.apply().export()
+    return run.build().export()
 
 
 def test_a2_identical_books_stay_identical(tmp_path):
@@ -194,7 +194,7 @@ def test_a2_identical_books_stay_identical(tmp_path):
                   'sell:{id:"minecraft:emerald",count:1}}]}}' % (book % "")],
     )  # fmt: skip
     translate(run.workspace, Varied(), None)
-    final = run.apply().export()
+    final = run.build().export()
     [given] = values(final["region/r.0.0.mca"], "written_book_content")
     [wanted] = values(final["entities/r.0.0.mca"], "written_book_content")
     assert given == wanted
@@ -227,10 +227,10 @@ def test_a2b_partial_batches_are_consistent_or_reported(shared, batch):
     assert not split or step["issues"], f"不一致但沒有警告：{split}"
 
 
-@pytest.mark.parametrize("again", ["apply", "translate_then_apply"])
+@pytest.mark.parametrize("again", ["build", "translate_then_build"])
 def test_a2c_editing_one_translation_is_caught(tmp_path, again):
     """依 usage.md 的說明只改一筆譯文，再重新套用。"""
-    run = Run(tmp_path, **shared_content()).translate().apply()
+    run = Run(tmp_path, **shared_content()).translate().build()
     found = run.records()
     [record] = [
         r for r in found
@@ -238,9 +238,9 @@ def test_a2c_editing_one_translation_is_caught(tmp_path, again):
     ]  # fmt: skip
     record.translation = "符文碎片"
     records.save(run.workspace, found)
-    if again == "translate_then_apply":
+    if again == "translate_then_build":
         run.translate()
-    run.apply()
+    run.build()
     code = run.validate()
     groups = differing(names_in(run.export(), 0))
     assert len(groups) == 1 or code != 0, f"不一致但 validate 通過：{groups}"
@@ -248,13 +248,13 @@ def test_a2c_editing_one_translation_is_caught(tmp_path, again):
 
 def test_a2c_editing_every_record_works(tmp_path):
     """避開問題的做法：同名的每一筆都改成相同的譯文。"""
-    run = Run(tmp_path, **shared_content()).translate().apply()
+    run = Run(tmp_path, **shared_content()).translate().build()
     found = run.records()
     for record in found:
         if record.raw_text_joined == PLAIN_NAME:
             record.translation = "符文碎片"
     records.save(run.workspace, found)
-    run.apply()
+    run.build()
     assert set(differing(names_in(run.export(), 0))) == {'{"text": "符文碎片"}'}
 
 
@@ -268,14 +268,14 @@ def pair_after_editing(tmp_path, times):
             '{id:"minecraft:oak_sign",x:2,y:1,z:1,front_text:{messages:["Keys are inside","","",""]}}',
         ],
         data={f"{FN}/key.mcfunction": 'give @s paper[custom_name="Pearl Key"]\nclear @s paper[custom_name="Pearl Key"] 1\n'},
-    ).translate().apply()  # fmt: skip
+    ).translate().build()  # fmt: skip
     found = run.records()
     [record] = [r for r in found if r.source_type == "region" and r.kind == "item_name"]
     assert record.risk == "LOGIC_BOUND"
     record.translation = "珍珠鑰匙"
     records.save(run.workspace, found)
     for _ in range(times):
-        run.apply()
+        run.build()
     run.exit_code, final = run.validate(), run.export()
     give, clear = final[f"datapacks/gap/{FN}/key.mcfunction"].splitlines()
     [chest_name] = values(final["region/r.0.0.mca"], "custom_name")
@@ -328,7 +328,7 @@ def test_a2d_the_key_still_opens_the_vault(tmp_path, source):
     run = Run(tmp_path, **KEY_SOURCES[source]).complete()
     [vault] = values(run.final["region/r.0.0.mca"], "custom_name")
     others = [text for file, text in run.final.items() if file.startswith("datapacks/") and "/data/" in file]
-    given = re.findall(r'(?:custom_name"?|name)"?\s*[=:]\s*"([^"]*)"(?=[\]}},])', " ".join(map(dump, others)))
+    given = re.findall(r'(?:custom_name"?|name)"?\s*[=:]\s*"([^"]*)"(?=\s*[\]}},])', " ".join(map(dump, others)))
     given = [name for name in given if not name.startswith("minecraft:")] or re.findall(r"Pearl Key", " ".join(others))
     assert given and set(given) == {vault}, f"寶庫要 {vault}，玩家拿到 {set(given)}"
 

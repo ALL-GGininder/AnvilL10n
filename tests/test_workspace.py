@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 from build_maps import IDS, build, save_level, zip_folder
-from helpers import contents, git
+from helpers import contents, put_product
 
 from anvill10n import workspace as ws
 from anvill10n.cli import main
 from anvill10n.profiles import UnsupportedVersion
-from anvill10n.workspace import WorkspaceError, commit, export, read_manifest, rollback, scan
+from anvill10n.workspace import WorkspaceError, export, read_manifest, scan
 
 
 def snapshot(path: Path) -> dict:
@@ -68,30 +68,35 @@ def test_round_trip_is_identical(map_id, form, tmp_path, workspaces):
 def test_packs_are_unpacked_and_recorded(world, workspaces):
     result = scan(world, workspaces, "demo")
     assert result.path == workspaces / "demo"
-    assert (result.path / "map/datapacks/quest.zip/pack.mcmeta").is_file()
-    assert (result.path / "map/resources.zip/assets/quest/lang/en_us.json").is_file()
+    assert (result.path / "original/map/datapacks/quest.zip/pack.mcmeta").is_file()
+    assert (result.path / "original/map/resources.zip/assets/quest/lang/en_us.json").is_file()
     manifest = read_manifest(result.path)
     assert manifest["name"] == "§6The Lost Lantern"
     assert (manifest["profile"], manifest["data_version"]) == ("component_snbt", 4440)
-    assert git(result.path, "log", "--format=%s") == "baseline: 匯入原始地圖"
-    assert git(result.path, "status", "--porcelain") == ""
-    assert git(result.path, "tag") == "baseline"
+    assert sorted(path.name for path in result.path.iterdir()) == ["l10n", "original"]
 
 
-def test_edits_additions_and_deletions_are_exported(world, workspaces):
+def test_the_original_is_read_only(world, workspaces):
     path = scan(world, workspaces, "demo").path
-    lang = path / "map/resources.zip/assets/quest/lang"
-    (lang / "zh_tw.json").write_text('{"quest.hint": "往北邊的煙走。"}', encoding="utf-8")
-    (lang / "en_us.json").write_text("{}")
-    (path / "map/new.txt").write_text("added")
-    (path / "map/datapacks/extras/pack.mcmeta").unlink()
+    with pytest.raises(PermissionError):
+        (path / "original/map/level.dat").write_bytes(b"x")
+    ws.remove_tree(path)  # 刪除工作區時不受影響
+    assert not path.exists()
+
+
+def test_the_product_replaces_and_adds_files(world, workspaces):
+    path = scan(world, workspaces, "demo").path
+    lang = "map/resources.zip/assets/quest/lang"
+    put_product(path, {
+        f"{lang}/zh_tw.json": '{"quest.hint": "往北邊的煙走。"}'.encode(), f"{lang}/en_us.json": b"{}", "map/new.txt": b"added",
+    })  # fmt: skip
 
     exported = export(path)
     with zipfile.ZipFile(exported / "resources.zip") as pack:
         assert json.loads(pack.read("assets/quest/lang/zh_tw.json")) == {"quest.hint": "往北邊的煙走。"}
         assert pack.read("assets/quest/lang/en_us.json") == b"{}"
     assert (exported / "new.txt").read_text() == "added"
-    assert not (exported / "datapacks/extras/pack.mcmeta").exists()
+    assert (exported / "level.dat").read_bytes() == (world / "level.dat").read_bytes()
 
 
 def test_zip_attributes_are_kept(tmp_path, workspaces):
@@ -112,7 +117,7 @@ def test_zip_attributes_are_kept(tmp_path, workspaces):
 
 
 def test_awkward_names_survive(tmp_path, workspaces):
-    """Windows 或 git 放不下的檔名，匯出後仍與原檔相同。"""
+    """Windows 放不下的檔名，匯出後仍與原檔相同。"""
     pack = make_zip(
         tmp_path / "pack.zip",
         {
@@ -137,7 +142,6 @@ def test_awkward_names_survive(tmp_path, workspaces):
     source = make_zip(tmp_path / "map.zip", files)
     result = scan(source, workspaces)
     assert result.warnings == []
-    assert git(result.path, "status", "--porcelain", "--ignored") == ""
     assert contents(export(result.path)) == contents(source)
 
 
@@ -159,7 +163,7 @@ def test_non_utf8_names_keep_their_bytes(tmp_path, workspaces):
 def test_backslash_separators_are_accepted(tmp_path, workspaces):
     source = make_zip(tmp_path / "map.zip", {"World\\datapacks\\a.txt": b"text"})
     path = scan(source, workspaces).path
-    assert (path / "map/datapacks/a.txt").read_bytes() == b"text"
+    assert (path / "original/map/datapacks/a.txt").read_bytes() == b"text"
 
 
 def test_unreadable_pack_is_kept_with_a_warning(world, workspaces):
@@ -342,10 +346,10 @@ def test_bad_workspace_name_is_refused(name, world, workspaces):
 
 def test_nothing_is_overwritten(world, workspaces):
     path = scan(world, workspaces, "demo").path
-    before = snapshot(path / "map")
+    before = snapshot(path / "original")
     with pytest.raises(WorkspaceError, match="已經存在"):
         scan(world, workspaces, "demo")
-    assert snapshot(path / "map") == before
+    assert snapshot(path / "original") == before
     export(path)
     with pytest.raises(WorkspaceError, match="已經有東西"):
         export(path)
@@ -353,67 +357,26 @@ def test_nothing_is_overwritten(world, workspaces):
         export(path, world)
 
 
-# ---------------------------------------------------------------- 還原
+# ---------------------------------------------------------------- 核對原圖
 
 
-def test_rollback_restores_the_map_and_keeps_history(world, workspaces):
+@pytest.mark.parametrize("damage", ["edited", "deleted"])
+def test_a_changed_original_is_noticed(damage, world, workspaces):
     path = scan(world, workspaces, "demo").path
-    lang = path / "map/resources.zip/assets/quest/lang"
-    (lang / "zh_tw.json").write_text("{}")
-    (path / "l10n/strings.jsonl").write_text("translated\n")
-    first = commit(path, "第 1 批")
-    (lang / "en_us.json").unlink()
-    (path / "map/level.dat").write_bytes(b"broken")  # 尚未 commit 的變更
-
-    assert rollback(path) is not None
-    assert contents(export(path)) == contents(world)
-    assert (path / "l10n/strings.jsonl").read_text() == "translated\n"  # 只還原地圖
-    assert git(path, "log", "--format=%s").splitlines() == [
-        "rollback: 還原到 baseline",
-        "rollback 前自動保存",
-        "第 1 批",
-        "baseline: 匯入原始地圖",
-    ]
-    assert git(path, "show", "HEAD~1:map/level.dat") == "broken"
-    assert rollback(path) is None  # 已經相同
-
-    rollback(path, first)
-    assert (lang / "zh_tw.json").exists() and (lang / "en_us.json").exists()
+    assert ws.verify_original(path) == sum(f.stat().st_size for f in (path / "original").rglob("*") if f.is_file()) > 0
+    level = path / "original/map/level.dat"
+    level.chmod(0o600)
+    level.write_bytes(b"edited") if damage == "edited" else level.unlink()
+    with pytest.raises(WorkspaceError, match="1 個檔案，例如 map/level.dat.*重新匯入"):
+        ws.verify_original(path)
 
 
-@pytest.mark.parametrize("revision", ["no-such-tag", "--hard", ""])
-def test_rollback_to_unknown_revision_changes_nothing(revision, world, workspaces):
+def test_workspaces_of_older_versions_are_refused(world, workspaces):
     path = scan(world, workspaces, "demo").path
-    (path / "map/level.dat").write_bytes(b"edited")
-    with pytest.raises(WorkspaceError, match="找不到這個版本"):
-        rollback(path, revision)
-    assert (path / "map/level.dat").read_bytes() == b"edited"
-
-
-def test_git_never_touches_a_repository_outside_the_workspace(world, tmp_path, monkeypatch):
-    """工作區位於另一個 repo 裡面；工作區的 .git 不見時要失敗，不能改到外層。"""
-    git(tmp_path, "init", "--quiet")
-    path = scan(world, tmp_path / "workspaces", "demo").path
-    ws.remove_tree(path / ".git")
-    with pytest.raises(WorkspaceError, match="git"):
-        commit(path, "x")
-    assert git(tmp_path, "status", "--porcelain", "--untracked-files=no") == ""
-
-
-def test_user_git_settings_do_not_change_files(world, workspaces, tmp_path, monkeypatch):
-    config = tmp_path / "gitconfig"
-    (tmp_path / "ignore").write_text("*.json\n*.dat\n")
-    excludes = (tmp_path / "ignore").as_posix()
-    config.write_text(f"[core]\n\tautocrlf = true\n\texcludesFile = {excludes}\n[commit]\n\tgpgSign = true\n")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(config))
-    monkeypatch.setenv("GIT_DIR", str(tmp_path / "nowhere"))
-    path = scan(world, workspaces, "demo").path
-    monkeypatch.delenv("GIT_DIR")
-    assert "map/level.dat" in git(path, "ls-files").splitlines()
-    (path / "map/level.dat").unlink()
-    (path / "map/datapacks/extras/data/extras/function/notes.mcfunction").unlink()
-    rollback(path)
-    assert contents(export(path)) == contents(world)
+    manifest = json.loads((path / ws.MANIFEST).read_text(encoding="utf-8"))
+    (path / ws.MANIFEST).write_text(json.dumps({**manifest, "format": 1}), encoding="utf-8")
+    with pytest.raises(WorkspaceError, match="舊版.*重新匯入"):
+        export(path)
 
 
 # ---------------------------------------------------------------- 命令列
@@ -425,7 +388,6 @@ def test_command_line(world, workspaces, tmp_path, capsys):
     assert "The Lost Lantern" in output and "1.21.8" in output and "component_snbt" in output
     assert main(["export", str(workspaces / "demo"), "--out", str(tmp_path / "result")]) == 0
     assert contents(tmp_path / "result") == contents(world)
-    assert main(["rollback", str(workspaces / "demo")]) == 0
     capsys.readouterr()
     assert main(["export", str(tmp_path)]) == 1
     assert "這不是工作區" in capsys.readouterr().err

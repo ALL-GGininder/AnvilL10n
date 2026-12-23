@@ -170,7 +170,7 @@ def test_descriptions_translated_earlier_are_reused(workspace):
 def test_a_rejected_name_is_not_reused(workspace):
     """伺服器不接受的譯名要真的重翻，不能又拿回同一個。"""
     first, second = record("Old Key", "item_name", "a"), record("Old Key", "item_name", "b")
-    first.status, first.translation = records.PATCHED, "壞掉的"
+    first.status, first.translation = records.TRANSLATED, "壞掉的"
     path = workspace(first, second)
     engine = Script(lambda item, attempt: "舊鑰匙")
     translate(path, engine, None, feedback={second.uid: ("壞掉的", ["遊戲無法載入"])}, only={second.uid})
@@ -183,7 +183,7 @@ def test_commands_explain_what_is_missing(tmp_path, capsys):
     assert "請先執行 extract" in capsys.readouterr().err
     assert main(["extract", str(tmp_path / "missing")]) == 1
     assert "這不是工作區" in capsys.readouterr().err
-    assert main(["apply", str(tmp_path), "--batch", "1"]) == 1
+    assert main(["build", str(tmp_path)]) == 1
     assert "這不是工作區" in capsys.readouterr().err
 
 

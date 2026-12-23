@@ -12,22 +12,24 @@ import time
 import pytest
 from agents import REPO, agent, fake, run, select, separate, ui, work
 from build_maps import build, nbt_bytes
-from helpers import contents, translated_workspace
+from helpers import contents, product, translated_workspace
 
 from anvill10n import records, serve
 from anvill10n import workspace as workspaces
 from anvill10n.cli import main
 from anvill10n.extract import extract
 from anvill10n.glossary import NAME_KINDS
+from anvill10n.patch import NAME_IS_LOCKED
 from anvill10n.progress import MAX_CHARS, MAX_ISSUED, MAX_REJECTED, STATE, Progress, dumps, load_state, save_state, version_of
 from anvill10n.records import AGENT, PERSON
 from anvill10n.textcomp.markup import visible_text
+from anvill10n.workspace import read_build
 
 MAP = "snbt_1_21_8"
 AGENT_TOOLS = {"component_info", "progress", "next_batch", "submit_translations", "lookup_names"}
 UI_TOOLS = AGENT_TOOLS | {
     "list_workspaces", "select_workspace", "import_map", "list_texts", "edit_text", "set_status", "confirm_names",
-    "list_names", "build", "check", "export", "job_status",
+    "list_names", "build", "check", "export", "job_status", "list_snapshots", "restore",
 }  # fmt: skip
 
 
@@ -185,7 +187,9 @@ def test_whole_flow_matches_the_command_line(tmp_path):
         last = await work(helper, max_items=100)
         assert (last["stage"], last["remaining"], last["person"]) == ("done", 0, 0)
         built = await person.result("build")
-        assert built["written"] == imported["total"] and built["kept_english"] == []
+        assert built["written"] == imported["total"]
+        locked = {r.raw_text_joined for r in records.load(root / "demo") if r.kind in NAME_KINDS and r.status == "logic_bound"}
+        assert locked and {(item["name"], item["reason"]) for item in built["kept_english"]} == {(name, NAME_IS_LOCKED) for name in locked}
         assert built["changed_files"] > 5 and built["report"]["errors"] == []
         assert (await person("check"))["errors"] == []
         again = await person.result("build")
@@ -199,9 +203,11 @@ def test_whole_flow_matches_the_command_line(tmp_path):
     assert main(["scan", str(world), "--name", "demo", "--workspaces", str(by_hand)]) == 0
     path = by_hand / "demo"
     assert main(["extract", str(path)]) == main(["translate", str(path), "--engine", "fake"]) == 0
-    for batch in "1234":
-        assert main(["apply", str(path), "--batch", batch]) == 0
-    assert contents(root / "demo/map") == contents(path / "map")
+    assert main(["build", str(path)]) == 0
+    assert read_build(root / "demo")["files"] == read_build(path)["files"]
+    assert [entry for entry in product(root / "demo") if entry[0] != "build.json"] == [
+        entry for entry in product(path) if entry[0] != "build.json"
+    ]  # 名稱表多了「誰確認過」，所以說明檔裡輸入的代號不同
 
 
 def test_failed_import_leaves_nothing(root, tmp_path, monkeypatch):
@@ -225,7 +231,7 @@ def test_failed_import_leaves_nothing(root, tmp_path, monkeypatch):
 
 def test_only_one_job_at_a_time(root, monkeypatch):
     go = threading.Event()
-    monkeypatch.setattr(serve, "validate", lambda path: go.wait(30) and None)
+    monkeypatch.setattr(serve, "build", lambda *_, **options: go.wait(30) and None)
 
     async def scenario(call):
         job = (await call("build", batches=[1]))["job"]
@@ -712,15 +718,15 @@ def test_longer_candidates_do_not_hide_a_renamed_term(tmp_path):
 
 
 def test_export_inside_a_workspace_is_refused(root):
-    before = contents(root / "demo/map")
+    before = contents(root / "demo/original")
 
     async def scenario(call):
-        for folder in ("map", "l10n", "MAP", "new"):
+        for folder in ("original", "built", "l10n", "ORIGINAL", "new"):
             assert "工作區裡面" in (await call.job("export", path=str(root / "demo" / folder / "x")))["error"]
         await call.result("export", path=str(root / "demo/out/x"))
 
     run(scenario, ui(root))
-    assert contents(root / "demo/map") == before
+    assert contents(root / "demo/original") == before
 
 
 def test_search_and_filters(root):
@@ -948,15 +954,16 @@ def test_ends_when_the_input_closes(root, busy):
             process.communicate()
 
 
-def test_messages_do_not_reveal_local_paths(root, monkeypatch):
+@pytest.mark.parametrize(("error", "expected"), [(OSError, "讀寫檔案失敗"), (RuntimeError, "沒有預期的錯誤")])
+def test_messages_do_not_reveal_local_paths(error, expected, root, monkeypatch):
     def broken(self):
-        raise OSError(f"cannot open {root / 'demo'}")
+        raise error(f"cannot open {root / 'demo'}")
 
     monkeypatch.setattr(Progress, "summary", broken)
 
     async def scenario(call):
         message = await call.error("progress")
-        assert str(root) not in message and "沒有預期的錯誤" in message
+        assert str(root) not in message and expected in message
 
     run(scenario, agent(root))
 

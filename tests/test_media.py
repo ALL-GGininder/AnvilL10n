@@ -11,11 +11,13 @@ from pathlib import Path
 import numpy
 import pytest
 from build_maps import build, nbt_bytes
-from helpers import contents, edit_zip, git
+from helpers import built, edit_zip, product
 from PIL import Image, ImageDraw, ImageFont
 from test_translate import Script
 
-from anvill10n import records, visual
+from anvill10n import records, snapshots, visual
+from anvill10n.build import build as rebuild
+from anvill10n.build import restore
 from anvill10n.cli import main
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
@@ -24,9 +26,9 @@ from anvill10n.media.ocr import OcrUnavailable, WindowsOcr
 from anvill10n.media.redraw import Block, redraw
 from anvill10n.nbt import parse
 from anvill10n.nbt.container import NbtFile
-from anvill10n.patch import sync_after_rollback
+from anvill10n.translate import translate
 from anvill10n.visual import map_colors
-from anvill10n.workspace import WorkspaceError, map_files, rollback, scan
+from anvill10n.workspace import WorkspaceError, map_files, scan
 
 FONT = "C:/Windows/Fonts/msjhbd.ttc"
 POSTER = "resources.zip/assets/quest/textures/gui/poster.png"
@@ -186,7 +188,7 @@ def by_file(path: Path) -> dict[str, pictures.PictureItem]:
 
 
 def image_at(path: Path, file: str) -> Image.Image:
-    data = map_files(path)[file].read_bytes()
+    data = built(path, map_files(path)[file]).read_bytes()
     return mapart.decode(map_colors(data)) if file == MAP else Image.open(io.BytesIO(data)).convert("RGBA")
 
 
@@ -201,21 +203,22 @@ def test_english_is_located(workspace):
     assert "動畫" in found[MOVING].note
 
 
+def written(result) -> set[str]:
+    """這次成品裡改過的圖片。"""
+    return {name for name in result.files if name.endswith((".png", "map_0.dat"))}
+
+
 def test_only_confirmed_pictures_are_written(workspace):
-    before = contents(workspace / "map")
     assert pictures.translate(workspace, Script(lambda item, attempt: "危險，請勿進入"), None) == 3
     rendered = {item.file: item for item in pictures.render(workspace, FONT)}
     assert set(rendered) == {POSTER, GHOST, MAP}  # 動畫貼圖不自動處理
     for item in rendered.values():
         assert (workspace / pictures.FOLDER / f"{item.id}.preview.png").is_file()
-    assert pictures.apply(workspace) == []  # 還沒有人確認過
-    assert contents(workspace / "map") == before
+    assert written(rebuild(workspace)) == set()  # 還沒有人確認過
 
-    pictures.approve(workspace, [rendered[POSTER].id, rendered[MAP].id])
     originals = {file: image_at(workspace, file) for file in (POSTER, GHOST, MAP)}
-    assert sorted(pictures.apply(workspace)) == sorted(
-        map_files(workspace)[file].relative_to(workspace).as_posix() for file in (POSTER, MAP)
-    )
+    pictures.approve(workspace, [rendered[POSTER].id, rendered[MAP].id])
+    assert written(rebuild(workspace)) == {map_files(workspace)[file] for file in (POSTER, MAP)}
     for file in (POSTER, MAP):
         after = image_at(workspace, file)
         assert after.size == originals[file].size
@@ -224,12 +227,47 @@ def test_only_confirmed_pictures_are_written(workspace):
     assert image_at(workspace, GHOST).tobytes() == originals[GHOST].tobytes()
 
     # 地圖畫只有像素變了，其他資料都還在
-    [(_, content)] = NbtFile(map_files(workspace)[MAP].read_bytes()).items()
+    [(_, content)] = NbtFile(built(workspace, map_files(workspace)[MAP]).read_bytes()).items()
     data = parse(content)[1].get("data")
     assert data.get("dimension").text == "minecraft:overworld" and set(data.value) == {b"scale", b"dimension", b"colors"}
 
     [lines] = WindowsOcr().read([image_at(workspace, POSTER)])
     assert not re.search("KEEP|DANGER", " ".join(word.text for line in lines for word in line))
+
+
+def test_confirmed_pictures_survive_a_rebuild(workspace):
+    """之後改了譯文、換了批次再重建，確認過的圖片仍在。"""
+    pictures.translate(workspace, FakeEngine(), None)
+    pictures.render(workspace, FONT)
+    pictures.approve(workspace, [by_file(workspace)[POSTER].id])
+    rebuild(workspace)
+    image = image_at(workspace, POSTER).tobytes()
+    translate(workspace, FakeEngine(), None)
+    for batches in ([1], [2, 3], [1, 2, 3, 4]):
+        result = rebuild(workspace, batches)
+        assert result.written and written(result) == {map_files(workspace)[POSTER]}
+        assert image_at(workspace, POSTER).tobytes() == image
+
+
+def test_pictures_are_part_of_the_snapshot(workspace):
+    """圖片也會還原：包括候選圖與確認的紀錄。"""
+    pictures.translate(workspace, FakeEngine(), None)
+    pictures.render(workspace, FONT)
+    item = by_file(workspace)[POSTER]
+    pictures.approve(workspace, [item.id])
+    first = rebuild(workspace)
+    before, candidate = product(workspace), workspace / pictures.FOLDER / f"{item.id}.png"
+    old = candidate.read_bytes()
+
+    candidate.write_bytes(png(picture("drawn by hand", size=(256, 128))))
+    pictures.approve(workspace, [item.id])
+    rebuild(workspace)
+    later = product(workspace)
+    assert later != before
+    restore(workspace, first.snapshot)
+    assert product(workspace) == before and candidate.read_bytes() == old
+    restore(workspace, snapshots.list_all(workspace)[0].id)
+    assert product(workspace) == later and candidate.read_bytes() != old
 
 
 def test_confirmation_is_for_one_exact_picture(workspace):
@@ -243,22 +281,24 @@ def test_confirmation_is_for_one_exact_picture(workspace):
     pictures.save(workspace, items)
     pictures.render(workspace, FONT)
     assert not by_file(workspace)[POSTER].is_approved
-    assert pictures.apply(workspace) == []  # 重新產生過，要再確認一次
+    assert written(rebuild(workspace)) == set()  # 重新產生過，要再確認一次
 
     pictures.approve(workspace, [item.id])
     candidate = workspace / pictures.FOLDER / f"{item.id}.png"
     candidate.write_bytes(png(picture("changed later", size=(256, 128))))
     with pytest.raises(WorkspaceError, match="重新確認"):
-        pictures.apply(workspace)
+        rebuild(workspace)
     pictures.approve(workspace, [item.id])  # 使用者自己修過的圖，確認後可以使用
-    assert len(pictures.apply(workspace)) == 1
+    assert len(written(rebuild(workspace))) == 1
+    before = product(workspace)
     candidate.write_bytes(png(picture("x", size=(100, 100))))
     pictures.approve(workspace, [item.id])
     with pytest.raises(WorkspaceError, match="尺寸"):
-        pictures.apply(workspace)
+        rebuild(workspace)
+    assert product(workspace) == before
 
 
-def test_corrections_are_kept_and_rollback_works(workspace):
+def test_corrections_are_kept(workspace):
     items = pictures.load(workspace)
     next(item for item in items if item.file == POSTER).texts[0].source = "KEEP OUT! DANGER HERE!"
     pictures.save(workspace, items)
@@ -270,16 +310,6 @@ def test_corrections_are_kept_and_rollback_works(workspace):
     sent = {item["text"] for batch in engine.batches for item in batch.strings}
     assert "KEEP OUT! DANGER HERE!" in sent
     assert {item["kind"] for batch in engine.batches for item in batch.strings} == {"picture"}
-
-    before = contents(workspace / "map")
-    pictures.render(workspace, FONT)
-    pictures.approve(workspace, [by_file(workspace)[POSTER].id])
-    pictures.apply(workspace)
-    assert "apply: 1 張" in git(workspace, "log", "-1", "--format=%s")
-    rollback(workspace)
-    sync_after_rollback(workspace)
-    assert contents(workspace / "map") == before
-    assert len(pictures.apply(workspace)) == 1  # 還原後可以重新寫入
 
 
 def test_missing_steps_are_explained(tmp_path):
@@ -303,7 +333,8 @@ def test_command_line(workspace, capsys, monkeypatch):
     assert f"{name}.preview.png" in capsys.readouterr().out
     assert run("approve") == 1 and "請列出" in capsys.readouterr().err
     assert run("approve", "all") == 1 and "沒有這些候選圖" in capsys.readouterr().err
-    assert run("approve", name) == run("apply") == 0
-    assert "寫入 1 張" in capsys.readouterr().out
+    assert run("approve", name) == 0
+    assert "已確認 1 張" in capsys.readouterr().out
+    assert main(["build", str(workspace)]) == 0
     saved = json.loads((workspace / pictures.LIST).read_text(encoding="utf-8"))
     assert sum(item["approved"] is not None for item in saved) == 1

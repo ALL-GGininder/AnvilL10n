@@ -53,6 +53,9 @@ def _walk(value, path: tuple, item: str, entity: str) -> Iterator[Found]:
             continue
         if key == "CustomName":
             yield Found("entity_name", here, STORED)
+        elif name == "potion_contents" and isinstance(child, dict):
+            # 這裡的 custom_name 是翻譯鍵的一部分（item.minecraft.potion.effect.<名稱>），不是文字
+            yield from _walk({k: v for k, v in child.items() if k != "custom_name"}, here, "", "")
         elif name in ("custom_name", "item_name"):
             yield Found("item_name", here, STORED)
         elif name == "lore" and isinstance(child, list):
@@ -130,6 +133,8 @@ def find_in_registry(registry: str, value) -> Iterator[Found]:
                 yield Found("description", (key,), COMPONENT)
     elif registry in ("loot_table", "item_modifier", "recipe", "villager_trade"):
         yield from _loot(value, ())
+    elif registry == "trial_spawner":  # 生怪的實體資料，包括身上的裝備
+        yield from find_texts(value)
 
 
 def _loot(value, path: tuple) -> Iterator[Found]:
@@ -199,6 +204,8 @@ def conditions_in(node: Node) -> Iterator[Node]:
 def find_in_storage(value, path: tuple = ()) -> Iterator[Found]:
     """storage 裡會顯示給玩家的內容：文字元件（之後用 {"nbt":…,"interpret":true} 顯示），以及物品的
     名稱與說明。其他欄位的意義由地圖作者決定，不猜測。
+
+    文字元件的清單常常是一行一筆、由機關依序取用，所以每個元素分開處理，長度不變。
     """
     if _is_component(value):
         yield Found("storage_text", path, COMPONENT)
@@ -214,8 +221,9 @@ def find_in_storage(value, path: tuple = ()) -> Iterator[Found]:
 def _is_component(value) -> bool:
     if isinstance(value, dict):
         return isinstance(value.get("text"), str) or isinstance(value.get("translate"), str)
-    if isinstance(value, list):
-        return any(map(_is_component, value)) and all(isinstance(v, str) or isinstance(v, dict) for v in value)
+    if isinstance(value, list):  # 混合字串與元件的清單，只可能是一整段文字
+        kinds = {type(child) for child in value}
+        return kinds == {str, dict} and all(_is_component(v) for v in value if isinstance(v, dict))
     return False
 
 

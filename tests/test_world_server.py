@@ -4,11 +4,11 @@ import pytest
 from helpers import VERSION_OF, generate_world, use_real_server
 
 from anvill10n import records
+from anvill10n.build import build as rebuild
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
 from anvill10n.nbt import parse, write
 from anvill10n.nbt.region import Region
-from anvill10n.patch import BATCHES, apply
 from anvill10n.server import Server
 from anvill10n.servercheck import check_server
 from anvill10n.translate import translate
@@ -64,8 +64,7 @@ def test_server_reads_what_we_write(map_id, compression, tmp_path, monkeypatch):
 
     path = scan(world, tmp_path / "workspaces", "real").path
     extract(path), translate(path, FakeEngine(), None)
-    for batch in BATCHES:
-        assert apply(path, batch).failed == []
+    assert rebuild(path).failed == []
     translated = {r.raw_text_joined.strip(): r.translation.strip() for r in records.load(path) if r.translation}
     wanted = [translated[text] for text in TEXTS[map_id]]
 

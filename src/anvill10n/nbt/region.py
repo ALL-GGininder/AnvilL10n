@@ -104,11 +104,12 @@ class Region:
         """把 changed（區塊編號 → 新的 NBT）寫進去。
 
         回傳新的檔案內容，以及需要一併寫入的 .mcc 檔。新內容放得進原位就放原位，否則接在
-        檔案最後，所以其他區塊完全不受影響。
+        檔案最後，所以其他區塊完全不受影響。位置表宣告的範圍和別的區塊重疊時，也不放原位。
         """
         if not changed:
             return self.data, {}
         output, externals = bytearray(self.data), {}
+        shared = self._shared_sectors()
         for index, content in sorted(changed.items()):
             slot = self._slots[index]
             packed = compress(slot.compression, content)
@@ -118,7 +119,7 @@ class Region:
                 externals[self.external_name(index)] = packed
                 packed, sectors, compression = b"", 1, compression | EXTERNAL
             offset = slot.offset
-            if sectors > slot.sectors:
+            if sectors > slot.sectors or not shared.isdisjoint(range(offset, offset + sectors)):
                 output += bytes(-len(output) % SECTOR)
                 offset = len(output) // SECTOR
                 output += bytes(sectors * SECTOR)
@@ -127,6 +128,17 @@ class Region:
             start = offset * SECTOR
             output[start : start + len(record)] = record
         return bytes(output), externals
+
+
+    def _shared_sectors(self) -> set[int]:
+        """位置表上屬於兩個以上區塊的 sector；損壞的區塊也算，它們要原樣保留。"""
+        used, shared = {0, 1}, set()
+        for index in range(CHUNKS if len(self.data) >= 2 * SECTOR else 0):
+            location = int.from_bytes(self.data[index * 4 : index * 4 + 4], "big")
+            sectors = set(range(location >> 8, (location >> 8) + (location & 0xFF)))
+            shared |= sectors & used
+            used |= sectors
+        return shared
 
 
 # ---------------------------------------------------------------- 壓縮

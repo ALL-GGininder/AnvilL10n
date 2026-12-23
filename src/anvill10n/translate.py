@@ -10,12 +10,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from anvill10n import glossary, guardrail, records
-from anvill10n.chunking import Chunk, Task, chunk, load_calls
+from anvill10n.chunking import Chunk, Task, chunk, load_calls, shared_kind
 from anvill10n.engines import Batch, Engine
 from anvill10n.glossary import NAME_KINDS, SHARED_KINDS, OfficialTerms, occurs
+from anvill10n.progress import Progress
 from anvill10n.records import Record, write_atomic
 from anvill10n.textcomp.markup import visible_text
-from anvill10n.workspace import commit
 
 MAX_ATTEMPTS = 3
 MAX_REFERENCES = 60  # 一批最多附上的官方譯名
@@ -85,6 +85,9 @@ def translate(
     session.rejected |= feedback or {}
     quota = session.run(chunks, save)
     save(session.outcomes)
+    names = Progress(workspace)
+    if names.apply_names():  # 記到名稱表，並套用到同名的地方
+        names.save()
     by_uid = {record.uid: record for record in records.load(workspace)}
     wanted = [by_uid[uid] for uid in main if uid in by_uid]
 
@@ -101,7 +104,6 @@ def translate(
     )  # fmt: skip
     text = json.dumps(report.__dict__, ensure_ascii=False, indent=1)
     write_atomic(workspace / REPORT, f"{text}\n".encode("utf-8", "replace"))
-    commit(workspace, f"translate: {len(wanted)} 筆（{engine.name}）")
     return report
 
 
@@ -143,14 +145,16 @@ class Session:
         self._attempts: Counter[str] = Counter()
         self.rejected: dict[str, tuple[str, list[str]]] = {}  # uid → 上次的譯文與問題
         # 全地圖共用譯文的類型中，先前已經翻好的：標記文字 → 譯文
-        done = [r for r in found if r.translation and r.status in (records.TRANSLATED, records.PATCHED)]
-        self._shared = {(r.kind in NAME_KINDS, r.markup): r.translation for r in done if r.kind in SHARED_KINDS}
+        done = [r for r in found if r.translation and r.status == records.TRANSLATED]
+        self._shared = {
+            (shared_kind(r.kind), r.markup): r.translation for r in done if r.kind in SHARED_KINDS and not r.separate
+        }
         self._sentences = [r.raw_text_joined for r in found if r.kind not in NAME_KINDS]
         # 名稱原文 → 譯名；包含先前已經翻好的
         self.names = {
             r.raw_text_joined.strip(): visible_text(r.translation).strip()
             for r in done
-            if r.kind in NAME_KINDS
+            if r.kind in NAME_KINDS and not r.separate
         }
 
     def run(self, chunks: list[Chunk], after_round: Callable[[Mapping[str, Outcome]], None]) -> bool:
@@ -176,9 +180,9 @@ class Session:
     def _reuse_known(self, tasks: Iterable[Task]) -> None:
         """沿用先前的譯文；但這次就是因為不能用才重翻的除外。"""
         for task in tasks:
-            if task.kind not in SHARED_KINDS:
+            if task.kind not in SHARED_KINDS or task.separate:
                 continue
-            known = self._shared.get((task.kind in NAME_KINDS, task.text))
+            known = self._shared.get((shared_kind(task.kind), task.text))
             if known is None and task.kind in NAME_KINDS and "<" not in task.text:
                 known = self.names.get(task.text.strip())
             if known is not None and task.uid not in self.rejected:
@@ -235,12 +239,13 @@ class Session:
         name = visible_text(task.text).strip()
         text = guardrail.normalize(task.text, text)
         exact = self.names.get(name) if task.same_as else None
-        problems = guardrail.check(task.text, text, task.kind, self.locked, exact)
+        locked = {source: target for source, target in self.locked.items() if not (task.separate and source == name)}
+        problems = guardrail.check(task.text, text, task.kind, locked, exact)
         if problems:
             self._reject(task, text, problems)
             return
         self.outcomes[task.uid] = Outcome(records.TRANSLATED, text)
-        if task.kind in NAME_KINDS:
+        if task.kind in NAME_KINDS and not task.separate:
             self.names.setdefault(name, visible_text(text).strip())
 
     def _reject(self, task: Task, text: str | None, problems: list[str]) -> None:
@@ -251,7 +256,7 @@ class Session:
             self.rejected[task.uid] = text, problems
 
 
-# ---------------------------------------------------------------- 名詞表的建議譯名
+# ---------------------------------------------------------------- 名稱表的建議譯名
 
 
 def suggest_terms(workspace: Path, engine: Engine, official: OfficialTerms | None) -> int:
@@ -271,5 +276,4 @@ def suggest_terms(workspace: Path, engine: Engine, official: OfficialTerms | Non
             term.target = outcome.text
             filled += 1
     glossary.save(workspace, terms)
-    commit(workspace, f"glossary: 模型建議 {filled} 個譯名")
     return filled

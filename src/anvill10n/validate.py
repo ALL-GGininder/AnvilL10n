@@ -1,4 +1,4 @@
-"""靜態檢查：不啟動遊戲，重新解析地圖裡的檔案，找出漢化造成的錯誤。
+"""靜態檢查：不啟動遊戲，重新解析成品裡的檔案，找出漢化造成的錯誤。
 
 原圖本來就有的問題也會列出，但標成 existing，不算漢化的錯誤。
 """
@@ -14,14 +14,15 @@ from anvill10n import guardrail, records
 from anvill10n.extract import Extractor, itemmodel, mcfunction, world
 from anvill10n.extract.jsonfile import JsonError, LineIndex, parse
 from anvill10n.extract.packs import Pack
+from anvill10n.glossary import NAME_KINDS
 from anvill10n.nbt import NbtError
 from anvill10n.nbt import parse as parse_nbt
-from anvill10n.patch import Patcher, batch_of, imported_hashes
-from anvill10n.records import sha256, write_atomic
+from anvill10n.patch import FileFailed, Patcher, batch_of, chinese_beside
+from anvill10n.records import write_atomic
 from anvill10n.refgraph import PAIR_KINDS
 from anvill10n.textcomp import ComponentError
 from anvill10n.textcomp.markup import visible_text
-from anvill10n.workspace import baseline_file, commit, unfinished_problem
+from anvill10n.workspace import BUILT, damaged, read_build
 
 REPORT = "l10n/validate_report.json"
 
@@ -31,7 +32,7 @@ _LANG = re.compile(r"assets/([^/]+)/lang/en_us\.json")
 
 @dataclass(frozen=True)
 class Issue:
-    kind: str  # bom、encoding、json、command、missing_key、arguments、nbt、missing、pair、name、model、unfinished
+    kind: str  # bom、encoding、json、command、missing_key、arguments、nbt、missing、pair、name、model、edited
     file: str
     line: int
     message: str
@@ -50,69 +51,92 @@ class Report:
         return [issue for issue in self.issues if not issue.existing]
 
 
-def validate(workspace: Path) -> Report:
-    checker = _Checker(workspace)
+def validate(workspace: Path, built: Path | None = None, found: list[records.Record] | None = None) -> Report:
+    """檢查成品 built；省略時檢查目前的成品，並把報告存進工作區。found 是產生成品時的譯文。"""
+    if built is None:
+        report = validate(workspace, workspace / BUILT, found)
+        save_report(workspace, report)
+        return report
+    found = records.load(workspace) if found is None else found
+    checker = _Checker(workspace, built, found)
     issues = sorted(checker.run(), key=lambda issue: (issue.existing, issue.file, issue.line, issue.kind))
-    found = records.load(workspace)
+    written = checker.written
+    if not checker.build["batches"]:
+        checker.notices.append("還沒有產生漢化後的地圖，檢查的是原圖")
+    if waiting := sum(r.status == records.TRANSLATED and written.get(r.uid) != r.translation for r in found):
+        checker.notices.append(f"有 {waiting} 筆譯文還沒寫入成品（沒有選到那一批、整組保留英文，或之後才改的）")
     if changed := sum(r.reason == records.NAME_CHANGED for r in found):
         checker.notices.append(f"有 {changed} 句譯文用到的名稱已變更，還沒有人確認")
-    report = Report(
+    return Report(
         issues,
-        dict(sorted(Counter(record.status for record in found).items())),
+        dict(sorted(Counter("written" if record.uid in written else record.status for record in found).items())),
         [
             {"file": r.file, "line": r.line, "place": r.place, "kind": r.kind, "text": r.raw_text_joined,
              "status": r.status, "reason": r.reason}
-            for r in found if r.status != records.PATCHED
+            for r in found if r.uid not in written
         ],
         checker.notices,
     )  # fmt: skip
+
+
+def save_report(workspace: Path, report: Report) -> None:
     text = json.dumps(asdict(report), ensure_ascii=False, indent=1)
     write_atomic(workspace / REPORT, f"{text}\n".encode("utf-8", "replace"))
-    commit(workspace, f"validate: 新問題 {len(report.new_issues)} 個")
-    return report
+
+
+def _nbt_error(content: bytes) -> str | None:
+    try:
+        parse_nbt(content)
+    except NbtError as error:
+        return str(error) or "無法解析"
+    return None
 
 
 class _Checker:
-    def __init__(self, workspace: Path) -> None:
-        self.workspace = workspace
-        self.extractor = Extractor(workspace)
-        self.patcher = Patcher(workspace)
-        self.imported = imported_hashes(workspace)
+    def __init__(self, workspace: Path, built: Path, found: list[records.Record]) -> None:
+        self.workspace, self.built = workspace, built
+        self.build = read_build(workspace, built)
+        self.written: dict[str, str] = self.build["written"]
+        self.extractor = Extractor(workspace, built)
+        self.patcher = Patcher(workspace, found)  # 讀取原圖
         self.notices: list[str] = []
 
     def run(self) -> Iterator[Issue]:
-        if problem := unfinished_problem(self.workspace):
-            yield Issue("unfinished", "", 0, problem)
+        yield from self._edited()
         for pack in self.extractor.packs:
             for name, file in {"pack.mcmeta": f"{pack.prefix}pack.mcmeta", **pack.files}.items():
-                path = self.extractor.files[file]
-                if _FUNCTION.fullmatch(name) or path.suffix in (".json", ".mcmeta"):
-                    yield from self._file(file, path, is_function=path.suffix == ".mcfunction")
+                if _FUNCTION.fullmatch(name) or name.endswith((".json", ".mcmeta")):
+                    yield from self._file(file, is_function=name.endswith(".mcfunction"))
             if not pack.is_data:
                 yield from self._language_files(pack)
         yield from self._world_files()
         yield from self._pairs()
         yield from self._item_names()
         yield from self._item_models()
+        self._name_notices()
 
-    def _file(self, file: str, path: Path, *, is_function: bool) -> Iterator[Issue]:
-        if not path.exists():
+    def _edited(self) -> Iterator[Issue]:
+        """成品產生之後被其他程式改過的檔案。"""
+        for stored, reason in damaged(self.workspace, self.built).items():
+            kind = "edited" if (self.built / stored).is_file() else "missing"
+            yield Issue(kind, stored, 0, f"這個檔案{reason}，請重新產生")
+
+    def _file(self, file: str, *, is_function: bool) -> Iterator[Issue]:
+        try:
+            data = self.extractor.read_bytes(file)
+        except FileNotFoundError:
             yield Issue("missing", file, 1, "檔案不見了")
             return
-        data = path.read_bytes()
-        unchanged = sha256(data) == self.imported.get(path.relative_to(self.workspace).as_posix())
         found = list(self._content(file, data, is_function))
-        if found and not unchanged:
-            before = self._before(file, path, is_function)
+        # 原圖就有的問題用內容比對，因為行號可能改變
+        before = {key for _, key in self._content(file, self.patcher.extractor.read_bytes(file), is_function)} if (
+            found and self._is_changed(file)
+        ) else {key for _, key in found}  # fmt: skip
         for issue, key in found:
-            existing = unchanged or key in before
-            yield Issue(issue.kind, issue.file, issue.line, issue.message, existing)
+            yield Issue(issue.kind, issue.file, issue.line, issue.message, key in before)
 
-    def _before(self, file: str, path: Path, is_function: bool) -> set:
-        """匯入時就有的問題；用內容比對，因為行號可能改變。"""
-        if path.relative_to(self.workspace).as_posix() not in self.imported:
-            return set()
-        return {key for _, key in self._content(file, baseline_file(self.workspace, path), is_function)}
+    def _is_changed(self, file: str) -> bool:
+        return self.extractor.path(file) != self.patcher.extractor.path(file)
 
     def _content(self, file: str, data: bytes, is_function: bool) -> Iterator[tuple[Issue, object]]:
         """（問題, 用來和原圖比對的鍵）。"""
@@ -144,13 +168,13 @@ class _Checker:
     def _pairs(self) -> Iterator[Issue]:
         """機關使用的名稱：改寫後不能還有任何一處留著原文，否則比對會失敗。"""
         names = {
-            r.raw_text_joined: visible_text(r.translation)
+            r.raw_text_joined: visible_text(self.written[r.uid])
             for r in self.patcher.records
-            if r.risk == "LOGIC_BOUND" and r.status == records.PATCHED
+            if r.risk == "LOGIC_BOUND" and r.uid in self.written
         }
-        if not names or not all(path.exists() for path in self.extractor.files.values()):
+        if not names or not all(self.extractor.path(file).exists() for file in self.extractor.files):
             return  # 少了檔案時無法完整檢查，前面已經回報
-        extractor = Extractor(self.workspace)
+        extractor = Extractor(self.workspace, self.built)
         found = extractor.run()
         for name, target in names.items():
             shown = [r for r in found.records if r.kind in PAIR_KINDS and r.raw_text_joined == name]
@@ -164,32 +188,48 @@ class _Checker:
     def _item_names(self) -> Iterator[Issue]:
         """同名的物品要用同一個譯名，否則不能堆疊，交易與寶庫也認不出來。"""
         places: dict[str, dict[str, list[records.Record]]] = defaultdict(lambda: defaultdict(list))
-        waiting: dict[str, set[int]] = defaultdict(set)  # 名稱 → 還沒寫入的批次
         for record in self.patcher.records:
-            if record.kind != "item_name" or not record.markup:
+            if record.kind != "item_name" or not record.markup or record.separate:
                 continue
             name = record.raw_text_joined.strip()
-            if record.status == records.TRANSLATED:
-                waiting[name].add(batch_of(record))
-            else:
-                shown = visible_text(record.translation).strip() if record.status == records.PATCHED else name
-                places[name][shown].append(record)
+            if record.uid in self.written:
+                places[name][visible_text(self.written[record.uid]).strip()].append(record)
+            elif record.status != records.TRANSLATED:  # 有譯文的只是還沒選到那一批，見 _name_notices
+                places[name][name].append(record)
         for name, found in sorted(places.items()):
             if len(found) > 1:
                 rare = min(found.values(), key=len)[0]  # 最少的那一種多半就是漏改的
                 variants = "、".join(f"「{shown}」{len(group)} 處" for shown, group in found.items())
                 message = f"物品「{name}」在地圖裡有不同的名稱：{variants}（例如 {rare.place}）"
                 yield Issue("name", rare.file, rare.line, message)
-        # 只寫入部分批次時，同一種物品會有的是中文、有的還是英文
-        mixed = {name for name in waiting if any(shown != name for shown in places.get(name, ()))}
-        if mixed:
+
+    def _name_notices(self) -> None:
+        """不算錯誤、但使用者要知道的名稱問題。"""
+        written: set[str] = set()
+        waiting: dict[str, set[int]] = defaultdict(set)  # 名稱 → 還沒寫入的批次
+        compared: dict[str, set[str]] = defaultdict(set)  # 譯名 → 機關會比對的名稱
+        for record in self.patcher.records:
+            if record.kind not in NAME_KINDS:
+                continue
+            if record.uid in self.written:
+                written.add(record.name)
+                if record.risk == "LOGIC_BOUND":
+                    compared[visible_text(self.written[record.uid]).strip()].add(record.raw_text_joined)
+            elif record.status == records.TRANSLATED:
+                waiting[record.name].add(batch_of(record))
+        # 只寫入部分批次時，同一個名稱會有的地方是中文、有的還是英文
+        if mixed := written & waiting.keys():
             batches = "、".join(map(str, sorted(set().union(*(waiting[name] for name in mixed)))))
-            self.notices.append(f"第 {batches} 批還沒寫入，有 {len(mixed)} 種同名的物品名稱不一致，寫完再匯出")
+            self.notices.append(f"第 {batches} 批還沒寫入，有 {len(mixed)} 個名稱各處不一致，加進來再匯出")
+        for target, names in sorted(compared.items()):
+            if len(names) > 1:
+                listing = "、".join(f"「{name}」" for name in sorted(names))
+                self.notices.append(f"{listing}都翻成「{target}」，機關可能分不出來；建議改成不同的譯名")
 
     def _item_models(self) -> Iterator[Issue]:
         """資源包依名稱選擇模型的條件，要包含地圖裡用到的譯名。"""
         for file in self.patcher.model_files():
-            expected, clashes = self.patcher.item_model(file)
+            expected, clashes = self.patcher.item_model(file, self.written)
             line = LineIndex(expected)
             for clash in clashes:
                 message = f"「{clash.name}」和「{clash.other}」都翻成「{clash.target}」，資源包無法用名稱分辨；請改成不同的譯名"
@@ -205,41 +245,37 @@ class _Checker:
                 yield Issue("model", file, 1, message)
 
     def _world_files(self) -> Iterator[Issue]:
-        """改寫過的世界存檔：每個區塊都要能讀取。原本就損壞的區塊在抽取時已經記錄。"""
-        for file, path in self.extractor.files.items():
-            if world.source_type(file, self.extractor.profile) is None:
+        """改寫過的世界存檔：改過的區塊都要能讀取。內容和原圖相同的不用再看，原本就損壞的在抽取時已經記錄。"""
+        for file in self.extractor.files:
+            if world.source_type(file, self.extractor.profile) is None or not self._is_changed(file):
                 continue
-            if path.relative_to(self.workspace).as_posix() not in self.patcher.applied:
-                continue
-            if not path.exists():
-                yield Issue("missing", file, 0, "檔案不見了")
-                continue
-            before = {chunk for chunk, _ in self._unreadable(file, baseline_file(self.workspace, path))}
-            for chunk, message in self._unreadable(file, path.read_bytes()):
-                yield Issue("nbt", file, 0, f"區塊 {chunk}：{message}", chunk in before)
-
-    def _unreadable(self, file: str, data: bytes) -> list[tuple[int, str]]:
-        container, found = self.extractor.open_container(file, data), []
-        for chunk, content in container.items():
-            try:
-                parse_nbt(content)
-            except NbtError as error:
-                found.append((chunk, str(error)))
-        return found + container.problems
+            old, new = (e.open_container(file, e.read_bytes(file)) for e in (self.patcher.extractor, self.extractor))
+            original = dict(old.items())
+            found = [
+                (chunk, error, chunk in original and _nbt_error(original[chunk]) is not None)
+                for chunk, content in new.items()
+                if content != original.get(chunk) and (error := _nbt_error(content))
+            ]
+            before = {chunk for chunk, _ in old.problems}
+            found += [(chunk, message, chunk in before) for chunk, message in new.problems]
+            for chunk, message, existing in found:
+                yield Issue("nbt", file, 0, f"區塊 {chunk}：{message}", existing)
 
     def _language_files(self, pack: Pack) -> Iterator[Issue]:
-        """第 1 批寫入後，en_us.json 的每個鍵都要在 zh_tw.json 裡。"""
+        """寫了 zh_tw.json 的，en_us.json 的每個鍵都要在裡面。"""
         for name, file in pack.files.items():
             if not _LANG.fullmatch(name):
                 continue
-            existing = self.patcher.existing_chinese(file)
-            path = existing[0] if existing else self.extractor.files[file].with_name("zh_tw.json")
-            key = path.relative_to(self.workspace).as_posix()
-            if key not in self.patcher.applied:
+            try:
+                existing = self.patcher.existing_chinese(file)
+            except FileFailed:
+                continue  # 原圖就壞了，沒有寫入
+            path = self.built / (existing[0] if existing else chinese_beside(self.extractor.files[file]))
+            if not path.is_file():
                 continue
-            chinese_file = str(Path(file).with_name("zh_tw.json").as_posix())
             if not existing:  # 新增的檔案不在匯入清單裡，前面沒有檢查過
-                yield from self._file(chinese_file, path, is_function=False)
+                for issue, _ in self._content(chinese_beside(file), path.read_bytes(), False):
+                    yield issue
             try:
                 text = self.extractor.read(file).removeprefix("\ufeff")
                 english = parse(text).value

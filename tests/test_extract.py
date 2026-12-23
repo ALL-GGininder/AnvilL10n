@@ -14,7 +14,7 @@ from anvill10n.cli import main
 from anvill10n.extract import extract, jsonfile, mcfunction, skip_reason, syntax
 from anvill10n.profiles import RELEASES, release_for
 from anvill10n.textcomp import ComponentError, json_codec
-from anvill10n.workspace import WorkspaceError, commit, export, map_files, rollback, scan
+from anvill10n.workspace import WorkspaceError, export, map_files, read_original, scan
 
 NEW, OLD = release_for(4440), release_for(3218)  # 1.21.8、1.19.3
 
@@ -89,7 +89,7 @@ def test_spans_point_at_the_original_text(map_id, tmp_path):
     for record in extract(path).records:
         if not record.syntax or record.span is None:
             continue
-        text = files[record.file].read_bytes().decode()[slice(*record.span)]
+        text = read_original(path, files[record.file]).decode()[slice(*record.span)]
         text = text.replace("\\\n    ", "")  # 續行
         unit = syntax.parse(record.syntax, text, _text_format(record)).units()[record.anchor["unit"]]
         assert (unit.markup, unit.text) == (record.markup, record.raw_text_joined)
@@ -337,7 +337,7 @@ def test_translations_survive_another_extraction(tmp_path):
     path = workspace_of("snbt_1_21_8", tmp_path)
     found = extract(path).records
     pending = [record for record in found if record.status == records.PENDING]
-    for record, status in zip(pending, (records.TRANSLATED, records.PATCHED, records.GUARD_FAILED)):
+    for record, status in zip(pending, (records.TRANSLATED, records.TRANSLATED, records.GUARD_FAILED)):
         record.status, record.translation = status, "譯文"
     records.save(path, found)
 
@@ -358,16 +358,29 @@ def test_settled_decisions_survive_another_extraction(tmp_path):
     assert [(again[r.uid].status, again[r.uid].reason) for r in pending[:3]] == decisions
 
 
+def test_files_of_older_versions_can_be_read(tmp_path):
+    """舊版把寫進地圖的譯文標成 patched。"""
+    path = workspace_of("snbt_1_21_8", tmp_path)
+    found = extract(path).records
+    record = next(record for record in found if record.status == records.PENDING)
+    record.status, record.translation = "patched", "譯文"
+    records.save(path, found)
+    lines = (path / records.STRINGS).read_text(encoding="utf-8")
+    assert '"patched"' in lines
+    (path / records.STRINGS).write_text(lines.replace('"separate":false,', ""), encoding="utf-8", newline="\n")
+    [after] = [r for r in records.load(path) if r.uid == record.uid]
+    assert (after.status, after.translation, after.separate) == ("translated", "譯文", False)
+    [again] = [r for r in extract(path).records if r.uid == record.uid]
+    assert (again.status, again.translation) == ("translated", "譯文")
+
+
 def test_a_changed_map_is_refused(tmp_path):
     path = workspace_of("snbt_1_21_8", tmp_path)
-    (path / "map/datapacks/extras/new.txt").write_text("x")
-    with pytest.raises(WorkspaceError, match="rollback"):
+    file = path / "original/map/datapacks/extras/pack.mcmeta"
+    file.chmod(0o600)
+    file.write_text("x")
+    with pytest.raises(WorkspaceError, match="pack.mcmeta"):
         extract(path)
-    commit(path, "已提交的變更也算")
-    with pytest.raises(WorkspaceError, match="new.txt"):
-        extract(path)
-    rollback(path)
-    extract(path)
 
 
 def test_command_line(tmp_path, capsys):

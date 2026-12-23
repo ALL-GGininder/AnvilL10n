@@ -4,16 +4,16 @@ import sys
 from pathlib import Path
 
 import pytest
-from build_maps import IDS, build, zip_folder
-from helpers import VERSION_OF, contents, generate_world, translated_workspace, use_real_server
+from build_maps import build, zip_folder
+from helpers import VERSION_OF, built, contents, generate_world, product, translated_workspace, use_real_server
 from samples import record
 from test_translate import Script
 
 from anvill10n import records, server, servercheck
 from anvill10n.cli import main
+from anvill10n.build import build as rebuild
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
-from anvill10n.patch import BATCHES, apply
 from anvill10n.server import EulaNotAccepted, LogEntry, Server, ServerError, require_eula
 from anvill10n.servercheck import ServerIssue, check_server, heal
 from anvill10n.translate import translate
@@ -45,7 +45,7 @@ def fake(monkeypatch, eula):
 @pytest.fixture
 def workspace(tmp_path):
     path = translated_workspace("snbt_1_21_8", tmp_path)
-    apply(path, 1), apply(path, 2)
+    rebuild(path, [1, 2])
     return path
 
 
@@ -113,7 +113,7 @@ def test_world_copies(form, tmp_path):
     source = build("snbt_1_21_8", tmp_path / "source")
     given = source if form == "folder" else zip_folder(tmp_path / "source", tmp_path / "map.zip")
     path = scan(given, tmp_path / "workspaces", "demo").path
-    extract(path), translate(path, FakeEngine(), None), apply(path, 2)
+    extract(path), translate(path, FakeEngine(), None), rebuild(path, [2])
     export_world(path, tmp_path / "before", original=True)
     export_world(path, tmp_path / "after")
     wanted = [item for item in contents(source) if item[0] != "resources.zip"]
@@ -136,16 +136,16 @@ def damage(path: Path, text: str, translation: str) -> records.Record:
     [target] = [r for r in found if r.raw_text_joined == text]
     target.translation = translation
     records.save(path, found)
-    apply(path, 2)
+    rebuild(path, [1, 2])
     return target
 
 
 def test_problems_of_the_original_map_are_not_reported(workspace, fake):
-    before = contents(workspace / "map")
+    before = product(workspace)
     issues, original = check_server(workspace)
     assert issues == []
     assert original == {"function extras:broken": 2}  # 啟動與 reload 各一次
-    assert contents(workspace / "map") == before
+    assert product(workspace) == before
 
 
 @pytest.mark.parametrize(
@@ -179,8 +179,8 @@ def test_errors_are_sent_back_and_repaired(workspace, fake):
     # 續行合併後行號少了 1，仍要找到原本第 10 行的那一筆
     assert target.line == 10 and item["uid"] == target.uid
     assert item["previous"] == "<1/> BROKEN <2/>" and "遊戲無法載入" in item["problems"][0]
-    assert "枚硬幣" in (workspace / f"map/{QUEST}/intro.mcfunction").read_text(encoding="utf-8")
-    assert {r.status for r in records.load(workspace) if r.uid == target.uid} == {"patched"}
+    assert "枚硬幣" in built(workspace, f"map/{QUEST}/intro.mcfunction").read_text(encoding="utf-8")
+    assert {r.status for r in records.load(workspace) if r.uid == target.uid} == {"translated"}
 
 
 def test_hopeless_texts_go_back_to_the_original(workspace, fake):
@@ -189,13 +189,13 @@ def test_hopeless_texts_go_back_to_the_original(workspace, fake):
     assert result.issues == [] and [r.uid for r in result.reverted] == [target.uid]
     [after] = [r for r in records.load(workspace) if r.uid == target.uid]
     assert (after.status, after.reason) == ("manual", "server_error")
-    shop = (workspace / f"map/{QUEST}/shop.mcfunction").read_text(encoding="utf-8")
+    shop = built(workspace, f"map/{QUEST}/shop.mcfunction").read_text(encoding="utf-8")
     assert 'run tellraw @p {"text": "The blacksmith nods."}' in shop
     assert "The door opens" not in shop  # 同檔案的其他譯文不受影響
 
 
 def test_errors_without_a_translation_are_only_reported(workspace, fake):
-    path = workspace / f"map/{QUEST}/macro.mcfunction"
+    path = workspace / f"built/map/{QUEST}/macro.mcfunction"
     path.write_text("say BROKEN\n")
     result = heal(workspace, FakeEngine(), None)
     assert result.rounds == 0 and {issue.file for issue in result.issues} == {f"{QUEST}/macro.mcfunction"}
@@ -234,8 +234,7 @@ def real_map(tmp_path, monkeypatch, request):
     world = generate_world(tmp_path, request.param)
     path = scan(world, tmp_path / "workspaces", "real").path
     extract(path), translate(path, FakeEngine(), None)
-    for batch in BATCHES:
-        apply(path, batch)
+    rebuild(path)
     return path
 
 
@@ -251,7 +250,7 @@ def test_real_server_accepts_the_translated_map(real_map):
 @pytest.mark.server
 @pytest.mark.parametrize("real_map", ["snbt_1_21_8"], indirect=True)
 def test_real_server_finds_and_repairs_a_broken_function(real_map):
-    file = real_map / f"map/{QUEST}/shop.mcfunction"
+    file = built(real_map, f"map/{QUEST}/shop.mcfunction")
     [target] = [r for r in records.load(real_map) if r.raw_text_joined == "The blacksmith nods."]
     good = file.read_bytes()
 

@@ -1,22 +1,24 @@
-"""地圖工作區：匯入（scan）、匯出（export）、還原（rollback）。
+"""地圖工作區：匯入（scan）、匯出（export），以及原圖與成品的存放。
 
 工作區的結構：
 
     workspaces/<名稱>/
-      map/          世界資料夾的內容；資料包與資源包的 zip 解開成同名資料夾
-      outer/        來源 zip 中，世界資料夾以外的檔案
-      packs/        不在存檔裡、另外指定的資源包
-      l10n/map.json 還原成原本形式需要的資訊
-      out/          匯出結果（不進 git）
-      .lock         正在使用這個工作區的程序會鎖住它（不進 git）
-      unfinished.json  寫到一半、還沒完成的指令；平常不存在（不進 git）
-      .git          這張地圖自己的版本紀錄，標籤 baseline 是匯入時的狀態
+      original/       匯入時的唯讀複本，永遠不改；底下是 map、outer、packs
+        map/          世界資料夾的內容；資料包與資源包的 zip 解開成同名資料夾
+        outer/        來源 zip 中，世界資料夾以外的檔案
+        packs/        不在存檔裡、另外指定的資源包
+      built/          最近一次產生的成品：只放和原圖不同的檔案，加上 build.json
+      l10n/map.json   每個檔案的 SHA-256，以及還原成原本形式需要的資訊
+      snapshots/      譯文、名稱表、圖片與選項的快照，見 snapshots.py
+      out/            匯出結果
+      .lock           正在讀寫譯文的程序會鎖住它
+      .build.lock     正在產生或讀取成品的程序會鎖住它
 
-原始地圖只讀取，不寫入。
+檔案的位置都寫成 map/…、outer/…、packs/…，依序到 built、original 裡找。原始地圖只讀取，不寫入。
 """
 
+import errno
 import hashlib
-import io
 import json
 import lzma
 import os
@@ -24,14 +26,13 @@ import re
 import secrets
 import shutil
 import stat
-import subprocess
-import tarfile
 import time
 import warnings
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -41,14 +42,21 @@ from anvill10n.profiles import PROFILES, LevelInfo, read_level
 MAX_FILES = 300_000
 MAX_BYTES = 10 * 1024**3
 MAX_LEVEL_SIZE = 64 * 1024**2
-SPACE_FACTOR = 3  # 工作區、git 紀錄與匯出結果各約一份
+SPACE_FACTOR = 3  # 原圖的複本、成品與匯出結果各約一份
+BUILD_SPACE_FACTOR = 2  # 重建需要的空間：新舊成品最多各一份
 MAX_PATH = 240  # Windows 傳統路徑上限是 260，保留餘裕給暫存檔名
 
-BASELINE = "baseline"
+FORMAT = 2
 RAW = "__raw__"  # 檔名無法直接放在磁碟上的檔案，改以編號存放
 MANIFEST = "l10n/map.json"
 LOCK = ".lock"
-UNFINISHED = "unfinished.json"
+BUILD_LOCK = ".build.lock"
+ORIGINAL = "original"
+BUILT = "built"
+NEW, OLD = "built.new", "built.old"  # 做好但還沒換上的成品、正要換掉的成品
+RESTORING = "restoring.json"  # 還原到一半的記號，見 snapshots.py
+RESTORED = "restored.json"  # 還原的批次；譯文已經換回去，但成品還沒換上
+BUILD = "build.json"  # 成品的說明，放在成品資料夾裡，和成品一起換
 
 _CHUNK = 1024 * 1024
 _RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?", re.IGNORECASE)
@@ -70,6 +78,24 @@ class WorkspaceError(Exception):
 
 class Busy(WorkspaceError):
     """工作區正被另一個程序使用。"""
+
+
+def describe(error: OSError, state: str = "") -> str:
+    """讀寫失敗的原因、目前的狀態與下一步。"""
+    if error.errno == errno.ENOSPC:
+        reason, advice = "磁碟空間不足", "請清出空間再試"
+    else:
+        reason, advice = f"讀寫檔案失敗：{error}", "請確認磁碟可以寫入，而且檔案沒有被其他程式開著，再試一次"
+    return "。".join(filter(None, (reason, state, advice)))
+
+
+@contextmanager
+def explained(state: str) -> Iterator[None]:
+    """讀寫失敗時說明原因；state 說明目前的狀態，例如舊的成品沒有變動。"""
+    try:
+        yield
+    except OSError as error:
+        raise WorkspaceError(describe(error, state)) from error
 
 
 class _Unreadable(WorkspaceError):
@@ -117,13 +143,13 @@ def scan(
         budget = _Budget(shutil.disk_usage(workspaces).free)
         container.reserve(budget)
 
-        building = _temporary_folder(workspaces)
+        building = temporary_folder(workspaces)
         try:
-            importer = _Importer(building, target, budget, level)
+            importer = _Importer(building / ORIGINAL, target / ORIGINAL, budget, level)
             files = importer.container(container, root)
             packs = [importer.resource_pack(Path(pack)) for pack in resource_packs]
             manifest = {
-                "format": 1,
+                "format": FORMAT,
                 "name": level.name,
                 "version": level.version,
                 "data_version": level.data_version,
@@ -140,10 +166,10 @@ def scan(
                 "warnings": importer.warnings,
             }
             _write_manifest(building, manifest)
-            _init_git(building)
+            _set_read_only(building / ORIGINAL)
             if prepare:
                 prepare(building)
-            _rename(building, target)
+            rename(building, target)
         except BaseException:
             remove_tree(building)
             raise
@@ -297,8 +323,7 @@ class _Zip(_Container):
     @staticmethod
     def _entry(info: zipfile.ZipInfo) -> _Entry:
         name = info.orig_filename.replace("\\", "/")  # 有些舊工具用反斜線
-        parts = name.split("/")
-        if "\0" in name or name.startswith("/") or re.match(r"[A-Za-z]:", name) or ".." in parts:
+        if _escapes(name):
             raise WorkspaceError(f"zip 內含不安全的路徑，拒絕匯入：{name!r}")
         if info.flag_bits & 0x1:
             raise _Unreadable(f"{name} 有密碼保護")
@@ -319,6 +344,16 @@ class _Zip(_Container):
     def digest(self) -> str:
         with self.path.open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _escapes(name: str) -> bool:
+    """解開後可能寫到資料夾外面的名稱。
+
+    世界資料夾的名稱之後會去掉，所以磁碟代號不論在哪一層都不行：「World/C:/…」會變成絕對路徑。
+    """
+    first, *rest = name.split("/")
+    drive = re.match(r"[A-Za-z]:", first) or any(re.fullmatch(r"[A-Za-z]:", part) for part in rest)
+    return "\0" in name or not first or ".." in (first, *rest) or bool(drive)
 
 
 @contextmanager
@@ -364,7 +399,8 @@ class _Importer:
         self.level = level
         self.warnings: list[str] = []
         self.count = 0
-        self._room = MAX_PATH - max(len(str(building.resolve())), len(str(target.resolve()))) - 1
+        # 成品放在 built.new，比 original 長一個字
+        self._room = MAX_PATH - max(len(str(building.resolve())), len(str(target.resolve()))) - 2
         self._taken: dict[str, bool] = {}  # 已使用的路徑（不分大小寫）→ 是否為資料夾
         self._raw = 0
 
@@ -373,6 +409,8 @@ class _Importer:
         records = []
         for entry in container.entries:
             inside = entry.name.startswith(root) and entry.name != root
+            if root and entry.name.startswith(f"{root}/"):  # 「World//Users/…」去掉開頭後是絕對路徑
+                raise WorkspaceError(f"zip 內含不安全的路徑，拒絕匯入：{entry.name!r}")
             relative = entry.name.removeprefix(root) if inside else entry.name
             area = "map" if inside or not root else "outer"
             if inside and not entry.is_dir and self._is_pack(relative):
@@ -480,10 +518,10 @@ def _zip_meta(entry: _Entry) -> dict:
 
 
 def _usable(part: str) -> bool:
-    """這個名稱能否直接當成檔名，並且能放進 git。"""
+    """這個名稱能否直接當成檔名。"""
     return not (
         part in ("", ".")
-        or part.casefold() in (".git", "git~1", RAW)
+        or part.casefold() == RAW
         or part[-1] in " ."
         or _ILLEGAL.search(part)
         or _RESERVED.fullmatch(part)
@@ -493,104 +531,119 @@ def _usable(part: str) -> bool:
 # ---------------------------------------------------------------- 匯出
 
 
-def export(workspace: Path, out: Path | None = None) -> Path:
-    """把工作區還原成原本的形式（資料夾或 zip）。不會覆蓋已存在的檔案。"""
+def export(workspace: Path, out: Path | None = None, wait: float = 0) -> Path:
+    """把成品組成原本的形式（資料夾或 zip）。不會覆蓋已存在的檔案；原圖或成品被改過時不匯出。"""
     manifest = read_manifest(workspace)
-    if problem := unfinished_problem(workspace):
-        raise WorkspaceError(problem)
     source = manifest["source"]
     out = Path(out) if out is not None else workspace / "out" / source["name"]
     if out.exists():
         raise WorkspaceError(f"匯出位置已經有東西，請先移走或換一個位置：{out}")
-    for folder in out.resolve().parents:  # 放進工作區的地圖裡，下次匯出就會夾帶這一份
+    for folder in out.resolve().parents:  # 工作區裡的檔案由程式管理，不能夾帶別的東西
         if (folder / MANIFEST).is_file() and out.resolve().relative_to(folder).parts[0].casefold() != "out":
             raise WorkspaceError(f"不能匯出到工作區裡面，請換一個位置：{out}")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    building = _temporary_folder(out.parent)
-    try:
-        result = building / "result"
-        writer = _Exporter(workspace, building, manifest)
-        if source["kind"] == "zip":
-            writer.write_zip(result, manifest["files"], source["comment"], writer.added_to_map())
-        else:
-            writer.write_folder(result, manifest["files"], writer.added_to_map())
-        for pack in manifest["packs"]:
-            target = out.parent / pack["name"]
-            if target.exists():
-                raise WorkspaceError(f"匯出位置已經有東西，請先移走或換一個位置：{target}")
-            writer.write_pack(building / pack["name"], pack)
-        _rename(result, out)
-        for pack in manifest["packs"]:
-            _rename(building / pack["name"], out.parent / pack["name"])
-    finally:
-        remove_tree(building)
+    parent = _long(out.parent)
+    with build_lock(workspace, wait):
+        verify_original(workspace)
+        if damage := damaged(workspace, workspace / BUILT):
+            stored, reason = next(iter(damage.items()))
+            raise WorkspaceError(f"沒有匯出：{stored} {reason}（共 {len(damage)} 個檔案）。請重新產生地圖再匯出")
+        parent.mkdir(parents=True, exist_ok=True)
+        building = temporary_folder(parent)
+        try:
+            result = building / "result"
+            writer = _Exporter(workspace, building, manifest, workspace / BUILT)
+            if source["kind"] == "zip":
+                writer.write_zip(result, manifest["files"], source["comment"], writer.added_to_map())
+            else:
+                writer.write_folder(result, manifest["files"], writer.added_to_map())
+            for pack in manifest["packs"]:
+                target = parent / pack["name"]
+                if target.exists():
+                    raise WorkspaceError(f"匯出位置已經有東西，請先移走或換一個位置：{out.parent / pack['name']}")
+                writer.write_pack(building / pack["name"], pack)
+            rename(result, parent / out.name)
+            for pack in manifest["packs"]:
+                rename(building / pack["name"], parent / pack["name"])
+        finally:
+            remove_tree(building)
     return out
 
 
 def export_world(workspace: Path, out: Path, *, original: bool = False) -> None:
     """把世界資料夾寫到 out，供伺服器測試使用；不含伺服器用不到的資源包。
 
-    original 為真時寫出剛匯入的內容，否則是目前的內容。
+    original 為真時寫出剛匯入的內容，否則是成品。這個系統放不下的檔名會略過，遊戲也讀不到它們。
     """
     manifest = read_manifest(workspace)
-    root = manifest["source"]["root"]
     [profile] = [profile for profile in PROFILES if profile.id == manifest["profile"]]
-    building = _temporary_folder(out.parent)
+    parent = _long(out.parent)
+    with nullcontext() if original else build_lock(workspace):
+        _write_world(workspace, manifest, parent / out.name, profile.resource_pack, original)
+
+
+def _write_world(workspace: Path, manifest: dict, out: Path, resource_pack: str, original: bool) -> None:
+    root = manifest["source"]["root"]
+    building = temporary_folder(out.parent)
     try:
-        content = workspace
-        if original:
-            content = building / "baseline"
-            content.mkdir()
-            archive = _run_git(workspace, "archive", "--format=tar", BASELINE, "--", "map")
-            with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-                tar.extractall(content, filter="data")
-        writer = _Exporter(content, building, manifest)
+        writer = _Exporter(workspace, building, manifest, None if original else workspace / BUILT)
         records = [
             {**record, "name": record["name"].removeprefix(root)}
-            for record in manifest["files"]
+            for record in [*manifest["files"], *writer.added_to_map()]
             if record["name"].startswith(root) and record["name"] != root
-            and record["name"].removeprefix(root) != profile.resource_pack
+            and record["name"].removeprefix(root) != resource_pack
         ]  # fmt: skip
-        added = [{**record, "name": record["name"].removeprefix(root)} for record in writer.added_to_map()]
-        writer.write_folder(building / "world", records, added)
-        _rename(building / "world", out)
+        usable = [record for record in records if all(map(_usable, record["name"].rstrip("/").split("/")))]
+        writer.write_folder(building / "world", usable, [])
+        rename(building / "world", out)
     finally:
         remove_tree(building)
 
 
 class _Exporter:
-    def __init__(self, workspace: Path, building: Path, manifest: dict) -> None:
+    """由原圖與成品 built 組出完整的地圖；built 為 None 時只用原圖。"""
+
+    def __init__(self, workspace: Path, building: Path, manifest: dict, built: Path | None) -> None:
         self.workspace = workspace
+        self.built = built
         self.temporary = building / "pack.tmp"
         self.root = manifest["source"]["root"]
         self.packs = [record for record in manifest["files"] if "files" in record]
         packs = [*self.packs, *manifest["packs"]]
         known = [*manifest["files"], *(file for pack in packs for file in pack["files"])]
         self.known = {record["path"].casefold() for record in known if "path" in record}
+        self.cp437 = not self.root.isascii() and any(
+            record.get("zip", {}).get("cp437") for record in manifest["files"] if record["name"].startswith(self.root)
+        )
 
     def added_to_map(self) -> list[dict]:
-        """匯入之後才新增的檔案，不含資料包與資源包裡面的。"""
+        """成品新增的檔案，不含資料包與資源包裡面的。"""
         packs = tuple(f"{pack['path'].casefold()}/" for pack in self.packs)
+        # 世界資料夾的名稱沒有標示 UTF-8 時，新增的檔案要用相同的位元組，解壓後才在同一個資料夾
+        extra = {"zip": {"cp437": True}} if self.cp437 else {}
         return [
-            {"name": self.root + path.removeprefix("map/"), "path": path}
+            {"name": self.root + path.removeprefix("map/"), "path": path, **extra}
             for path in self._added("map")
             if not path.casefold().startswith(packs)
         ]
 
     def _added(self, folder: str) -> list[str]:
-        paths = (path for path in (self.workspace / folder).rglob("*") if path.is_file())
-        stored = (path.relative_to(self.workspace).as_posix() for path in paths)
+        if self.built is None:
+            return []
+        paths = (path for path in (self.built / folder).rglob("*") if path.is_file())
+        stored = (path.relative_to(self.built).as_posix() for path in paths)
         return sorted(path for path in stored if path.casefold() not in self.known)
 
     def write_folder(self, out: Path, records: list[dict], added: list[dict]) -> None:
         out.mkdir()
         for record in [*records, *added]:
-            target = out / record["name"]
+            target = out.joinpath(*record["name"].split("/"))
+            if not target.is_relative_to(out):
+                raise WorkspaceError(f"檔名不安全，不能寫出：{record['name']}")
             if "path" not in record:
                 target.mkdir(parents=True, exist_ok=True)
-            elif (path := self._content(record)) is not None:
+            else:
                 target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, target)
+                shutil.copyfile(self._content(record), target)
 
     def write_zip(self, out: Path, records: list[dict], comment: str, added: list[dict]) -> None:
         with warnings.catch_warnings(), zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as file:
@@ -600,10 +653,11 @@ class _Exporter:
                 info = _zip_info(record)
                 if "path" not in record:
                     file.writestr(info, b"")
-                elif (path := self._content(record)) is not None:
-                    info.file_size = path.stat().st_size
-                    with path.open("rb") as source, file.open(info, "w") as target:
-                        shutil.copyfileobj(source, target, _CHUNK)
+                    continue
+                path = self._content(record)
+                info.file_size = path.stat().st_size
+                with path.open("rb") as source, file.open(info, "w") as target:
+                    shutil.copyfileobj(source, target, _CHUNK)
 
     def write_pack(self, out: Path, pack: dict) -> None:
         added = self._added_to_pack(pack["path"])
@@ -615,12 +669,15 @@ class _Exporter:
     def _added_to_pack(self, folder: str) -> list[dict]:
         return [{"name": path.removeprefix(f"{folder}/"), "path": path} for path in self._added(folder)]
 
-    def _content(self, record: dict) -> Path | None:
-        """檔案內容的位置；已從工作區刪除時回傳 None。"""
+    def _content(self, record: dict) -> Path:
+        """檔案內容的位置；解開的 zip 會重新壓縮。"""
         if "files" not in record:
-            path = self.workspace / record["path"]
-            return path if path.is_file() else None
+            path = locate(self.workspace, record["path"], self.built)
+            if not path.is_file():
+                raise WorkspaceError(f"原圖的複本少了檔案：{record['path']}；請重新匯入地圖")
+            return path
         added = self._added_to_pack(record["path"])
+        # 沒有改到的包也重新壓縮，結果才不會取決於有沒有翻譯
         self.write_zip(self.temporary, record["files"], record["comment_zip"], added)
         return self.temporary
 
@@ -652,16 +709,19 @@ def _zip_info(record: dict) -> zipfile.ZipInfo:
 
 
 @contextmanager
-def lock(workspace: Path, wait: float = 0, cancelled: Callable[[], bool] = lambda: False) -> Iterator[None]:
-    """同一個工作區一次只讓一個程序使用；等了 wait 秒還是有人在用時丟出 Busy。
+def lock(
+    workspace: Path, wait: float = 0, cancelled: Callable[[], bool] = lambda: False, *,
+    name: str = LOCK, finish: bool = True,
+) -> Iterator[None]:  # fmt: skip
+    """同一個工作區的譯文一次只讓一個程序修改；等了 wait 秒還是有人在用時丟出 Busy。
 
-    cancelled 回傳真時不再等。
+    cancelled 回傳真時不再等。上次還原到一半就中斷時先做完；finish 為假時由呼叫者處理。
 
     每個步驟都是讀入整份 strings.jsonl、處理、再存回去，兩個指令同時執行時，後存的會蓋掉
     先存的。使用作業系統的檔案鎖，所以程式當掉時會自動解除。
     """
     read_manifest(workspace)
-    with (workspace / LOCK).open("a+b") as file:
+    with (workspace / name).open("a+b") as file:
         deadline = time.monotonic() + wait
         while True:
             try:
@@ -672,9 +732,40 @@ def lock(workspace: Path, wait: float = 0, cancelled: Callable[[], bool] = lambd
                     raise Busy(f"另一個指令正在使用這個工作區，請等它完成再執行：{workspace}") from error
                 time.sleep(0.05)
         try:
+            if finish and name == LOCK and (workspace / RESTORING).exists():
+                from anvill10n.snapshots import finish_restore
+
+                finish_restore(workspace)
             yield
         finally:
             _lock(file, release=True)
+
+
+@contextmanager
+def build_lock(workspace: Path, wait: float = 0, cancelled: Callable[[], bool] = lambda: False) -> Iterator[None]:
+    """產生或讀取成品時使用；和 lock 分開，重建時不擋住翻譯。同時清掉上次中斷留下的東西。"""
+    with lock(workspace, wait, cancelled, name=BUILD_LOCK):
+        built, old = workspace / BUILT, workspace / OLD
+        if old.exists():
+            if built.exists():
+                remove_tree(old)
+            else:  # 換到一半就中斷：先回到舊的，做好的新成品留在 built.new
+                rename(old, built)
+        for folder in [*workspace.glob(".tmp-*"), *(workspace / "out").glob(".tmp-*")]:
+            try:
+                remove_tree(folder)
+            except OSError:
+                pass  # 被其他程式占用；不影響結果，下次再清
+        yield
+
+
+def tidy(workspace: Path) -> None:
+    """啟動時清掉上次中斷留下的暫存；有人正在使用時不動。"""
+    try:
+        with build_lock(workspace):
+            pass
+    except (WorkspaceError, OSError):
+        pass
 
 
 def _lock(file, *, release: bool = False) -> None:
@@ -689,42 +780,115 @@ def _lock(file, *, release: bool = False) -> None:
         fcntl.flock(file, fcntl.LOCK_UN if release else fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-def begin_change(workspace: Path, command: str, hashes: Mapping[str, str]) -> None:
-    """開始寫入地圖之前留下記號；到 finish_change 為止如果中斷，地圖可能只改了一半。
-
-    command 是重新執行就能完成的指令；hashes 是打算寫入的檔案與內容的 SHA-256，之後才認得
-    出哪些檔案是自己寫的。
-    """
-    _save_unfinished(workspace, {**unfinished(workspace), command: dict(hashes)})
+# ---------------------------------------------------------------- 原圖與成品
 
 
-def finish_change(workspace: Path, command: str | None = None) -> None:
-    """command 已經完成；省略時代表地圖已經還原，先前沒做完的都不必再做。"""
-    left = {} if command is None else unfinished(workspace)
-    left.pop(command, None)
-    _save_unfinished(workspace, left)
+def locate(workspace: Path, stored: str, built: Path | None = None) -> Path:
+    """檔案的位置：成品 built 裡有就用它，否則用原圖。"""
+    if built is not None and (path := built / stored).is_file():
+        return path
+    return workspace / ORIGINAL / stored
 
 
-def unfinished(workspace: Path) -> dict[str, dict[str, str]]:
-    """中斷而沒有完成的指令 → 它打算寫入的檔案。"""
-    path = workspace / UNFINISHED
-    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+def read_original(workspace: Path, stored: str) -> bytes:
+    return (workspace / ORIGINAL / stored).read_bytes()
 
 
-def unfinished_problem(workspace: Path) -> str | None:
-    if commands := "、".join(sorted(unfinished(workspace))):
-        return f"先前的寫入中斷了，地圖可能只改了一半；請重新執行 {commands}，或用 rollback 還原"
-    return None
+def original_hashes(workspace: Path) -> dict[str, str]:
+    """檔案（map/…）→ 匯入時內容的 SHA-256。"""
+    manifest = read_manifest(workspace)
+    groups = [manifest["files"], *(r["files"] for r in [*manifest["files"], *manifest["packs"]] if "files" in r)]
+    return {
+        record["path"]: record["sha256"]
+        for group in groups
+        for record in group
+        if "path" in record and "files" not in record
+    }
 
 
-def _save_unfinished(workspace: Path, content: dict) -> None:
-    path = workspace / UNFINISHED
-    if not content:
-        path.unlink(missing_ok=True)
-        return
-    temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps(content, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(temporary, path)
+def verify_original(workspace: Path) -> int:
+    """核對原圖的複本；有變動就停下來。回傳總大小。"""
+
+    def check(item: tuple[str, str]) -> tuple[str | None, int]:
+        stored, expected = item
+        try:
+            with (workspace / ORIGINAL / stored).open("rb") as file:
+                matches = hashlib.file_digest(file, "sha256").hexdigest() == expected
+                return None if matches else stored, file.tell()
+        except OSError:
+            return stored, 0
+
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(check, original_hashes(workspace).items(), chunksize=64))
+    if changed := [stored for stored, _ in results if stored]:
+        raise WorkspaceError(
+            f"工作區裡的原圖被改過或不見了（{len(changed)} 個檔案，例如 {changed[0]}），沒有寫入任何東西。"
+            "請重新匯入地圖；譯文可以先用快照或 l10n/strings.jsonl 保存"
+        )
+    return sum(size for _, size in results)
+
+
+def check_space(workspace: Path, size: int) -> None:
+    """重建前確認磁碟空間；size 是原圖的大小。"""
+    needed, free = size * BUILD_SPACE_FACTOR, shutil.disk_usage(workspace).free
+    if needed > free:
+        raise WorkspaceError(
+            f"磁碟空間不足，沒有寫入任何東西：需要約 {needed / 1024**2:,.0f} MB，目前可用 {free / 1024**2:,.0f} MB。"
+            "請清出空間再試"
+        )
+
+
+def read_build(workspace: Path, built: Path | None = None) -> dict:
+    """成品的說明：batches、written（uid → 寫入的譯文）、kept_english、files；沒有成品或說明損壞時都是空的。"""
+    try:
+        return json.loads(((built or workspace / BUILT) / BUILD).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {"inputs": None, "batches": [], "written": {}, "kept_english": [], "files": {}}
+
+
+def damaged(workspace: Path, built: Path) -> dict[str, str]:
+    """成品產生之後被其他程式動過的檔案 → 原因。"""
+    expected = read_build(workspace, built)["files"]
+    folder = _long(built)
+    stored = {path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()} - {BUILD}
+    found = {}
+    for name in sorted({*expected, *stored}):
+        if name not in stored:
+            found[name] = "在成品裡不見了"
+        elif name not in expected:
+            found[name] = "不是這個工具產生的，卻出現在成品裡"
+        elif hashlib.sha256((folder / name).read_bytes()).hexdigest() != expected[name]:
+            found[name] = "在成品裡被其他程式改過"
+    return found
+
+
+def swap_in(workspace: Path) -> None:
+    """用 built.new 換掉目前的成品。舊的被占用時保留新的，之後再換。"""
+    built, new, old = workspace / BUILT, workspace / NEW, workspace / OLD
+    try:
+        remove_tree(old)
+        if built.exists():
+            rename(built, old)
+        try:
+            rename(new, built)
+        except BaseException:
+            if old.exists():
+                rename(old, built)
+            raise
+    except PermissionError as error:
+        raise WorkspaceError(
+            "新的成品已經做好並保留，但舊的成品正被遊戲或其他程式使用，還沒有換上。請關閉遊戲或那個程式，再按一次產生"
+        ) from error
+    try:
+        remove_tree(old)
+    except OSError:
+        pass  # 還有程式開著裡面的檔案；下次啟動再清
+
+
+def _set_read_only(folder: Path) -> None:
+    for path in folder.rglob("*"):
+        if path.is_file():
+            path.chmod(stat.S_IREAD)
 
 
 # ---------------------------------------------------------------- 工作區紀錄
@@ -737,7 +901,10 @@ def read_manifest(workspace: Path) -> dict:
         info = path.stat()
     except FileNotFoundError as error:
         raise WorkspaceError(f"這不是工作區：{workspace}") from error
-    return _parse_manifest(path, info.st_mtime_ns, info.st_size)
+    manifest = _parse_manifest(path, info.st_mtime_ns, info.st_size)
+    if manifest.get("format") != FORMAT:
+        raise WorkspaceError(f"這個工作區是舊版程式建立的，不能直接使用，請重新匯入地圖：{workspace}")
+    return manifest
 
 
 @lru_cache(maxsize=8)
@@ -753,8 +920,8 @@ def _write_manifest(workspace: Path, manifest: dict) -> None:
     path.write_text(text + "\n", encoding="utf-8", newline="\n")
 
 
-def map_files(workspace: Path) -> dict[str, Path]:
-    """世界資料夾與另外提供的資源包裡的檔案：邏輯路徑 → 工作區中的實際位置。
+def map_files(workspace: Path) -> dict[str, str]:
+    """世界資料夾與另外提供的資源包裡的檔案：邏輯路徑 → 存放的位置（map/…，見 locate）。
 
     邏輯路徑以世界資料夾為起點，解開的 zip 視為資料夾，例如
     datapacks/quest.zip/pack.mcmeta；另外提供的資源包以 @packs/<名稱>/ 開頭。
@@ -772,107 +939,7 @@ def map_files(workspace: Path) -> dict[str, Path]:
             files[name] = record["path"]
     for pack in manifest["packs"]:
         files |= {f"@{pack['path']}/{file['name']}": file["path"] for file in pack["files"] if "path" in file}
-    return {name: workspace / path for name, path in files.items()}
-
-
-def baseline_file(workspace: Path, path: Path) -> bytes:
-    """檔案剛匯入時的內容。"""
-    stored = path.relative_to(workspace).as_posix()
-    return _run_git(workspace, "cat-file", "blob", f"{BASELINE}:{stored}")
-
-
-def changed_since_baseline(workspace: Path) -> list[str]:
-    """匯入之後內容有變動、新增或刪除的檔案。"""
-    folders = [name for name in ("map", "packs") if (workspace / name).exists()]
-    _git(workspace, "add", "--all", "--force", "--", *folders)
-    changed = _git(workspace, "-c", "core.quotePath=false", "diff", "--cached", "--name-only", BASELINE, "--", *folders)
-    return changed.splitlines()
-
-
-def commit(workspace: Path, message: str) -> str | None:
-    """把 map、outer、l10n 的變更記成一個 commit；沒有變更時回傳 None。"""
-    folders = [name for name in ("map", "outer", "packs", "l10n") if (workspace / name).exists()]
-    # --force：地圖自帶的 .gitignore 不能讓檔案漏掉
-    _git(workspace, "add", "--all", "--force", "--", *folders)
-    if not _git(workspace, "diff", "--cached", "--name-only"):
-        return None
-    _git(workspace, "commit", "--quiet", "--no-verify", "-m", message)
-    return _git(workspace, "rev-parse", "HEAD")
-
-
-def last_change(workspace: Path) -> str:
-    """最近一個 commit 對地圖的修改摘要。"""
-    return _git(workspace, "-c", "core.quotePath=false", "show", "--stat=120", "--format=", "HEAD", "--", "map", "packs")
-
-
-def rollback(workspace: Path, revision: str = BASELINE) -> str | None:
-    """把 map 與 packs 還原到指定的 commit 或標籤，並另外建立一個 commit。
-
-    只還原地圖內容，不動 l10n。尚未 commit 的變更會先存成一個 commit，不會遺失。
-    回傳新 commit 的編號；內容本來就相同時回傳 None。
-    """
-    read_manifest(workspace)
-    try:
-        target = _git(
-            workspace, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{revision}^{{commit}}"
-        )
-    except WorkspaceError as error:
-        raise WorkspaceError(f"找不到這個版本：{revision}") from error
-    commit(workspace, "rollback 前自動保存")
-    folders = [name for name in ("map", "packs") if (workspace / name).exists()]
-    _git(workspace, "restore", f"--source={target}", "--staged", "--worktree", "--", *folders)
-    return commit(workspace, f"rollback: 還原到 {revision}")
-
-
-_GIT_CONFIG = """\
-[user]
-	name = anvill10n
-	email = anvill10n@localhost
-[core]
-	autocrlf = false
-	longpaths = true
-	compression = 1
-[gc]
-	auto = 0
-[maintenance]
-	auto = false
-"""
-
-
-def _init_git(workspace: Path) -> None:
-    _git(workspace, "init", "--quiet", "--initial-branch=main")
-    with (workspace / ".git/config").open("a", encoding="utf-8", newline="\n") as config:
-        config.write(_GIT_CONFIG)
-    info = workspace / ".git/info"
-    info.mkdir(exist_ok=True)
-    # info/attributes 優先於地圖自帶的 .gitattributes，確保 git 不改動任何位元組
-    attributes = "* -text -ident -filter -working-tree-encoding\n"
-    (info / "attributes").write_text(attributes, encoding="utf-8", newline="\n")
-    (info / "exclude").write_text(f"/out/\n/{LOCK}\n/{UNFINISHED}\n", encoding="utf-8", newline="\n")
-    commit(workspace, "baseline: 匯入原始地圖")
-    _git(workspace, "tag", BASELINE)
-
-
-def _git(workspace: Path, *arguments: str) -> str:
-    return _run_git(workspace, *arguments).decode("utf-8", "replace").strip()
-
-
-def _run_git(workspace: Path, *arguments: str) -> bytes:
-    # 不受使用者的 git 設定與環境變數影響
-    environment = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    # 指定 GIT_DIR：工作區的 .git 不見時要失敗，不能往上找到別的 repo
-    environment |= {"GIT_DIR": ".git", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-    try:
-        result = subprocess.run(
-            ["git", *arguments], cwd=workspace, env=environment, stdin=subprocess.DEVNULL, capture_output=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),  # 從圖形介面啟動時不要閃出黑色視窗
-        )  # fmt: skip
-    except FileNotFoundError as error:
-        raise WorkspaceError("找不到 git，請先安裝 Git") from error
-    if result.returncode:
-        message = result.stderr.decode("utf-8", "replace").strip()
-        raise WorkspaceError(f"git {arguments[0]} 失敗：{message}")
-    return result.stdout
+    return files
 
 
 def remove_abandoned(workspaces: Path, older_than: float = 24 * 3600) -> None:
@@ -882,7 +949,7 @@ def remove_abandoned(workspaces: Path, older_than: float = 24 * 3600) -> None:
             remove_tree(folder)
 
 
-def _temporary_folder(parent: Path) -> Path:
+def temporary_folder(parent: Path) -> Path:
     # 不用 tempfile.mkdtemp：它在 Windows 會限制存取權限，改名後權限仍會留著
     folder = parent / f".tmp-{secrets.token_hex(6)}"
     folder.mkdir()
@@ -890,17 +957,19 @@ def _temporary_folder(parent: Path) -> Path:
 
 
 def remove_tree(path: Path) -> None:
-    """刪除資料夾；git 的物件檔是唯讀的，要先解除。"""
+    """刪除資料夾；原圖的複本是唯讀的，要先解除。"""
 
     def retry(function, name, _error):
         os.chmod(name, stat.S_IWRITE)
         function(name)
 
+    if os.name == "nt" and not str(path).startswith("\\\\"):
+        path = Path(f"\\\\?\\{os.path.abspath(path)}")  # 裡面可能有超過 260 字的路徑；不用 _long，它會跟著連結走
     if path.exists():
         shutil.rmtree(path, onexc=retry)
 
 
-def _rename(source: Path, target: Path) -> None:
+def rename(source: Path, target: Path) -> None:
     """改名；Windows 上防毒軟體可能短暫占用檔案，所以稍候再試。"""
     for delay in (0.1, 0.3, 1, 3, None):
         try:
@@ -910,3 +979,11 @@ def _rename(source: Path, target: Path) -> None:
             if delay is None:
                 raise
             time.sleep(delay)
+
+
+def _long(folder: Path) -> Path:
+    """Windows 上超過 260 字的路徑要加上開頭的記號才能讀寫。"""
+    folder = folder.resolve()
+    if os.name != "nt" or str(folder).startswith("\\\\"):
+        return folder
+    return Path(f"\\\\?\\{folder}")

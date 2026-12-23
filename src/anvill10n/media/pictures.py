@@ -1,4 +1,4 @@
-"""圖片裡的英文：列出 → 校正 → 翻譯 → 產生候選圖 → 使用者逐張確認 → 寫入地圖。
+"""圖片裡的英文：列出 → 校正 → 翻譯 → 產生候選圖 → 使用者逐張確認 → 產生地圖時寫入。
 
 所有資料在 l10n/media/：pictures.json 是清單（source 可以手動校正 OCR 認錯的字），
 <編號>.png 是候選圖，<編號>.preview.png 把原圖與候選圖放在一起方便比較。沒有經過使用者確認
@@ -8,13 +8,13 @@
 import hashlib
 import io
 import json
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from PIL import Image
 
-from anvill10n import glossary, patch, records
+from anvill10n import glossary, records
 from anvill10n.chunking import Chunk, Task
 from anvill10n.engines import Engine
 from anvill10n.extract import Extractor
@@ -27,7 +27,7 @@ from anvill10n.nbt.container import NbtFile
 from anvill10n.records import sha256, write_atomic
 from anvill10n.translate import Session
 from anvill10n.visual import TODO, map_colors, open_texture
-from anvill10n.workspace import WorkspaceError, commit
+from anvill10n.workspace import WorkspaceError
 
 FOLDER = "l10n/media"
 LIST = f"{FOLDER}/pictures.json"
@@ -65,7 +65,12 @@ def load(workspace: Path) -> list[PictureItem]:
     path = workspace / LIST
     if not path.exists():
         raise WorkspaceError("還沒有圖片清單，請先執行 media prepare")
-    items = json.loads(path.read_text(encoding="utf-8"))
+    return parse(path.read_bytes())
+
+
+def parse(data: bytes) -> list[PictureItem]:
+    """pictures.json 的內容。"""
+    items = json.loads(data)
     return [PictureItem(**{**item, "texts": [Text(**text) for text in item["texts"]]}) for item in items]
 
 
@@ -94,7 +99,6 @@ def prepare(workspace: Path) -> list[PictureItem]:
         note = "動畫貼圖有多個影格，請用繪圖軟體處理" if file in animated else None
         items.append(PictureItem(name, file, is_map, group_lines(picture["texts"]), note))
     save(workspace, items)
-    commit(workspace, f"media: {len(items)} 張圖片有英文")
     return items
 
 
@@ -155,7 +159,6 @@ def translate(workspace: Path, engine: Engine, official: OfficialTerms | None) -
             text.translation = outcome.text
             done += 1
     save(workspace, items)
-    commit(workspace, f"media: 翻譯 {done} 段圖片文字")
     return done
 
 
@@ -168,7 +171,7 @@ def render(workspace: Path, font: str) -> list[PictureItem]:
         texts = [text for text in item.texts if text.translation]
         if item.note is not None or not texts:
             continue
-        original = _original(workspace, extractor, item)
+        original = _original(extractor, item)
         blocks = [
             (Block(tuple(text.box), text.line_height, text.centered), text.translation) for text in texts
         ]  # fmt: skip
@@ -179,7 +182,7 @@ def render(workspace: Path, font: str) -> list[PictureItem]:
         elif len(texts) < len(item.texts):
             item.warning = "還有沒翻譯的段落，會留著英文"
         if item.is_map:  # 地圖畫只有固定的顏色，候選圖要和遊戲裡看到的一樣
-            colors = map_colors(_original_bytes(workspace, extractor, item.file))
+            colors = map_colors(extractor.read_bytes(item.file))
             candidate = mapart.decode(mapart.encode(candidate, colors))
         data = _png(candidate)
         write_atomic(workspace / FOLDER / f"{item.id}.png", data)
@@ -190,7 +193,6 @@ def render(workspace: Path, font: str) -> list[PictureItem]:
         item.candidate = sha256(data)
         result.append(item)
     save(workspace, items)
-    commit(workspace, f"media: 產生 {len(result)} 張候選圖")
     return result
 
 
@@ -204,34 +206,39 @@ def approve(workspace: Path, ids: Collection[str]) -> list[PictureItem]:
         path = workspace / FOLDER / f"{name}.png"
         known[name].candidate = known[name].approved = sha256(path.read_bytes())  # 使用者可能自己修過
     save(workspace, items)
-    commit(workspace, f"media: 使用者確認 {len(ids)} 張圖片")
     return [known[name] for name in ids]
 
 
-def apply(workspace: Path) -> list[str]:
-    """把確認過的圖片寫進地圖，回傳有變更的檔案。"""
-    items, patcher = load(workspace), patch.Patcher(workspace)
+def candidates(workspace: Path) -> dict[str, bytes]:
+    """所有候選圖與預覽圖：工作區裡的位置 → 內容；快照要一起保存。"""
+    if not (workspace / LIST).exists():
+        return {}
+    names = [f"{FOLDER}/{item.id}{end}" for item in load(workspace) if item.candidate for end in (".png", ".preview.png")]
+    return {name: (workspace / name).read_bytes() for name in names if (workspace / name).exists()}
+
+
+def approved(listing: bytes | None, read: Callable[[str], bytes | None], extractor: Extractor) -> dict[str, bytes]:
+    """使用者確認過的圖片：存放的位置 → 要寫進成品的內容。
+
+    listing 是 pictures.json 的內容；read 讀取候選圖，參數是工作區裡的位置。
+    """
     outputs = {}
-    for item in items:
+    for item in parse(listing) if listing else []:
         if not item.is_approved:
             continue
-        data = (workspace / FOLDER / f"{item.id}.png").read_bytes()
-        if sha256(data) != item.approved:
-            raise WorkspaceError(f"候選圖 {item.id} 在確認之後又改過，請重新確認")
-        original = _original_bytes(workspace, patcher.extractor, item.file)
+        data = read(f"{FOLDER}/{item.id}.png")
+        if data is None or sha256(data) != item.approved:
+            raise WorkspaceError(f"候選圖 {item.id} 在確認之後又改過或不見了，請重新確認")
+        original = extractor.read_bytes(item.file)
         image = Image.open(io.BytesIO(data)).convert("RGBA")
         if image.size != _open(item, original).size:
-            raise WorkspaceError(f"候選圖 {item.id} 的尺寸和原圖不同")
-        outputs[item.file] = _map_file(original, image) if item.is_map else data
-    return patcher.write_files(outputs, f"apply: {len(outputs)} 張確認過的圖片")
+            raise WorkspaceError(f"候選圖 {item.id} 的尺寸和原圖不同，請修改後重新確認")
+        outputs[extractor.files[item.file]] = _map_file(original, image) if item.is_map else data
+    return outputs
 
 
-def _original_bytes(workspace: Path, extractor: Extractor, file: str) -> bytes:
-    return patch.imported_content(workspace, extractor.files[file])
-
-
-def _original(workspace: Path, extractor: Extractor, item: PictureItem) -> Image.Image:
-    return _open(item, _original_bytes(workspace, extractor, item.file))
+def _original(extractor: Extractor, item: PictureItem) -> Image.Image:
+    return _open(item, extractor.read_bytes(item.file))
 
 
 def _open(item: PictureItem, data: bytes) -> Image.Image:

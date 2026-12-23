@@ -4,14 +4,14 @@ import json
 import zipfile
 
 import pytest
-from helpers import contents, edit_zip, translated_workspace
+from helpers import built, edit_zip, translated_workspace
 
 from anvill10n import records
+from anvill10n.build import build as rebuild
 from anvill10n.extract import extract, itemmodel
 from anvill10n.extract.jsonfile import parse
-from anvill10n.patch import BATCHES, apply, sync_after_rollback
 from anvill10n.validate import validate
-from anvill10n.workspace import export, rollback
+from anvill10n.workspace import export
 
 META = b'{"pack":{"pack_format":64,"description":"Pack"}}'
 SWORD = "map/resources.zip/assets/quest/items/sword.json"
@@ -76,37 +76,30 @@ def translation(path, name: str) -> str:
 
 
 def test_items_keep_their_model(workspace, tmp_path):
-    for batch in BATCHES:
-        apply(workspace, batch)
-        assert not [i for i in validate(workspace).new_issues if i.kind == "model"]
+    for last in range(1, 5):
+        result = rebuild(workspace, range(1, last + 1))
+        assert not [i for i in result.report.new_issues if i.kind == "model"]
     expected = [[RUSTY, {**RUSTY, "text": translation(workspace, "Rusty Sword")}], "Never Given"]
-    assert whens((workspace / SWORD).read_text(encoding="utf-8")) == expected
+    assert whens(built(workspace, SWORD).read_text(encoding="utf-8")) == expected
     with zipfile.ZipFile(export(workspace) / "resources.zip") as pack:
         assert whens(pack.read("assets/quest/items/sword.json").decode()) == expected
-    assert [apply(workspace, batch).files for batch in BATCHES] == [[], [], [], []]
 
 
-def test_conditions_follow_a_changed_translation_and_a_rollback(workspace, tmp_path):
-    for batch in BATCHES:
-        apply(workspace, batch)
+def test_conditions_follow_a_changed_translation(workspace, tmp_path):
+    rebuild(workspace)
     found = records.load(workspace)
     for record in found:
         if record.raw_text_joined == "Rusty Sword":
             record.translation = "生鏽的劍"
     records.save(workspace, found)
-    apply(workspace, 2), apply(workspace, 3)
-    assert whens((workspace / SWORD).read_text(encoding="utf-8"))[0] == [RUSTY, {**RUSTY, "text": "生鏽的劍"}]
-    rollback(workspace)
-    sync_after_rollback(workspace)
-    [source] = (tmp_path / "source").iterdir()
-    assert contents(export(workspace)) == contents(source)
+    rebuild(workspace)
+    assert whens(built(workspace, SWORD).read_text(encoding="utf-8"))[0] == [RUSTY, {**RUSTY, "text": "生鏽的劍"}]
 
 
 def test_validate_reports_a_missing_condition(workspace):
-    for batch in BATCHES:
-        apply(workspace, batch)
-    (workspace / SWORD).write_text(model(RUSTY, "Never Given"), encoding="utf-8")
-    [issue] = validate(workspace).new_issues
+    rebuild(workspace)
+    built(workspace, SWORD).write_text(model(RUSTY, "Never Given"), encoding="utf-8")
+    [issue] = [issue for issue in validate(workspace).new_issues if issue.kind != "edited"]
     assert issue.kind == "model" and translation(workspace, "Rusty Sword") in issue.message
 
 

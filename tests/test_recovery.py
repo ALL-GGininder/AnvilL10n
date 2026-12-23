@@ -1,19 +1,21 @@
-"""同時執行、中途中斷、改回原文，以及人工修改：譯文不能遺失，地圖不能只改一半。"""
+"""同時執行、改回原文，以及人工修改：譯文不能遺失，地圖不能只改一半。"""
 
+import json
 import struct
 
 import pytest
 from build_maps import nbt_bytes, region_bytes
-from helpers import contents, git, translated_workspace
+from helpers import built, edit, product, translated_workspace
 
-from anvill10n import patch, records
+from anvill10n import records
+from anvill10n.build import build as rebuild
 from anvill10n.cli import main
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
-from anvill10n.patch import BATCHES, apply, sync_after_rollback
+from anvill10n.patch import NAME_IS_MIXED
 from anvill10n.translate import translate
 from anvill10n.validate import validate
-from anvill10n.workspace import WorkspaceError, export, lock, rollback, unfinished
+from anvill10n.workspace import build_lock, lock
 
 FUNCTIONS = "map/datapacks/quest.zip/data/quest/function"
 TALK = f"{FUNCTIONS}/talk/1.mcfunction"
@@ -24,27 +26,31 @@ def workspace(tmp_path):
     return translated_workspace("snbt_1_21_8", tmp_path)
 
 
-def edit(path, change) -> list[records.Record]:
-    """change 修改紀錄並回傳真；回傳改過的紀錄。"""
-    found = records.load(path)
-    changed = [record for record in found if change(record)]
-    records.save(path, found)
-    return changed
-
-
 # ---------------------------------------------------------------- 同時執行
 
 
-@pytest.mark.parametrize("command", [["apply", "--batch", "2"], ["translate", "--engine", "fake"], ["export"], ["extract"]])
+@pytest.mark.parametrize("command", [["build"], ["translate", "--engine", "fake"], ["extract"], ["restore", "0001"]])
 def test_only_one_command_at_a_time(command, workspace, capsys):
-    before = contents(workspace / "map"), records.load(workspace)
+    rebuild(workspace, [1])
+    before = product(workspace), records.load(workspace)
     name, *options = command
     with lock(workspace):
         assert main([name, str(workspace), *options]) == 1
     assert "另一個指令正在使用" in capsys.readouterr().err
-    assert (contents(workspace / "map"), records.load(workspace)) == before
-    assert main(["apply", str(workspace), "--batch", "2"]) == 0  # 用完就解除
-    assert git(workspace, "status", "--porcelain") == ""
+    assert (product(workspace), records.load(workspace)) == before
+    assert main(["build", str(workspace)]) == 0  # 用完就解除
+
+
+@pytest.mark.parametrize("command", [["build"], ["export"], ["validate"], ["restore", "0001"]])
+def test_only_one_command_uses_the_product_at_a_time(command, workspace, capsys):
+    rebuild(workspace, [1])
+    before = product(workspace)
+    name, *options = command
+    with build_lock(workspace):
+        assert main([name, str(workspace), *options]) == 1
+        assert "另一個指令正在使用" in capsys.readouterr().err
+        assert main(["translate", str(workspace), "--engine", "fake"]) == 0  # 重建時不擋住翻譯
+    assert product(workspace) == before
 
 
 def test_edits_made_while_waiting_for_the_model_are_kept(workspace):
@@ -65,67 +71,26 @@ def test_edits_made_while_waiting_for_the_model_are_kept(workspace):
     assert not [r for r in found.values() if r.status == "pending"]
 
 
-# ---------------------------------------------------------------- 中途中斷
-
-
-def interrupted_apply(path, batch, monkeypatch, after: int) -> None:
-    """寫了 after 個檔案後中斷。"""
-    original, count = patch.write_atomic, iter(range(after))
-
-    def write(target, data):
-        if next(count, None) is None:
-            raise KeyboardInterrupt
-        original(target, data)
-
-    with monkeypatch.context() as context, pytest.raises(KeyboardInterrupt):
-        context.setattr(patch, "write_atomic", write)
-        apply(path, batch)
-
-
-@pytest.mark.parametrize("after", [0, 1, 3])
-def test_a_half_written_map_is_not_exported(after, workspace, tmp_path, monkeypatch):
-    interrupted_apply(workspace, 2, monkeypatch, after)
-    with pytest.raises(WorkspaceError, match="重新執行 apply --batch 2"):
-        export(workspace)
-    assert [issue.kind for issue in validate(workspace).new_issues].count("unfinished") == 1
-    apply(workspace, 3)  # 先做別的批次也沒關係，但第 2 批還是要補完
-    assert list(unfinished(workspace)) == ["apply --batch 2"]
-    edit(workspace, lambda r: r.raw_text_joined == "Chapter One" and (setattr(r, "translation", "第一章"), True))
-    apply(workspace, 2)
-    assert "第一章" in (workspace / FUNCTIONS / "intro.mcfunction").read_text(encoding="utf-8")
-    assert validate(workspace).new_issues == [] and export(workspace).exists()
-
-
-def test_rollback_after_an_interruption(workspace, tmp_path, monkeypatch):
-    interrupted_apply(workspace, 2, monkeypatch, 1)
-    rollback(workspace)
-    sync_after_rollback(workspace)
-    [source] = (tmp_path / "source").iterdir()
-    assert contents(export(workspace)) == contents(source)
-    assert "patched" not in {r.status for r in records.load(workspace)}
-
-
 # ---------------------------------------------------------------- 改回原文
 
 
 @pytest.mark.parametrize("status", ["skip", "pending"])
 def test_removed_translations_leave_the_map(status, workspace):
     """檔案裡唯一的譯文拿掉之後，也要重新產生。"""
-    original = (workspace / TALK).read_bytes()
-    apply(workspace, 2)
-    assert (workspace / TALK).read_bytes() != original
+    original = built(workspace, TALK).read_bytes()
+    rebuild(workspace, [2])
+    assert built(workspace, TALK).read_bytes() != original
     assert edit(workspace, lambda r: f"map/{r.file}" == TALK and (setattr(r, "status", status), setattr(r, "translation", None)))
-    assert apply(workspace, 2).files == [TALK]
-    assert (workspace / TALK).read_bytes() == original
+    assert TALK not in rebuild(workspace, [2]).files
+    assert built(workspace, TALK).read_bytes() == original
 
 
 @pytest.mark.parametrize("change", ["skip", "different"])
 def test_both_sides_of_a_mechanism_go_back_together(change, workspace):
-    """拿掉其中一筆，或同名的兩筆改成不同的譯名：顯示與比對都要回到原文。"""
-    shop = workspace / FUNCTIONS / "shop.mcfunction"
-    for batch in BATCHES:
-        apply(workspace, batch)
-    assert "Old Key" not in shop.read_text(encoding="utf-8")
+    """拿掉譯文，或手動換一個譯名：顯示與比對都要一起變。"""
+    shop = f"{FUNCTIONS}/shop.mcfunction"
+    rebuild(workspace)
+    assert "Old Key" not in built(workspace, shop).read_text(encoding="utf-8")
 
     def remove(record):
         if record.raw_text_joined == "Old Key" and record.source_type == "mcfunction":
@@ -136,11 +101,9 @@ def test_both_sides_of_a_mechanism_go_back_together(change, workspace):
             return True
 
     assert edit(workspace, remove)
-    for batch in BATCHES:
-        apply(workspace, batch)
-    text = shop.read_text(encoding="utf-8")
-    kept = "Old Key" if change == "skip" or text.count("Old Key") else "另一把鑰匙"
-    assert text.count(kept) == 2
+    rebuild(workspace)
+    text = built(workspace, shop).read_text(encoding="utf-8")
+    assert text.count("Old Key" if change == "skip" else "另一把鑰匙") == 2
     assert not [issue for issue in validate(workspace).new_issues if issue.kind == "pair"]
 
 
@@ -156,15 +119,16 @@ def large_chunk(world) -> None:
 
 def test_large_chunks_are_rebuilt_from_the_original(tmp_path):
     path = translated_workspace("snbt_1_21_8", tmp_path, large_chunk)
-    large = path / "map/region/c.0.-32.mcc"
-    original = large.read_bytes()
-    apply(path, 3)
-    translated = large.read_bytes()
+    large = "map/region/c.0.-32.mcc"
+    original = built(path, large).read_bytes()
+    assert rebuild(path, [3]).failed == []
+    translated = built(path, large).read_bytes()
     assert b"Huge Vault" not in translated
-    assert (apply(path, 3).files, large.read_bytes()) == ([], translated)
+    rebuild(path, [3])
+    assert built(path, large).read_bytes() == translated
     assert edit(path, lambda r: r.raw_text_joined == "Huge Vault" and (setattr(r, "status", "skip"), setattr(r, "translation", None)))
-    assert apply(path, 3).files == ["map/region/c.0.-32.mcc"]
-    assert large.read_bytes() == original
+    assert large not in rebuild(path, [3]).files
+    assert built(path, large).read_bytes() == original
 
 
 # ---------------------------------------------------------------- 人工決定
@@ -191,12 +155,11 @@ def test_extracting_again_keeps_decisions_made_by_hand(workspace):
 
 
 def test_one_item_with_two_names_is_reported(workspace):
-    apply(workspace, 2)
+    rebuild(workspace, [2])
     report = validate(workspace)
     assert report.new_issues == []  # 只寫入部分批次不算錯誤，但要提醒
     assert "第 3 批還沒寫入" in " ".join(report.notices)
-    for batch in BATCHES:
-        apply(workspace, batch)
+    rebuild(workspace)
     report = validate(workspace)
     assert (report.new_issues, report.notices) == ([], [])
 
@@ -205,7 +168,19 @@ def test_one_item_with_two_names_is_reported(workspace):
             record.translation = "生鏽的劍"
             return True
 
-    assert edit(workspace, rename)
-    apply(workspace, 2)
-    [issue] = validate(workspace).new_issues
-    assert issue.kind == "name" and "Rusty Sword" in issue.message and "生鏽的劍" in issue.message
+    assert edit(workspace, rename)  # 只改了其中一處，又還沒確認哪個才對：整組保留英文
+    result = rebuild(workspace)
+    assert {"name": "Rusty Sword", "reason": NAME_IS_MIXED} in result.kept_english
+    assert result.report.new_issues == []
+    assert "Rusty Sword" in built(workspace, f"{FUNCTIONS}/shop.mcfunction").read_text(encoding="utf-8")
+
+
+def test_validate_notices_mixed_names(workspace):
+    """成品裡同一個物品名稱有兩種寫法時要指出來。"""
+    rebuild(workspace)
+    info = json.loads((workspace / "built/build.json").read_text(encoding="utf-8"))
+    uid = next(r.uid for r in records.load(workspace) if r.raw_text_joined == "Rusty Sword" and r.source_type == "mcfunction")
+    info["written"][uid] = "生鏽的劍"
+    (workspace / "built/build.json").write_text(json.dumps(info), encoding="utf-8")
+    [issue] = [issue for issue in validate(workspace).new_issues if issue.kind == "name"]
+    assert "Rusty Sword" in issue.message and "生鏽的劍" in issue.message

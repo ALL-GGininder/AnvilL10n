@@ -3,14 +3,14 @@
 import json
 
 import pytest
-from helpers import translated_workspace
+from helpers import built, translated_workspace
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from anvill10n import records
+from anvill10n.build import build as rebuild
 from anvill10n.extract import content, syntax
 from anvill10n.extract.mcfunction import CommandParser
-from anvill10n.patch import apply
 from anvill10n.profiles import release_for
 from anvill10n.textcomp import ComponentError, snbt_codec
 from anvill10n.validate import validate
@@ -62,7 +62,7 @@ def texts(parser: CommandParser, command: str) -> list[tuple[str, str]]:
         ('data modify entity @s equipment.head.components set value {custom_name:"X"}', [("item_name", "X")]),
         ('data modify block 0 0 0 front_text.messages set value ["a","b","",""]', [("sign", "a\nb")]),
         ('data modify block 0 0 0 Items append value {id:"stone",components:{custom_name:"Y"}}', [("item_name", "Y")]),
-        ('data modify storage a:b text.hi set value [{text:"Hi "},{selector:"@s"}]', [("storage_text", "Hi {selector}")]),
+        ('data modify storage a:b text.hi set value [{text:"Hi "},{selector:"@s"}]', [("storage_text", "Hi ")]),
         ('data modify storage a:b n set value {msg:"Two words",id:"word",list:[{text:"T"}]}',
          [("storage_string", '"Two words"'), ("storage_text", "T")]),
         ('function quest:a {title:"Two words",id:"x"}', [("macro_argument", '"Two words"')]),
@@ -252,16 +252,16 @@ def test_items_and_data_files_are_written_back(map_id, tmp_path):
     found = [r for r in records.load(path) if r.kind in ("item_name", "item_lore", "advancement") and r.translation and r.span
              and r.risk == "SAFE"]  # fmt: skip
     assert found
-    apply(path, 2)
+    rebuild(path, [2])
     assert validate(path).new_issues == []
     for record in found:
-        text = (path / "map" / record.file).read_text(encoding="utf-8")
+        text = built(path, f"map/{record.file}").read_text(encoding="utf-8")
         assert record.translation in text and record.raw_text_joined not in text
 
 
 def test_names_used_by_mechanisms_wait_for_the_last_batch(tmp_path):
     path = translated_workspace("snbt_1_21_8", tmp_path)
-    apply(path, 2)
-    shop = (path / "map/datapacks/quest.zip/data/quest/function/shop.mcfunction").read_text(encoding="utf-8")
+    rebuild(path, [2])
+    shop = built(path, "map/datapacks/quest.zip/data/quest/function/shop.mcfunction").read_text(encoding="utf-8")
     assert shop.count("Blacksmith") == 2 and shop.count("Old Key") == 2
     assert "Rusty Sword" not in shop

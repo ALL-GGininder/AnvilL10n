@@ -1,8 +1,8 @@
-"""名詞表：Minecraft 官方台灣譯名，以及每張地圖自己的專有名詞。
+"""名稱表：Minecraft 官方台灣譯名，以及每張地圖自己的名稱與專有名詞。
 
-官方譯名由本機安裝的 Minecraft 讀取，不存進工作區。地圖的專有名詞存在
-l10n/glossary.json：程式先找出候選，由模型或使用者填入譯名（target），使用者確認後鎖定
-（locked）。只有鎖定的譯名會強制要求譯文遵守。
+官方譯名由本機安裝的 Minecraft 讀取，不存進工作區。地圖的名稱存在 l10n/glossary.json，
+每個名稱只有一個譯名（target），由程式套用到所有出現的地方，見 progress.Progress.apply_names。
+使用者確認後鎖定（locked）；只有鎖定的譯名會強制要求其他譯文遵守。
 """
 
 import json
@@ -22,8 +22,8 @@ GLOSSARY = "l10n/glossary.json"
 
 # 整張地圖裡同樣的原文必須有相同譯名的類型：物品要能堆疊，名稱比對也不能斷
 NAME_KINDS = {"item_name", "entity_name", "bossbar", "objective", "team", "book_title"}
-# 同樣的原文在整張地圖共用一個譯文的類型；說明不同的物品也不能堆疊
-SHARED_KINDS = NAME_KINDS | {"item_lore"}
+# 同樣的原文在整張地圖共用一個譯文的類型；說明不同的物品不能堆疊，內文不同的書也不能交易
+SHARED_KINDS = NAME_KINDS | {"item_lore", "book"}
 
 _CATEGORIES = {"item", "block", "entity", "biome", "effect", "enchantment"}
 _NAME = r"[A-Z][A-Za-z\u00c0-\u024f'’\-]*"
@@ -139,9 +139,11 @@ class Term:
 
 def load(workspace: Path) -> list[Term]:
     path = workspace / GLOSSARY
-    if not path.exists():
-        return []
-    return [Term(**term) for term in json.loads(read_shared(path))["terms"]]
+    return parse(read_shared(path)) if path.exists() else []
+
+
+def parse(data: bytes) -> list[Term]:
+    return [Term(**term) for term in json.loads(data)["terms"]]
 
 
 def save(workspace: Path, terms: list[Term]) -> None:
@@ -175,7 +177,7 @@ def candidates(found: Iterable[Record], official: OfficialTerms | None) -> dict[
     counts: Counter[str] = Counter()
     certain, middle = set(), set()
     for record in found:
-        if record.status not in (records.PENDING, records.TRANSLATED, records.PATCHED, records.GUARD_FAILED):
+        if record.status not in (records.PENDING, records.TRANSLATED, records.GUARD_FAILED):
             continue
         text = records.PLACEHOLDER.sub(" ", record.raw_text_joined)
         if record.kind in NAME_KINDS and _PHRASE.fullmatch(name := text.strip()):

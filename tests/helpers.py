@@ -3,8 +3,8 @@
 import atexit
 import hashlib
 import io
+import json
 import shutil
-import subprocess
 import tempfile
 import zipfile
 from functools import cache
@@ -13,16 +13,17 @@ from pathlib import Path
 import pytest
 from build_maps import build
 
-from anvill10n import server
+from anvill10n import records, server
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
 from anvill10n.translate import translate
-from anvill10n.workspace import scan
+from anvill10n.workspace import BUILD, BUILT, _long, locate, read_build, scan
 
 
 def contents(source: Path | bytes) -> list[tuple]:
     """列出每個檔案的名稱與 SHA-256；zip 依序比對內容成員，包括裡面的 zip。"""
     if isinstance(source, Path) and source.is_dir():
+        source = _long(source)  # 工作區裡的路徑可能超過 Windows 的 260 字
         paths = sorted(source.rglob("*"))
         items = [(p.relative_to(source).as_posix(), None if p.is_dir() else p.read_bytes()) for p in paths]
     else:
@@ -37,10 +38,32 @@ def contents(source: Path | bytes) -> list[tuple]:
     return result
 
 
-def git(workspace: Path, *arguments: str) -> str:
-    return subprocess.run(
-        ["git", *arguments], cwd=workspace, check=True, capture_output=True, encoding="utf-8"
-    ).stdout.strip()
+def built(workspace: Path, stored: str) -> Path:
+    """成品裡的檔案（map/…）；沒有改到的檔案是原圖那一份。"""
+    return locate(workspace, stored, workspace / BUILT)
+
+
+def product(workspace: Path) -> list[tuple]:
+    """成品和原圖不同的檔案，以及說明；用來比較兩次的成品是否逐檔相同。"""
+    return contents(workspace / BUILT) if (workspace / BUILT).exists() else []
+
+
+def put_product(workspace: Path, files: dict[str, bytes]) -> None:
+    """直接放入成品（存放的位置 → 內容）與它的說明，不經過 build。"""
+    for stored, data in files.items():
+        path = workspace / BUILT / stored
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    info = {**read_build(workspace), "files": {stored: records.sha256(data) for stored, data in files.items()}}
+    (workspace / BUILT / BUILD).write_text(json.dumps(info), encoding="utf-8")
+
+
+def edit(workspace: Path, change) -> list[records.Record]:
+    """像使用者直接編輯 strings.jsonl：change 修改紀錄並回傳真；回傳改過的紀錄。"""
+    found = records.load(workspace)
+    changed = [record for record in found if change(record)]
+    records.save(workspace, found)
+    return changed
 
 
 def translated_workspace(map_id: str, tmp_path: Path, change=None) -> Path:

@@ -6,18 +6,19 @@ from pathlib import Path
 
 import pytest
 from build_maps import build
-from helpers import contents, generate_world, git, translated_workspace, use_real_server
+from helpers import built, generate_world, translated_workspace, use_real_server
 from test_world import block, read, translations
 
 from anvill10n import pairs, records
+from anvill10n.build import build as rebuild
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import GRAPH, extract
-from anvill10n.patch import BATCHES, MAX_COMMAND, apply, sync_after_rollback
+from anvill10n.patch import MAX_COMMAND, NAME_DOES_NOT_FIT
 from anvill10n.server import Server
 from anvill10n.textcomp import ComponentError
 from anvill10n.translate import translate
 from anvill10n.validate import validate
-from anvill10n.workspace import export, export_world, rollback, scan
+from anvill10n.workspace import export_world, scan
 
 SHOP = "map/datapacks/quest.zip/data/quest/function/shop.mcfunction"
 
@@ -77,15 +78,14 @@ def test_values_from_the_world():
 @pytest.fixture
 def patched(tmp_path):
     path = translated_workspace("snbt_1_21_8", tmp_path)
-    for batch in BATCHES:
-        assert apply(path, batch).failed == []
+    assert rebuild(path).failed == []
     return path
 
 
 def test_both_sides_change_together(patched):
     texts = translations(patched)
     smith, key = texts["Blacksmith"], texts["Old Key"]
-    lines = (patched / SHOP).read_text(encoding="utf-8").splitlines()
+    lines = built(patched, SHOP).read_text(encoding="utf-8").splitlines()
     assert lines[1] == f'summon villager ~ ~ ~ {{CustomName: "{smith}", Tags: ["smith"]}}'
     assert f'@e[type=villager, name="{smith}"]' in lines[2]
     assert f'*[custom_name={{text: "{key}"}}]' in lines[3]
@@ -103,7 +103,7 @@ def test_command_blocks_and_locks(patched):
 
 
 def test_names_also_seen_in_a_macro_stay_in_english(patched):
-    guard = patched / "map/datapacks/quest.zip/data/quest/function/guard.mcfunction"
+    guard = built(patched, "map/datapacks/quest.zip/data/quest/function/guard.mcfunction")
     assert guard.read_text(encoding="utf-8").count("Town Guard") == 3
     [found] = [r for r in records.load(patched) if r.raw_text_joined == "Town Guard"]
     assert (found.status, found.reason) == ("logic_bound", "selector_name")
@@ -111,45 +111,27 @@ def test_names_also_seen_in_a_macro_stay_in_english(patched):
 
 def test_old_container_locks(tmp_path):
     path = translated_workspace("legacy_1_19_3", tmp_path)
-    for batch in BATCHES:
-        apply(path, batch)
+    rebuild(path)
     chest, name = block(path, 2), translations(path)["Well Key"]
     assert chest["Lock"] == name
     assert chest["Items"][2]["tag"]["display"]["Name"] == json.dumps({"text": name}, ensure_ascii=False, separators=(",", ":"))
 
 
-def test_validate_repeat_and_rollback(patched, tmp_path):
-    assert validate(patched).new_issues == []
-    before = contents(patched / "map")
-    assert [apply(patched, batch).files for batch in BATCHES] == [[], [], [], []]
-    assert contents(patched / "map") == before
-    rollback(patched)
-    sync_after_rollback(patched)
-    [source] = (tmp_path / "source").iterdir()
-    assert contents(export(patched)) == contents(source)
-
-
 def test_validate_finds_a_half_changed_pair(patched):
     name = translations(patched)["Old Key"]
-    text = (patched / SHOP).read_text(encoding="utf-8")
-    (patched / SHOP).write_text(text.replace(name, "Old Key", 1), encoding="utf-8", newline="\n")
+    text = built(patched, SHOP).read_text(encoding="utf-8")
+    built(patched, SHOP).write_text(text.replace(name, "Old Key", 1), encoding="utf-8", newline="\n")
     issues = [issue for issue in validate(patched).new_issues if issue.kind == "pair"]
     assert issues and all("Old Key" in issue.message for issue in issues)
 
 
 def test_batches_before_the_last_leave_mechanisms_alone(tmp_path):
     path = translated_workspace("snbt_1_21_8", tmp_path)
-    for batch in (1, 2, 3):
-        apply(path, batch)
-    shop = (path / SHOP).read_text(encoding="utf-8")
+    result = rebuild(path, [1, 2, 3])
+    shop = built(path, SHOP).read_text(encoding="utf-8")
     assert shop.count("Blacksmith") == 2 and shop.count("Old Key") == 2
+    assert result.report.new_issues == []
     assert validate(path).new_issues == []
-    commit = git(path, "rev-parse", "HEAD")
-    apply(path, 4)
-    changed = git(path, "diff", "--name-only", commit, "--", "map").splitlines()
-    assert SHOP in changed  # 顯示與比對在同一個 commit 裡一起改
-    # 之後重做前面的批次，成對的名稱不會被改回去
-    assert apply(path, 2).files == [] and apply(path, 3).files == []
 
 
 def test_a_name_without_translation_changes_nowhere(tmp_path):
@@ -158,8 +140,8 @@ def test_a_name_without_translation_changes_nowhere(tmp_path):
     [record] = [r for r in found if r.raw_text_joined == "Blacksmith"]
     record.status, record.translation, record.reason = records.GUARD_FAILED, None, "x"
     records.save(path, found)
-    apply(path, 4)
-    shop = (path / SHOP).read_text(encoding="utf-8")
+    rebuild(path, [4])
+    shop = built(path, SHOP).read_text(encoding="utf-8")
     assert shop.count("Blacksmith") == 2 and "Old Key" not in shop
 
 
@@ -170,12 +152,12 @@ def test_a_pair_that_cannot_be_written_stays_whole(tmp_path):
     [record] = [r for r in found if r.raw_text_joined == "Blacksmith"]
     record.translation = "鐵\n匠"
     records.save(path, found)
-    result = apply(path, 4)
-    assert [r.raw_text_joined for r in result.failed] == ["Blacksmith"]
-    shop = (path / SHOP).read_text(encoding="utf-8")
+    result = rebuild(path, [4])
+    assert {"name": "Blacksmith", "reason": NAME_DOES_NOT_FIT} in result.kept_english
+    shop = built(path, SHOP).read_text(encoding="utf-8")
     assert shop.count("Blacksmith") == 2 and "Old Key" not in shop
     [record] = [r for r in records.load(path) if r.raw_text_joined == "Blacksmith"]
-    assert (record.status, record.reason) == ("manual", "rebuild_failed")
+    assert (record.status, record.reason) == ("manual", "rebuild_failed") and result.failed == [record.uid]
 
 
 def test_command_length_limit(tmp_path):
@@ -184,7 +166,7 @@ def test_command_length_limit(tmp_path):
     [record] = [r for r in found if r.raw_text_joined == "The gate opens"]
     record.translation = "門" * MAX_COMMAND
     records.save(path, found)
-    assert [r.raw_text_joined for r in apply(path, 4).failed] == ["The gate opens"]
+    assert rebuild(path, [4]).failed == [record.uid]
     assert block(path, 22, chunk=33)["Command"] == 'tellraw @a "The gate opens"'
 
 
@@ -279,11 +261,10 @@ def test_quests_give_the_same_result(macro, tmp_path, monkeypatch):
 
     path = scan(world, tmp_path / "workspaces", "real").path
     extract(path), translate(path, FakeEngine(), None)
-    for batch in BATCHES:
-        assert apply(path, batch).failed == []
+    assert rebuild(path).failed == []
     assert validate(path).new_issues == []
 
-    setup = (path / "map/datapacks/extras/data/pair/function/setup.mcfunction").read_text(encoding="utf-8")
+    setup = built(path, "map/datapacks/extras/data/pair/function/setup.mcfunction").read_text(encoding="utf-8")
     assert "Moon Shard" not in setup
     assert ("Elder Rowan" in setup) == macro  # 有一處無法改寫時，整組保持英文
 
@@ -305,7 +286,6 @@ def test_player_data_is_part_of_the_pair(tmp_path):
     (world / player).write_bytes(data)
     path = scan(world, tmp_path / "workspaces", "demo").path
     extract(path), translate(path, FakeEngine(), None)
-    for batch in BATCHES:
-        apply(path, batch)
+    rebuild(path)
     item = read(path, player)["Inventory"][0]
     assert item["components"]["minecraft:custom_name"] == {"text": translations(path)["Old Key"]}

@@ -1,11 +1,11 @@
-"""從命令列走完整個流程：匯入 → 抽取 → 翻譯 → 寫入 → 檢查 → 匯出 → 還原。"""
+"""從命令列走完整個流程：匯入 → 抽取 → 翻譯 → 產生 → 檢查 → 匯出 → 還原。"""
 
 import json
 import zipfile
 
 import pytest
 from build_maps import IDS, build, zip_folder
-from helpers import contents, git
+from helpers import contents
 
 from anvill10n.cli import main
 
@@ -23,9 +23,7 @@ def test_whole_flow(map_id, tmp_path, capsys):
     run("extract", path)
     run("glossary", path, "--set", "Ancient Golem", "遠古魔像", "--lock")
     run("translate", path, "--engine", "fake")
-    run("apply", path, "--batch", 1)
-    run("apply", path, "--batch", 2)
-    run("apply", path, "--batch", 3)
+    run("build", path, "--batches", 1, 2, 3)
     run("validate", path)
     run("export", path, "--out", out)
 
@@ -45,8 +43,11 @@ def test_whole_flow(map_id, tmp_path, capsys):
     assert not any(character.isascii() and character.isalpha() for texts in chinese for text in texts.values()
                    for character in text.replace("%1$s", "").replace("%2$s", "").replace("%s", ""))  # fmt: skip
 
-    run("rollback", path)
+    run("build", path)  # 四批全選
+    capsys.readouterr()
+    run("snapshots", path)
+    listed = capsys.readouterr().out.splitlines()
+    assert [line.split()[0] for line in listed] == ["0002", "0001"] and "第 1、2、3 批" in listed[1]
+    run("restore", path, "0001")
     run("export", path, "--out", tmp_path / "back.zip")
-    assert contents(tmp_path / "back.zip") == contents(source)
-    subjects = [line.split(":")[0] for line in git(path, "log", "--reverse", "--format=%s").splitlines()]
-    assert subjects[:7] == ["baseline", "extract", "glossary", "translate", "apply", "apply", "apply"]
+    assert contents(tmp_path / "back.zip") == contents(out)

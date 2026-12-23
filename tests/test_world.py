@@ -7,18 +7,18 @@ from pathlib import Path
 
 import pytest
 from build_maps import IDS, build, nbt_bytes, region_bytes
-from helpers import contents, git, translated_workspace
+from helpers import built, product, translated_workspace
 
 from anvill10n import records
+from anvill10n.build import build as rebuild
 from anvill10n.cli import main
 from anvill10n.extract import extract
 from anvill10n.nbt import Tag, parse, to_plain
 from anvill10n.nbt.container import open_container
 from anvill10n.nbt.region import compress
 from anvill10n.nbt.tags import COMPOUND, LIST
-from anvill10n.patch import apply, sync_after_rollback
 from anvill10n.validate import validate
-from anvill10n.workspace import baseline_file, export, map_files, rollback, scan
+from anvill10n.workspace import map_files, read_build, read_original, scan
 
 REGION = "region/r.0.-1.mca"
 ENTITIES = "entities/r.0.-1.mca"
@@ -48,7 +48,7 @@ def leaves(tag: Tag, path: tuple = ()) -> dict[tuple, bytes]:
 
 
 def read(path: Path, file: str, chunk: int = -1):
-    data = documents(file, map_files(path)[file].read_bytes())
+    data = documents(file, built(path, map_files(path)[file]).read_bytes())
     return to_plain(parse(data[chunk])[1])
 
 
@@ -68,14 +68,15 @@ def translations(path: Path) -> dict[str, str]:
 def test_only_the_texts_change(map_id, tmp_path):
     path = translated_workspace(map_id, tmp_path)
     files = map_files(path)
-    result = apply(path, 3)
-    assert result.failed == [] and result.patched
-    found = [r for r in records.load(path) if r.status == "patched"]
-    assert {files[r.file].relative_to(path).as_posix() for r in found} == set(result.files)
+    result = rebuild(path, [3])
+    assert result.failed == [] and result.written
+    uids = read_build(path)["written"]
+    found = [r for r in records.load(path) if r.uid in uids]
+    assert len(found) == result.written and {files[r.file] for r in found} == set(result.files)
 
     for file in {r.file for r in found}:
-        before = documents(file, baseline_file(path, files[file]))
-        after = documents(file, files[file].read_bytes())
+        before = documents(file, read_original(path, files[file]))
+        after = documents(file, built(path, files[file]).read_bytes())
         assert list(before) == list(after)
         for chunk in before:
             allowed = {tuple(p) for r in found if (r.file, r.anchor["chunk"]) == (file, chunk) for p in r.anchor["paths"]}
@@ -95,8 +96,8 @@ def test_untouched_files_and_chunks_keep_their_bytes(tmp_path):
         if record.raw_text_joined != "[ TALK ]":
             record.status = records.SKIP
     records.save(path, found)
-    assert apply(path, 3).files == [f"map/{REGION}"]
-    before, after = baseline_file(path, path / "map" / REGION), (path / "map" / REGION).read_bytes()
+    assert rebuild(path, [3]).files == [f"map/{REGION}"]
+    before, after = read_original(path, f"map/{REGION}"), built(path, f"map/{REGION}").read_bytes()
     second = int.from_bytes(before[33 * 4 : 33 * 4 + 4], "big")
     assert before[33 * 4 : 33 * 4 + 4] == after[33 * 4 : 33 * 4 + 4]
     start, size = (second >> 8) * 4096, (second & 255) * 4096
@@ -119,8 +120,7 @@ def patched(tmp_path):
     for record in found:
         record.translation = chosen.get(record.raw_text_joined, record.translation)
     records.save(path, found)
-    for batch in (1, 2, 3):
-        assert apply(path, batch).failed == []
+    assert rebuild(path, [1, 2, 3]).failed == []
     return path
 
 
@@ -153,7 +153,7 @@ def test_same_item_has_the_same_name_everywhere(patched):
     name = translations(patched)["Rusty Sword"]
     chest = block(patched, 5)["Items"][0]["components"]["minecraft:custom_name"]
     carried = read(patched, PLAYER)["Inventory"][0]["components"]["minecraft:custom_name"]
-    shop = (patched / "map/datapacks/quest.zip/data/quest/function/shop.mcfunction").read_text(encoding="utf-8")
+    shop = built(patched, "map/datapacks/quest.zip/data/quest/function/shop.mcfunction").read_text(encoding="utf-8")
     assert chest == carried
     assert chest["text"] == name and chest["italic"].text == "0b"
     assert f'custom_name={{"text":"{name}","italic":false}}' in shop
@@ -199,7 +199,7 @@ def test_chunks_from_older_versions_keep_their_format(tmp_path):
         if record.raw_text_joined == "Very\nold sign":
             record.translation = "很舊的\n牌子"
     records.save(path, found)
-    apply(path, 3)
+    rebuild(path, [3])
     old = read(path, REGION, 1)["Level"]
     sign = old["TileEntities"][0]
     assert [sign[f"Text{number}"] for number in range(1, 5)] == ['"很舊的"', '"牌子"', '{"text":""}', '{"text":""}']
@@ -238,8 +238,8 @@ def test_every_compression_is_kept(compression, tmp_path):
     chunk = compress(compression, sign_chunk(1, "Hello"))
     path = world_with(tmp_path, {"region/r.5.5.mca": region_bytes({7: chunk}, compression)})
     translate_all(path)
-    apply(path, 3)
-    data = (path / "map/region/r.5.5.mca").read_bytes()
+    rebuild(path, [3])
+    data = built(path, "map/region/r.5.5.mca").read_bytes()
     assert data[2 * 4096 + 4] == compression
     assert block(path, 1, "region/r.5.5.mca", 7)["front_text"]["messages"][0] == "譯文"
 
@@ -250,9 +250,9 @@ def test_damaged_chunks_are_listed_and_left_alone(tmp_path):
     translate_all(path)
     [damaged] = [r for r in records.load(path) if r.reason == "damaged_chunk"]
     assert (damaged.status, damaged.file, damaged.anchor["chunk"]) == ("unparsed", "region/r.5.5.mca", 1)
-    apply(path, 3)
-    assert bad in (path / "map/region/r.5.5.mca").read_bytes()
-    assert (path / "map/region/r.6.6.mca").read_bytes() == b""
+    rebuild(path, [3])
+    assert bad in built(path, "map/region/r.5.5.mca").read_bytes()
+    assert built(path, "map/region/r.6.6.mca").read_bytes() == b""
     report = validate(path)
     assert report.new_issues == [] and any(i.kind == "nbt" and i.existing for i in report.issues)
 
@@ -264,7 +264,7 @@ def test_chunks_in_separate_files(tmp_path):
     data[8192 + 4] = 2 | 128
     path = world_with(tmp_path, {"region/r.5.-5.mca": bytes(data), "region/c.160.-160.mcc": chunk})
     translate_all(path)
-    apply(path, 3)
+    rebuild(path, [3])
     assert block(path, 1, "region/r.5.-5.mca")["front_text"]["messages"][0] == "譯文"
 
 
@@ -308,32 +308,40 @@ def test_unreadable_texts_are_listed(tmp_path):
 
 
 @pytest.mark.parametrize("map_id", IDS)
-def test_repeat_rollback_and_validate(map_id, tmp_path):
+def test_repeat_and_validate(map_id, tmp_path):
     path = translated_workspace(map_id, tmp_path)
-    for batch in (1, 2, 3):
-        apply(path, batch)
+    rebuild(path, [1, 2, 3])
     assert validate(path).new_issues == []
-    commit = git(path, "rev-parse", "HEAD")
-    assert apply(path, 3).files == [] and git(path, "rev-parse", "HEAD") == commit
-    rollback(path)
-    sync_after_rollback(path)
-    [source] = (tmp_path / "source").iterdir()
-    assert contents(export(path)) == contents(source)
-    assert "patched" not in {r.status for r in records.load(path)}
+    before = product(path)
+    assert rebuild(path, [1, 2, 3]).files and product(path) == before
 
 
 def test_validate_finds_a_broken_world_file(patched):
-    target = patched / "map" / REGION
+    target = built(patched, f"map/{REGION}")
     data = bytearray(target.read_bytes())
     data[2 * 4096 + 20 : 2 * 4096 + 60] = bytes(40)
     target.write_bytes(data)
     issues = [(i.kind, i.file) for i in validate(patched).new_issues]
-    assert issues == [("nbt", REGION)]
+    assert issues == [("edited", f"map/{REGION}"), ("nbt", REGION)]
+
+
+def test_validate_reads_every_changed_chunk(tmp_path):
+    """解壓得開、但內容壞掉的區塊：改壞的是新問題，原圖就有的不算。"""
+    chunks = {n: zlib.compress(data) for n, data in enumerate([sign_chunk(1, "Hello"), sign_chunk(2, "Bye"), b"\x0a\x00\x00\x09"])}
+    name = "region/r.5.5.mca"
+    path = world_with(tmp_path, {name: region_bytes(chunks)})
+    translate_all(path)
+    rebuild(path, [3])
+    assert validate(path).new_issues == []
+    target = built(path, f"map/{name}")
+    target.write_bytes(region_bytes({**chunks, 1: zlib.compress(sign_chunk(2, "Bye")[:-9])}))
+    broken = [i for i in validate(path).new_issues if i.kind == "nbt"]
+    assert [(i.file, i.message.split("：")[0]) for i in broken] == [(name, "區塊 1")]
 
 
 def test_command_line(tmp_path, capsys):
     path = scan(build("snbt_1_21_8", tmp_path / "source"), tmp_path / "workspaces", "demo").path
     assert main(["extract", str(path)]) == 0
     assert main(["translate", str(path), "--engine", "fake"]) == 0
-    assert main(["apply", str(path), "--batch", "3"]) == 0
-    assert "第 3 批：寫入 23 筆，更新 7 個檔案" in capsys.readouterr().out
+    assert main(["build", str(path), "--batches", "3"]) == 0
+    assert "寫入 23 筆譯文，更新 7 個檔案" in capsys.readouterr().out
