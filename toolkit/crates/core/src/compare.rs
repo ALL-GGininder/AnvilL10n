@@ -17,6 +17,80 @@ pub fn compare_items(expected: &str, actual: &str, version: &str) -> Result<Vec<
     Ok(found)
 }
 
+/// 確認 `expected` 的每一項在 `actual` 裡都有，而且相同。`actual` 可以有更多內容，因為遊戲會補上執行中的資料。
+/// 用來核對伺服器讀回的實體和方塊。
+pub fn compare_nbt(expected: &str, actual: &str, version: &str) -> Result<Vec<String>, ParseError> {
+    let modern = crate::data::version_info(version).is_some_and(|info| info.syntax >= Syntax::V1_21_5);
+    let read = |src: &str| {
+        snbt::parse(src, modern).map_err(|error| ParseError {
+            position: Some(src[..error.at].encode_utf16().count()),
+            message: error.message,
+            more: vec![],
+        })
+    };
+    let (a, b) = (read(expected)?, read(actual)?);
+    let mut found = Vec::new();
+    Contains { expected, actual, version }.check(&a, &b, "", &mut found);
+    Ok(found)
+}
+
+struct Contains<'a> {
+    expected: &'a str,
+    actual: &'a str,
+    version: &'a str,
+}
+
+impl Contains<'_> {
+    fn check(&self, a: &Node, b: &Node, path: &str, found: &mut Vec<String>) {
+        if plain_node(a) == plain_node(b) {
+            return;
+        }
+        let is_item = |node: &Node| node.get("id").is_some() && node.get("count").is_some();
+        if is_item(a) && is_item(b) {
+            let (a, b) = (&self.expected[a.start..a.end], &self.actual[b.start..b.end]);
+            return match compare_items(a, b, self.version) {
+                Ok(all) => found.extend(all.into_iter().map(|line| format!("{path}.{line}"))),
+                Err(error) => found.push(format!("{path} 讀不懂：{}", error.message)),
+            };
+        }
+        if let (Some(all), Some(_)) = (a.entries(), b.entries()) {
+            for (key, value) in all {
+                let path = if path.is_empty() { key.text.clone() } else { format!("{path}.{}", key.text) };
+                match b.get(&key.text) {
+                    Some(other) => self.check(value, other, &path, found),
+                    None => found.push(format!("{path} 不見了，應該是 {}", plain_node(value))),
+                }
+            }
+            return;
+        }
+        if let (Some(a), Some(b)) = (a.elements(), b.elements()) {
+            for (at, value) in a.iter().enumerate() {
+                let path = format!("{path}.{at}");
+                let differences = |other: &Node| {
+                    let mut found = Vec::new();
+                    self.check(value, other, &path, &mut found);
+                    found
+                };
+                // 遊戲可能多寫幾個，或換了順序。
+                if a.len() != b.len() && b.iter().any(|other| differences(other).is_empty()) {
+                    continue;
+                }
+                match b.get(at) {
+                    Some(other) => found.extend(differences(other)),
+                    None => found.push(format!("{path} 不見了，應該是 {}", plain_node(value))),
+                }
+            }
+            return;
+        }
+        // 效果的等級記錄成有正負號的一個位元組：200 會變成 -56。
+        let byte = |node: &Node| node.int().map(|number| number as u8);
+        if path.ends_with("amplifier") && byte(a).is_some() && byte(a) == byte(b) {
+            return;
+        }
+        differ(&plain_node(a), &plain_node(b), path, found);
+    }
+}
+
 /// 去掉寫法上的差別。
 fn plain(item: &Item, modern: bool) -> Json {
     let mut item = item.clone();

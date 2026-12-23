@@ -122,7 +122,7 @@ fn an_empty_result_is_explained() {
     assert_eq!((&near["approximate"], &near["items"][0]["id"]), (&json!(true), &json!("iron_sword")));
     assert!(near["note"].as_str().unwrap().contains("請先確認"));
     let (text, _) = bad(&items, "search_items", json!({"query": " ", "version": LATEST}));
-    assert!(text.contains("沒有填要找的物品"), "{text}");
+    assert!(text.contains("沒有填要找的名稱"), "{text}");
 }
 
 // ── describe_item ──

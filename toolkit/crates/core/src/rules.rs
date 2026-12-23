@@ -1,6 +1,7 @@
 //! 編譯和匯入共用的版本規則：名稱對照、原生屬性、固定的修飾符 ID。
 
 use crate::data::{self, ItemData, NativeAttribute, Operation, Slot, Syntax, VERSIONS, VersionData, short_id};
+use crate::mobs;
 use crate::snbt;
 
 /// 目標版本。找不到 ID 時會查其他版本，用來區分「拼錯」和「這個版本沒有」。
@@ -15,6 +16,10 @@ pub(crate) enum Kind {
     Enchantment,
     Attribute,
     Component,
+    Mob,
+    Effect,
+    Profession,
+    Biome,
 }
 
 impl Kind {
@@ -24,6 +29,10 @@ impl Kind {
             Self::Enchantment => "附魔",
             Self::Attribute => "屬性",
             Self::Component => "元件",
+            Self::Mob => "生物",
+            Self::Effect => "效果",
+            Self::Profession => "職業",
+            Self::Biome => "生態域",
         }
     }
 }
@@ -53,6 +62,7 @@ fn has(data: &VersionData, kind: Kind, id: &str) -> bool {
         Kind::Enchantment => data.enchantment(id).is_some(),
         Kind::Attribute => data.attribute(id).is_some(),
         Kind::Component => data.has_component(id) && !TRANSIENT.contains(&id),
+        _ => mobs::has(data, kind, id),
     }
 }
 
@@ -62,6 +72,7 @@ fn ids(data: &VersionData, kind: Kind) -> Vec<&str> {
         Kind::Enchantment => data.enchantments.iter().map(|e| e.id.as_str()).collect(),
         Kind::Attribute => data.attributes.iter().map(|a| a.id.as_str()).collect(),
         Kind::Component => data.components.iter().map(String::as_str).collect(),
+        _ => mobs::ids(data, kind),
     }
 }
 

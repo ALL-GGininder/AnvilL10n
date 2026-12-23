@@ -12,7 +12,7 @@ use crate::snbt::{Node, Reader, SnbtError, Value};
 use crate::text::{self, Read};
 
 /// 匯入內容的長度上限（UTF-16 單位）。指令方塊只能放 32,500；多留的部分給展開的寫法，例如 `data get` 的結果。
-const MAX_INPUT: usize = 4 * COMMAND_BLOCK_LIMIT;
+pub(crate) const MAX_INPUT: usize = 4 * COMMAND_BLOCK_LIMIT;
 
 pub(crate) fn parse(command: &str, version: &str) -> Result<Parsed, ParseError> {
     let Some(target) = Target::new(version) else {
@@ -45,7 +45,7 @@ pub(crate) fn parse(command: &str, version: &str) -> Result<Parsed, ParseError> 
 }
 
 /// 對象佔哪一段。內容對不對由 `selector` 檢查。
-fn read_selector<'a>(reader: &mut Reader<'a>) -> Result<&'a str, SnbtError> {
+pub(crate) fn read_selector<'a>(reader: &mut Reader<'a>) -> Result<&'a str, SnbtError> {
     let start = reader.at;
     let (mut depth, mut quote) = (0, None);
     while let Some(c) = reader.peek() {
@@ -74,7 +74,7 @@ fn read_selector<'a>(reader: &mut Reader<'a>) -> Result<&'a str, SnbtError> {
     Ok(&reader.src[start..reader.at])
 }
 
-fn is_id(c: char) -> bool {
+pub(crate) fn is_id(c: char) -> bool {
     c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.' | '/' | ':')
 }
 
@@ -854,7 +854,7 @@ impl Parser<'_> {
     }
 }
 
-fn end(reader: &mut Reader) -> Result<(), SnbtError> {
+pub(crate) fn end(reader: &mut Reader) -> Result<(), SnbtError> {
     reader.skip_space();
     if reader.peek().is_none() { Ok(()) } else { reader.error("後面有多餘的內容。") }
 }

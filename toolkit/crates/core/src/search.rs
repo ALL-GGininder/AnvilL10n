@@ -6,7 +6,7 @@ use std::fmt;
 
 use serde::Serialize;
 
-use crate::data::{VersionData, short_id};
+use crate::data::short_id;
 use crate::game::{Game, GameError, Lang};
 use crate::rules::{self, Target};
 
@@ -53,6 +53,11 @@ impl Names {
         self.get("enchantment", id)
     }
 
+    /// 生物的顯示名稱。
+    pub fn entity(&self, id: &str) -> Option<&str> {
+        self.get("entity", id)
+    }
+
     /// 語言檔裡的一條文字，例如 `item.modifiers.mainhand`。
     pub fn text(&self, key: &str) -> Option<&str> {
         self.lang.get(key).map(String::as_str)
@@ -94,7 +99,7 @@ impl fmt::Display for SearchError {
         match self {
             Self::Invalid(message) => f.write_str(message),
             Self::NoNames => {
-                f.write_str("沒有遊戲的語言檔，不能用中文找物品。請改用英文 ID，例如 iron_sword 或 sword。")
+                f.write_str("沒有遊戲的語言檔，不能用中文找。請改用英文 ID，例如 iron_sword 或 sword。")
             }
         }
     }
@@ -109,21 +114,17 @@ pub fn search_items(query: &str, version: &str, names: Option<&Names>, limit: us
     let Some(target) = Target::new(version) else {
         return Err(SearchError::Invalid(crate::compile::unsupported(version)));
     };
-    let query = Query::new(query)?;
-    if names.is_none() && !query.text.is_ascii() {
-        return Err(SearchError::NoNames);
-    }
-    let mut found = query.run(target.data, names, Query::exact);
-    let approximate = found.is_empty();
-    if approximate {
-        found = query.run(target.data, names, Query::near);
-    }
-    let total = found.len();
-    found.truncate(limit);
-    Ok(Found { total, approximate: approximate && total > 0, items: found })
+    let all = || {
+        let ids = target.data.items.iter().map(|item| item.id.as_str()).filter(|id| *id != "air");
+        ids.map(|id| (id, names.and_then(|names| names.item(id))))
+    };
+    let (total, approximate, mut items) = Query::new(query)?.find(all, names.is_some())?;
+    items.truncate(limit);
+    Ok(Found { total, approximate, items })
 }
 
-struct Query {
+/// 找物品和找生物共用。
+pub(crate) struct Query {
     /// 小寫，用來比對名稱。
     text: String,
     /// 用來比對 ID：空白和 `-` 換成 `_`。
@@ -132,36 +133,47 @@ struct Query {
 }
 
 impl Query {
-    fn new(query: &str) -> Result<Self, SearchError> {
+    pub fn new(query: &str) -> Result<Self, SearchError> {
         let text = query.trim().to_lowercase();
         let text = short_id(&text).trim();
         if text.is_empty() {
-            return Err(SearchError::Invalid("沒有填要找的物品。請填中文名稱或英文 ID，例如 iron_sword。".into()));
+            return Err(SearchError::Invalid("沒有填要找的名稱。請填中文名稱或英文 ID，例如 iron_sword。".into()));
         }
         if text.chars().nth(MAX_QUERY).is_some() {
-            return Err(SearchError::Invalid(format!("要找的名稱太長了，最多 {MAX_QUERY} 個字。請只填物品的名稱。")));
+            return Err(SearchError::Invalid(format!("要找的名稱太長了，最多 {MAX_QUERY} 個字。請只填名稱。")));
         }
         let split = |c: char| c.is_whitespace() || c == '_' || c == '-';
         let words: Vec<String> = text.split(split).filter(|w| !w.is_empty()).map(str::to_owned).collect();
         Ok(Self { text: text.into(), id: words.join("_"), words })
     }
 
+    /// 回傳總數、是不是相近的猜測，以及全部結果。`all` 是可以找的 ID 和名稱，依 ID 排序。
+    pub fn find<'a, I>(&self, all: impl Fn() -> I, named: bool) -> Result<(usize, bool, Vec<Hit>), SearchError>
+    where
+        I: Iterator<Item = (&'a str, Option<&'a str>)>,
+    {
+        if !named && !self.text.is_ascii() {
+            return Err(SearchError::NoNames);
+        }
+        let mut found = self.run(all(), Self::exact);
+        let approximate = found.is_empty();
+        if approximate {
+            found = self.run(all(), Self::near);
+        }
+        Ok((found.len(), approximate && !found.is_empty(), found))
+    }
+
     /// 依符合程度、長度、ID 排序。
-    fn run(
+    fn run<'a>(
         &self,
-        data: &VersionData,
-        names: Option<&Names>,
+        all: impl Iterator<Item = (&'a str, Option<&'a str>)>,
         rank: fn(&Self, &str, Option<&str>) -> Option<usize>,
     ) -> Vec<Hit> {
-        let mut found: Vec<_> = data
-            .items
-            .iter()
-            .filter(|item| item.id != "air")
-            .filter_map(|item| {
-                let name = names.and_then(|names| names.item(&item.id));
-                let rank = rank(self, &item.id, name.map(str::to_lowercase).as_deref())?;
-                let length = name.unwrap_or(&item.id).chars().count();
-                Some(((rank, length), Hit { id: item.id.clone(), name: name.map(str::to_owned) }))
+        let mut found: Vec<_> = all
+            .filter_map(|(id, name)| {
+                let rank = rank(self, id, name.map(str::to_lowercase).as_deref())?;
+                let length = name.unwrap_or(id).chars().count();
+                Some(((rank, length), Hit { id: id.into(), name: name.map(str::to_owned) }))
             })
             .collect();
         // 資料已經依 ID 排好，排序是穩定的。
