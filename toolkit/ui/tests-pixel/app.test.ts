@@ -21,7 +21,8 @@ describe("發佈版", () => {
 
   test("介面用到的材質與字型都有載入，主控台沒有錯誤", async () => {
     const { page } = app;
-    for (let left = 100; left > 0 && !(await page.eval(`document.querySelector("[role=tab]") !== null`)); left--) await page.settle();
+    // 剛連上時頁面可能還在載入，這時的查詢會中斷。
+    await expect.poll(() => page.eval(`document.querySelector("[role=tab]") !== null`).catch(() => false), { timeout: 10_000 }).toBe(true);
     const seen = await page.eval<{ theme: string; button: string; fonts: string[]; drawn: string; width: number }>(`(async () => {
       await document.fonts.ready;
       const style = getComputedStyle(document.documentElement);

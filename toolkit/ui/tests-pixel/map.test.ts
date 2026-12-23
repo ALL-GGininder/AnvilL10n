@@ -152,8 +152,11 @@ class Screen {
 
   /** 用滑鼠點這一筆的譯文，開始編輯。 */
   async edit(source: string): Promise<void> {
+    // 表格重新載入時，列已經在了，內容還沒到。
+    const find = `[...document.querySelectorAll("#panel-map .kit-list .kit-tr")].find((row) => row.children[1]?.textContent === ${JSON.stringify(source)})`;
+    await this.wait(`「${source}」這一列`, `${find} !== undefined`);
     const at = await this.page.eval<{ x: number; y: number }>(`(() => {
-      const row = [...document.querySelectorAll("#panel-map .kit-list .kit-tr")].find((row) => row.children[1].textContent === ${JSON.stringify(source)});
+      const row = ${find};
       row.scrollIntoView({ block: "center" });
       const box = row.children[2].getBoundingClientRect();
       return { x: box.left + 20, y: box.top + 8 };
