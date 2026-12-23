@@ -41,6 +41,7 @@ _LANG = re.compile(r".*assets/[^/]+/lang/en_us\.json")
 # 保留英文的原因
 DOES_NOT_FIT = "譯文放不回地圖，保留原文"
 NAME_DOES_NOT_FIT = "有一處放不下這個譯名，整組保留英文"
+NAME_HAS_BACKSLASH = "譯名裡有反斜線（\\），指令沒辦法比對這種名稱，整組保留英文；請把反斜線拿掉"
 NAME_IS_INCOMPLETE = "有一處還沒有譯文，整組保留英文"
 NAME_IS_LOCKED = "機關會比對這個名稱，而且有地方無法一起改，整組保留英文"
 NAME_IS_MIXED = "各處的譯名不同，整組保留英文；請在名稱表決定一個譯名"
@@ -63,6 +64,11 @@ class Composed:
     written: dict[str, str] = field(default_factory=dict)  # uid → 寫入的譯文
     failed: list[Record] = field(default_factory=list)  # 這次才發現組不回去的
     kept_english: list[dict] = field(default_factory=list)  # 整組保留英文的名稱，以及放不回去的譯文：name、reason
+
+
+def _why_unfit(group: Iterable[Record]) -> str:
+    """同一個名稱放不回去的原因；選擇器解析不了含有反斜線的名稱。"""
+    return NAME_HAS_BACKSLASH if any("\\" in (record.translation or "") for record in group) else NAME_DOES_NOT_FIT
 
 
 def batch_of(record: Record) -> int:
@@ -128,11 +134,11 @@ class Patcher:
             elif record.kind in NAME_KINDS and record.name in self.kept:
                 reason = self.kept[record.name]
             elif record.reason in _UNUSABLE:
-                reason = NAME_DOES_NOT_FIT if record.kind in NAME_KINDS else DOES_NOT_FIT
+                reason = _why_unfit([record]) if record.kind in NAME_KINDS else DOES_NOT_FIT
             else:
                 continue
             reasons[record.raw_text_joined, reason] = None
-        broken = {name for name, reason in self.kept.items() if reason == NAME_DOES_NOT_FIT}
+        broken = {name for name, reason in self.kept.items() if reason in (NAME_DOES_NOT_FIT, NAME_HAS_BACKSLASH)}
         return Composed(
             {stored: data for stored, data in sorted(files.items()) if data != self._imported(stored)},
             dict(sorted(written.items())),
@@ -172,7 +178,7 @@ class Patcher:
                 continue  # 沒有譯文可以寫
             if None in shown:
                 unusable = any(record.reason in _UNUSABLE for record in group)
-                found[name] = NAME_DOES_NOT_FIT if unusable else NAME_IS_INCOMPLETE
+                found[name] = _why_unfit(group) if unusable else NAME_IS_INCOMPLETE
             elif len(shown) > 1:
                 found[name] = NAME_IS_MIXED
         return found
@@ -190,7 +196,7 @@ class Patcher:
         """這些名稱改成保留英文；回傳要重新組的檔案。"""
         files = set()
         for name in names:
-            self.kept[name] = NAME_DOES_NOT_FIT
+            self.kept[name] = _why_unfit(r for r in self.records if r.kind in NAME_KINDS and r.name == name)
             self.names.pop(name, None)
             files |= {record.file for record in self.records if record.kind in NAME_KINDS and record.name == name}
             files |= {site["file"] for site in self.pairs.get(name, ())}
@@ -539,4 +545,7 @@ def load_pairs(workspace: Path) -> dict[str, list[dict]]:
 
 def parse_pairs(data: bytes) -> dict[str, list[dict]]:
     """graph.json 裡要成對改寫的名稱 → 比對條件的位置。"""
-    return json.loads(data).get("pairs", {})
+    try:
+        return json.loads(data).get("pairs", {})
+    except ValueError as error:
+        raise records.damaged(GRAPH, error) from error

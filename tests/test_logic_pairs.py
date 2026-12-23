@@ -13,7 +13,7 @@ from anvill10n import pairs, records
 from anvill10n.build import build as rebuild
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import GRAPH, extract
-from anvill10n.patch import MAX_COMMAND, NAME_DOES_NOT_FIT
+from anvill10n.patch import MAX_COMMAND, NAME_DOES_NOT_FIT, NAME_HAS_BACKSLASH
 from anvill10n.server import Server
 from anvill10n.textcomp import ComponentError
 from anvill10n.translate import translate
@@ -289,3 +289,14 @@ def test_player_data_is_part_of_the_pair(tmp_path):
     rebuild(path)
     item = read(path, player)["Inventory"][0]
     assert item["components"]["minecraft:custom_name"] == {"text": translations(path)["Old Key"]}
+
+
+def test_a_backslash_in_a_name_is_explained(tmp_path):
+    """選擇器裡的反斜線讀不懂，整組保留英文；要說是反斜線，而不是放不下。"""
+    path = translated_workspace("snbt_1_21_8", tmp_path)
+    found = records.load(path)
+    [record] = [r for r in found if r.raw_text_joined == "Blacksmith"]
+    record.translation = "鐵匠\\"
+    records.save(path, found)
+    assert {"name": "Blacksmith", "reason": NAME_HAS_BACKSLASH} in rebuild(path, [4]).kept_english
+    assert {"name": "Blacksmith", "reason": NAME_HAS_BACKSLASH} in rebuild(path, [4]).kept_english  # 第二次也一樣

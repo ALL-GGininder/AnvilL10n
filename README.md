@@ -179,6 +179,10 @@ py -3.14 scripts\setup_dev.py
 
 元件的指令和原始碼執行相同，例如 `dist\anvill10n-component\anvill10n-component.exe scan 地圖.zip`。驗收方法見 [A4 驗收](docs/acceptance/A4.md)。
 
+## 圖形介面
+
+[toolkit/](toolkit/README.md) 是 Windows 的圖形介面 AnvilKit，包含地圖翻譯和物品產生器。地圖、譯文、設定和元件預設都放在 `%LOCALAPPDATA%\AnvilKit`。移除時先匯出還要的地圖，再刪除程式的資料夾和這個資料夾；步驟見 [toolkit/README.md](toolkit/README.md#執行)。
+
 ## 第三方元件
 
 直接使用的套件列在 `pyproject.toml`，完整的鎖定版本在 `requirements.lock`（numpy 只有測試使用）。打包好的元件裡，`licenses/README.txt` 列出所有第三方程式與授權。表格與簡體字規則用到：

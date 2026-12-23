@@ -206,7 +206,7 @@ impl Service {
                         "name": name, "map_name": world.map_name, "version": "1.21.4", "form": world.form,
                         "stage": progress["stage"],
                         "translated": progress["counts"]["translated"], "total": progress["counts"]["total"],
-                        "selected": name == selected,
+                        "selected": name == selected, "problem": null,
                     }));
                 }
                 Ok(json!({"workspaces": found}))
@@ -330,11 +330,12 @@ impl Service {
             })),
             "export" => {
                 let (folder, target) = (self.folder()?, PathBuf::from(word("path")?));
+                let replace = args["replace"].as_bool().unwrap_or(false);
                 self.start(move |report| {
                     report("匯出", 20);
                     let world = World::load(&folder)?;
                     let built = world.built.as_ref().ok_or("還沒有建立中文地圖。請先建立再匯出。")?;
-                    if target.exists() {
+                    if target.exists() && !(replace && world.form == "zip" && target.is_file()) {
                         return Err(format!("匯出位置已經有東西，請先移走或換一個位置：{}", target.display()).into());
                     }
                     let text = serde_json::to_vec_pretty(built).unwrap();

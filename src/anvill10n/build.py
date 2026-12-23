@@ -140,7 +140,7 @@ def _rebuild(
     notify("換上新的成品", 95)
     workspaces.swap_in(workspace)
     with explained("新的成品已經換上，但後續的紀錄沒有存好"):
-        (workspace / RESTORED).unlink(missing_ok=True)
+        records.remove(workspace / RESTORED)
         info = read_build(workspace)
         if info["failed"]:
             with lock(workspace, wait, cancelled):

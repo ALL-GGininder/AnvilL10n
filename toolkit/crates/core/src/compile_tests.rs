@@ -525,7 +525,9 @@ fn every_error_is_listed_at_once() {
     // 其他版本才有的物品要說明版本，不能省略。
     let mace = errors(&item(r#"{"id":"copper_sword"}"#), "1.21.4");
     assert!(mace[0].message.contains("1.21.9～26.4.1 才有"), "{}", mace[0].message);
-    assert_eq!(error_fields(&item(r#"{"id":"air"}"#), "26.4.1"), ["id"]);
+    let air = errors(&item(r#"{"id":"air"}"#), "26.4.1");
+    assert_eq!(air[0].field, "id");
+    assert!(air[0].message.contains("空氣") && !air[0].message.contains("是不是"), "{}", air[0].message);
 }
 
 #[test]
@@ -535,7 +537,7 @@ fn selector_is_checked() {
     for good in ["@s", "@a[name=\"a b\",nbt={x:[1]}]", "Steve_1"] {
         assert_eq!(with(good).unwrap().command, format!("/give {good} stone"));
     }
-    for bad in ["", "@", "@a[", "@p stone", "王"] {
+    for bad in ["", "@", "@a[", "@p stone", "王", "@e", "@n", "@x", "@a[foo=1]", "@a[limit=0]", "aaaaaaaaaaaaaaaaa"] {
         assert_eq!(with(bad).unwrap_err()[0].field, "selector", "{bad}");
     }
 }

@@ -15,7 +15,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from anvill10n import records
+from anvill10n import glossary, records
 from anvill10n.extract import GRAPH
 from anvill10n.glossary import GLOSSARY
 from anvill10n.media import pictures
@@ -27,6 +27,7 @@ FOLDER = "snapshots"
 MAX_SNAPSHOTS = 20
 BUILT = "產生地圖"
 BEFORE_RESTORE = "還原前自動保存"
+BROKEN = "還原前自動保存（當時的紀錄已損壞，不能還原）"
 
 # graph.json 由原圖抽取而來，但要和 strings.jsonl 同一次抽取的才對得起來，所以一起存
 _FILES = (STRINGS, GLOSSARY, GRAPH, pictures.LIST)
@@ -86,7 +87,7 @@ def capture(workspace: Path, batches: Collection[int], note: str, *, reuse: bool
     contents |= pictures.candidates(workspace)
     files = {name: sha256(data) for name, data in sorted(contents.items())}
     existing = list_all(workspace)
-    translated = sum(r.status == records.TRANSLATED for r in records.parse(contents[STRINGS])) if STRINGS in contents else 0
+    translated = _translated(contents.get(STRINGS, b""))
     number = max(map(_number, _paths(workspace)), default=0) + 1
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     snapshot = Snapshot(f"{number:04d}", now, note, translated, sorted(batches), files)
@@ -98,6 +99,14 @@ def capture(workspace: Path, batches: Collection[int], note: str, *, reuse: bool
     text = json.dumps(asdict(snapshot), ensure_ascii=False, indent=1)
     write_atomic(workspace / FOLDER / f"{snapshot.id}.json", f"{text}\n".encode())  # 內容都存好才出現在清單
     return snapshot
+
+
+def _translated(strings: bytes) -> int:
+    """已翻好的筆數；目前的檔案損壞時照樣保存，才能還原成之前的。"""
+    try:
+        return sum(record.status == records.TRANSLATED for record in records.parse(strings))
+    except WorkspaceError:
+        return 0
 
 
 def read(workspace: Path, snapshot: Snapshot, name: str) -> bytes | None:
@@ -130,11 +139,11 @@ def prune(workspace: Path) -> None:
     kept = {snapshot.id: snapshot for snapshot in list_all(workspace)[:MAX_SNAPSHOTS]}
     for path in _paths(workspace):
         if path.stem not in kept:
-            path.unlink()
+            records.remove(path)
     used = {digest for snapshot in kept.values() for digest in snapshot.files.values()}
     for path in (workspace / FOLDER / "data").glob("*"):
         if path.name.removesuffix(".gz") not in used:
-            path.unlink()
+            records.remove(path)
 
 
 def _data_path(workspace: Path, digest: str) -> Path:
@@ -149,12 +158,27 @@ def replace_with(workspace: Path, snapshot: Snapshot, batches: Collection[int]) 
 
     batches 是目前的選擇，和目前的內容一起存。先留下記號再動手，中斷時由 finish_restore 做完。
     """
-    read_all(workspace, snapshot)  # 先確認內容都完整
-    capture(workspace, batches, BEFORE_RESTORE)
+    if not _usable(read_all(workspace, snapshot)):  # 先確認內容都完整
+        raise WorkspaceError(f"快照 {snapshot.id} 保存時，地圖的紀錄已經損壞，不能使用；請選另一份")
+    # 損壞的也存起來，想手動修復時還找得到
+    current = {name: records.read_shared(workspace / name) for name in _FILES if (workspace / name).exists()}
+    capture(workspace, batches, BEFORE_RESTORE if _usable(current) else BROKEN)
     state = load_state(workspace)
     marker = {"id": snapshot.id, "restores": state.restores + 1, "revision": records.revision(workspace) + 1}
     write_atomic(workspace / RESTORING, json.dumps(marker).encode())
     finish_restore(workspace)
+
+
+def _usable(contents: dict[str, bytes]) -> bool:
+    try:
+        records.parse(contents[STRINGS])
+        if GLOSSARY in contents:
+            glossary.parse(contents[GLOSSARY])
+        if GRAPH in contents:
+            json.loads(contents[GRAPH])
+    except (WorkspaceError, ValueError, KeyError):
+        return False
+    return True
 
 
 def finish_restore(workspace: Path) -> None:
@@ -170,12 +194,12 @@ def finish_restore(workspace: Path) -> None:
         save_state(workspace, State(id=load_state(workspace).id, restores=marker["restores"]))
         for name in _FILES:
             if name not in contents:
-                (workspace / name).unlink(missing_ok=True)
+                records.remove(workspace / name)
         for name, data in contents.items():
             write_atomic(workspace / name, data)
         write_atomic(workspace / records.REVISION, str(marker["revision"]).encode())
         write_atomic(workspace / RESTORED, json.dumps({"batches": snapshot.batches}).encode())
-        (workspace / RESTORING).unlink()
+        records.remove(workspace / RESTORING)
         prune(workspace)
 
 

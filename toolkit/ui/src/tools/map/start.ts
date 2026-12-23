@@ -3,7 +3,7 @@ import { type ComponentStatus, componentStatus, installComponent, pickPath } fro
 import * as kit from "../../kit";
 import { agentDialog } from "../agent";
 import { type Imported, type Stage, type Workspace, call, codeOf, reason } from "./component";
-import { failed, notice, runJob } from "./dialogs";
+import { failed, notice, runJob, snapshotsDialog } from "./dialogs";
 import { settingsDialog } from "./settings";
 
 /** 一頁畫面。回傳離開時要做的事。 */
@@ -113,6 +113,20 @@ export const choosePage = (workspaces: Workspace[], onOpen: () => void): Page =>
       failed("不能開啟這張地圖", error);
     }
   };
+  /** 紀錄損壞的地圖：先說原因，有之前的紀錄時可以還原。 */
+  const repair = async ({ name, map_name, problem }: Workspace) => {
+    try {
+      await call("select_workspace", { name });
+      const { snapshots } = await call("list_snapshots", {});
+      if (left) return;
+      const said = kit.message("error", problem!);
+      if (snapshots.length === 0) return notice(`「${map_name}」打不開`, said, kit.text("這張地圖沒有可以還原的紀錄。", "soft", { wrap: true }));
+      snapshotsDialog(snapshots, ({ id }) => void runJob("還原", () => call("restore", { id, workspace: name }))
+        .then(() => { if (!left) onOpen(); }, (error) => failed("還原：沒有完成", error)), said);
+    } catch (error) {
+      failed("不能開啟這張地圖", error);
+    }
+  };
   const bring = async (path: string, pack: string | null) => {
     try {
       const done = await importMap(path, pack);
@@ -136,15 +150,16 @@ export const choosePage = (workspaces: Workspace[], onOpen: () => void): Page =>
   /** 同一張地圖可以匯入好幾次，名稱相同時要看得出是哪一份。 */
   const which = ({ name, map_name }: Workspace) => (workspaces.filter((w) => w.map_name === map_name).length > 1 ? `．${name}` : "");
   tools.replaceChildren(
-    ...(workspaces.some((w) => w.selected) ? [kit.button("返回", onOpen)] : []),
+    ...(workspaces.some((w) => w.selected && !w.problem) ? [kit.button("返回", onOpen)] : []),
     kit.button("設定", () => void settingsDialog(onOpen)));
   panel.replaceChildren(kit.page(
     kit.text("匯入地圖"),
     kit.text("支援 1.17 到 1.21.11 的地圖；26.1 到 26.4.1 是實驗性支援。原圖不會被修改。", "soft", { wrap: true }),
     kit.button("選擇壓縮檔（zip）", () => void pick("open"), { tone: "primary" }),
     kit.button("選擇世界資料夾", () => void pick("folder")),
-    ...(workspaces.length ? [kit.text("已匯入的地圖"), ...workspaces.map((w) =>
-      kit.entry(w.map_name, w.selected ? "使用中" : "", `${w.version}．${STAGES[w.stage]}．已翻好 ${w.translated}／${w.total}${which(w)}`, () => void open(w.name)))] : [])));
+    ...(workspaces.length ? [kit.text("已匯入的地圖"), ...workspaces.map((w) => w.problem
+      ? kit.entry(w.map_name, "打不開", `${w.version}．${w.problem}${which(w)}`, () => void repair(w))
+      : kit.entry(w.map_name, w.selected ? "使用中" : "", `${w.version}．${STAGES[w.stage]}．已翻好 ${w.translated}／${w.total}${which(w)}`, () => void open(w.name)))] : [])));
   return () => { left = true; };
 };
 

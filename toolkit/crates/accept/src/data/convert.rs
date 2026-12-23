@@ -5,8 +5,8 @@ use std::fs;
 use std::path::Path;
 
 use anvilkit_core::data::{
-    AttributeData, EnchantmentData, ItemData, LegacyModifier, NativeAttribute, Operation, PackFormat, Rarity, Slot,
-    Syntax, VersionData, VersionInfo, short_id,
+    AttributeData, EnchantmentAttribute, EnchantmentData, ItemData, LegacyModifier, LevelAmount, LinearAmount,
+    NativeAttribute, Operation, PackFormat, Rarity, Slot, Syntax, VersionData, VersionInfo, short_id,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -81,6 +81,8 @@ pub fn borrow_enchantments(versions: &mut [VersionData], servers: &Path) -> Fall
         ensure!(expected.iter().map(|e| &e.id).eq(&order), "{} 的附魔顯示順序和 {SOURCE} 不同", version.version);
 
         version.enchantments = source.clone();
+        // 當時效率、水下速掘等效果寫在程式碼裡，不是屬性，說明框不會顯示。
+        version.enchantments.iter_mut().for_each(|e| e.attributes.clear());
         old_exclusions(&mut version.enchantments)?;
         version.enchantments_from = Some(SOURCE.into());
     }
@@ -337,12 +339,78 @@ fn shorten(amount: f64) -> f64 {
     if f64::from(single) == amount { single.to_string().parse().unwrap_or(amount) } else { amount }
 }
 
-/// 附魔定義裡用得到的欄位；效果等其他內容不收。
+/// 附魔定義裡用得到的欄位；其他內容不收。
 #[derive(Deserialize)]
 struct Definition {
     max_level: u32,
     supported_items: Value,
     exclusive_set: Option<Value>,
+    slots: Vec<Slot>,
+    #[serde(default)]
+    effects: Effects,
+}
+
+/// 只有屬性會顯示在說明框。
+#[derive(Default, Deserialize)]
+struct Effects {
+    #[serde(default, rename = "minecraft:attributes")]
+    attributes: Vec<AttributeEffect>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttributeEffect {
+    attribute: String,
+    amount: Amount,
+    operation: Operation,
+    #[serde(rename = "id")]
+    _id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", deny_unknown_fields)]
+enum Amount {
+    #[serde(rename = "minecraft:linear")]
+    Linear { base: f32, per_level_above_first: f32 },
+    #[serde(rename = "minecraft:levels_squared")]
+    LevelsSquared { added: f32 },
+    #[serde(rename = "minecraft:fraction")]
+    Fraction { numerator: Box<Amount>, denominator: Box<Amount> },
+}
+
+impl Amount {
+    fn linear(&self) -> Fallible<LinearAmount> {
+        match *self {
+            Self::Linear { base, per_level_above_first } => Ok(LinearAmount { base, per_level: per_level_above_first }),
+            _ => Err("分數裡有沒看過的數值".into()),
+        }
+    }
+
+    fn convert(&self) -> Fallible<LevelAmount> {
+        Ok(match self {
+            Self::Linear { .. } => LevelAmount::Linear(self.linear()?),
+            Self::LevelsSquared { added } => LevelAmount::LevelsSquared(*added),
+            Self::Fraction { numerator, denominator } => {
+                LevelAmount::Fraction { numerator: numerator.linear()?, denominator: denominator.linear()? }
+            }
+        })
+    }
+}
+
+/// 遊戲在附魔的每一個部位都會列出屬性。
+fn enchantment_attributes(definition: &Definition) -> Fallible<Vec<EnchantmentAttribute>> {
+    let mut found = Vec::new();
+    for effect in &definition.effects.attributes {
+        for &slot in &definition.slots {
+            found.push(EnchantmentAttribute {
+                attribute: attribute(short_id(&effect.attribute)).id,
+                amount: effect.amount.convert()?,
+                operation: effect.operation,
+                slot,
+            });
+        }
+    }
+    Ok(found)
 }
 
 fn enchantments(folder: &Path, tags: &Tags) -> Fallible<Vec<EnchantmentData>> {
@@ -361,6 +429,7 @@ fn enchantments(folder: &Path, tags: &Tags) -> Fallible<Vec<EnchantmentData>> {
             exclusive,
             curse: curses.contains(&id),
             tooltip_order: order.iter().position(|e| *e == id).map(|at| at as u32),
+            attributes: enchantment_attributes(&definition)?,
             id,
         });
     }

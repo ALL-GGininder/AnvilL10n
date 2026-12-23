@@ -17,9 +17,11 @@ export function aboutDialog({ version, home }: AppInfo): void {
       kit.scrollArea("關於", kit.stack(
         line("這不是 Minecraft 的官方產品，沒有經過 Mojang 或 Microsoft 認可，也和它們沒有關係。"),
         line("遊戲的材質、字型和譯名在執行時從你電腦上的遊戲讀取，沒有放進這個程式。找不到遊戲時使用自製的材質。"),
-        line("內建字型是 Unifont，依 SIL Open Font License 1.1 使用，授權全文在程式旁邊的 licenses 資料夾。"),
+        line("這個程式使用 Tauri、Unifont 字型等第三方的程式和字型。完整的清單、原始碼的網址和授權全文在程式旁邊的 licenses 資料夾；地圖翻譯元件的在元件自己的 licenses 資料夾。"),
         kit.text("隱私", "muted"), ...PRIVACY.map(line),
-        kit.text("設定、元件和記錄檔放在", "muted"), line(home), said)),
+        kit.text("設定、元件、記錄檔，以及地圖和譯文放在", "muted"), line(home),
+        line("設定裡另外選過地圖的資料夾時，地圖和譯文在那個資料夾。"),
+        line("移除 AnvilKit：先把還要的地圖匯出，再刪掉程式的資料夾和上面這個資料夾。刪掉後，地圖和譯文都救不回來。"), said)),
     ],
     actions: [
       kit.button("開啟資料夾", () => void showInFolder(home).catch((error) => said.replaceChildren(kit.message("error", String(error))))),

@@ -36,7 +36,7 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `npm run test:app -- map` | 在真正的視窗裡走完地圖翻譯，用假元件，兩種介面風格各一次；自己建置。設定 `ANVILKIT_SHOTS=<資料夾>` 會留下截圖 |
 | `npm run test:app -- real` | 打包好的主程式接**打包好的元件**，從安裝走到還原，另測下載安裝與大地圖，約 3 分鐘；要先 `npm run pack`，並有 `../.venv`（只用來組出自編的測試地圖） |
 | `npm run check:lock` | 核對 `component.lock.json` 和 `../dist/` 的元件 zip，不符就失敗 |
-| `npm run pack` | 先做 `check:lock`，再建置 release 版，放到 `dist/AnvilKit/` |
+| `npm run pack` | 先做 `check:lock`，再建置 release 版，連同第三方授權放到 `dist/AnvilKit/` |
 | `cargo run -p accept -- T0` | 對 `dist/AnvilKit/` 做〔機〕驗收，約 2 分鐘，會開啟視窗 |
 | `cargo run -p accept -- S1` | 確認本機遊戲的材質都讀得到，要公開的檔案裡沒有官方材質與字型 |
 | `cargo run -p accept -- T1 --server …` | 用真正的伺服器核對指令，見下方「伺服器驗收」 |
@@ -47,6 +47,7 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 **要散布的檔案一律由 `npm run pack` 產生**，不要直接複製 `target/release/`。量執行檔大小也用它：直接 `cargo build` 不會拿掉沒用到的 tauri 指令，會大將近 1 MB。
 
 - `anvilkit.exe` 旁邊一定要有 `WebView2Loader.dll`，否則連 `mcp` 模式都打不開。
+- `licenses/` 由 `scripts/licenses.mjs` 產生：`Packages.txt` 列出連結進執行檔的每個套件、原始碼網址和授權全文。套件沒有附授權檔時，`pack` 會停下來，要把原專案的授權放進 `licenses/`。
 - 直接建置的執行檔會含有這台電腦的使用者名稱（原始碼路徑），`pack` 會換掉並檢查。
 
 ### 版本資料
@@ -125,6 +126,11 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `anvilkit.exe` | 開啟介面 |
 | `anvilkit.exe mcp items` | 物品產生器的 MCP（stdio） |
 | `anvilkit.exe mcp map` | 啟動地圖翻譯元件並轉送（stdio） |
+
+不需要安裝，也不寫登錄檔。移除時：
+
+1. 先匯出還要的地圖，並從 Agent 的設定拿掉 `anvilkit-items`、`anvilkit-map`。
+2. 刪除程式的資料夾和 `%LOCALAPPDATA%\AnvilKit`。**地圖和譯文也在裡面**（`workspaces/`），刪掉就救不回來；在「設定」換過位置時，它們在你選的資料夾。
 
 環境變數只給開發和測試用：`ANVILKIT_HOME` 換掉 `%LOCALAPPDATA%\AnvilKit`；`ANVILKIT_MINECRAFT` 指定遊戲資料夾。`ANVILKIT_LOCK` 見「地圖翻譯元件」，發佈版沒有作用。
 

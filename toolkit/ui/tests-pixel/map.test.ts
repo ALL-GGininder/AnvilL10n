@@ -324,11 +324,13 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     const listed = execFileSync(join(process.env.SystemRoot!, "System32/tar.exe"), ["-xOf", out, "lang.json"], { encoding: "utf8" });
     expect(JSON.parse(listed)).toEqual(before);
 
-    // 同一個位置不會被蓋掉。
+    // 選到已有的檔案時，Windows 的視窗問過了，所以直接取代。
+    writeFileSync(out, "舊的檔案");
     screen.picks = [out];
     await screen.click("匯出地圖");
-    await screen.shows("匯出位置已經有東西");
+    await screen.shows("已匯出");
     await screen.click("關閉");
+    expect(JSON.parse(execFileSync(join(process.env.SystemRoot!, "System32/tar.exe"), ["-xOf", out, "lang.json"], { encoding: "utf8" }))).toEqual(before);
   });
 
   test("表格：匯出、改一筆、預覽後才套用", async () => {

@@ -103,10 +103,14 @@ def parse(data: bytes) -> list[Record]:
         try:
             found += [Record(**json.loads(line))] if line else []
         except (ValueError, TypeError) as error:
-            raise WorkspaceError(f"{STRINGS} 第 {number} 行的格式不對，請改正那一行，或重新執行 extract：{error}") from None
+            raise damaged(f"{STRINGS} 第 {number} 行", error) from None
     for record in found:
         record.status = _OLD_STATUS.get(record.status, record.status)
     return found
+
+
+def damaged(name: str, error: Exception) -> WorkspaceError:
+    return WorkspaceError(f"這張地圖的 {name} 已損壞，不能使用。請按「還原」選一份之前的紀錄；沒有紀錄時，請重新匯入地圖（{error}）")
 
 
 def save(workspace: Path, records: Iterable[Record]) -> None:
@@ -147,6 +151,11 @@ def write_atomic(path: Path, data: bytes) -> None:
 def read_shared(path: Path) -> bytes:
     """讀取其他程序可能正在替換的檔案。"""
     return _retry(path.read_bytes)
+
+
+def remove(path: Path) -> None:
+    """刪除其他程序可能正在讀取的檔案；本來就沒有也可以。"""
+    _retry(lambda: path.unlink(missing_ok=True))
 
 
 def _retry(action):

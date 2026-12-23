@@ -368,8 +368,12 @@ class _Zip(_Container):
         return self.file.open(entry.info)
 
     def digest(self) -> str:
-        with self.path.open("rb") as stream:
-            return hashlib.file_digest(stream, "sha256").hexdigest()
+        return _digest(self.path)
+
+
+def _digest(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _escapes(name: str) -> bool:
@@ -585,13 +589,19 @@ def _usable(part: str) -> bool:
 # ---------------------------------------------------------------- 匯出
 
 
-def export(workspace: Path, out: Path | None = None, wait: float = 0) -> Path:
-    """把成品組成原本的形式（資料夾或 zip）。不會覆蓋已存在的檔案；原圖或成品被改過時不匯出。"""
+def export(workspace: Path, out: Path | None = None, wait: float = 0, *, replace: bool = False) -> Path:
+    """把成品組成原本的形式（資料夾或 zip）。原圖或成品被改過時不匯出。
+
+    不會覆蓋已存在的東西；replace 為真時（使用者已經同意）可以取代 zip 檔，新的做好才換上。
+    """
     manifest = read_manifest(workspace)
     source = manifest["source"]
     out = Path(out) if out is not None else workspace / "out" / source["name"]
-    if out.exists():
+    replace = replace and source["kind"] == "zip" and out.is_file()
+    if out.exists() and not replace:
         raise WorkspaceError(f"匯出位置已經有東西，請先移走或換一個位置：{out}")
+    if replace and _digest(out) == source["sha256"]:
+        raise WorkspaceError(f"這個檔案的內容和原始地圖相同，不能取代，以免失去原圖。請換一個檔名：{out}")
     for folder in out.resolve().parents:  # 工作區裡的檔案由程式管理，不能夾帶別的東西
         if (folder / MANIFEST).is_file() and out.resolve().relative_to(folder).parts[0].casefold() != "out":
             raise WorkspaceError(f"不能匯出到工作區裡面，請換一個位置：{out}")
@@ -610,14 +620,17 @@ def export(workspace: Path, out: Path | None = None, wait: float = 0) -> Path:
                 writer.write_zip(result, manifest["files"], source["comment"], writer.added_to_map())
             else:
                 writer.write_folder(result, manifest["files"], writer.added_to_map())
+            packs = []
             for pack in manifest["packs"]:
-                target = parent / pack["name"]
-                if target.exists():
+                made, target = building / pack["name"], parent / pack["name"]
+                writer.write_pack(made, pack)
+                if not target.exists():
+                    packs.append((made, target))
+                elif not (made.is_file() and target.is_file() and _digest(made) == _digest(target)):  # 相同的就留著
                     raise WorkspaceError(f"匯出位置已經有東西，請先移走或換一個位置：{out.parent / pack['name']}")
-                writer.write_pack(building / pack["name"], pack)
-            rename(result, parent / out.name)
-            for pack in manifest["packs"]:
-                rename(building / pack["name"], parent / pack["name"])
+            rename(result, parent / out.name, replace=replace)
+            for made, target in packs:
+                rename(made, target)
         finally:
             remove_tree(building)
     return out
@@ -805,7 +818,7 @@ def build_lock(workspace: Path, wait: float = 0, cancelled: Callable[[], bool] =
                 remove_tree(old)
             else:  # 換到一半就中斷：先回到舊的，做好的新成品留在 built.new
                 rename(old, built)
-        for folder in [*workspace.glob(".tmp-*"), *(workspace / "out").glob(".tmp-*")]:
+        for folder in [*_temporary_folders(workspace), *_temporary_folders(workspace / "out")]:
             try:
                 remove_tree(folder)
             except OSError:
@@ -964,7 +977,10 @@ def read_manifest(workspace: Path) -> dict:
 @lru_cache(maxsize=8)
 def _parse_manifest(path: Path, _modified: int, _size: int) -> dict:
     """大地圖的清單有好幾 MB，內容沒變就不重讀。"""
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise WorkspaceError(f"這張地圖的檔案清單（{MANIFEST}）已損壞，不能使用。請重新匯入地圖：{path.parents[1]}") from error
 
 
 def _write_manifest(workspace: Path, manifest: dict) -> None:
@@ -997,10 +1013,22 @@ def map_files(workspace: Path) -> dict[str, str]:
 
 
 def remove_abandoned(workspaces: Path, older_than: float = 24 * 3600) -> None:
-    """清掉匯入到一半就中斷而留下的暫存資料夾；太新的可能還在使用。"""
-    for folder in workspaces.glob(".tmp-*"):
-        if time.time() - folder.stat().st_mtime > older_than:
-            remove_tree(folder)
+    """清掉匯入到一半就中斷而留下的暫存資料夾；太新的可能還在使用。
+
+    地圖資料夾由使用者選，裡面可能有別人的東西，所以只認自己取的名稱；清不掉也不影響使用。
+    """
+    for folder in _temporary_folders(workspaces):
+        try:
+            if time.time() - folder.stat().st_mtime > older_than:
+                remove_tree(folder)
+        except OSError:
+            pass
+
+
+def _temporary_folders(parent: Path) -> list[Path]:
+    """temporary_folder 在 parent 建立的資料夾。"""
+    found = [path for path in parent.glob(".tmp-*") if re.fullmatch(r"\.tmp-[0-9a-f]{12}", path.name)]
+    return [path for path in found if path.is_dir() and not path.is_symlink() and not path.is_junction()]
 
 
 def temporary_folder(parent: Path) -> Path:
@@ -1023,11 +1051,11 @@ def remove_tree(path: Path) -> None:
         shutil.rmtree(path, onexc=retry)
 
 
-def rename(source: Path, target: Path) -> None:
-    """改名；Windows 上防毒軟體可能短暫占用檔案，所以稍候再試。"""
+def rename(source: Path, target: Path, *, replace: bool = False) -> None:
+    """改名；Windows 上防毒軟體可能短暫占用檔案，所以稍候再試。replace 為真時取代已有的檔案。"""
     for delay in (0.1, 0.3, 1, 3, None):
         try:
-            source.rename(target)
+            source.replace(target) if replace else source.rename(target)
             return
         except PermissionError:
             if delay is None:

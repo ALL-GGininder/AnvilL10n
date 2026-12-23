@@ -13,7 +13,15 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args[..] {
-        [] => gui::run().map_err(Into::into),
+        [] => {
+            return match gui::run() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => {
+                    gui::alert(&message);
+                    ExitCode::FAILURE
+                }
+            };
+        }
         ["mcp", "items"] => anvilkit_mcp::run_items(),
         ["mcp", "map"] => anvilkit_mcp::run_map(),
         _ => {

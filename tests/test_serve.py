@@ -15,7 +15,7 @@ from agents import REPO, agent, fake, run, select, separate, ui, work
 from build_maps import build, nbt_bytes, zip_folder
 from helpers import contents, product, translated_workspace
 
-from anvill10n import records, serve, table
+from anvill10n import records, serve, snapshots, table
 from anvill10n import workspace as workspaces
 from anvill10n.cli import main
 from anvill10n.extract import extract
@@ -1232,3 +1232,73 @@ def test_names_can_be_settled_on_the_command_line(root, capsys):
     assert main(["glossary", str(path), "--set", "Old Key", "舊鑰匙", "--lock"]) == 0
     assert Progress(path).stage() == "text"
     assert {records_text(r) for r in records.load(path) if r.raw_text_joined == "Old Key"} == {"舊鑰匙"}
+
+
+def test_names_written_in_commands_are_players(tmp_path):
+    """指令直接把名稱寫成對象時，那個名稱是玩家，含有它的文字不送出。"""
+    lines = [
+        'give Bramwick stick', 'execute as Corvelle run say hi', 'execute at @s run tellraw Dunstria "x"', "gamemode creative Elowenna",
+        "minecraft:tp @s Fennimar", 'tellraw @a[name="Gildarok"] "x"', "team join red Hestorin", "effect give Isolwyn speed 1", "$give Jorvexa $(item)",
+        "advancement grant Kestrelo everything", "data merge entity Lunarix {}", "tp 100 64 100", "tellraw player \"x\"", "tellraw all \"x\"",
+    ]  # fmt: skip
+    names = ["Bramwick", "Corvelle", "Dunstria", "Elowenna", "Fennimar", "Gildarok", "Hestorin", "Isolwyn", "Jorvexa", "Kestrelo", "Lunarix"]
+    kept = ["Every player gets 100 coins", "All of you, run", "Merge the creative red stick"]
+    root = tmp_path / "root"
+    imported(root, [*lines, *(tellraw(f"Blade of {name} the Brave") for name in names), *map(tellraw, kept)])
+    asked = []
+
+    async def scenario(person, helper):
+        def answer(items):
+            asked.extend(item["text"] for item in items)
+            return [fake(item) for item in items]
+
+        await work(helper, answer)
+        await person("confirm_names", all=True)
+        assert (await work(helper, answer))["stage"] == "done"
+        return "\n".join(helper.seen)
+
+    seen = run(scenario, ui(root), agent(root))
+    assert [name for name in names if name in seen] == []
+    assert set(kept) <= set(asked)
+
+
+def test_damaged_maps_stay_in_the_list(root):
+    strings = root / "demo" / records.STRINGS
+
+    async def scenario(person):
+        await person.result("build")
+        [item] = (await person("list_workspaces"))["workspaces"]
+        assert item["problem"] is None
+        good = strings.read_bytes()
+        strings.write_bytes(good[:500])
+        [item] = (await person("list_workspaces"))["workspaces"]
+        assert (item["name"], item["total"]) == ("demo", 0) and "還原" in item["problem"]
+        await person.result("restore", id=(await person("list_snapshots"))["snapshots"][0]["id"])
+        [item] = (await person("list_workspaces"))["workspaces"]
+        assert item["problem"] is None and item["total"] > 0 and strings.read_bytes() == good
+        # 還原前保存的那一份是損壞的，選到它不能又把地圖弄壞。
+        newest = (await person("list_snapshots"))["snapshots"][0]
+        assert newest["note"] == snapshots.BROKEN
+        assert "請選另一份" in (await person.job("restore", id=newest["id"]))["error"]
+        assert strings.read_bytes() == good and (await person("progress"))["unfinished_restore"] is None
+
+    run(scenario, ui(root))
+
+
+def test_replacing_an_export_needs_consent(root, tmp_path):
+    source = zip_folder(build(MAP, tmp_path / "again"), tmp_path / "again.zip")
+    target = tmp_path / "out.zip"
+
+    async def scenario(person):
+        await person.result("import_map", path=str(source), name="zipped")
+        await person("select_workspace", name="zipped")
+        await person.result("build")
+        await person.result("export", path=str(target))
+        first = target.read_bytes()
+        assert "已經有東西" in (await person.job("export", path=str(target)))["error"]
+        target.write_bytes(b"old")
+        await person.result("export", path=str(target), replace=True)
+        assert target.read_bytes() == first
+        assert "原始地圖" in (await person.job("export", path=str(source), replace=True))["error"]
+
+    run(scenario, ui(root))

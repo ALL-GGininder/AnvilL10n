@@ -315,7 +315,8 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
       const zip = map.form !== "folder";
       const path = await pickPath({ kind: "save", title: "匯出中文地圖", name: `${file}-中文${zip ? ".zip" : ""}`, ...(zip ? { extensions: ["zip"] } : {}) });
       if (path === null) return;
-      exportedDialog(await runJob("匯出地圖", () => here("export", { path })));
+      // 選到已有的檔案時，Windows 的視窗已經問過要不要取代。
+      exportedDialog(await runJob("匯出地圖", () => here("export", zip ? { path, replace: true } : { path })));
     } catch (error) {
       failed("地圖沒有匯出", error);
     }

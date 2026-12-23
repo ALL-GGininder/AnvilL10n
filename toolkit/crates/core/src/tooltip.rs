@@ -1,7 +1,8 @@
 //! 遊戲說明框的內容：有哪幾行、每段字的顏色與樣式。
 //!
 //! 規則照 26.4.1 的 `ItemStack.getTooltipLines`（讀碼）：沒有按 F3+H、拿在玩家手上時的樣子。
-//! 其他版本也用同一套；1.20.5、1.20.6 會把鋒利加進攻擊傷害，這裡不算。
+//! 其他版本也用同一套；1.20.5、1.20.6 會把鋒利加進攻擊傷害，這裡不算。1.21 起，效率等附魔自己帶來的屬性
+//! 會接在物品的屬性後面，隱藏附魔時仍然會顯示。
 //!
 //! 文字從使用者的語言檔讀。沒有遊戲時用這裡自己寫的說法，物品與附魔則顯示英文 ID。
 
@@ -179,7 +180,17 @@ impl Writer<'_> {
         if !unread.is_empty() {
             return Some(format!("說明框沒有顯示這些元件的文字：{}。", unread.join("、")));
         }
-        let own = ["bee_nest", "beehive", "disc_fragment_5", "firework_rocket", "goat_horn", "ominous_bottle"];
+        let own = [
+            "bee_nest",
+            "beehive",
+            "decorated_pot",
+            "disc_fragment_5",
+            "firework_rocket",
+            "goat_horn",
+            "ominous_bottle",
+            "spawner",
+            "trial_spawner",
+        ];
         (own.contains(&self.id) || self.id.ends_with("_smithing_template"))
             .then(|| "這個物品在遊戲裡還有專屬的說明行，這裡沒有顯示。".into())
     }
@@ -275,10 +286,12 @@ impl Writer<'_> {
     }
 
     fn attributes(&self, lines: &mut Vec<Line>) {
-        if self.hides("attribute_modifiers") || self.extra("attribute_modifiers").is_some() {
+        let raw = self.extra("attribute_modifiers");
+        if self.hides("attribute_modifiers") || raw.flatten().is_some() {
             return;
         }
-        let all = final_modifiers(self.item, self.target);
+        let mut all = if raw.is_some() { vec![] } else { final_modifiers(self.item, self.target) };
+        all.extend(self.enchantment_modifiers());
         for slot in SLOTS {
             let shown: Vec<_> = all.iter().filter(|m| m.slot == slot && !m.hidden).collect();
             if shown.is_empty() {
@@ -288,6 +301,25 @@ impl Writer<'_> {
             lines.push(plain(self.words.slot(slot), "gray"));
             lines.extend(shown.into_iter().filter_map(|m| self.attribute(m)));
         }
+    }
+
+    /// 附魔書裡的附魔還沒生效，不算。同一個部位有好幾種附魔時，遊戲的順序每次啟動都可能不同，這裡照 ID。
+    fn enchantment_modifiers(&self) -> Vec<Modifier> {
+        let active = self.enchantments.iter().filter(|_| !self.book());
+        let found = active.filter_map(|(id, &level)| Some((self.target.data.enchantment(id)?, level)));
+        found
+            .flat_map(|(enchantment, level)| {
+                enchantment.attributes.iter().map(move |own| Modifier {
+                    attribute: own.attribute.clone(),
+                    amount: own.amount.at(level),
+                    operation: own.operation,
+                    slot: own.slot,
+                    id: format!("enchantment.{}", enchantment.id),
+                    name: String::new(),
+                    hidden: false,
+                })
+            })
+            .collect()
     }
 
     fn attribute(&self, m: &Modifier) -> Option<Line> {
@@ -328,6 +360,10 @@ fn color(attribute: &str, more: bool) -> &'static str {
 
 /// 遊戲的 `#.##`：最多兩位小數，去掉多餘的 0。
 fn short_number(value: f64) -> String {
+    // 很大的數字，遊戲用最短的寫法，後面補 0，不是印出浮點數的每一位。
+    if value.abs() >= 1e15 {
+        return value.to_string();
+    }
     let text = format!("{value:.2}");
     text.trim_end_matches('0').trim_end_matches('.').into()
 }
@@ -422,6 +458,8 @@ impl Words<'_> {
 
     /// 1.21.1 以前的語言檔有 `generic.` 之類的前綴。
     pub fn attribute(&self, id: &str) -> String {
+        // 只有這一個屬性，遊戲的翻譯鍵和 ID 不同。
+        let id = if id == "name_tag_distance" { "nameplate_distance" } else { id };
         let keys = ["", "generic.", "player.", "zombie."].map(|prefix| format!("attribute.name.{prefix}{id}"));
         if let Some(name) = keys.iter().find_map(|key| self.find(key)) {
             return name;
@@ -434,6 +472,7 @@ impl Words<'_> {
             "knockback_resistance" => "抗擊退",
             "max_health" => "生命上限",
             "movement_speed" => "移動速度",
+            "nameplate_distance" => "name_tag_distance",
             id => id,
         }
         .into()

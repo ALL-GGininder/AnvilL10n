@@ -1,6 +1,6 @@
 """地圖裡的玩家名稱。文字與位置說明會送給模型，所以含有玩家名稱的都不送出，只記錄下來。
 
-確定是玩家的：伺服器在玩家檔記下的名稱、玩家頭顱。記分板的分數與隊伍成員也可能是玩家，
+確定是玩家的：伺服器在玩家檔記下的名稱、玩家頭顱、指令直接寫出的對象（give 名稱 …）。記分板的分數與隊伍成員也可能是玩家，
 但地圖常用一般單字當計時器之類的假玩家；指令直接設定過分數的單字不算。
 """
 
@@ -29,6 +29,22 @@ _HEAD = re.compile(
     r"""(?:SkullOwner|\bprofile)\\*["']?\s*[:=]\s*(?:\{[^{}\[\]]*?\bname\\*["']?\s*:\s*)?\\*["']?([A-Za-z0-9_]{3,16})\b""",
     re.IGNORECASE,
 )
+# 指令的對象直接寫名稱，而不是 @ 開頭的選擇器時，只能是玩家
+_TARGET = re.compile(
+    r"""(?:^\s*\$?|\brun\s+|/)(?:minecraft:)?(?:
+        (?:give|tellraw|title|tell|msg|w|kick|ban|pardon|op|deop|clear|tp|teleport|kill|enchant|spectate|stopsound
+          |attribute|damage|tag|ride|rotate|spawnpoint)
+        |(?:effect|xp|experience|advancement|recipe|dialog|whitelist)\s+[a-z]+
+        |gamemode\s+\w+|loot\s+give|loot\s+replace\s+entity|team\s+leave|team\s+join\s+\S+
+        |item\s+(?:replace|modify)\s+entity|data\s+[a-z]+\s+entity|(?:playsound|transfer)\s+\S+\s+\S+
+    )\s+([A-Za-z0-9_]{3,16})(?!\S)""",
+    re.VERBOSE,
+)
+_EXECUTE = re.compile(r"\b(?:as|at|entity)\s+([A-Za-z0-9_]{3,16})(?!\S)")  # execute as 名稱、if entity 名稱
+_TELEPORT_TO = re.compile(r"(?:^\s*\$?|\brun\s+|/)(?:minecraft:)?(?:tp|teleport)\s+\S+\s+([A-Za-z0-9_]{3,16})(?!\S)")
+_SELECTED = re.compile(r"""@[apr]\[[^\]]*?\bname\s*=\s*!?["']?([A-Za-z0-9_]{3,16})\b""")
+# 寫錯的選擇器，不是玩家；當成玩家的話，含有這些字的句子都不會翻譯
+_MISTAKES = {"player", "players", "all", "everyone", "everybody", "self", "nearest", "random", "eyes", "feet"}
 
 
 class Players:
@@ -50,6 +66,12 @@ class Players:
         if "score" in command:
             for pattern in _SCORES:
                 self._fake.update(name.casefold() for name in pattern.findall(command))
+        targets = [*_TARGET.findall(command), *_TELEPORT_TO.findall(command), *_SELECTED.findall(command)]
+        if "execute " in command:
+            targets += _EXECUTE.findall(command.partition(" run ")[0])
+        for name in targets:
+            if not name.isdigit() and name.casefold() not in _MISTAKES:
+                self.add(name, SURE)
         # 有 properties 的多半是裝飾用的頭顱，名稱是物品的名字
         if "roperties" not in command:
             for name in _HEAD.findall(command):

@@ -44,7 +44,7 @@ export const map: Tab = {
     const enter = async () => {
       if ((await componentStatus()).state !== "ready") return install();
       const all = await workspaces();
-      const open = all.find((w) => w.selected);
+      const open = all.find((w) => w.selected && !w.problem);
       await loadFont();
       if (!open) return go(choosePage(all, () => void start()));
       go(mapPage(open, { onChoose: () => void guard(choose), onRestart: () => void start(), onInstall: (problem) => void guard(() => install(problem)) }));

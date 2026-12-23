@@ -87,15 +87,20 @@ impl Home {
     }
 }
 
-/// 確認資料夾可以寫入，沒有時建立。
+/// 使用者選的資料夾可不可以用。
 pub fn check_writable(folder: &Path) -> Result<(), String> {
     if !folder.is_absolute() {
         return Err("請選擇完整的資料夾位置。".into());
     }
+    try_write(folder).map_err(|e| format!("不能寫入這個資料夾（{e}）。請換一個資料夾。"))
+}
+
+/// 建立資料夾，並試著寫入一個檔案。
+pub fn try_write(folder: &Path) -> io::Result<()> {
     let probe = folder.join(format!(".anvilkit-{}", std::process::id()));
     let tried = fs::create_dir_all(folder).and_then(|()| fs::write(&probe, b""));
     let _ = fs::remove_file(&probe);
-    tried.map_err(|e| format!("不能寫入這個資料夾（{e}）。請換一個資料夾。"))
+    tried
 }
 
 #[cfg(test)]

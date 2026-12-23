@@ -50,6 +50,20 @@ impl fmt::Display for GameError {
 
 impl std::error::Error for GameError {}
 
+impl GameError {
+    /// 沒有完整路徑的說明。路徑常有 Windows 帳號名稱，不必交給 Agent。
+    pub fn without_path(&self) -> String {
+        match self {
+            Self::NotFound(_) => "這台電腦上找不到 Minecraft。請先啟動一次遊戲，或在工具包裡指定遊戲資料夾。".into(),
+            Self::Unreadable { path, reason } => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                format!("讀不到遊戲的「{name}」：{reason}。請在啟動器重新啟動一次這個版本。")
+            }
+            _ => self.to_string(),
+        }
+    }
+}
+
 type Result<T> = std::result::Result<T, GameError>;
 
 /// 已安裝的一個版本（描述檔和 jar 都在）。

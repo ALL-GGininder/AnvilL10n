@@ -98,7 +98,9 @@ fn chinese_search_without_a_language_file_asks_for_the_id() {
     // 英文照常可用，並說明為什麼沒有名稱。
     let found = good(&items, "search_items", json!({"query": "iron_sword", "version": LATEST}));
     assert_eq!(found["items"][0], json!({"id": "iron_sword"}));
-    assert!(found["names_missing"].as_str().unwrap().contains("找不到 Minecraft"));
+    let missing = found["names_missing"].as_str().unwrap();
+    // 資料夾常有 Windows 帳號名稱，不能交給 Agent。
+    assert!(missing.contains("找不到 Minecraft") && !missing.contains(['\\', '/', '「']), "{missing}");
 }
 
 /// 使用者中途裝好遊戲，不必重新連線。

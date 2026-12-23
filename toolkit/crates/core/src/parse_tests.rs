@@ -466,3 +466,32 @@ fn deeply_nested_text_is_safe() {
     };
     std::thread::Builder::new().stack_size(1 << 20).spawn(run).unwrap().join().unwrap();
 }
+
+/// 對象有錯時，物品的問題也要一起列出。
+#[test]
+fn a_bad_target_is_reported_with_the_rest() {
+    let error = parse_item("/give @a[limit=0] iron_swrod", "26.4.1").unwrap_err();
+    assert_eq!((error.position, error.more.len()), (Some(15), 1), "{error:?}");
+    assert!(error.message.contains("limit"), "{error:?}");
+    assert!(parse_item("/give @e stone", "26.4.1").unwrap_err().message.contains("type=player"));
+    let parsed = parse_item(r#"/give @a[name="a b"] stone 2"#, "26.4.1").unwrap();
+    assert_eq!((parsed.selector.as_deref(), parsed.item.count), (Some(r#"@a[name="a b"]"#), 2));
+}
+
+/// 例子都用遊戲 26.4.1 的解析器確認過會接受。
+#[test]
+fn capital_booleans_and_float_integers_are_read() {
+    let read = |argument: &str| parse_item(argument, "26.4.1").unwrap().item;
+    assert_eq!(read("stick[enchantment_glint_override=TRUE]").glint, Some(true));
+    assert_eq!(read(r#"stick[custom_name={text:"a",bold:False}]"#).custom_name.unwrap().bold, Some(false));
+    let limit = i32::MAX as u32;
+    assert_eq!(read("iron_sword[max_damage=2147483647f]").max_damage, Some(limit));
+    assert_eq!(read("iron_sword[max_damage=1e12d]").max_damage, Some(limit));
+    assert!(parse_item("iron_sword[max_damage=2147483648]", "26.4.1").is_err());
+}
+
+#[test]
+fn other_commands_are_not_called_wrong() {
+    let error = parse_item("/execute as @a run give @s stone", "26.4.1").unwrap_err();
+    assert!(error.message.contains("從 give 開始貼") && !error.message.contains("遊戲"), "{}", error.message);
+}

@@ -1,6 +1,7 @@
 // 主程式的視窗（WebView2）：材質與字型真的由 mcasset 交出來，捲動 824 筆表格夠快。
-import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import type { ViteDevServer } from "vite";
@@ -44,6 +45,48 @@ describe("發佈版", () => {
     // 「物品產生器」五個字，每個前進 9 個 GUI 像素；用到其他字型時寬度不會剛好。
     expect(seen.width).toBeCloseTo(45, 0);
     expect(page.errors).toEqual([]);
+  });
+
+  test("最窄的視窗放大到 200%，「關於」還是橫的一行", async () => {
+    const { page } = app;
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 480, height: 270, deviceScaleFactor: 2, mobile: false });
+    try {
+      await page.settle();
+      const { width, height } = await page.eval<{ width: number; height: number }>(`(({ width, height }) => ({ width, height }))(document.querySelector(".shell-about").getBoundingClientRect())`);
+      expect(width).toBeGreaterThan(height);
+    } finally {
+      await page.send("Emulation.clearDeviceMetricsOverride");
+    }
+  });
+
+  test("WebView2 的背景連線都關掉", () => {
+    const find = `(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' AND ParentProcessId=${app.pid}").CommandLine`;
+    const line = execFileSync("powershell", ["-NoProfile", "-Command", find], { encoding: "utf8" });
+    for (const switched of ["--disable-background-networking", "--disable-component-update", "msSmartScreenProtection"]) expect(line).toContain(switched);
+  });
+
+  test.each([["自己的資料夾不能寫", "不能寫入自己的資料夾"], ["沒有 WebView2", "找不到 Microsoft Edge WebView2 Runtime"]])("%s時，說明原因，不會默默消失", async (_, reason) => {
+    const folder = mkdtempSync(join(tmpdir(), "anvilkit-home-"));
+    const home = join(folder, "佔住位置的檔案");
+    const blocked = reason.includes("資料夾");
+    if (blocked) writeFileSync(home, "x");
+    const env = blocked ? {} : { WEBVIEW2_BROWSER_EXECUTABLE_FOLDER: join(folder, "沒有") };
+    const child = spawn(exe, [], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, ANVILKIT_HOME: home, ...env } });
+    const exited = new Promise((done) => child.once("exit", done));
+    try {
+      let said = "";
+      child.stderr!.setEncoding("utf8").on("data", (part) => { said += part; });
+      await expect.poll(() => said, { timeout: 10_000 }).toContain(reason);
+      if (blocked) expect(said).toContain(home);
+      // 訊息視窗還開著，等使用者按確定。
+      const title = () => execFileSync("tasklist", ["/V", "/FO", "CSV", "/NH", "/FI", `PID eq ${child.pid}`], { encoding: "latin1" });
+      await expect.poll(title, { timeout: 10_000 }).toContain("AnvilKit");
+      expect(child.exitCode).toBeNull();
+    } finally {
+      child.kill();
+      await exited;
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 });
 

@@ -2,14 +2,44 @@
 
 use std::path::PathBuf;
 
-use anvilkit_component::{Home, LOCK, Mode};
+use anvilkit_component::{Home, LOCK, Mode, try_write};
 use anvilkit_mcp::link::Session;
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 
 use crate::{commands, mcasset, theme};
 
-pub fn run() -> tauri::Result<()> {
+/// WebView2 平常會在背景連到 Microsoft（更新瀏覽器零件、實驗設定、使用統計）。介面用不到，全部關掉，
+/// 程式才像「關於」裡寫的那樣不連網路。設定這個會蓋掉 Tauri 的預設值，所以第一項照抄。
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+    --disable-background-networking --disable-component-update";
+
+/// 還沒有視窗時，用系統的訊息視窗說明，否則程式會無聲無息地消失。
+pub fn alert(message: &str) {
+    eprintln!("{message}");
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("AnvilKit 無法啟動")
+        .set_description(message)
+        .show();
+}
+
+/// 設定、元件和介面的暫存都要寫進這個資料夾，不能寫就開不了視窗。
+fn unusable(home: &Home) -> Option<String> {
+    let reason = try_write(home.path()).err()?;
+    Some(format!(
+        "AnvilKit 不能寫入自己的資料夾：\n{}\n\n原因：{reason}\n\n請確認磁碟還有空間、這個位置不是檔案，而且你的帳號可以寫入，再重新開啟。",
+        home.path().display()
+    ))
+}
+
+pub fn run() -> Result<(), String> {
     let home = Home::locate();
+    if let Some(message) = unusable(&home) {
+        return Err(message);
+    }
+    if tauri::webview_version().is_err() {
+        return Err("找不到 Microsoft Edge WebView2 Runtime，AnvilKit 要用它顯示畫面。\n\n請到 https://developer.microsoft.com/microsoft-edge/webview2/ 下載「常青版」並安裝，再重新開啟。".into());
+    }
     let webview: PathBuf = home.webview();
     tauri::Builder::default()
         .manage(mcasset::Assets::default())
@@ -43,16 +73,25 @@ pub fn run() -> tauri::Result<()> {
             // 清掉上次裝到一半的東西和舊版元件；檔案很多時要花一點時間，不擋住視窗。
             let home = app.state::<Home>().inner().clone();
             tauri::async_runtime::spawn_blocking(move || anvilkit_component::clean(&home, &LOCK));
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("AnvilKit")
                 .inner_size(1280.0, 800.0)
                 .min_inner_size(960.0, 540.0)
                 // 和設定、元件放在同一個資料夾，移除時只要刪一個地方。
                 .data_directory(webview)
-                .build()?;
+                .additional_browser_args(BROWSER_ARGS)
+                .build();
+            if let Err(error) = window {
+                // 從這裡回傳錯誤時 Tauri 會直接當掉，所以自己說明、自己結束。
+                alert(&format!(
+                    "視窗開不起來：{error}\n\n請重新開啟；一直失敗時，請重新安裝 Microsoft Edge WebView2 Runtime。"
+                ));
+                std::process::exit(1);
+            }
             Ok(())
         })
-        .build(tauri::generate_context!())?
+        .build(tauri::generate_context!())
+        .map_err(|error| format!("視窗開不起來：{error}"))?
         .run(|app, event| {
             // 視窗已經關了，等元件自己結束；10 秒後強制停止。
             if let RunEvent::Exit = event {

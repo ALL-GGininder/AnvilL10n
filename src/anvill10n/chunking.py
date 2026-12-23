@@ -52,7 +52,10 @@ class Chunk:
 
 def load_calls(workspace: Path) -> dict[str, list[str]]:
     path = workspace / GRAPH
-    return json.loads(path.read_text(encoding="utf-8"))["calls"] if path.exists() else {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))["calls"] if path.exists() else {}
+    except ValueError as error:
+        raise records.damaged(GRAPH, error) from error
 
 
 def chunk(found: Iterable[Record], calls: Mapping[str, list[str]]) -> tuple[list[Chunk], list[Record]]:

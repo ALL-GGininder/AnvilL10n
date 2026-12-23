@@ -111,7 +111,42 @@ fn potions_and_discs_have_their_own_lines() {
         assert!(tip.missing.unwrap().contains("potion_contents"), "看不懂的內容要說明");
     }
     assert_eq!(show(&tip(r#"{"id":"music_disc_cat"}"#))[1..], ["gray|作者 - 喵"]);
-    assert!(tip(r#"{"id":"firework_rocket"}"#).missing.is_some());
+    for id in ["firework_rocket", "decorated_pot", "spawner", "trial_spawner"] {
+        assert!(tip(&format!(r#"{{"id":"{id}"}}"#)).missing.is_some(), "{id}");
+    }
+}
+
+/// 例子和遊戲 26.4.1 的說明框對照過（`docs/acceptance/E2E.md`）。
+#[test]
+fn enchantments_add_their_own_attribute_lines() {
+    let tip = |json: &str, version: &str| show(&tooltip(&serde_json::from_str(json).unwrap(), version, None).unwrap());
+    let last = |json: &str| tip(json, "26.4.1").pop().unwrap();
+    assert_eq!(last(r#"{"id":"diamond_pickaxe","enchantments":{"efficiency":5}}"#), "blue|+26 mining_efficiency");
+    let sword = r#"{"id":"iron_sword","enchantments":{"sharpness":5,"sweeping_edge":3}}"#;
+    assert_eq!(last(sword), "blue|+0.75 sweeping_damage_ratio");
+    let boots = tip(r#"{"id":"diamond_boots","enchantments":{"depth_strider":3}}"#, "26.4.1");
+    assert_eq!(
+        boots[2..],
+        ["", "gray|穿在腳上時：", "blue|+3 防禦", "blue|+2 盔甲強度", "blue|+1 water_movement_efficiency"]
+    );
+    // 火焰保護算在整套盔甲，自己一段；減少的燃燒時間對玩家有利。
+    let chest = tip(r#"{"id":"diamond_chestplate","enchantments":{"fire_protection":4}}"#, "26.4.1");
+    assert_eq!(chest[chest.len() - 3..], ["", "gray|穿戴時：", "blue|-60% burning_time"]);
+
+    // 隱藏附魔時仍然顯示，隱藏屬性時才不顯示。
+    let hidden = |part: &str| {
+        let json = format!(r#"{{"id":"stone","enchantments":{{"efficiency":1}},"hidden":["{part}"]}}"#);
+        tip(&json, "26.4.1")
+    };
+    assert_eq!(hidden("enchantments")[1..], ["", "gray|拿在主手時：", "blue|+2 mining_efficiency"]);
+    assert_eq!(hidden("attribute_modifiers")[1..], ["gray|efficiency I"]);
+    // 移除物品的屬性後，附魔的還在。
+    let removed = r#"{"id":"iron_sword","enchantments":{"sweeping_edge":3},"extra":{"attribute_modifiers":null}}"#;
+    assert_eq!(tip(removed, "26.4.1")[2..], ["", "gray|拿在主手時：", "blue|+0.75 sweeping_damage_ratio"]);
+
+    // 附魔書裡的附魔還沒生效；1.20.6 以前沒有這種屬性。
+    assert_eq!(tip(r#"{"id":"enchanted_book","enchantments":{"efficiency":5}}"#, "26.4.1").len(), 2);
+    assert_eq!(tip(sword, "1.20.6").len(), tip(sword, "1.21").len() - 1);
 }
 
 #[test]
@@ -241,6 +276,7 @@ fn templates_accept_every_form() {
     assert_eq!(fill("100% 中文 %", &["1"]), "100% 中文 %");
     assert_eq!(fill("%s%s", &["1"]), "1");
     assert_eq!([0.5, 7.0, 100.0, 1.6, 0.333].map(short_number), ["0.5", "7", "100", "1.6", "0.33"]);
+    assert_eq!(short_number(1e24), "1000000000000000000000000");
 }
 
 #[test]
@@ -252,5 +288,9 @@ fn the_catalog_lists_curses_last() {
     assert_eq!((sharpness.name.as_str(), sharpness.max_level), ("很利", 5));
     assert!(sharpness.exclusive.contains(&"smite".to_owned()));
     assert!(catalog.attributes.iter().any(|a| a.id == "max_health" && a.name == "血"));
+    let id = "name_tag_distance";
+    assert!(catalog.attributes.iter().any(|a| a.id == id && a.name == id), "沒有譯名時顯示 ID，不是翻譯鍵的名稱");
+    let lang = [("attribute.name.nameplate_distance".to_owned(), "名牌多遠".to_owned())].into();
+    assert_eq!(Words(Some(&Names::from_lang("26.4.1", lang))).attribute(id), "名牌多遠");
     assert!(super::catalog("1.12.2", None).is_none());
 }

@@ -11,6 +11,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkLock } from "./check-lock.mjs";
+import { writeLicenses } from "./licenses.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fail = (reason) => {
@@ -66,7 +67,11 @@ for (const name of files) {
   const sha256 = createHash("sha256").update(readFileSync(join(output, name))).digest("hex");
   console.log(`${name}  ${statSync(join(output, name)).size.toLocaleString("en-US")} 位元組  SHA-256 ${sha256}`);
 }
-// 內建字型包在 anvilkit.exe 裡，授權條款要求一起附上。
-mkdirSync(join(output, "licenses"));
-copyFileSync(join(root, "crates/theme/font/OFL.txt"), join(output, "licenses", "Unifont-OFL.txt"));
+// 套件、執行階段和字型都包在 anvilkit.exe 裡，授權條款要求一起附上。
+try {
+  console.log(`licenses：${writeLicenses(join(output, "licenses"))} 個套件`);
+} catch (error) {
+  rmSync(output, { recursive: true, force: true });
+  fail(error.message);
+}
 console.log(`已放到 ${output}`);

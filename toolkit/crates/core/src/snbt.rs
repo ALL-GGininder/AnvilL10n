@@ -76,6 +76,8 @@ impl Node {
     pub fn int(&self) -> Option<i64> {
         match self.value {
             Value::Long(v) => Some(v),
+            // 遊戲把小數轉成 32 位元整數，太大時停在上限：`2147483647f` 就是 2147483647。
+            Value::Float(_) | Value::Double(_) => self.number().map(|v| i64::from(v as i32)),
             _ => self.number().map(|v| v as i64),
         }
     }
@@ -421,10 +423,9 @@ impl<'a> Reader<'a> {
                 message: format!("「{token}」不是正確的數字。文字以數字開頭時要加引號。"),
             });
         }
-        match token {
-            "true" => return Ok(Value::Bool(true)),
-            "false" => return Ok(Value::Bool(false)),
-            _ => {}
+        // 不分大小寫：`True` 也可以。
+        if token.eq_ignore_ascii_case("true") || token.eq_ignore_ascii_case("false") {
+            return Ok(Value::Bool(token.eq_ignore_ascii_case("true")));
         }
         self.skip_space();
         if self.peek() == Some('(') { self.operation(token, start) } else { Ok(Value::Str(token.into())) }

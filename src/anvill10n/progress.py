@@ -106,8 +106,12 @@ class State:
 
 
 def load_state(workspace: Path) -> State:
+    """檔案損壞時重新開始：譯文不在這裡，只會讓發出去的批次作廢，次數重新計算。"""
     path = workspace / STATE
-    return State(**json.loads(read_shared(path))) if path.exists() else State()
+    try:
+        return State(**json.loads(read_shared(path))) if path.exists() else State()
+    except (ValueError, TypeError):
+        return State()
 
 
 def save_state(workspace: Path, state: State) -> None:

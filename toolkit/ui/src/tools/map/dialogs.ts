@@ -233,11 +233,12 @@ const time = (value: string): string => {
   return Number.isNaN(at.getTime()) ? value : at.toLocaleString("zh-TW", { dateStyle: "medium", timeStyle: "short" });
 };
 
-export function snapshotsDialog(snapshots: Snapshot[], onRestore: (snapshot: Snapshot) => void): void {
+export function snapshotsDialog(snapshots: Snapshot[], onRestore: (snapshot: Snapshot) => void, ...before: HTMLElement[]): void {
   if (snapshots.length === 0) return notice("還原", kit.text("還沒有可以還原的紀錄。每次建立中文地圖時會自動保存一份。", "soft", { wrap: true }));
   const box: HTMLDialogElement = mapDialog({
     title: "還原到之前的狀態", wide: true,
     body: [
+      ...before,
       kit.text("譯文、名稱和圖片會換成當時的內容，再重新建立地圖。目前的狀態會先自動保存，所以可以反悔。", "soft", { wrap: true }),
       kit.scrollArea("紀錄", ...snapshots.map((snapshot) => kit.entry(snapshot.note, `已翻好 ${snapshot.translated}`, time(snapshot.time), () => {
         box.close();

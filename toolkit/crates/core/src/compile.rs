@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 
 use crate::data::{self, ItemData, Operation, Slot, Syntax, short_id};
 use crate::item::{BuildOptions, Built, FieldError, Item, Notice};
-use crate::parse;
 use crate::rules::{self, BASE_STATS, Kind, Missing, Modifier, SELF_HIDING, Target};
-use crate::snbt;
+use crate::selector;
+use crate::snbt::{self, SnbtError};
 use crate::text;
 
 /// 聊天欄的上限（讀碼：26.1、26.4.1）。
@@ -108,7 +108,7 @@ impl Compiler {
     }
 
     fn run(mut self, item: &Item, opts: &BuildOptions) -> Result<Built, Vec<FieldError>> {
-        if let Err(message) = parse::check_selector(&opts.selector) {
+        if let Err(SnbtError { message, .. }) = selector::check(&opts.selector, self.target) {
             self.error("selector", message);
         }
         let id = short_id(&item.id);

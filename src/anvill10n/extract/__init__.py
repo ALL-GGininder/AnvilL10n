@@ -22,7 +22,7 @@ from anvill10n.refgraph import COMPARABLE, PAIR_KINDS, ReferenceGraph, swap_site
 from anvill10n.textcomp import ComponentError
 from anvill10n.textcomp.markup import TRANSLATE_KEY
 from anvill10n.textcomp.model import TextFormat
-from anvill10n.workspace import locate, map_files, read_manifest, verify_original
+from anvill10n.workspace import WorkspaceError, locate, map_files, read_manifest, verify_original
 
 _CHINESE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]")
 _LETTERS = re.compile(r"[A-Za-z\u00c0-\u024f]+")
@@ -113,6 +113,11 @@ def _keep_translations(new: list[Record], old: list[Record]) -> None:
             record.translation = previous.translation
             record.status, record.reason = previous.status, previous.reason
             record.by, record.confirmed = previous.by, previous.confirmed
+
+
+# 遊戲存的區塊很少超過 8 MB；很多個這麼大的，多半是壓縮炸彈，讀完要好幾分鐘
+_HUGE_CHUNK = 8 * 1024**2
+_MAX_HUGE = 1024**3
 
 
 class Extractor:
@@ -359,6 +364,7 @@ class Extractor:
 
     def _world(self, result: ExtractResult) -> Iterator[Record]:
         inactive = {file for pack in self.packs for file in pack.ignored}
+        huge = 0
         for file in sorted(self.files):
             kind = world.source_type(file, self.profile)
             if kind is None or file in inactive or file.startswith("@packs/"):
@@ -370,6 +376,12 @@ class Extractor:
             source = _Source(self, file, kind, "", decode=False)
             container = self.open_container(file, self.read_bytes(file))
             for chunk, data in container.items():
+                huge += len(data) if len(data) > _HUGE_CHUNK else 0
+                if huge > _MAX_HUGE:
+                    raise WorkspaceError(
+                        f"地圖裡特別大的區塊解壓後合計超過 {_MAX_HUGE // 1024**3} GB（例如 {file}），拒絕匯入。"
+                        "請確認地圖是從可信的地方取得的"
+                    )
                 if kind in ("region", "entities") and not world.may_have_text(data):
                     continue
                 yield from self._nbt(source, kind, chunk, data)

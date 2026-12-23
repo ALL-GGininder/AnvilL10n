@@ -47,6 +47,8 @@ export interface Workspace {
   selected: boolean;
   /** 原圖的形式，匯出時相同。 */
   form: "zip" | "folder";
+  /** 紀錄損壞、現在打不開的原因和下一步；還原之前的紀錄就能再用。正常時是 `null`。 */
+  problem: string | null;
 }
 
 export type Edited = { item: TextItem } | { conflict: true; mine: string; theirs: string | null; item: TextItem };
@@ -85,7 +87,8 @@ interface Tools {
   /** 省略 `batches` 是全部；上次還原沒做完時，是那份紀錄當時選的。 */
   build: [{ batches?: number[] } & Target, Job<Built>];
   check: [{}, Checked];
-  export: [{ path: string } & Target, Job<Exported>];
+  /** `replace`：使用者同意取代已有的 zip。 */
+  export: [{ path: string; replace?: boolean } & Target, Job<Exported>];
   list_snapshots: [{}, { snapshots: Snapshot[] }];
   restore: [{ id: string } & Target, Job<Built>];
   export_table: [{ path: string } & Target, { rows: number; too_long: unknown[]; names_only?: boolean }];

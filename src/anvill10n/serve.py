@@ -302,15 +302,24 @@ def _ui_tools(tool, service: Service) -> None:
             path = manifest.parents[1]
             try:
                 service.path_of(path.name)
-                info, summary = workspaces.read_manifest(path), Progress(path).summary()
+                info = workspaces.read_manifest(path)
             except (WorkspaceError, OSError, ValueError, TypeError, KeyError):
-                continue  # 不是這個工具建立的，或還沒有抽取文字
+                continue  # 不是這個工具建立的
+            summary, problem = {"stage": flow.NAMES, "counts": {"translated": 0, "total": 0}}, None
+            try:
+                summary = Progress(path).summary()
+            except WorkspaceError as error:
+                if not (path / records.STRINGS).exists():
+                    continue  # 還沒有抽取文字
+                problem = str(error)  # 紀錄損壞；仍然列出來，才能還原
+            except (OSError, ValueError, TypeError, KeyError):
+                continue
             found.append(
                 {
                     "name": path.name, "map_name": info["name"], "version": info["version"], "form": info["source"]["kind"],
                     "stage": summary["stage"],
                     "translated": summary["counts"]["translated"], "total": summary["counts"]["total"],
-                    "selected": path.name == selected,
+                    "selected": path.name == selected, "problem": problem,
                 }
             )  # fmt: skip
         return {"workspaces": found}
@@ -416,15 +425,18 @@ def _ui_tools(tool, service: Service) -> None:
             return {**_problems(report), "leftovers": report.leftovers}
 
     @tool
-    def export(path: str, workspace: Expected = None) -> dict[str, Any]:
-        """把最近一次產生的地圖匯出成原本的形式（資料夾或 zip）；不會覆蓋已有的檔案。"""
+    def export(path: str, replace: bool = False, workspace: Expected = None) -> dict[str, Any]:
+        """把最近一次產生的地圖匯出成原本的形式（資料夾或 zip）。
+
+        不會覆蓋已有的東西；使用者同意取代時，replace 填 true，只能取代 zip 檔，不能是原始地圖。
+        """
         source, target = service.selected(workspace), Path(path)
         if not target.is_absolute():
             raise WorkspaceError("匯出位置要用完整路徑")
 
         def work(job: Job) -> dict:
             job.report("匯出", 20)
-            out = workspaces.export(source, target, WAIT)
+            out = workspaces.export(source, target, WAIT, replace=replace)
             files = sum(item.is_file() for item in out.rglob("*")) if out.is_dir() else 1
             return {"path": str(out), "files": files, "not_built": not_built(source)}
 

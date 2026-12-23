@@ -66,6 +66,13 @@ pub fn run(exe: &Path, report: &mut Report) {
         ensure!(exe.is_file(), "找不到 {}。請先執行 npm run pack", exe.display());
         let license = fs::read_to_string(folder.join("licenses/Unifont-OFL.txt"))?;
         ensure!(license.contains("SIL OPEN FONT LICENSE") && license.contains("Copyright (C)"), "字型授權檔不完整");
+        let packages = fs::read_to_string(folder.join("licenses/Packages.txt"))?;
+        for name in ["tauri", "option-ext", "webview2-com-sys", "@tauri-apps/api"] {
+            ensure!(packages.contains(&format!("\n{name} ")), "授權清單少了 {name}");
+        }
+        for name in ["MinGW-w64.txt", "WebView2Loader.txt", "Rust-std.html"] {
+            ensure!(folder.join("licenses").join(name).is_file(), "licenses 少了 {name}");
+        }
         official.scan(&files_in(&folder)?)
     });
     // 介面檔案壓縮後才放進執行檔，所以另外檢查壓縮前的。

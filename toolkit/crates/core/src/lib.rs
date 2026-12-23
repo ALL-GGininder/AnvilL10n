@@ -16,7 +16,7 @@
 //! | `game.rs` | 找遊戲資料夾、讀 jar 與語言檔 | T1（S1 只使用） |
 //! | `parse.rs` | 指令 → 中介格式 | T3 |
 //! | `compare.rs` | 比對兩個物品（讀回相符） | T1（T3 只使用） |
-//! | `snbt.rs`、`text.rs`、`rules.rs` | 編譯與匯入共用：SNBT、文字元件、版本規則 | T1、T3 |
+//! | `snbt.rs`、`text.rs`、`rules.rs`、`selector.rs` | 編譯與匯入共用：SNBT、文字元件、版本規則、給予的對象 | T1、T3 |
 
 mod compare;
 pub mod compile;
@@ -28,6 +28,7 @@ pub mod look;
 pub mod parse;
 mod rules;
 pub mod search;
+mod selector;
 mod snbt;
 mod text;
 pub mod tooltip;

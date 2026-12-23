@@ -1,7 +1,9 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
@@ -408,3 +410,93 @@ def test_command_line(world, workspaces, tmp_path, capsys):
     capsys.readouterr()
     assert main(["export", str(tmp_path)]) == 1
     assert "這不是工作區" in capsys.readouterr().err
+
+
+def test_only_our_own_leftovers_are_removed(tmp_path):
+    """地圖資料夾由使用者選；名稱像暫存、但不是這個工具建立的，都不能動。"""
+    long_ago = time.time() - 3 * 24 * 3600
+    ours, recent = tmp_path / ".tmp-0123456789ab", tmp_path / ".tmp-ba9876543210"
+    others = [tmp_path / name for name in (".tmp-mine", ".tmp-0123456789AB-old", ".tmp-0123456789abc", ".tmp-")]
+    for folder in (ours, recent, *others):
+        folder.mkdir()
+        (folder / "重要.txt").write_text("x", encoding="utf-8")
+    file = tmp_path / ".tmp-aaaaaaaaaaaa"
+    file.write_text("x")
+    for path in (ours, file, *others):
+        os.utime(path, (long_ago, long_ago))
+    ws.remove_abandoned(tmp_path)
+    assert not ours.exists()
+    assert recent.exists() and file.exists() and all((folder / "重要.txt").exists() for folder in others)
+
+
+def test_leftovers_in_use_do_not_stop_the_start(tmp_path, monkeypatch):
+    folder = tmp_path / ".tmp-0123456789ab"
+    folder.mkdir()
+    os.utime(folder, (0, 0))
+
+    def busy(path):
+        raise PermissionError(13, "使用中")
+
+    monkeypatch.setattr(ws, "remove_tree", busy)
+    ws.remove_abandoned(tmp_path)
+
+
+def test_replacing_a_zip_after_the_person_agrees(tmp_path, workspaces):
+    source = zip_folder(build("snbt_1_21_8", tmp_path / "source"), tmp_path / "map.zip")
+    path = scan(source, workspaces, "demo").path
+    put_product(path, {"map/extra.txt": b"x"})
+    target = tmp_path / "out.zip"
+    export(path, target)
+    first = target.read_bytes()
+    target.write_bytes(b"old")
+    with pytest.raises(WorkspaceError, match="已經有東西"):
+        export(path, target)
+    assert target.read_bytes() == b"old"
+    export(path, target, replace=True)
+    assert target.read_bytes() == first
+    # 原始地圖絕對不能取代，複製到別處的也一樣
+    copy = Path(shutil.copy(source, tmp_path / "copy.zip"))
+    for original in (source, copy):
+        before = original.read_bytes()
+        with pytest.raises(WorkspaceError, match="和原始地圖相同"):
+            export(path, original, replace=True)
+        assert original.read_bytes() == before
+    folder = tmp_path / "folder.zip"
+    folder.mkdir()
+    with pytest.raises(WorkspaceError, match="已經有東西"):
+        export(path, folder, replace=True)
+    assert not list(tmp_path.glob(".tmp-*"))
+
+
+def test_a_failed_replacement_keeps_the_old_file(tmp_path, workspaces, monkeypatch):
+    source = zip_folder(build("snbt_1_21_8", tmp_path / "source"), tmp_path / "map.zip")
+    path = scan(source, workspaces, "demo").path
+    target = tmp_path / "out.zip"
+    target.write_bytes(b"old")
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ws._Exporter, "write_zip", full)
+        with pytest.raises(OSError):
+            export(path, target, replace=True)
+    assert target.read_bytes() == b"old" and not list(tmp_path.glob(".tmp-*"))
+
+
+def test_exporting_again_next_to_the_same_resource_pack(tmp_path, workspaces):
+    """另外附的材質包內容相同時留著；不同就不動它，也不取代地圖。"""
+    source = zip_folder(build("snbt_1_21_8", tmp_path / "source"), tmp_path / "map.zip")
+    pack = tmp_path / "extra.zip"
+    with zipfile.ZipFile(pack, "w") as file:
+        file.writestr("pack.mcmeta", '{"pack": {"pack_format": 64, "description": ""}}')
+    path = scan(source, workspaces, "demo", [pack]).path
+    put_product(path, {"map/extra.txt": b"x"})
+    target = tmp_path / "out/map.zip"
+    export(path, target)
+    export(path, target, replace=True)
+    (tmp_path / "out/extra.zip").write_bytes(b"other")
+    target.write_bytes(b"old")
+    with pytest.raises(WorkspaceError, match="extra.zip"):
+        export(path, target, replace=True)
+    assert target.read_bytes() == b"old" and (tmp_path / "out/extra.zip").read_bytes() == b"other"

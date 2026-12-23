@@ -242,6 +242,59 @@ pub struct EnchantmentData {
     /// 說明框裡的順序（`tooltip_order` 標籤），小的在前。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tooltip_order: Option<u32>,
+    /// 附魔本身帶來的屬性，遊戲會接在物品的屬性後面顯示。1.20.5～1.20.6 還沒有這種寫法，是空的。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<EnchantmentAttribute>,
+}
+
+/// 附魔的一條屬性，例如效率的「挖掘效率」。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EnchantmentAttribute {
+    pub attribute: String,
+    pub amount: LevelAmount,
+    pub operation: Operation,
+    pub slot: Slot,
+}
+
+/// 依附魔等級變動的數值。遊戲用單精度計算，這裡也一樣，四捨五入才會相同。
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LevelAmount {
+    Linear(LinearAmount),
+    /// 等級的平方再加上這個數。
+    LevelsSquared(f32),
+    Fraction {
+        numerator: LinearAmount,
+        denominator: LinearAmount,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LinearAmount {
+    /// 1 級的數值。
+    pub base: f32,
+    /// 之後每一級加多少。
+    pub per_level: f32,
+}
+
+impl LinearAmount {
+    fn at(self, level: u32) -> f32 {
+        self.base + self.per_level * (level as f32 - 1.0)
+    }
+}
+
+impl LevelAmount {
+    pub fn at(self, level: u32) -> f64 {
+        let value = match self {
+            Self::Linear(amount) => amount.at(level),
+            Self::LevelsSquared(added) => (level as f32).powi(2) + added,
+            Self::Fraction { numerator, denominator } => match denominator.at(level) {
+                0.0 => 0.0,
+                denominator => numerator.at(level) / denominator,
+            },
+        };
+        value.into()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -535,14 +588,40 @@ mod tests {
             let expected = (info.syntax == Syntax::V1_20_5).then_some("1.21");
             assert_eq!(version_data(info.version).unwrap().enchantments_from.as_deref(), expected, "{}", info.version);
         }
-        // 除了互斥，其他都和 1.21 相同。
+        // 除了互斥和附魔自己的屬性，其他都和 1.21 相同。
         let of = |version: &str| {
             let mut list = version_data(version).unwrap().enchantments.clone();
-            list.iter_mut().for_each(|e| e.exclusive.clear());
+            list.iter_mut().for_each(|e| {
+                e.exclusive.clear();
+                e.attributes.clear();
+            });
             list
         };
         assert_eq!(of("1.20.5"), of("1.21"));
         assert_eq!(of("1.20.6"), of("1.21"));
+    }
+
+    #[test]
+    fn enchantments_bring_their_own_attributes_from_1_21() {
+        for info in &VERSIONS {
+            let data = version_data(info.version).unwrap();
+            let with: Vec<_> =
+                data.enchantments.iter().filter(|e| !e.attributes.is_empty()).map(|e| e.id.as_str()).collect();
+            if info.syntax == Syntax::V1_20_5 {
+                assert!(with.is_empty(), "{}", info.version);
+                continue;
+            }
+            let expected = "aqua_affinity blast_protection depth_strider efficiency fire_protection respiration \
+                            sweeping_edge swift_sneak";
+            assert_eq!(with.join(" "), expected, "{}", info.version);
+            for own in data.enchantments.iter().flat_map(|e| &e.attributes) {
+                assert!(data.attribute(&own.attribute).is_some(), "{} {}", info.version, own.attribute);
+            }
+            let amount = |id: &str, level: u32| data.enchantment(id).unwrap().attributes[0].amount.at(level);
+            assert_eq!(amount("efficiency", 5), 26.0);
+            assert_eq!(amount("sweeping_edge", 3), 0.75);
+            assert_eq!(amount("depth_strider", 3), 1.0);
+        }
     }
 
     /// 1.20.6 的互斥規則和 1.21 有 9 種不同（從 1.20.6 的 jar 讀出 42 種附魔的相容表）。

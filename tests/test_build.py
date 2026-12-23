@@ -7,6 +7,8 @@ import random
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import zipfile
 from pathlib import Path
 
@@ -627,3 +629,82 @@ def test_nothing_is_written_to_the_original(tmp_path):
     rebuild(path, [1])
     restore(path, first.snapshot)
     assert contents(path / "original") == before
+
+
+# ---------------------------------------------------------------- 其他程序正在讀取
+
+
+def _busy(path: Path, seconds: float = 0.3) -> threading.Thread:
+    """另一個程序（例如 Agent 正在查進度）開著這個檔案一下子；Windows 上這時不能刪除。"""
+    opened = threading.Event()
+
+    def read():
+        with path.open("rb"):
+            opened.set()
+            time.sleep(seconds)
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    opened.wait()
+    return reader
+
+
+@pytest.mark.parametrize("marker", [ws.RESTORING, ws.RESTORED])
+def test_restoring_while_someone_reads_the_marker(marker, workspace, monkeypatch):
+    """Agent 查進度時會打開還原的記號；還原不能因此回報沒有完成。"""
+    first = rebuild(workspace, [1])
+    before = product(workspace)
+    rebuild(workspace)
+    readers = []
+    write = records.write_atomic
+
+    def opened_right_after(path, data):
+        write(path, data)
+        if path.name == marker:
+            readers.append(_busy(path))
+
+    for module in (records, snapshots):
+        monkeypatch.setattr(module, "write_atomic", opened_right_after)
+    # 建立很快，記號還在被讀的時候就要刪除
+    restore(workspace, first.snapshot)
+    assert len(readers) == 1
+    readers[0].join()
+    assert product(workspace) == before
+    assert not (workspace / ws.RESTORING).exists() and not (workspace / ws.RESTORED).exists()
+
+
+def test_removing_a_file_that_is_being_read(tmp_path):
+    path = tmp_path / "marker"
+    path.write_bytes(b"x")
+    reader = _busy(path)
+    records.remove(path)
+    assert not path.exists()
+    records.remove(path)  # 已經沒有了也可以
+    reader.join()
+
+
+# ---------------------------------------------------------------- 紀錄損壞
+
+
+@pytest.mark.parametrize("name", ["l10n/strings.jsonl", "l10n/graph.json", "l10n/glossary.json", "l10n/progress.json"])
+def test_damaged_records_can_be_restored(name, workspace):
+    """磁碟或其他程式弄壞紀錄時，說明下一步，而且真的能還原。"""
+    result = rebuild(workspace)
+    before = product(workspace)
+    good = (workspace / name).read_bytes() if (workspace / name).exists() else b'{"id": "x"}'
+    (workspace / name).write_bytes(good[: len(good) * 6 // 10])
+    if name != "l10n/progress.json":  # 進度的次數不重要，直接重新計算
+        with pytest.raises(WorkspaceError, match="已損壞.*還原"):
+            Progress(workspace).next_batch(10, None)
+            rebuild(workspace)
+    restore(workspace, result.snapshot)
+    assert product(workspace) == before
+    Progress(workspace).summary()
+    Progress(workspace).next_batch(10, None)
+
+
+def test_a_damaged_list_of_files_says_to_import_again(workspace):
+    manifest = workspace / ws.MANIFEST
+    manifest.write_bytes(manifest.read_bytes()[:-20])
+    with pytest.raises(WorkspaceError, match="重新匯入地圖"):
+        rebuild(workspace)

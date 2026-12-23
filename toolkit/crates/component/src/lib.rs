@@ -22,7 +22,7 @@ use std::sync::LazyLock;
 use serde::Deserialize;
 
 pub use install::{InstallError, Installer, Source, clean};
-pub use settings::{Scale, Settings, TableFont, check_writable};
+pub use settings::{Scale, Settings, TableFont, check_writable, try_write};
 
 /// 測試與開發用：換掉 `%LOCALAPPDATA%\AnvilKit`。
 pub const HOME_ENV: &str = "ANVILKIT_HOME";
@@ -151,7 +151,9 @@ impl fmt::Display for ComponentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotInstalled => write!(f, "請先在工具包裡安裝地圖翻譯。"),
-            Self::Broken(reason) => write!(f, "地圖翻譯不能啟動：{reason}。請在工具包裡重新安裝。"),
+            Self::Broken(reason) => {
+                write!(f, "地圖翻譯不能啟動：{reason}。請再試一次；一直失敗時，請在工具包裡重新安裝。")
+            }
         }
     }
 }

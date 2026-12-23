@@ -113,6 +113,10 @@ impl Target {
         }
         let label = kind.label();
         let shown = shown(id);
+        if kind == Kind::Item && id == "air" {
+            let message = "空氣不能當成物品，遊戲會拒絕。請改用其他物品。".into();
+            return Err(Missing::Unknown { message, near: None });
+        }
         let elsewhere: Vec<&str> = VERSIONS
             .iter()
             .filter(|v| v.version != self.data.version)

@@ -20,7 +20,7 @@ let world: {
 };
 const called = (name: string) => world.calls.filter(({ command }) => command === name);
 const workspace = (more: Partial<Workspace> = {}): Workspace =>
-  ({ name: "map-1", map_name: "海風小鎮", version: "1.21.4", stage: "text", translated: 0, total: 3, selected: true, form: "zip", ...more });
+  ({ name: "map-1", map_name: "海風小鎮", version: "1.21.4", stage: "text", translated: 0, total: 3, selected: true, form: "zip", problem: null, ...more });
 
 const WRITES = ["edit_text", "set_status", "confirm_names", "build", "export", "restore", "export_table", "import_table"];
 
@@ -460,6 +460,56 @@ test("匯入的是資料夾就匯出資料夾，是 zip 就匯出 zip", async ()
     expect(called("pick_path").at(-1)!.args.options.name).toBe(name);
   }
   expect(called("export")).toHaveLength(0);
+});
+
+test("在另存新檔的視窗選了已有的 zip，就取代它；資料夾不取代", async () => {
+  world.answers.export = () => ({ job: "job-1" });
+  world.answers.job_status = () => ({ state: "done", message: "完成", percent: 100, result: { path: "D:\\成品", files: 1, not_built: 0 } });
+  for (const [form, args] of [["zip", { path: "D:\\成品", replace: true }], ["folder", { path: "D:\\成品" }]] as const) {
+    document.body.replaceChildren();
+    world.workspaces = [workspace({ form })];
+    world.answers.pick_path = () => "D:\\成品";
+    await open();
+    button("匯出地圖").click();
+    await wait(1000);
+    expect(called("export").at(-1)!.args).toEqual({ ...args, workspace: "map-1" });
+    expect(text()).toContain("已匯出");
+  }
+});
+
+test("紀錄損壞的地圖不會自動打開；列在清單裡，說明原因，可以還原", async () => {
+  const problem = "「翻譯進度」損壞了。請還原之前的紀錄。";
+  world.workspaces = [workspace({ problem, translated: 0, total: 0 })];
+  world.answers = {
+    select_workspace: ({ name }) => ({ workspace: name }),
+    list_snapshots: () => ({ snapshots: [{ id: "s1", time: "2026-01-02T03:04:05", note: "建立中文地圖", translated: 2 }] }),
+    restore: () => { world.workspaces = [workspace()]; return { job: "job-1" }; },
+    job_status: () => ({ state: "done", message: "完成", percent: 100, result: RESULT }),
+  };
+  await open();
+  expect(called("progress")).toHaveLength(0);
+  expect(text()).toContain(problem);
+  expect(button("返回")).toBeUndefined();
+  button("海風小鎮").click();
+  await wait(10);
+  expect(boxText()).toContain(problem);
+  button("建立中文地圖").click();
+  await wait(10);
+  button("還原").click();
+  await wait(1000);
+  expect(called("restore").map(({ args }) => args)).toEqual([{ id: "s1", workspace: "map-1" }]);
+  expect(called("progress").length).toBeGreaterThan(0);
+  expect(document.querySelectorAll(".kit-list .kit-tr").length).toBeGreaterThan(0);
+});
+
+test("紀錄損壞又沒有可以還原的紀錄時，直接說明", async () => {
+  world.workspaces = [workspace({ problem: "原文清單損壞了。" })];
+  world.answers = { select_workspace: () => ({}), list_snapshots: () => ({ snapshots: [] }) };
+  await open();
+  button("海風小鎮").click();
+  await wait(10);
+  expect(boxText()).toContain("原文清單損壞了。");
+  expect(boxText()).toContain("沒有可以還原的紀錄");
 });
 
 test("各家 Agent 的設定指向主程式，路徑裡的反斜線與中文不會寫錯", () => {

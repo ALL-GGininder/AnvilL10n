@@ -7,6 +7,7 @@ use crate::compile::{COMMAND_BLOCK_LIMIT, unsupported};
 use crate::data::{ItemData, Operation, Rarity, Slot, Syntax, short_id};
 use crate::item::{AttributeModifier, CustomModelData, Issue, Item, Notice, ParseError, Parsed, Text};
 use crate::rules::{self, BASE_STATS, Kind, Missing, Modifier, Target};
+use crate::selector;
 use crate::snbt::{Node, Reader, SnbtError, Value};
 use crate::text::{self, Read};
 
@@ -43,50 +44,32 @@ pub(crate) fn parse(command: &str, version: &str) -> Result<Parsed, ParseError> 
     parser.finish(selector)
 }
 
-/// 目標選擇器或玩家名稱；檢查有沒有剛好是一段。
-pub(crate) fn check_selector(selector: &str) -> Result<(), String> {
-    const HELP: &str = "請填 @p、@s 這類選擇器或玩家名稱。";
-    let mut reader = Reader::new(selector, true);
-    match read_selector(&mut reader) {
-        Ok(_) if reader.peek().is_none() => Ok(()),
-        Ok(_) => Err(format!("對象不能有空白或多餘的內容。{HELP}")),
-        Err(error) => Err(format!("{}{HELP}", error.message)),
-    }
-}
-
+/// 對象佔哪一段。內容對不對由 `selector` 檢查。
 fn read_selector<'a>(reader: &mut Reader<'a>) -> Result<&'a str, SnbtError> {
     let start = reader.at;
-    if !reader.eat('@') {
-        // 玩家名稱或 UUID。
-        let name = reader.take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+'));
-        return if name.is_empty() { reader.error("這裡應該是給予的對象。") } else { Ok(name) };
-    }
-    if reader.take_while(|c| c.is_ascii_lowercase()).is_empty() {
-        return reader.error("「@」後面要有英文字母，例如 @p。");
-    }
-    if reader.peek() == Some('[') {
-        let (mut depth, mut quote) = (0, None);
-        loop {
-            match (reader.next(), quote) {
-                (None, _) => {
-                    return Err(SnbtError { at: start, message: "選擇器的括號或引號沒有結尾。".into() });
-                }
-                (Some('\\'), Some(_)) => {
-                    reader.next();
-                }
-                (Some(c), Some(open)) if c == open => quote = None,
-                (Some(_), Some(_)) => {}
-                (Some(c @ ('"' | '\'')), None) => quote = Some(c),
-                (Some('[' | '{'), None) => depth += 1,
-                (Some(']' | '}'), None) => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                _ => {}
+    let (mut depth, mut quote) = (0, None);
+    while let Some(c) = reader.peek() {
+        match quote {
+            Some(_) if c == '\\' => {
+                reader.next();
             }
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None if depth == 0 && c.is_whitespace() => break,
+            None => match c {
+                '"' | '\'' => quote = Some(c),
+                '[' | '{' => depth += 1,
+                ']' | '}' => depth -= 1,
+                _ => {}
+            },
         }
+        reader.next();
+        if depth < 0 {
+            break;
+        }
+    }
+    if depth != 0 || quote.is_some() {
+        return Err(SnbtError { at: start, message: "選擇器的括號或引號沒有結尾。".into() });
     }
     Ok(&reader.src[start..reader.at])
 }
@@ -208,15 +191,19 @@ impl Parser<'_> {
         let word = reader.take_while(|c| !c.is_whitespace() && c != '[' && c != '{');
         if matches!(word, "give" | "minecraft:give") && reader.peek().is_none_or(char::is_whitespace) {
             reader.skip_space();
+            let at = reader.at;
             let selector = read_selector(reader)?.to_owned();
-            if !reader.peek().is_none_or(char::is_whitespace) {
-                return reader.error("對象和物品之間要有空白。");
+            if let Err(error) = selector::check(&selector, self.target) {
+                self.issue(at + error.at, error.message);
             }
             reader.skip_space();
             return Ok(Some(selector));
         }
         if slash {
-            let message = format!("只能匯入 /give 指令或單獨的物品參數，這是「/{word}」。");
+            let message = format!(
+                "這裡只能匯入 /give 指令或單獨的物品參數，這是「/{word}」。\
+                 指令裡有 give 時，請從 give 開始貼；其他指令請只貼物品的部分，例如 stone[…]。"
+            );
             return Err(SnbtError { at: start, message });
         }
         reader.at = start;

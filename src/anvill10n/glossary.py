@@ -143,7 +143,10 @@ def load(workspace: Path) -> list[Term]:
 
 
 def parse(data: bytes) -> list[Term]:
-    return [Term(**term) for term in json.loads(data)["terms"]]
+    try:
+        return [Term(**term) for term in json.loads(data)["terms"]]
+    except (ValueError, TypeError, KeyError) as error:
+        raise records.damaged(GLOSSARY, error) from error
 
 
 def save(workspace: Path, terms: list[Term]) -> None:

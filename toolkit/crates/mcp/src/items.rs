@@ -57,7 +57,7 @@ struct Build {
     /// 指令要在哪個 Minecraft Java 版本使用。
     #[schemars(extend("enum" = versions()))]
     version: String,
-    /// 給誰：`@p`（最近的玩家，預設）、`@s`（執行指令的人）、`@a`（所有人）或玩家名稱。
+    /// 給誰：`@p`（最近的玩家，預設）、`@s`（執行指令的人）、`@a`（所有人）或玩家名稱。只能是玩家，不能用會選到其他實體的 `@e`。
     selector: Option<String>,
 }
 
@@ -86,7 +86,8 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             "找物品",
             "用中文名稱或英文 ID 找物品，最符合的在前。回傳 items:[{id, name}] 和 total（全部幾個）。\
              approximate 是 true 時，沒有真正符合的，列出的只是相近的，要先確認。\
-             電腦上沒有遊戲的語言檔時不能用中文，請改用英文 ID。",
+             電腦上沒有遊戲的語言檔時不能用中文，請改用英文 ID。\
+             只找物品；附魔的 ID 用 describe_item 查，屬性的 ID 列在 build_item 的說明裡。",
         ),
         tool::<Describe>(
             "describe_item",
@@ -123,7 +124,7 @@ fn tool<T: JsonSchema>(name: &'static str, title: &str, about: &'static str) -> 
 }
 
 /// 型別裡沒有寫、Agent 卻要知道的說明，接在原本的說明後面。
-const DETAILS: [(&str, &str); 14] = [
+const DETAILS: [(&str, &str); 15] = [
     ("Item/properties/enchantments", "等級最多 255；超過原版上限也可以，只會提醒。"),
     (
         "Item/properties/extra",
@@ -136,7 +137,12 @@ const DETAILS: [(&str, &str); 14] = [
     ("AttributeModifier/properties/operation", "怎麼加：固定數值用 add_value，百分比用 add_multiplied_base。"),
     (
         "AttributeModifier/properties/slot",
-        "拿在或穿在哪裡才有效：mainhand 是慣用手、offhand 是非慣用手，head、chest、legs、feet 是盔甲的部位。不填就是任何部位。",
+        "拿在或穿在哪裡才有效：mainhand 是慣用手、offhand 是非慣用手，head、chest、legs、feet 是盔甲的部位，\
+         hand 是任一隻手，armor 是任何一個盔甲部位，body 是動物的盔甲，saddle 是鞍。any 是任何部位，也是沒填時的意思。",
+    ),
+    (
+        "AttributeModifier/properties/id",
+        "只在同一個物品裡不重複。幾件裝備要同時穿戴、效果要疊加時，請自己填不同的 ID。",
     ),
     ("Text/properties/text", "要顯示的文字，不要放「§」色碼。"),
     (
@@ -297,7 +303,7 @@ impl Items {
         let limit = input.limit.unwrap_or(DEFAULT_LIMIT) as usize;
         let found = search_items(&input.query, &input.version, names.as_deref().ok(), limit).map_err(|error| {
             let reason = match (&error, &names) {
-                (SearchError::NoNames, Err(reason)) => format!("原因：{reason}"),
+                (SearchError::NoNames, Err(reason)) => format!("原因：{}", reason.without_path()),
                 _ => String::new(),
             };
             Failure::new(format!("{error}{reason}"), json!({}))
@@ -459,7 +465,9 @@ fn next_step(id: &str, near: &[Hit], names: &Result<Arc<Names>, GameError>) -> S
     match (near.is_empty(), names) {
         (false, _) => format!("相近的 ID：{}。", near.join("、")),
         // 填中文又沒有語言檔：search_items 也幫不上忙。
-        (true, Err(reason)) if !id.is_ascii() => format!("這裡要填英文 ID。沒有中文名稱：{reason}"),
+        (true, Err(reason)) if !id.is_ascii() => {
+            format!("這裡要填英文 ID。沒有中文名稱：{}", reason.without_path())
+        }
         (true, _) => "請先用 search_items 找出正確的 ID。".into(),
     }
 }
@@ -468,7 +476,7 @@ fn next_step(id: &str, near: &[Hit], names: &Result<Arc<Names>, GameError>) -> S
 fn about_names(reply: &mut Value, names: &Result<Arc<Names>, GameError>, note: String) {
     match names {
         Ok(names) => reply["names_from"] = names.version.clone().into(),
-        Err(reason) => reply["names_missing"] = format!("沒有中文名稱：{reason}").into(),
+        Err(reason) => reply["names_missing"] = format!("沒有中文名稱：{}", reason.without_path()).into(),
     }
     if !note.is_empty() {
         reply["note"] = note.into();
@@ -567,7 +575,7 @@ fn parse(input: Parse) -> Reply {
             };
             issues.push(json!({"position": position, "at": start, "message": message}));
         }
-        let message = format!("這條指令在 {} 有 {} 個問題，遊戲不會接受：{lines}", input.version, issues.len());
+        let message = format!("用 {} 讀這條指令，有 {} 個問題要先改好：{lines}", input.version, issues.len());
         Failure::new(message, json!({"errors": issues}))
     })?;
     // 遊戲讀得懂，但不能照樣執行的內容，例如一次給超過 100 疊。
