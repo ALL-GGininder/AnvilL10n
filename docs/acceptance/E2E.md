@@ -114,7 +114,7 @@
 | `AnvilKit/anvilkit.exe` | 4,919,808 | `65c0a6d3dc8a24f972e737b15f01069f1e0aa8b27302a137c5a54239e262962d` |
 | `AnvilKit/WebView2Loader.dll` | 160,880 | `86545b66cdb0603bc26b626fb9ad610cb6e71f28d468f5ea66df23b03dda96d5` |
 
-提交之後的乾淨重建：待補。
+提交之後，從 commit `971d1e3` 乾淨取出到另一個資料夾重建（套件用同一份 `.venv`，以及 `node_modules` 的複本）：元件 zip 的 SHA-256 和上表、`component.lock.json` 相同；`anvilkit.exe` 只差檔頭的 4 個位元組（連結時間與檢查碼），其他檔案相同。
 
 ## 已知限制
 
