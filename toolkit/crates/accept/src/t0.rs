@@ -197,7 +197,12 @@ fn texture(exe: &Path) -> Outcome {
     let _window = Window { child: sandbox.command(exe).env(cdp::ENABLE.0, cdp::ENABLE.1).spawn()? };
     let mut page = cdp::Page::connect(&sandbox.home().webview())?;
     // 介面有畫出來，而且 Rust 讀到了假遊戲。
-    page.wait_for(&format!("document.body?.innerText.includes('使用遊戲 {}')", fake::GAME_VERSION))?;
+    // 使用中的遊戲版本寫在齒輪的設定裡。
+    page.wait_for("document.querySelector('.kit-top > button')?.title === '設定'")?;
+    page.wait_for(&format!(
+        "(document.querySelector('dialog') ?? document.querySelector('.kit-top > button').click(), document.querySelector('dialog').innerText.includes('使用遊戲 {}'))",
+        fake::GAME_VERSION
+    ))?;
 
     let url = |path: &str| format!("http://mcasset.localhost/latest/{path}");
     let script = TEXTURE_SCRIPT.replace("URL_HERE", &json!(url(fake::TEXTURE)).to_string());

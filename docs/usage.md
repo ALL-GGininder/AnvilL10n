@@ -267,7 +267,7 @@ Agent 記得的是舊位置，會連不上。下次開啟 AnvilKit 時會提醒�
 
 ### Windows 或防毒軟體擋下程式
 
-AnvilKit 沒有程式碼簽章，所以可能被提醒或擋下。目前還沒有測過 SmartScreen 和 Windows 內建防毒的反應。
+AnvilKit 沒有程式碼簽章，所以可能被提醒或擋下。Windows 內建防毒在開發用的電腦上沒有擋下 1.2.0；SmartScreen 還沒有測過。
 
 1. 確認檔案是從[本專案的發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v1.2.0)下載的。
 2. 核對檔案有沒有被換過。在下載資料夾的空白處按右鍵，選「在終端機中開啟」，輸入（檔名換成你下載的）：
