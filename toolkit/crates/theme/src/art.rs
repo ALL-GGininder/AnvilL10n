@@ -108,6 +108,7 @@ pub fn builtin(sprite: Sprite) -> (Image, Scaling) {
         Book => whole(book()),
         Unknown => whole(unknown()),
         Info | Warning | WarningInk | Error | Done => whole(sign(sprite)),
+        Gear => whole(gear()),
     }
 }
 
@@ -175,6 +176,29 @@ fn unknown() -> Image {
     let mut image = slab(16, 16, [EDGE, rgb(0x93a2bd), BASE, INK], 2);
     let mark = ["..www..", ".ww.ww.", ".....ww", "....ww.", "...ww..", ".......", "...ww.."];
     image.draw(5, 5, &mark, &[('w', rgb(0x212834))]).draw(4, 4, &mark, &[('w', WHITE)]);
+    image
+}
+
+/// 設定的齒輪，兩種風格都用。光從左上來，和遊戲的圖示一樣有深色外框。
+fn gear() -> Image {
+    let rows = [
+        "....kkkkkk....",
+        ".kkkkhhhhkkkk.",
+        ".khhkhllhkllk.",
+        ".khlhlhhllllk.",
+        "kkkhlhkklllkkk",
+        "khhlhk..kllssk",
+        "khlhk....kslsk",
+        "khlhk....kslsk",
+        "khhllk..kslssk",
+        "kkklllkkslskkk",
+        ".kllllsslslsk.",
+        ".kllksllskssk.",
+        ".kkkksssskkkk.",
+        "....kkkkkk....",
+    ];
+    let mut image = Image::new(14, 14, CLEAR);
+    image.draw(0, 0, &rows, &[('k', rgb(0x2b2b2b)), ('h', WHITE), ('l', rgb(0xc6c6c6)), ('s', rgb(0x8b8b8b))]);
     image
 }
 

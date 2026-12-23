@@ -13,23 +13,55 @@ function answer(game: AppInfo["game"]) {
   });
 }
 
-beforeEach(() => { document.body.innerHTML = '<div id="app"></div>'; });
+/** 頁籤左邊的齒輪。 */
+const gear = () => root().querySelector<HTMLButtonElement>(".kit-top > button")!;
+const box = () => [...document.querySelectorAll("dialog")].at(-1)!;
+const button = (label: string) => [...box().querySelectorAll("button")].find((b) => b.textContent === label)!;
+
+beforeEach(() => {
+  localStorage.clear();
+  document.body.innerHTML = '<div id="app"></div>';
+});
 afterEach(clearMocks);
 
-test("兩個工具各一個頁籤，並顯示非官方聲明", async () => {
+test("齒輪在兩個工具的頁籤左邊；程式狀態、非官方聲明都在設定裡", async () => {
   answer({ found: { version: "98.2" } });
   await start(root());
   const titles = [...root().querySelectorAll("[role=tab]")].map((tab) => tab.textContent);
   expect(titles).toEqual(["物品產生器", "地圖翻譯"]);
-  expect(root().textContent).toContain(DISCLAIMER);
-  expect(root().querySelector("[role=status].kit-done")?.textContent).toContain("98.2");
+  expect(root().querySelector(".kit-top")!.firstElementChild).toBe(gear());
+  expect([gear().ariaLabel, gear().classList.contains("shell-attention")]).toEqual(["設定", false]);
+  expect(root().querySelector("footer")).toBeNull();
+  gear().click();
+  expect(box().querySelector("[role=status].kit-done")?.textContent).toContain("98.2");
+  expect(box().textContent).toContain(DISCLAIMER);
+  button("關閉").click();
 });
 
-test("找不到遊戲時顯示原因，介面照常可用", async () => {
+test("非官方聲明在第一次啟動時顯示一次", async () => {
+  answer({ found: { version: "98.2" } });
+  await start(root());
+  expect(root().querySelector(".kit-toast")?.textContent).toContain(DISCLAIMER);
+  document.body.innerHTML = '<div id="app"></div>';
+  await start(root());
+  expect(root().querySelector(".kit-toast")).toBeNull();
+});
+
+test("找不到遊戲時齒輪有驚嘆號，設定裡有原因，介面照常可用", async () => {
   answer({ missing: { reason: "找不到遊戲，請手動指定。" } });
   await start(root());
-  expect(root().querySelector(".kit-warning")?.textContent).toContain("找不到遊戲，請手動指定。");
+  expect(gear().classList.contains("shell-attention")).toBe(true);
+  expect(gear().title).toContain("找不到遊戲，請手動指定。");
+  gear().click();
+  expect(box().querySelector(".kit-warning")?.textContent).toContain("找不到遊戲，請手動指定。");
+  button("關閉").click();
   expect(root().querySelectorAll("[role=tab]")).toHaveLength(2);
+
+  // 換了遊戲資料夾之後重新讀取。
+  answer({ found: { version: "98.3" } });
+  dispatchEvent(new Event("gamechange"));
+  await new Promise((done) => setTimeout(done, 0));
+  expect([gear().title, gear().classList.contains("shell-attention")]).toEqual(["設定", false]);
 });
 
 test("「關於」有非官方聲明、隱私說明和資料的位置；介面大小照設定檔", async () => {
@@ -40,14 +72,15 @@ test("「關於」有非官方聲明、隱私說明和資料的位置；介面�
   });
   await start(root());
   expect(document.documentElement.style.getPropertyValue("--g")).toBe(`${4 / devicePixelRatio}px`);
-  root().querySelector<HTMLButtonElement>(".shell-about")!.click();
-  await new Promise((done) => setTimeout(done, 0));
-  const text = document.querySelector("dialog")!.textContent;
+  gear().click();
+  button("關於").click();
+  const text = box().textContent;
   for (const expected of [DISCLAIMER, "沒有經過 Mojang 或 Microsoft 認可", "地圖裡的文字，並送到它的服務", "D:\\資料"]) expect(text).toContain(expected);
-  document.querySelector("dialog")!.close();
+  button("關閉").click();
+  expect(document.querySelector("dialog")).toBeNull();
 });
 
-test("最下面隨時能改介面大小：馬上套用並存檔，選「自動」時存 null", async () => {
+test("設定裡能改介面大小：馬上套用並存檔，選「自動」時存 null", async () => {
   const saved: unknown[] = [];
   mockIPC((command, args) => {
     if (command === "app_info") return { version: "1.0.0", home: "H", game: { found: { version: "98.2" } } } satisfies AppInfo;
@@ -58,11 +91,10 @@ test("最下面隨時能改介面大小：馬上套用並存檔，選「自動�
   await start(root());
   const size = () => document.documentElement.style.getPropertyValue("--g");
   const automatic = size();
-  root().querySelector<HTMLButtonElement>(".shell-size")!.click();
-  const box = document.querySelector("dialog")!;
+  gear().click();
   const choose = async (from: string, to: string) => {
-    [...box.querySelectorAll("button")].find((b) => b.textContent === `介面大小：${from}`)!.click();
-    [...box.querySelectorAll<HTMLElement>("[role=option]")].find((o) => o.textContent === to)!.click();
+    button(`介面大小：${from}`).click();
+    [...box().querySelectorAll<HTMLElement>("[role=option]")].find((o) => o.textContent === to)!.click();
     await new Promise((done) => setTimeout(done, 0));
   };
   await choose("自動", "4 倍（大）");
@@ -70,11 +102,16 @@ test("最下面隨時能改介面大小：馬上套用並存檔，選「自動�
   await choose("4 倍（大）", "自動");
   expect(size()).toBe(automatic);
   expect(saved).toEqual([{ scale: 4 }, { scale: null }]);
-  box.close();
+  button("關閉").click();
 });
 
 test("主程式沒有回應時說明錯誤", async () => {
   mockIPC(() => { throw new Error("中斷"); });
   await start(root());
-  expect(root().querySelector("[role=alert]")?.textContent).toContain("中斷");
+  expect(root().querySelector(".kit-toast")?.textContent).toContain("中斷");
+  gear().click();
+  expect(box().querySelector("[role=alert]")?.textContent).toContain("中斷");
+  // 沒有資料可以顯示時，「關於」不能按。
+  expect(button("關於").disabled).toBe(true);
+  button("關閉").click();
 });

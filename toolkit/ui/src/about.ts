@@ -20,7 +20,7 @@ export function aboutDialog({ version, home }: AppInfo): void {
         line("這個程式使用 Tauri、Unifont 字型等第三方的程式和字型。完整的清單、原始碼的網址和授權全文在程式旁邊的 licenses 資料夾；地圖翻譯元件的在元件自己的 licenses 資料夾。"),
         kit.text("隱私", "muted"), ...PRIVACY.map(line),
         kit.text("設定、元件、記錄檔，以及地圖和譯文放在", "muted"), line(home),
-        line("設定裡另外選過地圖的資料夾時，地圖和譯文在那個資料夾。"),
+        line("在地圖翻譯的「設定」另外選過地圖的資料夾時，地圖和譯文在那個資料夾。"),
         line("移除 AnvilKit：先把還要的地圖匯出，再刪掉程式的資料夾和上面這個資料夾。刪掉後，地圖和譯文都救不回來。"), said)),
     ],
     actions: [

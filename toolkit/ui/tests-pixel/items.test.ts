@@ -49,7 +49,11 @@ class Screen {
     const screen = new Screen(page);
     await screen.until(`document.querySelector(".kit-tip-line") !== null`);
     const zoom = await page.eval<number>("devicePixelRatio");
-    await page.send("Emulation.setDeviceMetricsOverride", { width: Math.ceil(1280 / zoom), height: Math.ceil(720 / zoom), deviceScaleFactor: 0, mobile: false });
+    const [width, height] = [Math.ceil(1280 / zoom), Math.ceil(720 / zoom)];
+    await page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 0, mobile: false });
+    // 大螢幕上介面會從 4 倍換成 2 倍，要等版面換好，否則會照舊的位置點。
+    await screen.until(`innerWidth === ${width} && innerHeight === ${height}`);
+    await page.settle();
     await page.eval(`window.copied = []; navigator.clipboard.writeText = async (text) => { window.copied.push(text); }`);
     return screen;
   }
@@ -526,7 +530,9 @@ test("手動選擇遊戲資料夾後，譯名、圖示和風格立刻換掉", as
     await screen.until(`document.querySelector(".kit-tip-line").textContent === "鐵劍"`);
     await screen.until(`document.querySelector(".kit-at-main canvas") !== null`);
     expect(await screen.page.eval("document.documentElement.dataset.theme")).toBe("vanilla");
-    expect(await screen.page.eval(`document.querySelector(".shell-footer").textContent`)).toContain(FAKE_VERSION);
+    await screen.page.eval(`document.querySelector(".kit-top > button").click()`);
+    expect(await screen.page.eval(`document.querySelector("dialog").textContent`)).toContain(FAKE_VERSION);
+    await screen.page.eval(`document.querySelector("dialog").close()`);
     expect(await screen.page.eval(`${screen.button("選擇遊戲資料夾")}`)).toBeFalsy();
   } finally {
     await app.stop();

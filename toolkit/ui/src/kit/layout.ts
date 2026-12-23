@@ -18,8 +18,8 @@ export interface TabsControl extends HTMLDivElement {
   setProgress(id: string, label: string | null, percent?: number): void;
 }
 
-/** 頁籤。左右鍵、Home、End 切換。 */
-export function tabs(list: Tab[]): TabsControl {
+/** 頁籤。左右鍵、Home、End 切換。`before` 放在頁籤的左邊，例如設定的按鈕。 */
+export function tabs(list: Tab[], ...before: HTMLElement[]): TabsControl {
   const mounted = new Set<string>();
   const labels = list.map((tab) => text(tab.title));
   const buttons = list.map((tab, i) =>
@@ -64,7 +64,7 @@ export function tabs(list: Tab[]): TabsControl {
   });
   select(0);
   const node = el("div", { className: "kit-tabs" },
-    el("div", { className: "kit-top" }, el("div", { role: "tablist", className: "kit-tablist" }, ...buttons), ...tools),
+    el("div", { className: "kit-top" }, ...before, el("div", { role: "tablist", className: "kit-tablist" }, ...buttons), ...tools),
     el("div", { className: "kit-line-top" }), ...panels);
   const at = (id: string) => list.findIndex((tab) => tab.id === id);
   return Object.assign(node, {

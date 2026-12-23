@@ -72,6 +72,8 @@ export const CASES: Case[] = [
       { text: "王者之劍 AB", x: 12, y: 11, color: "#FFAA00" }, { text: " 7 攻擊", x: 12, y: 33, color: "#00AA00" }] },
   { name: "下拉選單", width: 120, height: 20, make: (kit) => kit.dropdown([{ value: "a", label: "26.4" }], "a", nothing, "指令版本："),
     expect: () => [field("button", 120), { text: "指令版本：26.4", x: 54.5, y: 5, color: "#FFFFFF", align: "center", arrow: true }] },
+  { name: "圖示按鈕", width: 20, height: 20, make: (kit) => kit.iconButton("gear", "設定", nothing),
+    expect: () => [field("button", 20), { image: "gear", x: 3, y: 3, width: 14, height: 14 }] },
   { name: "選色按鈕", width: 20, height: 20, make: (kit) => kit.colorButton("顏色", "gold", nothing),
     expect: () => [field("field", 20), { fill: "#FFAA00", x: 3, y: 3, width: 14, height: 14 }] },
   { name: "頁籤", width: 200, height: 29, make: (kit) => kit.tabs([{ id: "p1", title: "物品產生器", mount: nothing }, { id: "p2", title: "地圖翻譯", mount: nothing }]),

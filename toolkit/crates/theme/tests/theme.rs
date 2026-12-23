@@ -43,7 +43,7 @@ fn complete_game_uses_every_texture() {
     let same: Vec<_> =
         theme.sprites.iter().zip(&builtin.sprites).filter(|(a, b)| a.1 == b.1).map(|(a, _)| a.0).collect();
     // 只有自製的小圖示和內建風格相同。
-    assert_eq!(same, ["unknown", "info", "warning", "warning-ink", "error", "done"]);
+    assert_eq!(same, ["unknown", "info", "warning", "warning-ink", "error", "done", "gear"]);
     assert_eq!(sprite(&theme, "button").1, Scaling::Nine { border: [3, 2, 1, 4], stretch: false });
     assert_eq!(sprite(&theme, "tooltip-frame").1, Scaling::Nine { border: [10; 4], stretch: true });
     assert_eq!(sprite(&theme, "checkbox").1, Scaling::Stretch);
@@ -86,7 +86,7 @@ fn every_name_shows_the_right_texture() {
         }
     }
     let homemade: Vec<_> = theme.sprites.iter().map(|s| s.0).filter(|name| !paths.contains_key(*name)).collect();
-    assert_eq!(homemade, ["unknown", "info", "warning", "warning-ink", "error", "done"]);
+    assert_eq!(homemade, ["unknown", "info", "warning", "warning-ink", "error", "done", "gear"]);
 }
 
 /// 有遊戲但只缺背景時，補上的內建背景比較大，不能照遊戲的大小縮小。

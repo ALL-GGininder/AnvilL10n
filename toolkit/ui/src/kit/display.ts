@@ -5,13 +5,18 @@ import { popup } from "./overlay";
 
 // ---------- 圖示與訊息 ----------
 
-export type IconName = "info" | "warning" | "warning-ink" | "error" | "done";
+export type IconName = "info" | "warning" | "warning-ink" | "error" | "done" | "gear";
 
-/** 9×9 的小圖示，螢幕閱讀器會略過，旁邊一定要有文字。 */
+/** 9×9 的小圖示（齒輪是 14×14），螢幕閱讀器會略過，旁邊一定要有文字。 */
 export function icon(name: IconName): HTMLElement {
   const node = el("b", { className: "kit-icon", ariaHidden: "true" });
   node.style.setProperty("--image", `var(--u-${name})`);
   return node;
+}
+
+/** 只有圖示的方形按鈕。`label` 給滑鼠提示和螢幕閱讀器。 */
+export function iconButton(name: IconName, label: string, onClick: () => void): HTMLButtonElement {
+  return el("button", { type: "button", className: "kit-button kit-square skin", onclick: onClick, title: label, ariaLabel: label }, icon(name));
 }
 
 /**

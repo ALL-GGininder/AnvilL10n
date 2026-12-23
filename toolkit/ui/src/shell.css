@@ -1,15 +1,2 @@
-/* 最下面的一條：遊戲狀態和非官方聲明。聲明很長，用小的系統字型，窄視窗時換行。 */
-.shell-footer {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1g 8g;
-  padding: 1g 6g 2g;
-  background: #0009;
-}
-.shell-status, .shell-notice { display: flex; align-items: center; gap: 6g; min-width: 0; }
-.shell-about, .shell-size { flex: none; white-space: nowrap; appearance: none; padding: 0 3g; border: 0; background: none; color: #fff; text-decoration: underline; cursor: pointer; }
-.shell-about:focus-visible, .shell-size:focus-visible { outline: 1g solid #fff; }
-.shell-footer small, .shell-about, .shell-size { color: #a8a8a8; font: calc(11px * var(--system)) / 10g "Segoe UI", sans-serif; }
+/* 齒輪右上角的驚嘆號：找不到遊戲，或讀不到程式的狀態。 */
+.shell-attention::after { content: ""; position: absolute; top: -2g; right: -3g; width: 9g; height: 9g; background: var(--u-warning) 0 0 / 100% 100%; }

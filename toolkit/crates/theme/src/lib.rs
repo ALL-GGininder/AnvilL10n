@@ -61,11 +61,12 @@ pub enum Sprite {
     WarningInk,
     Error,
     Done,
+    Gear,
 }
 
 impl Sprite {
     /// CSS 名稱與遊戲裡的路徑；沒有路徑的一律用自製的。
-    pub const ALL: [(Self, &str, Option<&str>); 38] = {
+    pub const ALL: [(Self, &str, Option<&str>); 39] = {
         use Sprite::*;
         [
             (Button, "button", Some("gui/sprites/widget/button")),
@@ -111,6 +112,8 @@ impl Sprite {
             (WarningInk, "warning-ink", None),
             (Error, "error", None),
             (Done, "done", None),
+            // Java 版的材質裡沒有齒輪。
+            (Gear, "gear", None),
         ]
     };
 }

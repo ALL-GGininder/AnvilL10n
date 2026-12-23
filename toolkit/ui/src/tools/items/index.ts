@@ -156,8 +156,7 @@ async function start(panel: HTMLElement, tools: HTMLElement): Promise<void> {
     notice.replaceChildren(kit.stack(
       kit.message("warning", source.missing.game ? "讀不到中文譯名" : "找不到 Minecraft"),
       kit.text("物品圖示和中文搜尋需要讀取你電腦上的遊戲。現在可以用英文 ID 搜尋，指令照常產生。", "soft", { wrap: true }),
-      // 找不到遊戲的原因已經在最下面的狀態列。
-      ...(source.missing.game ? [kit.text(source.missing.reason, "muted", { wrap: true })] : []),
+      kit.text(source.missing.reason, "muted", { wrap: true }),
       kit.button("選擇遊戲資料夾", () => void chooseGame(), { tone: "primary" })));
   };
   const chooseGame = async () => {

@@ -375,7 +375,12 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
       expect(await outside(), label).toEqual([]);
       await app.page.eval(`document.querySelector("dialog").close()`);
     }
-    await app.page.eval(`document.querySelector(".shell-about").click()`);
+    // 齒輪裡的設定，和從那裡打開的「關於」。
+    await app.page.eval(`document.querySelector(".kit-top > button").click()`);
+    await screen.shows("介面大小");
+    await screen.shot("small-shell");
+    expect(await outside(), "齒輪").toEqual([]);
+    await screen.click("關於");
     await screen.shows("關於 AnvilKit");
     await screen.shot("small-about");
     expect(await outside(), "關於").toEqual([]);
@@ -391,7 +396,10 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
   });
 
   test("關於與設定：聲明看得到，改了的字型寫進設定檔", async () => {
-    await app.page.eval(`document.querySelector(".shell-about").click()`);
+    await app.page.eval(`document.querySelector(".kit-top > button").click()`);
+    await screen.shows("介面大小");
+    await screen.shot("shell");
+    await screen.click("關於");
     await screen.shows("沒有經過 Mojang 或 Microsoft 認可");
     await screen.shot("about");
     await screen.click("關閉");

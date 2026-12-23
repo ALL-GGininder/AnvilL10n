@@ -34,7 +34,7 @@ describe("發佈版", () => {
         fonts: [...document.fonts].filter((f) => f.family === "Game").map((f) => f.style + " " + f.status),
         // CSP 擋下樣式表或圖片時，這裡會是 none。
         drawn: getComputedStyle(tab, "::before").borderImageSource.slice(0, 26),
-        width: tab.querySelector(".t").getBoundingClientRect().width / (2 / devicePixelRatio),
+        width: tab.querySelector(".t").getBoundingClientRect().width / parseFloat(style.getPropertyValue("--g")),
       };
     })()`);
     console.log(`發佈版：${JSON.stringify(seen)}`);
@@ -47,13 +47,17 @@ describe("發佈版", () => {
     expect(page.errors).toEqual([]);
   });
 
-  test("最窄的視窗放大到 200%，「關於」還是橫的一行", async () => {
+  test("最窄的視窗放大到 200%，最上面一排的按鈕都在畫面內，沒有疊在一起", async () => {
     const { page } = app;
     await page.send("Emulation.setDeviceMetricsOverride", { width: 480, height: 270, deviceScaleFactor: 2, mobile: false });
     try {
+      // 齒輪、兩個頁籤，和物品產生器右上角的三顆；右上角的要等版本清單讀好才有。
+      await expect.poll(() => page.eval(`[...document.querySelectorAll(".kit-top button")].filter((b) => b.offsetParent).length`)).toBe(6);
       await page.settle();
-      const { width, height } = await page.eval<{ width: number; height: number }>(`(({ width, height }) => ({ width, height }))(document.querySelector(".shell-about").getBoundingClientRect())`);
-      expect(width).toBeGreaterThan(height);
+      const edges = await page.eval<number[]>(`[...document.querySelectorAll(".kit-top button")].filter((b) => b.offsetParent).flatMap((b) => { const { left, right } = b.getBoundingClientRect(); return [left, right]; })`);
+      expect(edges).toEqual([...edges].sort((x, y) => x - y));
+      expect(edges[0]).toBeGreaterThanOrEqual(0);
+      expect(edges.at(-1)).toBeLessThanOrEqual(480);
     } finally {
       await page.send("Emulation.clearDeviceMetricsOverride");
     }
