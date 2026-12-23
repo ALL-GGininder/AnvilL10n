@@ -14,7 +14,7 @@ Minecraft Java 版的工具包：物品產生器和地圖翻譯的圖形介面�
 - MinGW-w64，`bin` 要在 `PATH` 裡（需要 `gcc`、`windres`、`ar`）
 - Node.js 24
 - Windows 11（內建 WebView2）
-- 打包和 `test:app -- real` 需要 `../dist/` 裡的元件 zip：在 repo 執行 `tools/package.py --release`，或放入發佈頁的 zip
+- 打包和 `test:app -- real` 需要 `../dist/` 裡的元件 zip：在 repo 執行 `tools/package.py --release`，或放入元件發佈頁的 zip
 
 在 Git Bash：
 
@@ -42,7 +42,7 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `npm run test:app -- real` | 打包好的主程式接**打包好的元件**，從安裝走到還原，另測下載安裝與大地圖，約 3 分鐘；要先 `npm run pack`，並有 `../.venv`（只用來組出自編的測試地圖） |
 | `npm run check:lock` | 核對 `component.lock.json` 和 `../dist/` 的元件 zip，不符就失敗 |
 | `npm run pack` | 先做 `check:lock`，再建置 release 版，連同第三方授權和 `讀我.txt` 放到 `dist/AnvilKit/` |
-| `npm run release` | 做 `pack`，再壓縮成 `dist/AnvilKit-<版本>-windows-x64.zip`，並把兩個發佈檔的雜湊寫進 `dist/SHA256SUMS.txt`；要先在 repo 執行 `tools/package.py --release`，並有 `../.venv` |
+| `npm run release` | 做 `pack`，再壓縮成 `dist/AnvilKit-<版本>-windows-x64.zip`，並把雜湊寫進 `dist/SHA256SUMS.txt`；要有 `../dist/` 裡的元件 zip 和 `../.venv`。元件單獨發佈，見[開發](../docs/開發.md#發佈元件) |
 | `cargo run -p accept -- T0` | 對 `dist/AnvilKit/` 做〔機〕驗收，約 2 分鐘，會開啟視窗 |
 | `cargo run -p accept -- S1` | 確認本機遊戲的材質都讀得到，要公開的檔案裡沒有官方材質與字型 |
 | `cargo run -p accept -- T1 --server …` | 用真正的伺服器核對指令，見下方「伺服器驗收」 |
@@ -118,7 +118,7 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 
 元件由主程式核對、啟動和關閉，約定在介面規格第 3、4 節。
 
-- **固定的版本**：`component.lock.json` 寫明網址、大小和 SHA-256，建置時編進主程式。重新打包元件後，把 `../dist/component.lock.json` 的 `sha256` 與 `size` 填進來，再執行 `npm run check:lock`。
+- **固定的版本**：`component.lock.json` 寫明網址、大小和 SHA-256，建置時編進主程式。重新打包元件後，把 `../dist/component.lock.json` 的 `sha256` 與 `size` 填進來，網址改成 `component-v<元件版本>` 的發佈頁，再執行 `npm run check:lock`。只改主程式的版本時不用動。
 - **安裝**：可以下載，也可以從本機壓縮檔安裝；兩種都要和 `component.lock.json` 的大小與 SHA-256 相同。網址還沒公開或已移走（404）時，畫面會說明並請使用者改用本機壓縮檔。
 - **測試用的 `ANVILKIT_LOCK`**：指向另一份 JSON，可以換掉網址與雜湊。只編進開發版，發佈版沒有這段程式，`npm run pack` 也會檢查。那一份的 `url` 是空的時候，畫面提供從本機壓縮檔或資料夾安裝；`sha256` 是空的時候不核對整個 zip，假元件要用這兩項。
 - **假元件**：`cargo run -p fake-component --example pack -- <資料夾或 .zip> <版本> [選項=JSON]…`。選項列在 `crates/fake-component/src/lib.rs`，可以模擬當機（啟動時、呼叫工具時、背景工作做到一半）、沒有回應、協定不合、還原時成品被占用；`exec` 可以改接 Python 原始碼。

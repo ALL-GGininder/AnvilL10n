@@ -250,7 +250,10 @@ mod tests {
         assert_eq!((LOCK.name.as_str(), LOCK.protocol), ("anvill10n", 1));
         // 和 dist/ 裡的 zip 是否相同，由 `npm run check:lock` 核對。
         assert!(LOCK.url.starts_with("https://") && LOCK.file_name().contains(&LOCK.version), "{}", LOCK.url);
-        assert_eq!(LOCK.page(), format!("https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v{}", LOCK.version));
+        assert_eq!(
+            LOCK.page(),
+            format!("https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v{}", LOCK.version)
+        );
         assert!(LOCK.sha256.len() == 64 && LOCK.sha256.bytes().all(|b| b.is_ascii_hexdigit()) && LOCK.size > 0);
     }
 

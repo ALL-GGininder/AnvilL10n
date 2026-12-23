@@ -7,6 +7,7 @@
     anvill10n-component/                 元件；component.json 列出每個檔案的 SHA-256
     anvill10n-component-<版本>.zip       同樣的內容
     component.lock.json                  zip 的大小與 SHA-256，格式和 toolkit/component.lock.json 相同
+    SHA256SUMS.txt                       zip 的 SHA-256，和 zip 一起放到元件的發佈頁
 
 同樣的原始碼與套件，每次做出來的檔案都相同；本專案的文字檔一律用 LF 換行，不受 git 的 autocrlf 影響。
 做完會檢查：打包進去的檔案只來自本專案、.venv 與 Python；每個套件都有授權文字；沒有本機的路徑。有一項
@@ -36,6 +37,7 @@ TOOLS = REPO / "tools"
 NAME = "anvill10n-component"
 MANIFEST = "component.json"
 LOCK = "component.lock.json"
+SUMS = "SHA256SUMS.txt"
 LICENSES = "licenses"
 MISSING = "授權文字待補"
 TIME = 1_767_225_600  # 2026-01-01；檔案裡的時間固定，結果才會每次相同
@@ -120,7 +122,7 @@ def _discard(folder: Path) -> None:
 
 
 def pack(folder: Path) -> Path:
-    """壓縮成發佈用的 zip，並寫出 component.lock.json。"""
+    """壓縮成發佈用的 zip，並寫出 component.lock.json 與 SHA256SUMS.txt。"""
     manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
     path = folder.with_name(f"{folder.name}-{manifest['version']}.zip")
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as file:
@@ -132,6 +134,7 @@ def pack(folder: Path) -> Path:
     lock = {key: manifest[key] for key in ("name", "version", "protocol")}
     lock |= {"url": "", "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
     folder.with_name(LOCK).write_text(json.dumps(lock, indent=2) + "\n", encoding="utf-8", newline="\n")
+    folder.with_name(SUMS).write_text(f"{lock['sha256']}  {path.name}\n", encoding="utf-8", newline="\n")
     return path
 
 

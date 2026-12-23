@@ -321,7 +321,7 @@ AnvilKit 沒有程式碼簽章，所以可能被提醒或擋下。Windows 內建
 2. 核對檔案有沒有被換過。在下載資料夾的空白處按右鍵，選「在終端機中開啟」，輸入（檔名換成你下載的）：
 
    ```powershell
-   Get-FileHash .\anvill10n-component-1.0.0.zip
+   Get-FileHash .\AnvilKit-2.0.0-windows-x64.zip
    ```
 
    顯示的那一長串，要和發佈頁上寫的 SHA-256 相同，大小寫不同沒關係。
@@ -356,7 +356,7 @@ AnvilKit 沒有程式碼簽章，所以可能被提醒或擋下。Windows 內建
 
 ### 元件不能安裝
 
-- 不能下載：從發佈頁下載 `anvill10n-component-1.0.0.zip`，不用解壓縮，按「從本機壓縮檔安裝」。
+- 不能下載：從[元件的發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.0.0)下載 `anvill10n-component-1.0.0.zip`，不用解壓縮，按「從本機壓縮檔安裝」。
 - 說「正在使用中」：先關閉 Agent（例如 Claude Code），再按一次。
 - 說檔案不同：下載不完整，或是別的版本。請重新下載。
 

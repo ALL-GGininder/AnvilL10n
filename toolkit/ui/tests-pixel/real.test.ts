@@ -232,7 +232,7 @@ describe("發佈版與真的元件", () => {
   test("還沒安裝：說明要下載什麼、不能下載時怎麼辦；測試用的覆寫沒有作用", async () => {
     await screen.shows("安裝地圖翻譯");
     await screen.shows("要下載 25 MB");
-    await screen.shows("https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v1.0.0");
+    await screen.shows(component.url.slice(0, component.url.lastIndexOf("/")).replace("/download/", "/tag/"));
     await screen.shows("anvill10n-component-1.0.0.zip");
     expect(await invoke(app.page, "component_status", {})).toMatchObject({ state: "missing", version: "1.0.0", size: component.size, sources: ["download", "zip"] });
     await screen.shot("install");
