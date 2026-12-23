@@ -37,13 +37,14 @@
 
 **問題**：本機只有遊戲啟動器下載的 client jar，沒有官方 `server.jar`。
 
-**結果**：client jar 內含 `net.minecraft.server.Main`，搭配版本描述檔列出的函式庫與啟動器附的 Java，可以啟動。1.19.3、1.21.4、1.21.8 都執行到 EULA 提示後正常結束（exit 0），遊戲資料夾沒有被修改。不需要另外下載 `server.jar`。
+**結果**：client jar 內含 `net.minecraft.server.Main`，搭配版本描述檔列出的函式庫與啟動器附的 Java，可以啟動。1.17.1、1.19.3、1.21.4、1.21.8 都執行到 EULA 提示後正常結束（exit 0），遊戲資料夾沒有被修改。不需要另外下載 `server.jar`。
 
 指令由 `src/anvill10n/server.py` 的 `server_command()` 組出。
 
 **限制**：
 
 - 這項試驗只驗證到 EULA 提示為止。使用者同意 EULA 後，已在 M7 確認可以載入世界、執行 `reload` 與指令。
+- 1.18.1 之前附的 log4j 有 CVE-2021-44228（Log4Shell）：寫進記錄檔的 `${…}` 會被執行，地圖只要用 `say` 就能觸發。啟動參數加上 `-Dlog4j2.formatMsgNoLookups=true` 關閉，已用 1.17.1 實際確認有效。
 - 第一次啟動會印出找不到 `server.properties` 的 ERROR，這是正常現象；測試伺服器會先寫好這個檔案。
 - 1.21.4 召喚 `text_display` 時沒有寫 `alignment`，會印出 `Display entityNot a string`，與漢化無關（M10 時發現）。
 - 其他電腦的安裝位置不同時，用環境變數 `ANVILL10N_MINECRAFT`（遊戲資料夾）與 `ANVILL10N_JAVA`（Java 執行檔）指定。

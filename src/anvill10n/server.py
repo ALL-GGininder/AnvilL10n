@@ -95,6 +95,8 @@ def server_command(version: str, *, max_memory: str = "2G") -> list[str]:
         "-Dfile.encoding=UTF-8",
         "-Dstdout.encoding=UTF-8",
         "-Dstderr.encoding=UTF-8",
+        # 1.18.1 之前附的 log4j 會執行訊息裡的 ${jndi:…}（CVE-2021-44228）；地圖的內容不可信任，一律關閉
+        "-Dlog4j2.formatMsgNoLookups=true",
         "-cp",
         os.pathsep.join([*classpath, str(jar)]),
         "net.minecraft.server.Main",

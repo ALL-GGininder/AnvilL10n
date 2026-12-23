@@ -103,7 +103,7 @@ def edit_zip(path: Path, files: dict[str, bytes]) -> None:
 
 # ---------------------------------------------------------------- 真正的伺服器（標記 server 的測試）
 
-VERSION_OF = {"legacy_1_19_3": "1.19.3", "json_1_21_4": "1.21.4", "snbt_1_21_8": "1.21.8"}
+VERSION_OF = {"legacy_1_17_1": "1.17.1", "legacy_1_19_3": "1.19.3", "json_1_21_4": "1.21.4", "snbt_1_21_8": "1.21.8"}
 USER_EULA = Path(__file__).resolve().parent.parent / "server/eula.txt"
 
 

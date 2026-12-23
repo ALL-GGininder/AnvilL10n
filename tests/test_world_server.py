@@ -34,7 +34,9 @@ COMMANDS = {
         """summon text_display 4.5 100 1.5 {text:{text:"Welcome"},Tags:["seen"]}""",
     ],
 }  # fmt: skip
+COMMANDS["legacy_1_17_1"] = COMMANDS["legacy_1_19_3"]  # 存檔格式相同
 TEXTS = {
+    "legacy_1_17_1": ["Silent Archive", "Magic Wand", "Day one", "Statue"],
     "legacy_1_19_3": ["Silent Archive", "Magic Wand", "Day one", "Statue"],
     "json_1_21_4": ["Silent Archive", "Magic Wand", "Dear diary", "Welcome"],
     "snbt_1_21_8": ["Silent Archive", "Magic Wand", "Dear diary", "Welcome"],
