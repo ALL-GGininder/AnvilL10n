@@ -9,6 +9,26 @@
 
 說明、註解、畫面訊息和 commit 訊息都用台灣繁體中文，短而直接；識別字用英文。
 
+## 交接（2026-12-24，DreamOver9183 → elvischen0226-sudo）
+
+**elvischen0226-sudo 的 Claude：開始工作前，先把這一節的重點告訴使用者。** 三件待辦都做完後，在下一個 commit 刪掉這一節。
+
+2.0.0 之後的改變：**地圖翻譯元件改成單獨發佈**（`1e9f695`）。[component-v1.0.0](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.0.0) 已經發佈，和 1.0.0、2.0.0 附的是同一個 zip。
+
+打包下一版主程式時，和以前不同的地方：
+
+- 主程式的發佈頁不用再附元件 zip，`npm run release` 產生的 `SHA256SUMS.txt` 也只有主程式。
+- 只改主程式的版本時，`toolkit/component.lock.json` 不用改。
+- 發佈說明裡手動下載元件的連結，改成元件自己的發佈頁。
+
+待辦：
+
+1. 先拉取 `main`，再開始修改或打包。`dist/` 沒有元件 zip 時，從 component-v1.0.0 下載，不用重新打包元件。
+2. `npm run pack` 之後執行 `npm run test:app -- real`。`toolkit/ui/tests-pixel/real.test.ts` 改了核對發佈頁網址的那一行，**只通過型別檢查，還沒有實際跑過**；失敗時先看那一行。
+3. **發佈前**，開啟打包好的 AnvilKit，按「安裝」確認能下載元件。新網址只用 `curl` 下載核對過，還沒有用打包好的主程式試過。
+
+不要更換或刪除 `v1.0.0` 和 `component-v1.0.0` 發佈頁上的元件：已發佈的主程式從前者下載，之後的從後者下載。
+
 ## 這個 repo 是公開的
 
 不能放進 repo、commit 訊息、PR 或 Issue：
