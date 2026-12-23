@@ -6,7 +6,7 @@
 //! 只有使用者自己在執行資料夾的 `eula.txt` 寫了 `eula=true` 才會啟動伺服器。這支程式不建立也不修改那個檔案；
 //! 所有版本共用同一個執行資料夾，所以同意一次就夠了。
 
-mod server;
+pub mod server;
 
 use std::fs;
 use std::path::{Path, PathBuf, absolute};
@@ -91,6 +91,7 @@ pub fn on_servers(
     if !agreed {
         return false;
     }
+    let game = path("--game");
     let (Some(servers), Some(java21), Some(java25)) = (path("--servers"), path("--java21"), path("--java25")) else {
         report.check("參數", || Err("需要 --servers、--java21、--java25。".into()));
         return false;
@@ -106,7 +107,7 @@ pub fn on_servers(
         let jar = servers.join(version).join("server.jar");
         let mut started = None;
         report.check(&format!("{version} 啟動"), || {
-            let server = Server::start(java, &jar, &run, version, packs(version))?;
+            let server = Server::start(java, &jar, game.as_deref(), &run, version, packs(version))?;
             let detail = format!("{:.0} 秒", server.startup.as_secs_f32());
             started = Some(server);
             Ok(detail)
@@ -395,7 +396,7 @@ pub mod tests {
         let folder = tempfile::tempdir().unwrap();
         let error = require_eula(folder.path()).unwrap_err().to_string();
         assert!(error.contains("https://aka.ms/MinecraftEULA") && error.contains("eula=true"), "{error}");
-        let started = Server::start(Path::new("java"), Path::new("server.jar"), folder.path(), "1.21.4", &[]);
+        let started = Server::start(Path::new("java"), Path::new("server.jar"), None, folder.path(), "1.21.4", &[]);
         assert_eq!(started.err().unwrap().to_string(), error);
 
         let mut report = Report::default();

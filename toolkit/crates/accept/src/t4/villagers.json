@@ -1,0 +1,47 @@
+[
+  { "profession": "librarian", "trades": [{ "buy": { "id": "emerald", "count": 5 }, "sell": { "id": "diamond" } }] },
+  {
+    "name": { "text": "老王的店", "color": "#FFAA00", "bold": true },
+    "name_visible": true,
+    "profession": "cleric",
+    "biome": "swamp",
+    "level": 5,
+    "trades": [
+      {
+        "buy": { "id": "emerald", "count": 64 },
+        "buy_b": { "id": "book" },
+        "sell": { "id": "enchanted_book", "enchantments": { "mending": 1 } },
+        "max_uses": 12,
+        "xp": 5
+      },
+      {
+        "buy": { "id": "paper", "count": 3, "custom_name": { "text": "會員\"卡\"", "color": "gold", "italic": false } },
+        "sell": { "id": "golden_apple", "count": 2 },
+        "xp": 1,
+        "no_reward": true,
+        "price_multiplier": 0.05
+      },
+      {
+        "buy": { "id": "diamond_sword", "enchantments": { "sharpness": 5 }, "unbreakable": true },
+        "sell": {
+          "id": "iron_sword",
+          "custom_name": { "text": "王者之劍", "color": "gold", "italic": false },
+          "lore": [{ "text": "傳說中的劍" }],
+          "enchantments": { "sharpness": 10 },
+          "base_stats": { "attack_damage": 12 },
+          "attributes": [{ "attribute": "max_health", "amount": 4, "operation": "add_value", "slot": "mainhand" }]
+        }
+      }
+    ],
+    "facing": -90,
+    "no_ai": true,
+    "silent": true,
+    "invulnerable": true
+  },
+  { "profession": "nitwit", "biome": "snow", "trades": [{ "buy": { "id": "dirt" }, "sell": { "id": "stick" } }] },
+  {
+    "kind": "wandering_trader",
+    "name": { "text": "旅人" },
+    "trades": [{ "buy": { "id": "emerald" }, "sell": { "id": "potion", "extra": { "potion_contents": "{potion:\"minecraft:healing\"}" } } }]
+  }
+]

@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::compare::light_range;
 use crate::compile::unsupported;
 use crate::data::{Syntax, short_id};
 use crate::entity::{
@@ -18,7 +19,7 @@ use crate::snbt::{Node, Reader, SnbtError, Value};
 use crate::text::{self, Read};
 
 /// 遊戲執行時才有意義的資料。複製 `data get` 的結果時會一起出現，寫回指令沒有用，有的還會出錯。
-const RUNTIME: [&str; 47] = [
+const RUNTIME: [&str; 48] = [
     "Pos",
     "Motion",
     "UUID",
@@ -41,6 +42,7 @@ const RUNTIME: [&str; 47] = [
     "RestocksToday",
     "LastGossipDecay",
     "AssignProfessionWhenSpawned",
+    "VillagerDataFinalized",
     "ForcedAge",
     "AgeLocked",
     "LeftHanded",
@@ -537,17 +539,8 @@ impl<'a> Parser<'a> {
                 "sky_light_limit" => (&mut light.sky_min, &mut light.sky_max),
                 _ => continue,
             };
-            // 三種寫法：一個數字、[最低,最高]、{min_inclusive,max_inclusive}。
-            let ends = match (value.elements(), value.entries()) {
-                (Some(list), _) if list.len() == 2 => (list[0].int(), list[1].int()),
-                (_, Some(_)) => (
-                    value.get("min_inclusive").and_then(Node::int),
-                    value.get("max_inclusive").and_then(Node::int),
-                ),
-                _ => (value.int(), value.int()),
-            };
-            match ends {
-                (Some(a), Some(b)) if 0 <= a && a <= b && b <= MAX_LIGHT.into() => (*least, *most) = (a as u32, b as u32),
+            match light_range(value) {
+                Some((a, b)) if 0 <= a && a <= b && b <= MAX_LIGHT.into() => (*least, *most) = (a as u32, b as u32),
                 _ => self.issue(value.start, "亮度要在 0～15 之間，而且最低不能超過最高。"),
             }
         }

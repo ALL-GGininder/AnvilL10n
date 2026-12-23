@@ -1,5 +1,6 @@
 //! 啟動一個只接受本機連線的伺服器，從主控台送指令、讀回覆。
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -29,9 +30,17 @@ pub struct Server {
 
 impl Server {
     /// 呼叫前要先確認使用者同意 EULA。`packs` 是要開啟的實驗資料包。
-    pub fn start(java: &Path, jar: &Path, run: &Path, version: &str, packs: &[&str]) -> Fallible<Self> {
+    ///
+    /// 沒有 `jar` 時，改用 `game`（`.minecraft`）裡官方啟動器裝好的同一版：遊戲本體也包含伺服器。
+    pub fn start(
+        java: &Path, jar: &Path, game: Option<&Path>, run: &Path, version: &str, packs: &[&str],
+    ) -> Fallible<Self> {
         super::require_eula(run)?;
-        ensure!(jar.is_file(), "找不到 {}。請先執行 accept -- data 下載。", jar.display());
+        let program: Vec<OsString> = match game {
+            _ if jar.is_file() => vec!["-jar".into(), absolute(jar)?.into()],
+            Some(game) => vec!["-cp".into(), classpath(game, version)?, "net.minecraft.server.Main".into()],
+            None => return Err(format!("找不到 {}。請先執行 accept -- data 下載。", jar.display()).into()),
+        };
         let world = run.join(WORLDS).join(version);
         if world.exists() {
             fs::remove_dir_all(&world)?;
@@ -42,8 +51,8 @@ impl Server {
         let mut command = Command::new(java);
         command
             // Windows 預設用系統的編碼輸出，中文會變成亂碼。
-            .args(["-Xmx2G", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8", "-jar"])
-            .arg(absolute(jar)?)
+            .args(["-Xmx2G", "-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8"])
+            .args(program)
             .args(["--nogui", "--universe", WORLDS, "--world", version])
             .current_dir(run);
         Self::launch(command)
@@ -128,10 +137,39 @@ impl Console for Server {
     }
 }
 
+/// 官方啟動器裝好的一個版本：遊戲本體和它需要的函式庫。只讀取。
+fn classpath(game: &Path, version: &str) -> Fallible<OsString> {
+    let folder = game.join("versions").join(version);
+    let missing = |file: &Path| format!("找不到 {}。請用官方啟動器安裝 {version} 並執行一次。", file.display());
+    let manifest = folder.join(format!("{version}.json"));
+    let text = fs::read_to_string(&manifest).map_err(|_| missing(&manifest))?;
+    let manifest: serde_json::Value = serde_json::from_str(&text)?;
+    let mut files = Vec::new();
+    for library in manifest["libraries"].as_array().ok_or("版本描述檔沒有 libraries")? {
+        // 其他作業系統的函式庫不會安裝。
+        let rules = library["rules"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let applies = |rule: &serde_json::Value| rule["os"]["name"].as_str().is_none_or(|name| name == "windows");
+        let allowed = rules.iter().rfind(|rule| applies(rule)).map(|rule| rule["action"] == "allow");
+        if !allowed.unwrap_or(rules.is_empty()) {
+            continue;
+        }
+        // LWJGL 只用來畫畫面，伺服器不需要；啟動器也不一定會裝齊。
+        let path = library["downloads"]["artifact"]["path"].as_str().filter(|path| !path.starts_with("org/lwjgl/"));
+        files.extend(path.map(|path| game.join("libraries").join(path)));
+    }
+    files.push(folder.join(format!("{version}.jar")));
+    if let Some(file) = files.iter().find(|file| !file.is_file()) {
+        return Err(missing(file).into());
+    }
+    Ok(std::env::join_paths(files)?)
+}
+
 /// 去掉 `[12:00:00] [Server thread/INFO]: ` 這樣的開頭。
 fn message(line: &str) -> Option<&str> {
     let (head, text) = line.split_once("]: ")?;
     let time = head.strip_prefix('[')?.split_once("] [")?.0;
+    // 26.4 起，指令的回覆前面多了「System chat: 」。
+    let text = text.strip_prefix("System chat: ").unwrap_or(text);
     (time.len() == 8 && time.bytes().all(|b| b.is_ascii_digit() || b == b':')).then_some(text)
 }
 
@@ -150,6 +188,8 @@ fn properties(port: u16, packs: &[&str]) -> String {
         ("view-distance", "2"),
         ("simulation-distance", "2"),
         ("max-tick-time", "-1"),
+        // 1.21.2 起，沒有玩家時會停下來，生物就不會動。
+        ("pause-when-empty-seconds", "0"),
         ("initial-enabled-packs", &packs.join(",")),
     ]
     .map(|(key, value)| format!("{key}={value}\n"))
@@ -163,6 +203,7 @@ mod tests {
     #[test]
     fn log_prefix_is_removed() {
         assert_eq!(message("[12:34:56] [Server thread/INFO]: a]: b"), Some("a]: b"));
+        assert_eq!(message("[12:34:56] [Server thread/INFO]: System chat: a"), Some("a"));
         assert_eq!(message("\tat java.base/x"), None);
         assert_eq!(message("[I;1]: x"), None);
     }
@@ -214,6 +255,28 @@ mod tests {
         let error = fake("crash").err().unwrap().to_string();
         assert!(error.contains("自己結束了"), "{error}");
         assert!(fake("run").unwrap().ask("exit").is_err());
+    }
+
+    #[test]
+    fn an_installed_game_is_used_without_the_server_jar() {
+        let game = tempfile::tempdir().unwrap();
+        let folder = game.path().join("versions/1.2");
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(game.path().join("libraries/a")).unwrap();
+        assert!(classpath(game.path(), "1.2").unwrap_err().to_string().contains("1.2.json"));
+        let manifest = r#"{"libraries":[
+            {"downloads":{"artifact":{"path":"a/a.jar"}}},
+            {"downloads":{"artifact":{"path":"org/lwjgl/lwjgl.jar"}}},
+            {"downloads":{"artifact":{"path":"a/win.jar"}},"rules":[{"action":"allow","os":{"name":"windows"}}]},
+            {"downloads":{"artifact":{"path":"a/mac.jar"}},"rules":[{"action":"allow","os":{"name":"osx"}}]}]}"#;
+        fs::write(folder.join("1.2.json"), manifest).unwrap();
+        fs::write(folder.join("1.2.jar"), "").unwrap();
+        fs::write(game.path().join("libraries/a/a.jar"), "").unwrap();
+        assert!(classpath(game.path(), "1.2").unwrap_err().to_string().contains("win.jar"));
+        fs::write(game.path().join("libraries/a/win.jar"), "").unwrap();
+        let path = classpath(game.path(), "1.2").unwrap();
+        let names: Vec<_> = std::env::split_paths(&path).map(|p| p.file_name().unwrap().to_owned()).collect();
+        assert_eq!(names, ["a.jar", "win.jar", "1.2.jar"]);
     }
 
     #[test]

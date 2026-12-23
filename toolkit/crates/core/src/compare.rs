@@ -34,6 +34,20 @@ pub fn compare_nbt(expected: &str, actual: &str, version: &str) -> Result<Vec<St
     Ok(found)
 }
 
+/// 亮度範圍的兩端。
+pub(crate) fn light_range(node: &Node) -> Option<(i64, i64)> {
+    if node.entries().is_some() {
+        return Some((node.get("min_inclusive")?.int()?, node.get("max_inclusive")?.int()?));
+    }
+    match node.elements() {
+        Some(ends) => match ends.as_slice() {
+            [least, most] => Some((least.int()?, most.int()?)),
+            _ => None,
+        },
+        None => node.int().map(|only| (only, only)),
+    }
+}
+
 struct Contains<'a> {
     expected: &'a str,
     actual: &'a str,
@@ -43,6 +57,10 @@ struct Contains<'a> {
 impl Contains<'_> {
     fn check(&self, a: &Node, b: &Node, path: &str, found: &mut Vec<String>) {
         if plain_node(a) == plain_node(b) {
+            return;
+        }
+        // 亮度的範圍有三種寫法：7、[0,7]、{min_inclusive:0,max_inclusive:7}。
+        if path.ends_with("_light_limit") && light_range(a).is_some() && light_range(a) == light_range(b) {
             return;
         }
         let is_item = |node: &Node| node.get("id").is_some() && node.get("count").is_some();
@@ -71,8 +89,11 @@ impl Contains<'_> {
                     self.check(value, other, &path, &mut found);
                     found
                 };
-                // 遊戲可能多寫幾個，或換了順序。
-                if a.len() != b.len() && b.iter().any(|other| differences(other).is_empty()) {
+                // 屬性和效果沒有順序；其他清單，遊戲可能多寫幾個。
+                let unordered = |name: &str| path.rsplit('.').nth(1).is_some_and(|parent| parent == name);
+                let any_order =
+                    a.len() != b.len() || ["attributes", "Attributes", "active_effects"].into_iter().any(unordered);
+                if any_order && b.iter().any(|other| differences(other).is_empty()) {
                     continue;
                 }
                 match b.get(at) {

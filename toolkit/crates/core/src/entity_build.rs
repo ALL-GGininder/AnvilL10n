@@ -363,14 +363,14 @@ impl Builder {
         compound(&out)
     }
 
-    /// 付出的物品。遊戲只接受「有哪些元件」，不接受「移除元件」；讀不懂時會丟掉全部交易。
+    /// 付出的物品。遊戲只看「有哪些元件」，會忽略「移除元件」。
     fn cost(&mut self, item: &Item, path: &str) -> String {
-        for (id, value) in &item.extra {
-            if value.is_none() {
-                let message = "付出的物品不能「移除元件」，遊戲會丟掉全部交易。請刪掉這一項。";
-                self.error(format!("{path}.extra.{id}"), message);
-            }
+        for id in item.extra.iter().filter(|(_, value)| value.is_none()).map(|(id, _)| id) {
+            let message = format!("付出的物品不能要求「沒有某個元件」，遊戲會忽略，所以省略了「{id}」。");
+            self.warn(format!("{path}.extra.{id}"), "ignored", message);
         }
+        let extra = item.extra.iter().filter(|(_, value)| value.is_some());
+        let item = &Item { extra: extra.map(|(id, value)| (id.clone(), value.clone())).collect(), ..item.clone() };
         let written = self.stack(item, path);
         if let Some(base) = self.target.data.item(&item.id) {
             let most = item.max_stack_size.unwrap_or(base.max_stack_size);
@@ -457,11 +457,12 @@ impl Builder {
             if least > most || most > MAX_LIGHT {
                 self.error(format!("light.{field}_min"), format!("亮度要在 0～{MAX_LIGHT} 之間，而且最低不能超過最高。"));
             }
-            format!("{field}_light_limit:{{min_inclusive:{least},max_inclusive:{most}}}")
+            // 不限制的一種不必寫。
+            ((least, most) != (0, MAX_LIGHT)).then(|| format!("{field}_light_limit:[{least},{most}]"))
         };
         let block = limit(light.block_min, light.block_max, "block");
         let sky = limit(light.sky_min, light.sky_max, "sky");
-        format!(",custom_spawn_rules:{{{block},{sky}}}")
+        format!(",custom_spawn_rules:{{{}}}", block.into_iter().chain(sky).collect::<Vec<_>>().join(","))
     }
 
     fn mob(&mut self, mob: &Mob, path: &str) -> String {

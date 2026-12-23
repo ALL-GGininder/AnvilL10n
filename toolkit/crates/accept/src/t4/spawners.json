@@ -1,0 +1,46 @@
+[
+  { "mobs": [{ "id": "zombie" }] },
+  {
+    "mobs": [
+      {
+        "id": "zombie",
+        "weight": 3,
+        "name": { "text": "守衛", "color": "red" },
+        "name_visible": true,
+        "health": 40,
+        "attributes": { "movement_speed": 0.35, "attack_damage": 6 },
+        "equipment": {
+          "mainhand": { "id": "iron_sword", "enchantments": { "sharpness": 3 } },
+          "offhand": { "id": "shield" },
+          "head": { "id": "diamond_helmet", "unbreakable": true },
+          "feet": { "id": "leather_boots" }
+        },
+        "drop_chances": { "mainhand": 0, "feet": 1 },
+        "effects": [
+          { "id": "speed", "level": 2, "hide_particles": true },
+          { "id": "fire_resistance", "duration": 600 },
+          { "id": "resistance", "level": 200 }
+        ],
+        "baby": true,
+        "no_ai": true,
+        "silent": true,
+        "invulnerable": true,
+        "glowing": true,
+        "persistent": true
+      },
+      { "id": "skeleton", "health": 5.5, "equipment": { "mainhand": { "id": "bow" }, "chest": { "id": "iron_chestplate" } } },
+      { "id": "cow", "baby": true },
+      { "id": "creeper", "extra": { "powered": "1b", "ExplosionRadius": "5b" } }
+    ],
+    "delay": 0,
+    "min_delay": 40,
+    "max_delay": 100,
+    "count": 2,
+    "range": 8,
+    "max_nearby": 20,
+    "player_range": -1,
+    "light": { "block_min": 0, "block_max": 7, "sky_min": 0, "sky_max": 15 }
+  },
+  { "mobs": [{ "id": "piglin", "baby": true }, { "id": "tnt" }], "light": {} },
+  { "mobs": [{ "id": "slime", "extra": { "Size": "3" } }], "light": { "block_min": 0, "block_max": 0, "sky_min": 4 } }
+]

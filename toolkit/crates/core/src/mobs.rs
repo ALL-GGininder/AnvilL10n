@@ -196,6 +196,11 @@ fn with_egg(data: &VersionData) -> impl Iterator<Item = &str> {
     data.items.iter().filter_map(|item| item.id.strip_suffix(EGG))
 }
 
+/// 這個版本生怪磚可以生成的全部 ID，包含沒有生怪蛋的。版本不支援時是空的。
+pub fn spawnable(version: &str) -> Vec<&'static str> {
+    Target::new(version).map(|target| ids(target.data, Kind::Mob)).unwrap_or_default()
+}
+
 /// 這個生物的生怪蛋，用來當圖示。
 pub fn egg_of(mob: &str) -> String {
     format!("{}{EGG}", short_id(mob))

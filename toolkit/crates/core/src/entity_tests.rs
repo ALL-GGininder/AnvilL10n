@@ -218,7 +218,9 @@ fn a_cost_cannot_remove_components() {
     let mut cost = item("diamond_sword", 1);
     cost.extra.insert("attribute_modifiers".into(), None);
     let villager = Villager { trades: vec![trade(cost.clone(), item("emerald", 1))], ..shop() };
-    assert_eq!(villager_errors(&villager), ["trades.0.buy.extra.attribute_modifiers"]);
+    let built = villager_of(&villager, "26.4.1");
+    assert_eq!(codes(&built), [("trades.0.buy.extra.attribute_modifiers", "ignored")]);
+    assert!(built.command.contains("{buy:{id:\"diamond_sword\",count:1},"), "{}", built.command);
     let sells = Villager { trades: vec![trade(item("emerald", 1), cost)], ..shop() };
     assert!(villager_of(&sells, "26.4.1").command.contains("\"!attribute_modifiers\":{}"));
 }
@@ -282,6 +284,17 @@ fn numbers_that_the_game_reads_together_are_written_together() {
     assert!(far.contains("MaxNearbyEntities:6,RequiredPlayerRange:32,"), "{far}");
     let odd = spawner_of(&Spawner { max_delay: 100, ..cage(vec![mob("pig")]) }, "26.4.1");
     assert!(codes(&odd).contains(&("max_delay", "min_over_max")));
+}
+
+#[test]
+fn light_is_written_only_where_it_is_limited() {
+    let written = |light| {
+        let built = spawner_of(&Spawner { light: Some(light), ..cage(vec![mob("pig")]) }, "26.4.1").command;
+        built.split_once(",custom_spawn_rules:").unwrap().1.to_owned()
+    };
+    assert_eq!(written(Light::default()), "{}}}");
+    assert_eq!(written(Light { block_max: 7, ..Light::default() }), "{block_light_limit:[0,7]}}}");
+    assert_eq!(written(Light { sky_min: 5, sky_max: 5, ..Light::default() }), "{sky_light_limit:[5,5]}}}");
 }
 
 #[test]
@@ -478,6 +491,18 @@ fn read_back_comparison_ignores_only_additions() {
     let fewer = expected.replacen("Silent:1b,", "", 1).replacen("maxUses:12", "maxUses:13", 1);
     let found = crate::compare_nbt(expected, &fewer, "26.4.1").unwrap();
     assert_eq!(found.len(), 2, "{found:?}");
+    // 遊戲可能換了屬性的順序，亮度也有幾種寫法。
+    let spawner = &spawner_of(&full_spawner(), "26.4.1").nbt;
+    let swapped = spawner.replace(
+        "{id:\"attack_damage\",base:6},{id:\"movement_speed\",base:0.35}",
+        "{id:\"movement_speed\",base:0.35},{id:\"attack_damage\",base:6}",
+    );
+    assert_ne!(spawner, &swapped);
+    let range = swapped.replace("block_light_limit:[0,7]", "block_light_limit:{max_inclusive:7,min_inclusive:0}");
+    assert_ne!(range, swapped);
+    assert_eq!(crate::compare_nbt(spawner, &range, "26.4.1").unwrap(), [""; 0]);
+    let darker = swapped.replace("block_light_limit:[0,7]", "block_light_limit:[0,6]");
+    assert!(!crate::compare_nbt(spawner, &darker, "26.4.1").unwrap().is_empty());
     let other = expected.replacen("mending:1", "mending:2", 1);
     assert_eq!(crate::compare_nbt(expected, &other, "26.4.1").unwrap().len(), 1);
 }
