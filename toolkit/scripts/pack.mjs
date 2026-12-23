@@ -5,16 +5,26 @@
 // - Rust 會把原始碼的完整路徑寫進執行檔，裡面有這台電腦的使用者名稱。建置時換成短名稱，
 //   最後再檢查一次；要散布的檔案一律由這裡產生。
 import { execFileSync, execSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { checkLock } from "./check-lock.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fail = (reason) => {
   console.error(reason);
   process.exit(1);
 };
+
+// 先核對：lock 填錯的主程式裝不了元件，不值得花時間建置。
+let component;
+try {
+  component = checkLock();
+} catch (error) {
+  fail(error.message);
+}
 
 const metadata = JSON.parse(
   execFileSync("cargo", ["metadata", "--format-version=1", "--no-deps"], { cwd: root, maxBuffer: 1 << 26 }),
@@ -36,11 +46,14 @@ const release = join(metadata.target_directory, "release");
 const output = join(root, "dist", "AnvilKit");
 const files = ["anvilkit.exe", "WebView2Loader.dll"];
 
+const user = basename(homedir());
 for (const name of files) {
   const path = join(release, name);
   if (!existsSync(path)) fail(`${release} 裡沒有 ${name}，不能打包。請看上面的建置訊息。`);
-  const user = basename(homedir());
   const bytes = readFileSync(path);
+  // 只有開發版可以改用另一份 component.lock.json。
+  if (bytes.includes("ANVILKIT_LOCK")) fail(`${name} 還留著測試用的 ANVILKIT_LOCK，不能散布。請確認建置的是 release 版。`);
+  if (name === "anvilkit.exe" && !bytes.includes(component.sha256)) fail(`${name} 裡沒有元件的 SHA-256，不是用目前的 component.lock.json 建置的。`);
   for (const encoding of ["utf8", "utf16le"]) {
     if (bytes.includes(Buffer.from(user, encoding))) fail(`${name} 裡有這台電腦的使用者名稱，不能散布。請檢查 pack.mjs 的 remap。`);
   }
@@ -50,7 +63,8 @@ rmSync(output, { recursive: true, force: true });
 mkdirSync(output, { recursive: true });
 for (const name of files) {
   copyFileSync(join(release, name), join(output, name));
-  console.log(`${name}  ${statSync(join(output, name)).size.toLocaleString("en-US")} 位元組`);
+  const sha256 = createHash("sha256").update(readFileSync(join(output, name))).digest("hex");
+  console.log(`${name}  ${statSync(join(output, name)).size.toLocaleString("en-US")} 位元組  SHA-256 ${sha256}`);
 }
 // 內建字型包在 anvilkit.exe 裡，授權條款要求一起附上。
 mkdirSync(join(output, "licenses"));

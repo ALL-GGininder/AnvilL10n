@@ -1,6 +1,6 @@
 # AnvilKit（暫名）
 
-Minecraft Java 版的工具包：物品產生器和地圖翻譯的圖形介面，以及給 Agent 用的 MCP 入口。地圖翻譯是另外安裝的元件（Python），還沒有正式的下載。
+Minecraft Java 版的工具包：物品產生器和地圖翻譯的圖形介面，以及給 Agent 用的 MCP 入口。地圖翻譯是另外安裝的元件（Python），在主程式裡按「安裝」下載。
 
 約定在 [介面規格](../docs/介面規格.md)，各里程碑的驗收結果在 [docs/acceptance/](../docs/acceptance/)。
 
@@ -10,6 +10,7 @@ Minecraft Java 版的工具包：物品產生器和地圖翻譯的圖形介面�
 - MinGW-w64，`bin` 要在 `PATH` 裡（需要 `gcc`、`windres`、`ar`）
 - Node.js 24
 - Windows 11（內建 WebView2）
+- 打包和 `test:app -- real` 需要 `../dist/` 裡的元件 zip：在 repo 執行 `tools/package.py --release`，或放入發佈頁的 zip
 
 在 Git Bash：
 
@@ -30,10 +31,12 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `npm test` | 型別檢查與介面測試 |
 | `npm run gallery` | 元件總表：開啟印出的網址，看得到每個元件和樣板畫面 |
 | `npm run test:pixels` | 用 Edge 逐像素比對元件與文字，並測鍵盤、焦點、對比，約 2 分鐘 |
-| `npm run test:app` | 在主程式的視窗裡測全部，約 8 分鐘；會開視窗，要先 `npm run pack` |
+| `npm run test:app` | 在主程式的視窗裡測全部，約 12 分鐘；會開視窗，要先 `npm run pack` |
 | `npm run test:app -- items` | 在真正的視窗裡操作物品產生器，兩種介面風格各一次；自己建置，不用先 `pack` |
 | `npm run test:app -- map` | 在真正的視窗裡走完地圖翻譯，用假元件，兩種介面風格各一次；自己建置。設定 `ANVILKIT_SHOTS=<資料夾>` 會留下截圖 |
-| `npm run pack` | 建置 release 版，放到 `dist/AnvilKit/` |
+| `npm run test:app -- real` | 打包好的主程式接**打包好的元件**，從安裝走到還原，另測下載安裝與大地圖，約 3 分鐘；要先 `npm run pack`，並有 `../.venv`（只用來組出自編的測試地圖） |
+| `npm run check:lock` | 核對 `component.lock.json` 和 `../dist/` 的元件 zip，不符就失敗 |
+| `npm run pack` | 先做 `check:lock`，再建置 release 版，放到 `dist/AnvilKit/` |
 | `cargo run -p accept -- T0` | 對 `dist/AnvilKit/` 做〔機〕驗收，約 2 分鐘，會開啟視窗 |
 | `cargo run -p accept -- S1` | 確認本機遊戲的材質都讀得到，要公開的檔案裡沒有官方材質與字型 |
 | `cargo run -p accept -- T1 --server …` | 用真正的伺服器核對指令，見下方「伺服器驗收」 |
@@ -102,7 +105,9 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 
 元件由主程式核對、啟動和關閉，約定在介面規格第 3、4 節。
 
-- **測試版的安裝**：`component.lock.json` 沒有網址時，畫面提供從本機壓縮檔或資料夾安裝；有網址時只提供下載。
+- **固定的版本**：`component.lock.json` 寫明網址、大小和 SHA-256，建置時編進主程式。重新打包元件後，把 `../dist/component.lock.json` 的 `sha256` 與 `size` 填進來，再執行 `npm run check:lock`。
+- **安裝**：可以下載，也可以從本機壓縮檔安裝；兩種都要和 `component.lock.json` 的大小與 SHA-256 相同。網址還沒公開或已移走（404）時，畫面會說明並請使用者改用本機壓縮檔。
+- **測試用的 `ANVILKIT_LOCK`**：指向另一份 JSON，可以換掉網址與雜湊。只編進開發版，發佈版沒有這段程式，`npm run pack` 也會檢查。那一份的 `url` 是空的時候，畫面提供從本機壓縮檔或資料夾安裝；`sha256` 是空的時候不核對整個 zip，假元件要用這兩項。
 - **假元件**：`cargo run -p fake-component --example pack -- <資料夾或 .zip> <版本> [選項=JSON]…`。選項列在 `crates/fake-component/src/lib.rs`，可以模擬當機（啟動時、呼叫工具時、背景工作做到一半）、沒有回應、協定不合、還原時成品被占用；`exec` 可以改接 Python 原始碼。
 - 資料放在 `%LOCALAPPDATA%\AnvilKit`：
 
@@ -121,7 +126,7 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `anvilkit.exe mcp items` | 物品產生器的 MCP（stdio） |
 | `anvilkit.exe mcp map` | 啟動地圖翻譯元件並轉送（stdio） |
 
-環境變數只給開發和測試用：`ANVILKIT_HOME` 換掉 `%LOCALAPPDATA%\AnvilKit`；`ANVILKIT_MINECRAFT` 指定遊戲資料夾。
+環境變數只給開發和測試用：`ANVILKIT_HOME` 換掉 `%LOCALAPPDATA%\AnvilKit`；`ANVILKIT_MINECRAFT` 指定遊戲資料夾。`ANVILKIT_LOCK` 見「地圖翻譯元件」，發佈版沒有作用。
 
 ## 資料夾與負責的里程碑
 
@@ -131,7 +136,7 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `crates/theme/` | 介面的材質與字型：讀遊戲的，缺少的用自製的補上；內建字型在 `font/` | S1 |
 | `crates/mcp/` | `items.rs`、`arguments.rs`、`input.rs`、`map.rs`、`link.rs` | T3；後兩個是 J1 |
 | `crates/component/` | 元件的位置、核對、啟動 | J1 |
-| `component.lock.json` | 固定的元件版本；網址與雜湊在 J4 填入 | J1、J4 |
+| `component.lock.json` | 固定的元件版本、網址與雜湊；`scripts/check-lock.mjs` 核對 | J1、J4 |
 | `crates/accept/` | 〔機〕驗收，一個里程碑一個檔案；`cdp.rs` 可以操作 release 版的視窗 | 各里程碑 |
 | `src-tauri/src/commands/` | 介面呼叫的 command；`items.rs` 是 T2，`map.rs` 由 J1 新增 | T2、J1 |
 | `src-tauri/src/mcasset.rs`、`theme.rs` | 提供遊戲 jar 裡的圖片，以及介面的材質與字型 | S1 |

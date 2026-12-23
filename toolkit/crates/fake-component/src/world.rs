@@ -201,6 +201,7 @@ impl World {
             },
             "person": person,
             "names": {"total": names.clone().count(), "confirmed": names.filter(|e| e.confirmed).count()},
+            "unfinished_restore": self.restored.as_ref().map(|batches| json!({"batches": batches})),
         })
     }
 

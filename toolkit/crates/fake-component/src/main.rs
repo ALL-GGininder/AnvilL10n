@@ -37,7 +37,24 @@ const UI: [&str; 16] = [
     "job_status",
 ];
 
-type Reply = Result<Value, String>;
+/// 寫入的工具，都可以指定 `workspace`。
+const WRITES: [&str; 8] =
+    ["edit_text", "set_status", "confirm_names", "import_table", "export_table", "build", "restore", "export"];
+
+type Reply = Result<Value, Refusal>;
+
+/// 拒絕的原因；`code` 是固定的代碼和有關的工作區（介面規格第 3 節）。
+struct Refusal {
+    message: String,
+    code: Option<(&'static str, String)>,
+}
+
+impl<T: Into<String>> From<T> for Refusal {
+    fn from(message: T) -> Self {
+        Self { message: message.into(), code: None }
+    }
+}
+
 type Report<'a> = &'a dyn Fn(&str, u8);
 
 struct Service {
@@ -119,13 +136,20 @@ impl Service {
                 let reply = if known {
                     self.call(name, &params["arguments"])
                 } else {
-                    Err(format!("沒有這個工具：{name}"))
+                    Err(format!("沒有這個工具：{name}").into())
                 };
                 match reply {
                     Ok(value) => json!({
                         "content": [{"type": "text", "text": value.to_string()}], "structuredContent": value, "isError": false,
                     }),
-                    Err(message) => json!({"content": [{"type": "text", "text": message}], "isError": true}),
+                    Err(Refusal { message, code }) => {
+                        let mut result = json!({"content": [{"type": "text", "text": message}], "isError": true});
+                        if let Some((code, workspace)) = code {
+                            result["structuredContent"] =
+                                json!({"code": code, "message": message, "workspace": workspace});
+                        }
+                        result
+                    }
                 }
             }
             method => {
@@ -142,6 +166,13 @@ impl Service {
             args[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
         };
         let number = |key: &str, default: u64| args[key].as_u64().unwrap_or(default) as usize;
+        if let Some(wanted) = args["workspace"].as_str().filter(|_| WRITES.contains(&name)) {
+            let selected = self.selected()?;
+            if selected != wanted {
+                let message = format!("目前選的地圖是「{selected}」，不是「{wanted}」，所以沒有寫入任何內容。");
+                return Err(Refusal { message, code: Some(("workspace_changed", selected)) });
+            }
+        }
         match name {
             "component_info" => Ok(json!({
                 "name": "anvill10n", "version": self.options["version"], "protocol": self.options["protocol"],
@@ -172,7 +203,8 @@ impl Service {
                     let Ok(world) = World::load(&entry.path()) else { continue };
                     let progress = world.progress(&name);
                     found.push(json!({
-                        "name": name, "map_name": world.map_name, "version": "1.21.4", "stage": progress["stage"],
+                        "name": name, "map_name": world.map_name, "version": "1.21.4", "form": world.form,
+                        "stage": progress["stage"],
                         "translated": progress["counts"]["translated"], "total": progress["counts"]["total"],
                         "selected": name == selected,
                     }));
@@ -188,7 +220,7 @@ impl Service {
             "import_map" => {
                 let source = PathBuf::from(word("path")?);
                 if !source.exists() {
-                    return Err(format!("找不到地圖：{}；請重新選擇", source.display()));
+                    return Err(format!("找不到地圖：{}；請重新選擇", source.display()).into());
                 }
                 let wanted = args["name"].as_str().map(str::to_owned);
                 let (root, texts) = (self.root.clone(), self.options["texts"].as_u64().unwrap_or(6) as usize);
@@ -208,7 +240,9 @@ impl Service {
                     let workspace = wanted.or(slug).unwrap_or_else(|| format!("map-{}", maps + 1));
                     let folder = root.join(&workspace);
                     if folder.exists() {
-                        return Err(format!("工作區已經存在：{}", folder.display()));
+                        // 句子和真的元件不同：介面只能看代碼。
+                        let message = "這個名稱已經有人用了".into();
+                        return Err(Refusal { message, code: Some(("workspace_exists", workspace)) });
                     }
                     world.save(&folder);
                     Ok(json!({
@@ -269,9 +303,9 @@ impl Service {
                 self.start(move |report| {
                     report("從原圖重建", 20);
                     report("寫入譯文", 60);
-                    let answer = World::change(&folder, |world| Ok(world.build(batches, true)));
+                    let answer = World::change(&folder, |world| Ok(world.build(batches, true)))?;
                     report("檢查", 90);
-                    answer
+                    Ok(answer)
                 })
             }
             "restore" => {
@@ -287,7 +321,7 @@ impl Service {
                         );
                     }
                     report("從原圖重建", 60);
-                    World::change(&folder, |world| Ok(world.build(None, false)))
+                    Ok(World::change(&folder, |world| Ok(world.build(None, false)))?)
                 })
             }
             "check" => Ok(json!({
@@ -301,7 +335,7 @@ impl Service {
                     let world = World::load(&folder)?;
                     let built = world.built.as_ref().ok_or("還沒有建立中文地圖。請先建立再匯出。")?;
                     if target.exists() {
-                        return Err(format!("匯出位置已經有東西，請先移走或換一個位置：{}", target.display()));
+                        return Err(format!("匯出位置已經有東西，請先移走或換一個位置：{}", target.display()).into());
                     }
                     let text = serde_json::to_vec_pretty(built).unwrap();
                     if world.form == "zip" {
@@ -345,7 +379,8 @@ impl Service {
             "job_status" => {
                 let job = word("job")?;
                 let jobs = self.jobs.lock().unwrap();
-                jobs.get(job).cloned().ok_or_else(|| format!("沒有這個工作：{job}；元件重新啟動後，先前的工作不會保留"))
+                let lost = || format!("沒有這個工作：{job}；元件重新啟動後，先前的工作不會保留").into();
+                jobs.get(job).cloned().ok_or_else(lost)
             }
             _ => unreachable!("上面已經檢查過名稱"),
         }
@@ -373,8 +408,8 @@ impl Service {
         World::load(&self.folder()?)
     }
 
-    fn change(&self, action: impl FnOnce(&mut World) -> Reply) -> Reply {
-        World::change(&self.folder()?, action)
+    fn change(&self, action: impl FnOnce(&mut World) -> Result<Value, String>) -> Reply {
+        Ok(World::change(&self.folder()?, action)?)
     }
 
     /// 背景工作；`work` 用收到的函式回報進度。
@@ -400,7 +435,13 @@ impl Service {
             };
             let done = match work(&report) {
                 Ok(result) => json!({"state": "done", "message": "完成", "percent": 100, "result": result}),
-                Err(error) => json!({"state": "failed", "message": error, "percent": 0, "error": error}),
+                Err(Refusal { message, code }) => {
+                    let mut failed = json!({"state": "failed", "message": message, "percent": 0, "error": message});
+                    if let Some((code, workspace)) = code {
+                        (failed["code"], failed["workspace"]) = (code.into(), workspace.into());
+                    }
+                    failed
+                }
             };
             set(done);
         });

@@ -54,7 +54,7 @@ pub fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
 }
 
-/// 把 `url` 的內容寫進 `out`，每收到一段就回報累計的位元組。超過 `limit` 時停止。
+/// 把 `url` 的內容寫進 `out`，每收到一段就回報累計的位元組。超過 `limit` 時停止。伺服器沒有這個檔案時是 `NotFound`。
 pub fn download(url: &str, out: &mut impl Write, limit: u64, progress: &dyn Fn(u64)) -> io::Result<u64> {
     let url = wide(url);
     // SAFETY: 字串都以 0 結尾，而且活得比呼叫久；緩衝區的長度照實傳入；handle 由 Handle 關閉。
@@ -96,6 +96,9 @@ pub fn download(url: &str, out: &mut impl Write, limit: u64, progress: &dyn Fn(u
             &mut size,
             null_mut(),
         ))?;
+        if status == 404 {
+            return Err(io::ErrorKind::NotFound.into());
+        }
         if status != 200 {
             return Err(io::Error::other(format!("伺服器回應 {status}")));
         }

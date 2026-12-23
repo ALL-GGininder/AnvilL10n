@@ -167,6 +167,46 @@ fn installs_from_a_local_zip() {
     assert_eq!(files(&Installed::find(home, lock).unwrap().dir), package.files);
 }
 
+/// 發佈版只收發佈的那一個 zip：別的版本、被改過、只下載一半、資料夾都不行。
+#[test]
+fn a_release_only_accepts_the_published_zip() {
+    let place = Place::new();
+    let package = Package::inert("1.0.0", 1);
+    let zip = zipped(&package, "");
+    let lock = lock_for(&zip, "https://example.invalid/v1.0.0/anvill10n-component-1.0.0.zip".into());
+    let installer = Installer::new(&place.home, &lock, &|_, _| {});
+    let path = place.dir.path().join("下載的.zip");
+    let mut changed = zip.clone();
+    changed[100] ^= 1;
+    // 內容一樣、只是重新壓縮的也不算，因為無法確認是誰做的。
+    for bytes in [zipped(&package, "anvill10n/"), changed, zip[..zip.len() / 2].to_vec()] {
+        fs::write(&path, bytes).unwrap();
+        let error = installer.install(Source::Local(&path)).unwrap_err().to_string();
+        assert!(error.contains("「下載的.zip」") && error.contains("「anvill10n-component-1.0.0.zip」"), "{error}");
+        place.assert_nothing_installed(&lock);
+    }
+    let folder = place.dir.path().join("資料夾");
+    package.write_folder(&folder);
+    installer.install(Source::Local(&folder)).unwrap_err();
+    place.assert_nothing_installed(&lock);
+
+    fs::write(&path, &zip).unwrap();
+    installer.install(Source::Local(&path)).unwrap();
+    Installed::find(&place.home, &lock).unwrap();
+}
+
+/// GitHub 的發佈檔案會轉到另一個網址。
+#[test]
+fn follows_a_redirect() {
+    let place = Place::new();
+    let zip = zipped(&Package::inert("1.0.0", 1), "");
+    let target = serve("200 OK", zip.clone(), zip.len());
+    let moved = format!("302 Found\r\nLocation: {target}");
+    let lock = lock_for(&zip, serve(Box::leak(moved.into_boxed_str()), Vec::new(), 0));
+    download(&place, &lock).unwrap();
+    Installed::find(&place.home, &lock).unwrap();
+}
+
 #[test]
 fn downloads_and_reports_progress() {
     for prefix in ["", "anvill10n/"] {
@@ -192,7 +232,8 @@ fn a_failed_download_installs_nothing() {
     let cases = [
         ("連線中斷", serve("200 OK", half.clone(), zip.len()), "下載沒有完成"),
         ("少了一段", serve("200 OK", half.clone(), half.len()), "下載沒有完成"),
-        ("找不到檔案", serve("404 Not Found", Vec::new(), 0), "伺服器回應 404"),
+        ("還沒公開", serve("404 Not Found", Vec::new(), 0), "發佈頁上找不到「anvill10n.zip?v=1」（伺服器回應 404）"),
+        ("伺服器有問題", serve("503 Service Unavailable", Vec::new(), 0), "伺服器回應 503"),
         ("內容被改過", serve("200 OK", changed, zip.len()), "下載的檔案"),
         ("比預期大", serve("200 OK", [zip.clone(), vec![0; 9]].concat(), zip.len() + 9), "比預期大"),
         (

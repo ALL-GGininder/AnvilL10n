@@ -1,5 +1,5 @@
 // 元件工具的型別與呼叫（docs/介面規格.md 第 3 節）。畫面不直接呼叫 invoke。
-import { type ComponentError, callComponent } from "../../api";
+import { type ComponentError, type ErrorCode, callComponent } from "../../api";
 
 export type Stage = "names" | "waiting_for_person" | "text" | "done";
 export type Filter = "all" | "pending" | "person" | "failed" | "translated" | "skipped";
@@ -12,6 +12,11 @@ export interface Progress {
   counts: { total: number; pending: number; translated: number; waiting_for_person: number; failed: number; skipped: number };
   person: number;
   names: { total: number; confirmed: number };
+  /**
+   * 還原還沒做完：譯文換好了，但新的成品還沒換上。`batches` 是 `null` 代表那份紀錄已損壞，要另選一份。
+   * 還原的工作正在執行時也會有。
+   */
+  unfinished_restore: { batches: number[] | null } | null;
 }
 
 export interface TextItem {
@@ -40,8 +45,8 @@ export interface Workspace {
   translated: number;
   total: number;
   selected: boolean;
-  /** 原圖的形式，匯出時相同。舊版元件沒有這一欄。 */
-  form?: "zip" | "folder";
+  /** 原圖的形式，匯出時相同。 */
+  form: "zip" | "folder";
 }
 
 export type Edited = { item: TextItem } | { conflict: true; mine: string; theirs: string | null; item: TextItem };
@@ -61,7 +66,10 @@ export interface TableImport {
   notices?: { id: string; reason: string }[];
   applied: boolean;
 }
-export interface JobView { state: "running" | "done" | "failed"; message: string; percent: number; result?: unknown; error?: string }
+export interface JobView { state: "running" | "done" | "failed"; message: string; percent: number; result?: unknown; error?: string; code?: ErrorCode; workspace?: string }
+
+/** 寫入的工具都有這個參數：目前選的不是這張地圖時拒絕，不寫入。畫面用的 `here` 會填，見 `screen.ts`。 */
+interface Target { workspace?: string }
 
 /** 工具 → [參數, 回傳]。 */
 interface Tools {
@@ -71,20 +79,24 @@ interface Tools {
   import_map: [{ path: string; name?: string; resource_pack?: string }, Job<Imported>];
   list_texts: [{ filter?: Filter; kind?: "name" | "text"; query?: string; offset?: number; limit?: number }, { total: number; revision: number; items: TextItem[] }];
   list_names: [{ offset?: number; limit?: number; query?: string }, { total: number; items: NameItem[] }];
-  edit_text: [{ id: string; translation: string; base_version: string; keep_simplified?: boolean }, Edited];
-  set_status: [{ ids: string[]; action: Action }, { changed: number }];
-  confirm_names: [{ ids?: string[]; all?: boolean }, { confirmed: number; stage: Stage }];
+  edit_text: [{ id: string; translation: string; base_version: string; keep_simplified?: boolean } & Target, Edited];
+  set_status: [{ ids: string[]; action: Action } & Target, { changed: number }];
+  confirm_names: [{ ids?: string[]; all?: boolean } & Target, { confirmed: number; stage: Stage }];
   /** 省略 `batches` 是全部；上次還原沒做完時，是那份紀錄當時選的。 */
-  build: [{ batches?: number[] }, Job<Built>];
+  build: [{ batches?: number[] } & Target, Job<Built>];
   check: [{}, Checked];
-  export: [{ path: string }, Job<Exported>];
+  export: [{ path: string } & Target, Job<Exported>];
   list_snapshots: [{}, { snapshots: Snapshot[] }];
-  restore: [{ id: string }, Job<Built>];
-  export_table: [{ path: string }, { rows: number; too_long: unknown[]; names_only?: boolean }];
+  restore: [{ id: string } & Target, Job<Built>];
+  export_table: [{ path: string } & Target, { rows: number; too_long: unknown[]; names_only?: boolean }];
   /** `keep_simplified` 是確認要保留簡體字寫法的 `id`。 */
-  import_table: [{ path: string; apply: boolean; keep_simplified?: string[] }, TableImport];
+  import_table: [{ path: string; apply: boolean; keep_simplified?: string[] } & Target, TableImport];
   job_status: [{ job: string }, JobView];
 }
+
+const WRITES: ReadonlySet<keyof Tools> = new Set(["edit_text", "set_status", "confirm_names", "build", "export", "restore", "export_table", "import_table"]);
+/** 有 `workspace` 參數，由元件核對是哪一張地圖。 */
+export const isWrite = (tool: keyof Tools): boolean => WRITES.has(tool);
 
 /** 背景工作的代號；`result` 只用來記住完成後的型別，實際上沒有這一欄。 */
 export interface Job<Result> { job: string; result?: Result }
@@ -104,6 +116,9 @@ export const reason = (error: unknown): string =>
 /** 元件本身不能用（沒安裝、當掉、啟動失敗），而不是工具拒絕這次操作。 */
 export const isDown = (error: unknown): boolean => (error as Partial<ComponentError> | null)?.kind === "component";
 
+/** 固定的錯誤代碼；沒有時是 `undefined`。 */
+export const codeOf = (error: unknown): ErrorCode | undefined => (error as Partial<ComponentError> | null)?.code;
+
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 /** 元件在工作做到一半時停止了。重新啟動後，它不記得先前的工作。 */
@@ -114,7 +129,7 @@ export async function finish<Result>({ job }: Job<Result>, onProgress: (message:
   for (;;) {
     const now = await call("job_status", { job }).catch((error) => { throw new Interrupted(reason(error)); });
     if (now.state === "done") return now.result as Result;
-    if (now.state === "failed") throw new Error(now.error ?? "工作沒有完成，請再試一次。");
+    if (now.state === "failed") throw Object.assign(new Error(now.error ?? "工作沒有完成，請再試一次。"), { code: now.code, workspace: now.workspace });
     onProgress(now.message, now.percent);
     await sleep(500);
   }

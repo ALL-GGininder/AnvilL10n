@@ -16,18 +16,20 @@ const item = (n: number, more: Partial<TextItem> = {}): TextItem => ({
 /** 假的元件。測試改它的欄位，畫面下一秒就會看到。 */
 let world: {
   status: ComponentStatus; workspaces: Workspace[]; revision: number; items: TextItem[]; stage: Progress["stage"]; person: number;
-  selected: string; down: string | null; calls: { command: string; args: any }[]; answers: Record<string, (args: any) => unknown>;
+  selected: string; restoring: Progress["unfinished_restore"]; down: string | null; calls: { command: string; args: any }[]; written: [string, string][]; refused: string[]; answers: Record<string, (args: any) => unknown>;
 };
 const called = (name: string) => world.calls.filter(({ command }) => command === name);
 const workspace = (more: Partial<Workspace> = {}): Workspace =>
-  ({ name: "map-1", map_name: "海風小鎮", version: "1.21.4", stage: "text", translated: 0, total: 3, selected: true, ...more });
+  ({ name: "map-1", map_name: "海風小鎮", version: "1.21.4", stage: "text", translated: 0, total: 3, selected: true, form: "zip", ...more });
+
+const WRITES = ["edit_text", "set_status", "confirm_names", "build", "export", "restore", "export_table", "import_table"];
 
 const tools: Record<string, (args: any) => unknown> = {
   list_workspaces: () => ({ workspaces: world.workspaces }),
   progress: () => {
     const count = (status: string) => world.items.filter((i) => i.status === status).length;
     return {
-      workspace: world.selected, stage: world.stage, revision: world.revision, person: world.person, names: { total: 0, confirmed: 0 },
+      workspace: world.selected, stage: world.stage, revision: world.revision, person: world.person, names: { total: 0, confirmed: 0 }, unfinished_restore: world.restoring,
       counts: { total: world.items.length, translated: count("translated"), pending: count("pending"), failed: count("failed"), skipped: 0, unsupported: 0 },
     };
   },
@@ -40,7 +42,7 @@ beforeEach(() => {
   document.body.replaceChildren();
   world = {
     status: { state: "ready", sources: ["zip", "folder"], size: 0 } as unknown as ComponentStatus, workspaces: [workspace()],
-    selected: "map-1", revision: 1, items: [item(1), item(2), item(3)], stage: "text", person: 0, down: null, calls: [], answers: {},
+    selected: "map-1", restoring: null, revision: 1, items: [item(1), item(2), item(3)], stage: "text", person: 0, down: null, calls: [], written: [], refused: [], answers: {},
   };
   mockIPC((command, payload) => {
     const args = (payload ?? {}) as any;
@@ -49,12 +51,20 @@ beforeEach(() => {
     if (command === "component_status") return world.status;
     if (command === "component_call" && world.down) throw { kind: "component", message: world.down };
     const answer = world.answers[name] ?? tools[name];
+    // 和元件一樣：指定的不是目前選的那張就拒絕，不寫入。
+    if (args.args?.workspace !== undefined && args.args.workspace !== world.selected) {
+      world.refused.push(name);
+      throw { kind: "tool", message: "句子可能會改", code: "workspace_changed", workspace: world.selected };
+    }
+    if (WRITES.includes(name)) world.written.push([name, args.args.workspace]);
     if (!answer) throw new Error(`沒有預期的呼叫：${name}`);
     return answer(command === "component_call" ? args.args : args);
   });
 });
 afterEach(() => {
   clearMocks();
+  // 每一次寫入都要說是哪一張地圖。
+  expect(world.written.filter(([, workspace]) => !workspace)).toEqual([]);
   vi.useRealTimers();
 });
 
@@ -66,14 +76,14 @@ const open = async () => {
 };
 const button = (label: string) =>
   [...(document.querySelector("dialog") ?? document).querySelectorAll("button")].find((b) => b.querySelector(".t")?.textContent === label)!;
-const edit = (index: number, value: string) => {
+const edit = (index: number, value: string, enter = true) => {
   document.querySelectorAll<HTMLElement>(".kit-list .kit-tr")[index].querySelector<HTMLElement>(".kit-cell:nth-child(3)")!
     .dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true }));
   document.querySelectorAll<HTMLElement>(".kit-list .kit-tr")[index].querySelector<HTMLElement>(".kit-cell:nth-child(3)")!.click();
   const input = document.querySelector<HTMLTextAreaElement>(".kit-tr textarea")!;
   input.value = value;
   input.dispatchEvent(new Event("input", { bubbles: true }));
-  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  if (enter) input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
 };
 
 test("沒有改變時每秒只問進度，不重讀文字；切到別的頁籤就不問", async () => {
@@ -105,6 +115,32 @@ test("一次讀 500 筆；讀到一半有人改了就重讀，不會新舊混在
   await open();
   expect(called("list_texts").map(({ args }) => args.offset)).toEqual([0, 500, 0, 500, 1000]);
   expect(text()).toContain("新 t0");
+});
+
+test("Agent 交得比讀取還快時，也會讀完並顯示", async () => {
+  world.items = Array.from({ length: 1200 }, (_, n) => item(n));
+  world.answers.list_texts = (args) => { world.revision++; return tools.list_texts(args); };
+  await open();
+  expect(called("list_texts").map(({ args }) => args.offset)).toEqual([0, 500, 0, 500, 1000]);
+  expect(document.querySelector("[aria-rowcount]")!.getAttribute("aria-rowcount")).toBe("1201");
+  // 停下來之後，下一秒讀到一致的內容。
+  delete world.answers.list_texts;
+  await wait(1000);
+  expect(called("list_texts").slice(5).map(({ args }) => args.offset)).toEqual([0, 500, 1000]);
+});
+
+test("建立之後找殘留英文要等時，進度留在畫面上；找不到清單也照樣顯示結果", async () => {
+  let fail!: (error: unknown) => void;
+  world.answers = { ...job(() => ({ state: "done", message: "", percent: 100, result: RESULT })), build: () => ({ job: "job-1" }), check: () => new Promise((_, no) => { fail = no; }) };
+  await open();
+  button("建立中文地圖").click();
+  button("建立").click();
+  await wait(4000);
+  expect(boxText()).toContain("整理殘留英文清單（已經");
+  expect(boxText()).not.toContain("建立中文地圖：完成");
+  fail({ kind: "component", message: "停了" });
+  await wait(10);
+  expect(boxText()).toContain("建立中文地圖：完成");
 });
 
 test("Agent 翻不好的名稱要自己填，不叫使用者等 Agent", async () => {
@@ -195,16 +231,43 @@ test("存檔時元件停止，打的字還在，可以再存一次", async () =>
   world.answers.edit_text = ({ translation }) => ({ item: item(1, { translation }) });
   button("存檔").click();
   await wait(10);
-  expect(called("edit_text").at(-1)!.args).toEqual({ id: "t1", translation: "辛苦打的字", base_version: "v1" });
+  expect(called("edit_text").at(-1)!.args).toEqual({ id: "t1", translation: "辛苦打的字", base_version: "v1", workspace: "map-1" });
 });
 
-test("還原換好譯文、成品卻沒換上時，下次建立不指定批次，把還原做完", async () => {
+test("大地圖要讀好幾次時，先顯示進度和已經讀到的；之後的更新全部讀完才換", async () => {
+  world.items = Array.from({ length: 1200 }, (_, n) => item(n));
+  const waiting: (() => void)[] = [];
+  world.answers.list_texts = (args) => new Promise((done) => waiting.push(() => done(tools.list_texts(args))));
+  // 標題也算一列。
+  const count = () => Number(document.querySelector("[aria-rowcount]")!.getAttribute("aria-rowcount")) - 1;
+  await open();
+  expect(text()).toContain("0／1200");
+  for (const shown of [500, 1000, 1200]) {
+    waiting.shift()!();
+    await wait(10);
+    expect(count()).toBe(shown);
+  }
+  world.items = world.items.map((one) => ({ ...one, translation: "新的譯文" }));
+  world.revision++;
+  await wait(1000);
+  waiting.shift()!();
+  await wait(10);
+  expect(text()).not.toContain("新的譯文");
+  for (let left = 2; left > 0; left--) { waiting.shift()!(); await wait(10); }
+  expect(text()).toContain("新的譯文");
+});
+
+test("還原換好譯文、成品卻沒換上時會提醒，重新開啟也看得到；按下去或再建立一次就做完", async () => {
   let state: "failed" | "done" = "failed";
   world.answers = {
     list_snapshots: () => ({ snapshots: [{ id: "0003", time: "2026-12-23T10:00:00+08:00", note: "產生地圖", translated: 1 }] }),
-    restore: () => { world.revision++; return { job: "job-1" }; },
+    // 還原一開始就有這個值，做完才消失。
+    restore: () => { world.restoring = { batches: [1, 2] }; world.revision++; return { job: "job-1" }; },
     build: () => ({ job: "job-2" }),
-    job_status: () => ({ state, message: "", percent: 0, error: "舊的成品正被遊戲使用", result: { written: 1, kept_english: [], changed_files: 1, seconds: 1, report: { errors: [], warnings: [] } } }),
+    job_status: () => {
+      if (state === "done") world.restoring = null;
+      return { state, message: "", percent: 0, error: "舊的成品正被遊戲使用", result: RESULT };
+    },
     check: () => ({ errors: [], warnings: [], leftovers: [] }),
   };
   const build = async (...boxes: string[]) => {
@@ -216,6 +279,7 @@ test("還原換好譯文、成品卻沒換上時，下次建立不指定批次�
     return called("build").at(-1)!.args;
   };
   await open();
+  expect(text()).not.toContain("還原還沒做完");
   button("還原").click();
   await wait(10);
   [...document.querySelectorAll<HTMLElement>("dialog button")].find((b) => b.textContent!.includes("產生地圖"))!.click();
@@ -223,16 +287,94 @@ test("還原換好譯文、成品卻沒換上時，下次建立不指定批次�
   await wait(10);
   expect(text()).toContain("舊的成品正被遊戲使用");
   button("關閉").click();
+  expect(text()).toContain("上次的還原還沒做完");
   // 還沒做完：預設不指定；使用者改成自己選時，全選也要照實送出。
-  expect(await build()).toEqual({});
-  expect(await build("用當時選的項目做完還原")).toEqual({ batches: [1, 2, 3, 4] });
+  expect(await build()).toEqual({ workspace: "map-1" });
+  expect(await build("用當時選的項目做完還原")).toEqual({ batches: [1, 2, 3, 4], workspace: "map-1" });
+
+  // 主程式重新開啟：提醒來自元件，不是這個畫面自己記的。
+  document.body.replaceChildren();
+  await open();
+  expect(text()).toContain("上次的還原還沒做完");
   state = "done";
-  expect(await build()).toEqual({});
+  button("做完還原").click();
+  await wait(10);
+  expect(called("build").at(-1)!.args).toEqual({ workspace: "map-1" });
+  expect(boxText()).toContain("還原：完成");
+  button("關閉").click();
+  expect(text()).not.toContain("還原還沒做完");
   // 做完之後就是一般的建立。
   button("建立中文地圖").click();
   expect(text()).not.toContain("還原還沒做完");
   button("取消").click();
-  expect(await build("世界存檔")).toEqual({ batches: [1, 2, 4] });
+  expect(await build("世界存檔")).toEqual({ batches: [1, 2, 4], workspace: "map-1" });
+});
+
+test("還原正在執行時不說「沒做完」；版本沒有變也會更新提醒", async () => {
+  let state: "running" | "failed" = "running";
+  world.answers = {
+    list_snapshots: () => ({ snapshots: [{ id: "0003", time: "2026-12-23T10:00:00+08:00", note: "產生地圖", translated: 1 }] }),
+    restore: () => { world.restoring = { batches: [1] }; world.revision++; return { job: "job-1" }; },
+    job_status: () => ({ state, message: "寫入譯文", percent: 15, error: "成品被占用" }),
+  };
+  await open();
+  button("還原").click();
+  await wait(10);
+  [...document.querySelectorAll<HTMLElement>("dialog button")].find((b) => b.textContent!.includes("產生地圖"))!.click();
+  button("還原").click();
+  await wait(3000);
+  expect(boxText()).toContain("寫入譯文");
+  expect(text()).not.toContain("還原還沒做完");
+  state = "failed";
+  await wait(600);
+  button("關閉").click();
+  expect(text()).toContain("上次的還原還沒做完");
+  // 另一個視窗把它做完：版本沒有變，提醒也要消失。
+  world.restoring = null;
+  await wait(1000);
+  expect(text()).not.toContain("還原還沒做完");
+});
+
+test("還原用的紀錄損壞時，請使用者另選一份", async () => {
+  world.restoring = { batches: null };
+  world.answers.list_snapshots = () => ({ snapshots: [{ id: "0002", time: "2026-12-23T10:00:00+08:00", note: "另一份", translated: 1 }] });
+  await open();
+  expect(text()).toContain("那份紀錄也損壞了");
+  expect(button("做完還原")).toBeUndefined();
+  button("選一份還原").click();
+  await wait(10);
+  expect(boxText()).toContain("另一份");
+});
+
+test("工作做很久時，畫面顯示做了幾秒，頁籤也看得到進度；做完就恢復", async () => {
+  let state = "running";
+  world.answers = { ...job(() => ({ state, message: "抽取文字", percent: 50, result: RESULT })), build: () => ({ job: "job-1" }) };
+  await open();
+  button("建立中文地圖").click();
+  button("建立").click();
+  await wait(1500);
+  expect(boxText()).toContain("抽取文字");
+  expect(boxText()).not.toContain("秒");
+  await wait(11_000);
+  expect(boxText()).toContain("抽取文字（已經 12 秒）");
+  button("在背景繼續").click();
+  expect(document.querySelector("#tab-map")!.textContent).toBe("建立中文地圖 50%");
+  state = "done";
+  await wait(600);
+  expect(document.querySelector("#tab-map")!.textContent).toBe("地圖翻譯");
+});
+
+test("元件啟動要幾秒時說明正在啟動；很快就好時不閃", async () => {
+  let ready!: () => void;
+  world.answers.list_workspaces = () => new Promise((done) => { ready = () => done({ workspaces: world.workspaces }); });
+  await open();
+  expect(text()).not.toContain("正在啟動地圖翻譯");
+  await wait(400);
+  expect(text()).toContain("正在啟動地圖翻譯");
+  ready();
+  await wait(10);
+  expect(text()).not.toContain("正在啟動地圖翻譯");
+  expect(text()).toContain("海風小鎮");
 });
 
 test("第一次連接 Agent 前先說明文字會送到哪裡，看過就不再問", async () => {
@@ -288,11 +430,13 @@ test("名稱清單的同名要到全部文字裡選一處，才單獨翻譯；�
 });
 
 test("可以下載時顯示大小；安裝中頁籤顯示進度，裝好就進入", async () => {
-  world.status = { state: "missing", sources: ["download"], size: 38_000_000 } as unknown as ComponentStatus;
+  world.status = { state: "missing", sources: ["download", "zip"], size: 38_000_000, file: "anvill10n-component-1.0.0.zip", page: "https://example.invalid/tag/v1.0.0" } as unknown as ComponentStatus;
   let done!: () => void;
   world.answers.component_install = () => new Promise<void>((resolve) => { done = resolve; });
   await open();
   expect(text()).toContain("要下載 37 MB");
+  expect(text()).toContain("從 https://example.invalid/tag/v1.0.0 下載「anvill10n-component-1.0.0.zip」");
+  expect(button("從本機壓縮檔安裝")).toBeDefined();
   button("安裝").click();
   world.status = { ...world.status, state: "installing", message: "正在下載", percent: 40 } as unknown as ComponentStatus;
   await wait(700);
@@ -305,10 +449,10 @@ test("可以下載時顯示大小；安裝中頁籤顯示進度，裝好就進�
   expect(text()).toContain("海風小鎮");
 });
 
-test("匯入的是資料夾就匯出資料夾，是 zip 或不知道就匯出 zip", async () => {
-  for (const [form, name] of [["folder", "海風小鎮-中文"], ["zip", "海風小鎮-中文.zip"], [undefined, "海風小鎮-中文.zip"]]) {
+test("匯入的是資料夾就匯出資料夾，是 zip 就匯出 zip", async () => {
+  for (const [form, name] of [["folder", "海風小鎮-中文"], ["zip", "海風小鎮-中文.zip"]] as const) {
     document.body.replaceChildren();
-    world.workspaces = [workspace({ form } as Partial<Workspace>)];
+    world.workspaces = [workspace({ form })];
     world.answers.pick_path = () => null;
     await open();
     button("匯出地圖").click();
@@ -349,11 +493,33 @@ test("另一個視窗換地圖後，開著的彈窗關掉，不寫進別張地�
   switched();
   await wait(1100);
   expect(called("edit_text")).toHaveLength(1);
-  expect(boxText()).toContain("換回「海風小鎮」後再貼上");
+  expect(boxText()).toContain("回到「海風小鎮」後再貼上");
   expect(document.querySelector<HTMLTextAreaElement>("dialog textarea")).toMatchObject({ value: "辛苦打的字", readOnly: true });
   button("關閉").click();
   expect(document.querySelector("dialog")).toBeNull();
   expect(text()).toContain("沉船要塞");
+});
+
+test("元件一時說沒有選地圖而重新載入時，沒存檔的字也留給使用者", async () => {
+  await open();
+  world.answers.edit_text = () => { throw { kind: "tool", message: "譯文沒有儲存：少了「%s」" }; };
+  const refuse = async () => {
+    world.answers.progress = () => { delete world.answers.progress; throw { kind: "tool", message: "請先在工具包裡選一張地圖" }; };
+    await wait(1100);
+    expect(boxText()).toContain("這一筆還沒有存檔");
+    expect(text()).toContain("海風小鎮");
+  };
+  // 開著的彈窗。
+  edit(0, "辛苦打的字");
+  await wait(10);
+  expect(boxText()).toContain("少了「%s」");
+  await refuse();
+  expect(document.querySelector<HTMLTextAreaElement>("dialog textarea")!.value).toBe("辛苦打的字");
+  button("關閉").click();
+  // 表格裡正在打的字。
+  edit(0, "還在打的字", false);
+  await refuse();
+  expect(document.querySelector<HTMLTextAreaElement>("dialog textarea")!.value).toBe("還在打的字");
 });
 
 test("剛換地圖、畫面還沒跟上時按下去，也不會改到別張地圖", async () => {
@@ -364,7 +530,7 @@ test("剛換地圖、畫面還沒跟上時按下去，也不會改到別張地�
   switched();
   button("用我的").click();
   await wait(10);
-  expect(called("edit_text")).toHaveLength(1);
+  expect(world.refused).toEqual(["edit_text"]);
   expect(boxText()).toContain("還沒有存檔");
   button("關閉").click();
 
@@ -375,7 +541,8 @@ test("剛換地圖、畫面還沒跟上時按下去，也不會改到別張地�
   button("退回重翻").click();
   await wait(10);
   expect(boxText()).toContain("沒有對「沉船要塞」做任何改變");
-  expect(called("set_status")).toHaveLength(0);
+  expect(world.refused).toEqual(["edit_text", "set_status"]);
+  expect(world.written.map(([name]) => name)).toEqual(["edit_text"]);
 });
 
 test("在背景建立時換了地圖：做完只通知是哪一張，不提供匯出", async () => {
@@ -443,7 +610,7 @@ test("檔名相同的第二張地圖自動換一個工作區名稱", async () =>
   world.answers = {
     pick_path: () => "D:\\下載\\Sea Town.zip",
     import_map: (args) => { name = args.name ?? "sea-town"; return { job: "job-1" }; },
-    job_status: () => (taken.includes(name) ? { state: "failed", message: "", percent: 0, error: `工作區已經存在：D:\\地圖\\${name}` }
+    job_status: () => (taken.includes(name) ? { state: "failed", message: "", percent: 0, error: "句子可能會改", code: "workspace_exists", workspace: name }
       : { state: "done", message: "", percent: 100, result: { workspace: name, map_name: "海風小鎮", version: "1.21.4", total: 3, warnings: [] } }),
     select_workspace: (args) => { world.selected = args.name; world.workspaces = [workspace({ name: args.name })]; return { workspace: args.name }; },
   };
@@ -481,7 +648,7 @@ test("因為簡體字被退回時，確認用字正確就能保留", async () =>
   await wait(10);
   button("用字沒錯，照樣存檔").click();
   await wait(10);
-  expect(called("edit_text").at(-1)!.args).toEqual({ id: "t1", translation: "皇后", base_version: "v1", keep_simplified: true });
+  expect(called("edit_text").at(-1)!.args).toEqual({ id: "t1", translation: "皇后", base_version: "v1", keep_simplified: true, workspace: "map-1" });
   expect(document.querySelector("dialog")).toBeNull();
 
   // 其他原因不能略過。

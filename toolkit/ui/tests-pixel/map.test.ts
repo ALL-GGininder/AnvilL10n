@@ -2,18 +2,17 @@
 //
 // 只有 Windows 的選擇視窗和剪貼簿由測試代答，其他都經過主程式。`ANVILKIT_SHOTS` 是要留下截圖的資料夾。
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { PNG } from "pngjs";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { type Browser, type Page, openApp } from "./browser";
 import { writeFakeGame } from "./fake-game";
+import { Screen, alive, invoke, sleep } from "./screen";
 
 const root = resolve(import.meta.dirname, "../..");
 const cargo = (...args: string[]) => execFileSync("cargo", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "inherit"] });
-const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 let exe = "";
 /** 測試用的檔案都在這裡；路徑含中文與空白。 */
@@ -21,14 +20,13 @@ let base = "";
 /** 目前這種風格的檔案，和主程式要讀的遊戲資料夾。 */
 let files = "";
 let minecraft = "";
-let shots = "";
 
 /** 同一套測試在兩種風格各跑一次，不靠這台電腦有沒有裝遊戲。 */
 const STYLES = [["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]];
 const useStyle = (theme: string, group: string) => beforeAll(() => {
   files = join(base, `${theme} ${group}`);
   minecraft = join(files, "遊戲");
-  shots = theme;
+  Screen.shots = theme;
   mkdirSync(minecraft, { recursive: true });
   if (theme === "vanilla") writeFakeGame(minecraft);
 });
@@ -50,6 +48,9 @@ beforeAll(() => {
   mkdirSync(program);
   for (const name of ["anvilkit.exe", "WebView2Loader.dll"]) cpSync(join(built, name), join(program, name));
   exe = join(program, "anvilkit.exe");
+  // 開發版可以換掉內建的 component.lock.json，才裝得了假元件；`mcp map` 也要讀到同一份。
+  process.env.ANVILKIT_LOCK = join(base, "lock.json");
+  writeFileSync(process.env.ANVILKIT_LOCK, JSON.stringify({ name: "anvill10n", version: "1.0.0", protocol: 1, url: "", sha256: "", size: 0 }));
 }, 600_000);
 afterAll(async () => {
   for (let left = 20; left > 0; left--, await sleep(250)) {
@@ -98,86 +99,6 @@ class Agent {
     await ended;
   }
 }
-
-/** 在視窗裡操作，都用畫面上看得到的字找。 */
-class Screen {
-  /** 選擇視窗接下來要回答的路徑，和它被問過什麼。 */
-  picks: string[] = [];
-  asked: any[] = [];
-  #shots = 0;
-
-  constructor(readonly page: Page) {}
-
-  static async open(app: Browser): Promise<Screen> {
-    const screen = new Screen(app.page);
-    await screen.wait("視窗開啟", `document.querySelector("[role=tab]") !== null`);
-    await app.page.answerIpc("pick_path", ({ options }) => {
-      screen.asked.push(options);
-      return screen.picks.shift() ?? null;
-    });
-    // 不動使用者的剪貼簿。
-    await app.page.eval(`navigator.clipboard.writeText = async (text) => { window.copied = text; }`);
-    await app.page.eval(`document.querySelector("#tab-map").click()`);
-    return screen;
-  }
-
-  /** 等條件成立，回傳花了幾毫秒。 */
-  async wait(what: string, script: string, limit = 20_000): Promise<number> {
-    const from = performance.now();
-    while (!(await this.page.eval(script).catch(() => false))) {
-      if (performance.now() - from > limit) {
-        await this.shot("failed");
-        throw new Error(`等不到：${what}\n畫面上是：${await this.text()}`);
-      }
-      await sleep(25);
-    }
-    return performance.now() - from;
-  }
-
-  text = () => this.page.eval<string>(`(document.querySelector("dialog") ?? document.querySelector("#panel-map")).innerText`);
-  shows = (text: string, limit?: number) => this.wait(`「${text}」`, `document.body.textContent.includes(${JSON.stringify(text)})`, limit);
-  gone = (text: string) => this.wait(`「${text}」消失`, `!document.body.textContent.includes(${JSON.stringify(text)})`);
-
-  /** 按下畫面上的按鈕；有彈窗時只找彈窗裡的。 */
-  async click(label: string): Promise<void> {
-    const find = `[...(document.querySelector("dialog") ?? document).querySelectorAll("button")]
-      .find((b) => b.querySelector(".t")?.textContent === ${JSON.stringify(label)} && !b.disabled && b.offsetParent !== null)`;
-    await this.wait(`按鈕「${label}」`, `${find} !== undefined`);
-    await this.page.eval(`${find}.click()`);
-    await this.page.settle();
-  }
-
-  rows = () => this.page.eval<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll("#panel-map .kit-list .kit-tr")]
-    .map((row) => [row.children[1]?.textContent, row.children[2]?.querySelector("textarea")?.value ?? row.children[2]?.querySelector(".t")?.textContent]))`);
-
-  /** 用滑鼠點這一筆的譯文，開始編輯。 */
-  async edit(source: string): Promise<void> {
-    // 表格重新載入時，列已經在了，內容還沒到。
-    const find = `[...document.querySelectorAll("#panel-map .kit-list .kit-tr")].find((row) => row.children[1]?.textContent === ${JSON.stringify(source)})`;
-    await this.wait(`「${source}」這一列`, `${find} !== undefined`);
-    const at = await this.page.eval<{ x: number; y: number }>(`(() => {
-      const row = ${find};
-      row.scrollIntoView({ block: "center" });
-      const box = row.children[2].getBoundingClientRect();
-      return { x: box.left + 20, y: box.top + 8 };
-    })()`);
-    await this.page.mouse("mousePressed", at.x, at.y);
-    await this.page.mouse("mouseReleased", at.x, at.y);
-    await this.wait("編輯框", `document.activeElement?.matches(".kit-tr textarea")`);
-    await this.page.eval(`document.activeElement.select()`);
-  }
-
-  async shot(name: string): Promise<void> {
-    if (!process.env.ANVILKIT_SHOTS) return;
-    const folder = join(process.env.ANVILKIT_SHOTS, shots);
-    mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, `${String(++this.#shots).padStart(2, "0")}-${name}.png`), PNG.sync.write(await this.page.screenshot()));
-  }
-}
-
-/** 主程式的 command，和物品產生器用的是同一個。 */
-const invoke = (page: Page, command: string, args: object) =>
-  page.eval<any>(`window.__TAURI_INTERNALS__.invoke(${JSON.stringify(command)}, ${JSON.stringify(args)})`);
 
 /** 計畫 5.2 的範例與它在 26.4.1 的指令。 */
 const SWORD = {
@@ -252,7 +173,8 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     await screen.shows("抽取文字");
     await screen.shot("importing");
     await screen.shows("已翻好 0／8");
-    expect(Object.keys(await screen.rows())).toHaveLength(8);
+    // 第一次開啟時，上方的進度比表格早一點出現。
+    await expect.poll(async () => Object.keys(await screen.rows())).toHaveLength(8);
     await screen.shot("table");
   });
 
@@ -520,10 +442,6 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
   });
 });
 
-const alive = (pid: number) => {
-  try { process.kill(pid, 0); return true; } catch { return false; }
-};
-
 describe.each(STYLES)("元件有問題，%s 風格（%s）", (theme) => {
   useStyle(theme, "問題");
   const open = async (name: string, ...options: string[]) => {
@@ -609,8 +527,12 @@ describe.each(STYLES)("元件有問題，%s 風格（%s）", (theme) => {
   test("檔名相同的兩張地圖都能匯入；在背景建立時換地圖，不會匯出錯的；另一個視窗換地圖時不會寫錯", async () => {
     const { home, app, screen } = await open("兩張", "job_ms=700");
     const state = (name: string) => JSON.parse(readFileSync(join(home, "workspaces", name, "state.json"), "utf8"));
-    /** 和另一個視窗換地圖一樣，改的是共用的 selected.json。 */
-    const elsewhere = (name: string) => writeFileSync(join(home, "workspaces/selected.json"), JSON.stringify({ workspace: name }));
+    /** 和另一個視窗換地圖一樣，整份替換共用的 selected.json。 */
+    const elsewhere = (name: string) => {
+      const next = join(home, "workspaces/selected.next");
+      writeFileSync(next, JSON.stringify({ workspace: name }));
+      renameSync(next, join(home, "workspaces/selected.json"));
+    };
     try {
       await bring(screen, join(files, "甲/Sea Town.zip"), "Sea Town");
       await screen.click("換地圖");
@@ -689,7 +611,7 @@ describe.each(STYLES)("元件有問題，%s 風格（%s）", (theme) => {
   });
 
   test("還原換好譯文、成品卻被占用：說明原因，再建立一次就把還原做完", async () => {
-    const { home, app, screen } = await open("占用", "block_restore=true");
+    let { home, app, screen } = await open("占用", "block_restore=true");
     const state = () => JSON.parse(readFileSync(join(home, "workspaces/map-1/state.json"), "utf8"));
     try {
       const map = join(files, "占用.zip");
@@ -717,12 +639,19 @@ describe.each(STYLES)("元件有問題，%s 風格（%s）", (theme) => {
       await screen.click("還原");
       await screen.shows("舊的成品正被遊戲使用");
       await screen.click("關閉");
-      await screen.click("建立中文地圖");
+      await screen.shows("上次的還原還沒做完", 3000);
+      await app.close();
+
+      // 關掉主程式再開也會提醒，按下去就用當時選的項目做完。
+      app = await openApp(exe, { ANVILKIT_HOME: home, ANVILKIT_MINECRAFT: minecraft }, home);
+      screen = await Screen.open(app);
       await screen.shows("上次的還原還沒做完");
       await screen.shot("unfinished");
-      await screen.click("建立");
-      await screen.shows("建立中文地圖：完成");
+      await screen.click("做完還原");
+      await screen.shows("還原：完成");
       expect(state()).toMatchObject({ batches: [1, 2], restored: null });
+      await screen.click("關閉");
+      await screen.gone("上次的還原還沒做完");
       await generatorWorks(app.page);
     } finally {
       await app.stop();

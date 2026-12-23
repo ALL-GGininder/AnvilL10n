@@ -2,7 +2,7 @@
 import { type ComponentStatus, componentStatus, installComponent, pickPath } from "../../api";
 import * as kit from "../../kit";
 import { agentDialog } from "../agent";
-import { type Imported, type Stage, type Workspace, call, reason } from "./component";
+import { type Imported, type Stage, type Workspace, call, codeOf, reason } from "./component";
 import { failed, notice, runJob } from "./dialogs";
 import { settingsDialog } from "./settings";
 
@@ -15,11 +15,7 @@ type Source = ComponentStatus["sources"][number];
 
 const megabytes = (bytes: number) => `${Math.ceil(bytes / (1 << 20))} MB`;
 
-/** `problem` 是剛才發生的問題，例如元件啟動失敗。 */
-/** 元件用檔名當工作區的名稱，已經有的不能再用。 */
-const TAKEN = /^工作區已經存在：.*?([A-Za-z0-9_-]+)$/;
-
-/** 匯入地圖。名稱用過時在後面加上編號，檔名相同的第二張地圖才進得來。 */
+/** 匯入地圖。元件用檔名當工作區的名稱；用過時在後面加上編號，檔名相同的第二張地圖才進得來。 */
 async function importMap(path: string, pack: string | null): Promise<Imported> {
   const run = (name?: string) => runJob("匯入地圖", () => call("import_map", { path, ...(name ? { name } : {}), ...(pack ? { resource_pack: pack } : {}) }));
   let first: string | undefined;
@@ -27,13 +23,14 @@ async function importMap(path: string, pack: string | null): Promise<Imported> {
     try {
       return await run(first && `${first.slice(0, 60)}-${number - 1}`);
     } catch (error) {
-      const taken = TAKEN.exec(reason(error))?.[1];
+      const taken = codeOf(error) === "workspace_exists" ? (error as { workspace?: string }).workspace : undefined;
       if (!taken || number > 100) throw error;
       first ??= taken;
     }
   }
 }
 
+/** `problem` 是剛才發生的問題，例如元件啟動失敗。 */
 export const installPage = (status: ComponentStatus, onReady: () => void, problem?: string): Page => (panel, _tools, tab) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let left = false;
@@ -87,7 +84,7 @@ export const installPage = (status: ComponentStatus, onReady: () => void, proble
   };
   const verb = again ? "重新安裝" : "安裝";
   const label: Record<Source, string> = { download: verb, zip: `從本機壓縮檔${verb}`, folder: `從本機資料夾${verb}` };
-  const buttons = status.sources.map((source) => kit.button(label[source], () => void install(source), { tone: "primary" }));
+  const buttons = status.sources.map((source) => kit.button(label[source], () => void install(source), { tone: source === status.sources[0] ? "primary" : "normal" }));
   if (again) buttons.push(kit.button("再試一次", onReady));
 
   if (status.state === "installing") working(true);
@@ -97,6 +94,7 @@ export const installPage = (status: ComponentStatus, onReady: () => void, proble
     kit.text(again ? "地圖翻譯需要重新安裝" : "安裝地圖翻譯"),
     kit.text(`把英文地圖翻成繁體中文，可以自己翻，也可以交給你的 Agent。這個功能要另外安裝${size}。`, "soft", { wrap: true }),
     kit.text("安裝時可以先用物品產生器，它不受影響。", "muted", { wrap: true }),
+    ...(status.file ? [kit.text(`不能下載時，也可以從 ${status.page} 下載「${status.file}」，再從本機壓縮檔安裝。`, "muted", { wrap: true })] : []),
     said, bar, ...buttons, kit.button("連接 Agent", () => void agentDialog("map"))));
   return () => {
     left = true;

@@ -3,11 +3,11 @@ import { pickPath, testConnection } from "../../api";
 import * as kit from "../../kit";
 import { agentDialog } from "../agent";
 import {
-  type Action, type Filter, type NameItem, type Progress, type TextItem, type Workspace, call, isDown, reason, worded,
+  type Action, type Filter, type Leftover, type NameItem, type Progress, type TextItem, type Workspace, call, codeOf, isDown, isWrite, reason, worded,
 } from "./component";
 import {
   ask, buildDialog, builtDialog, checkedDialog, closeDialogs, conflictDialog, exportTable, exportedDialog, failed, importTable, movedDialog, notice,
-  rejectedDialog, runJob, snapshotsDialog,
+  rejectedDialog, runJob, runningJob, snapshotsDialog,
 } from "./dialogs";
 import { settingsDialog, tableFont } from "./settings";
 import type { Page } from "./start";
@@ -38,20 +38,28 @@ const textRow = (item: TextItem): Row => ({
   note: item.reason ? { kind: NOTES[item.status] ?? "info", text: worded(item.reason) } : undefined,
 });
 
-/** 全部讀完才換掉畫面，捲動時才不會看到空白。讀到一半有人改了就重讀。 */
-async function loadRows(view: View, query: string): Promise<Row[]> {
-  for (;;) {
+/**
+ * 讀到一半有人改了就重讀一次；大地圖讀一次要好幾秒，Agent 一直交回時不能沒完沒了，第二次就接著讀完，
+ * 下一秒會再更新（`progress` 的版本已經不同）。`onPart`：每多讀到一段就通知一次。
+ */
+async function loadRows(view: View, query: string, onPart: (rows: Row[]) => void): Promise<Row[]> {
+  for (let again = true; ; again = false) {
     const rows: Row[] = [];
+    const seen = new Set<string>();
+    let offset = 0;
     let revision: number | undefined;
     for (;;) {
-      const range = { query, offset: rows.length, limit: PAGE };
+      const range = { query, offset, limit: PAGE };
       const { total, items, revision: now } = view === "names"
         ? await call("list_names", range).then((answer) => ({ ...answer, revision: undefined, items: answer.items.map(nameRow) }))
         : await call("list_texts", { ...range, filter: view }).then((answer) => ({ ...answer, items: answer.items.map(textRow) }));
-      if (revision !== undefined && now !== revision) break;
+      if (again && revision !== undefined && now !== revision) break;
       revision = now;
-      rows.push(...items);
-      if (rows.length >= total || items.length === 0) return rows;
+      offset += items.length;
+      // 接著讀時，前面的列可能往後移，同一筆會再出現一次。
+      rows.push(...items.filter(({ id }) => !seen.has(id) && seen.add(id)));
+      if (offset >= total || items.length === 0) return rows;
+      onPart(rows);
     }
   }
 }
@@ -71,12 +79,11 @@ export interface ScreenActions {
   onInstall(problem: string): void;
 }
 
-/** 上次還原只換好譯文、成品還沒換上的工作區。關掉程式就忘了也沒關係：全選時本來就由元件決定。 */
-const unfinished = new Set<string>();
-
 export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel, tools) => {
   let rows: Row[] = [];
   let progress: Progress | null = null;
+  /** 最近一次問到的；和其他進度分開記，因為它變的時候版本不一定會變。 */
+  let restoring: Progress["unfinished_restore"] = null;
   let view: View = "all";
   let query = "";
   let left = false;
@@ -84,11 +91,16 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
   const file = fileName(map.map_name);
 
   /**
-   * 工具一律作用在目前選取的地圖，另一個視窗也可以換掉它，所以每次先確認還是這一張。
-   * 確認和動作之間仍有極短的空檔，要由元件核對才能完全排除。
+   * 工具一律作用在目前選取的地圖，另一個視窗也可以換掉它，所以每次都要確認還是這一張。
+   * 寫入時由元件核對，才不會在確認之後、寫入之前被換掉；只是讀取的先問一次就好。
    */
   const here: typeof call = async (tool, args) => {
-    if (left || (await call("progress", {})).workspace !== map.name) throw new Moved(`已經換成別張地圖，沒有對「${map.map_name}」做任何改變。請換回來再試一次。`);
+    const moved = () => new Moved(`已經換成別張地圖，沒有對「${map.map_name}」做任何改變。請換回來再試一次。`);
+    if (left) throw moved();
+    if (isWrite(tool)) {
+      return call(tool, { ...args, workspace: map.name }).catch((error) => { throw codeOf(error) === "workspace_changed" ? moved() : error; });
+    }
+    if ((await call("progress", {})).workspace !== map.name) throw moved();
     return call(tool, args);
   };
 
@@ -118,7 +130,13 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
   let turn = 0;
   const load = async () => {
     const mine = ++turn;
-    const next = await loadRows(view, query);
+    // 平常全部讀完才換掉畫面，捲動時才不會看到空白；還沒有東西可看時，大地圖要讀好幾秒，讀到多少先顯示多少。
+    const blank = rows.length === 0;
+    const next = await loadRows(view, query, (part) => {
+      if (!blank || mine !== turn || left) return;
+      rows = [...part];
+      table.refresh(rows.length);
+    });
     if (mine !== turn || left) return;
     rows = next;
     table.refresh(rows.length);
@@ -138,9 +156,12 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
       trouble.replaceChildren();
       // Agent 之外，另一個視窗也可能換了地圖。
       if (now.workspace !== map.name) return moved();
+      restoring = now.unfinished_restore;
+      drawRestoring();
       const before = progress;
       if (before?.revision === now.revision) return;
-      // 先讀文字再換上方的數字，兩邊才會一致。讀取失敗時不記下，下次會再讀。
+      // 先讀文字再換上方的數字，兩邊才會一致；第一次沒有舊的數字，先顯示。讀取失敗時不記下，下次會再讀。
+      if (!before) drawProgress(now);
       await load();
       if (left) return;
       progress = now;
@@ -151,17 +172,35 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     }
   };
   const moved = () => {
-    // 正在打的字先交出來，才不會跟著表格消失。
-    if (table.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
-    const unsaved = closeDialogs();
+    leave();
     actions.onRestart();
     kit.toast("換了地圖", "另一個視窗換成了別張地圖，這裡也跟著換。");
-    for (const one of unsaved) movedDialog(map.map_name, one);
+  };
+  /** 還原沒做完時提醒，關掉主程式再開也看得到。 */
+  const reminder = kit.el("div");
+  let reminded = "null";
+  const drawRestoring = () => {
+    // 還原正在執行時也會有這個值，這時不是沒做完。
+    const shown = runningJob() ? null : restoring;
+    if (JSON.stringify(shown) === reminded) return;
+    reminded = JSON.stringify(shown);
+    reminder.replaceChildren(...(shown === null ? [] : [kit.row(...(shown.batches
+      ? [kit.message("warning", "上次的還原還沒做完：譯文換回去了，中文地圖還是舊的。"), kit.spacer(), kit.button("做完還原", () => void built("還原", () => here("build", {})))]
+      : [kit.message("warning", "上次的還原沒有做完，用的那份紀錄也損壞了。請另選一份還原。"), kit.spacer(), kit.button("選一份還原", restore)]))]));
   };
   const announce = (before: Progress, now: Progress) => {
     const good = now.counts.translated - before.counts.translated;
     const bad = now.counts.failed - before.counts.failed;
     if (good > 0 || bad > 0) kit.toast("Agent 交回譯文", [...(good > 0 ? [`${good} 筆合格`] : []), ...(bad > 0 ? [`${bad} 筆不合格`] : [])].join("，"));
+  };
+  /** 不管為什麼離開，還沒存檔的字都留給使用者複製。 */
+  const leave = () => {
+    if (left) return;
+    left = true;
+    clearTimeout(timer);
+    // 正在打的字先交出來，才不會跟著表格消失；`left` 已經是真的，不會寫進去。
+    if (table.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    for (const one of closeDialogs()) movedDialog(map.map_name, one);
   };
   const report = (error: unknown) => {
     if (!isDown(error)) return actions.onRestart();
@@ -281,14 +320,12 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
       failed("地圖沒有匯出", error);
     }
   };
-  /** 回傳有沒有做完。 */
-  const built = async (title: string, start: () => ReturnType<typeof call<"build">>): Promise<boolean> => {
-    let finished = false;
+  const built = async (title: string, start: () => ReturnType<typeof call<"build">>): Promise<void> => {
     try {
-      const result = await runJob(title, start, "原來的中文地圖沒有改變。");
-      finished = true;
-      unfinished.delete(map.name);
-      const leftovers = left ? null : await here("check", {}).then((found) => found.leftovers).catch(() => null);
+      let leftovers: Leftover[] | null = null;
+      // 大地圖要找好幾秒，所以進度留在畫面上。找不到清單不影響已經做好的成品。
+      const list = async () => { leftovers = left ? null : await here("check", {}).then((found) => found.leftovers).catch(() => null); };
+      const result = await runJob(title, start, "原來的中文地圖沒有改變。", { step: "整理殘留英文清單", run: list });
       // 已經換到別張地圖：匯出會變成那一張，所以只通知。
       if (left) kit.toast(`${title}：完成`, `「${map.map_name}」已經做好，換回這張地圖就可以匯出。`, 10);
       else builtDialog(`${title}：完成`, result, leftovers, () => void exportMap());
@@ -296,9 +333,8 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
       failed(left ? `「${map.map_name}」${title}：沒有完成` : `${title}：沒有完成`, error);
     }
     await refresh();
-    return finished;
   };
-  const build = () => buildDialog(progress ? progress.counts.total - progress.counts.translated : 0, unfinished.has(map.name),
+  const build = () => buildDialog(progress ? progress.counts.total - progress.counts.translated : 0, Boolean(restoring?.batches),
     (batches) => void built("建立中文地圖", () => here("build", batches ? { batches } : {})));
   const check = () => void act("沒有檢查", async () => {
     const result = await here("check", {});
@@ -313,11 +349,7 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
   const restore = () => void act("不能還原", async () => {
     const { snapshots } = await here("list_snapshots", {});
     if (left) return;
-    snapshotsDialog(snapshots, async ({ id }) => {
-      const before = progress?.revision;
-      // 失敗時譯文可能已經換好、只差成品（版本有變），之後要從「建立中文地圖」把它做完。
-      if (!(await built("還原", () => here("restore", { id }))) && progress?.revision !== before) unfinished.add(map.name);
-    });
+    snapshotsDialog(snapshots, ({ id }) => void built("還原", () => here("restore", { id })));
   });
 
   // ---------- 版面 ----------
@@ -330,7 +362,7 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     kit.button("換地圖", actions.onChoose), kit.button("匯出地圖", () => void exportMap()),
     kit.button("設定", () => void settingsDialog(actions.onRestart, table.setFont)));
   panel.replaceChildren(kit.screen({
-    header: kit.stack(kit.row(map.map_name, kit.stack(done, bar)), next, trouble),
+    header: kit.stack(kit.row(map.map_name, kit.stack(done, bar)), next, reminder, trouble),
     left: kit.panel("menu", search, filters, everything, kit.spacer(),
       kit.button("匯出表格", () => void act("表格沒有匯出", () => exportTable(file, here))),
       kit.button("匯入表格", () => void act("表格沒有匯入", () => importTable(here, () => left, () => void refresh()))),
@@ -341,9 +373,5 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
   }));
   drawButtons();
   void poll();
-  return () => {
-    left = true;
-    clearTimeout(timer);
-    closeDialogs();
-  };
+  return leave;
 };

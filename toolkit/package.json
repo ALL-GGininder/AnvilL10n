@@ -8,6 +8,7 @@
     "dev:ui": "vite ui",
     "build": "tauri build --no-bundle",
     "build:ui": "tsc -p ui && vite build ui",
+    "check:lock": "node scripts/check-lock.mjs",
     "pack": "node scripts/pack.mjs",
     "gallery": "node scripts/gallery.mjs",
     "test": "tsc -p ui && vitest run --root ui",
@@ -15,6 +16,7 @@
     "test:app": "vitest run --config ui/app.config.ts --silent=false"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@tauri-apps/cli": "2.13.1",
     "@types/pngjs": "6.0.5",
     "happy-dom": "21.0.4",

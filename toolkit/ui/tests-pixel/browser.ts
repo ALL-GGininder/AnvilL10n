@@ -164,13 +164,18 @@ export class Page {
 
 export interface Browser {
   page: Page;
+  pid: number;
   /** 關閉視窗，等程式自己結束。 */
   close(): Promise<void>;
   /** 關閉，並刪掉它的暫存資料夾。 */
   stop(): Promise<void>;
 }
 
-const closeEdge = (child: ChildProcess, page: Page) => close(child, page, () => page.send("Browser.close").catch(() => {}));
+/** 啟動的程序常常把工作交給另一個 Edge 就先結束，所以不能看它還在不在，一律從連線要求關閉。 */
+async function closeEdge(child: ChildProcess, page: Page): Promise<void> {
+  await Promise.race([page.send("Browser.close").catch(() => {}), sleep(5000)]);
+  await close(child, page, () => {});
+}
 /** 和按視窗的關閉鈕一樣（WM_CLOSE）。不加 /F，主程式才會走正常的結束流程。 */
 const closeApp = (child: ChildProcess, page: Page) => close(child, page, () => execFile("taskkill", ["/PID", String(child.pid)], () => {}));
 
@@ -208,7 +213,7 @@ export async function openEdge(zoom = 1): Promise<Browser> {
     "--remote-debugging-port=0", `--force-device-scale-factor=${zoom}`, `--user-data-dir=${folder}`, "about:blank",
   ], { stdio: "ignore" });
   const page = await Page.connect(join(folder, "DevToolsActivePort"));
-  return { page, close: () => closeEdge(child, page), stop: () => stop(closeEdge(child, page), folder) };
+  return { page, pid: child.pid!, close: () => closeEdge(child, page), stop: () => stop(closeEdge(child, page), folder) };
 }
 
 /** 開啟主程式的視窗。沒有打包介面的開發版會連到開發伺服器。`folder` 是它的資料夾，結束時會刪掉。 */
@@ -216,5 +221,5 @@ export async function openApp(exe: string, env: Record<string, string> = {}, fol
   const child = spawn(exe, [], { stdio: "ignore", env: { ...process.env, ANVILKIT_HOME: folder, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=0", ...env } });
   // 連不上時也要關掉，不留下沒人管的視窗。
   const page = await Page.connect(join(folder, "webview/EBWebView/DevToolsActivePort")).catch((error) => { child.kill(); throw error; });
-  return { page, close: () => closeApp(child, page), stop: () => stop(closeApp(child, page), folder) };
+  return { page, pid: child.pid!, close: () => closeApp(child, page), stop: () => stop(closeApp(child, page), folder) };
 }

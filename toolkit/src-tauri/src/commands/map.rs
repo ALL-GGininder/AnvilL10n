@@ -35,6 +35,9 @@ pub struct ComponentStatus {
     state: &'static str,
     version: &'static str,
     size: u64,
+    /// 發佈的檔名與網頁；測試版是空字串。
+    file: &'static str,
+    page: String,
     sources: &'static [&'static str],
     message: Option<String>,
     percent: Option<u8>,
@@ -49,9 +52,18 @@ pub fn component_status(home: State<'_, Home>, installing: State<'_, Installing>
         (None, Err(ComponentError::NotInstalled)) => ("missing", failure, None),
         (None, Err(reason)) => ("broken", failure.or_else(|| Some(reason.to_string())), None),
     };
-    // 測試版還沒有下載網址，改從本機安裝；正式版沒有這個選項（計畫 3.2）。
-    let sources = if LOCK.url.is_empty() { &["zip", "folder"][..] } else { &["download"] };
-    ComponentStatus { state, version: &LOCK.version, size: LOCK.size, sources, message, percent }
+    // 發佈版也可以選自己下載的 zip（連不上網路，或還沒公開時），但只收內容和發佈的相同的那一個。
+    let sources = if LOCK.url.is_empty() { &["zip", "folder"] } else { &["download", "zip"] };
+    ComponentStatus {
+        state,
+        version: &LOCK.version,
+        size: LOCK.size,
+        file: LOCK.file_name(),
+        page: LOCK.page(),
+        sources,
+        message,
+        percent,
+    }
 }
 
 #[tauri::command]

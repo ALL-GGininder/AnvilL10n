@@ -27,11 +27,21 @@ pub use settings::{Scale, Settings, TableFont, check_writable};
 /// 測試與開發用：換掉 `%LOCALAPPDATA%\AnvilKit`。
 pub const HOME_ENV: &str = "ANVILKIT_HOME";
 
+/// 只有開發版（debug）認得：改用另一份 `component.lock.json`，測試才能裝假元件、從本機的伺服器下載。
+/// 發佈版只從內建的網址下載，`npm run pack` 會檢查執行檔裡沒有這個名稱。
+#[cfg(debug_assertions)]
+pub const LOCK_ENV: &str = "ANVILKIT_LOCK";
+
 /// 主程式沒有主控台，啟動子程序時不加這個旗標會跳出黑色視窗。
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 主程式固定要用的元件版本（計畫 3.2）。
 pub static LOCK: LazyLock<Lock> = LazyLock::new(|| {
+    #[cfg(debug_assertions)]
+    if let Some(path) = std::env::var_os(LOCK_ENV) {
+        let text = std::fs::read(path).expect("讀不到 ANVILKIT_LOCK 指定的檔案");
+        return serde_json::from_slice(&text).expect("ANVILKIT_LOCK 指定的檔案格式錯誤");
+    }
     serde_json::from_str(include_str!("../../../component.lock.json")).expect("component.lock.json 格式錯誤")
 });
 
@@ -41,10 +51,23 @@ pub struct Lock {
     pub name: String,
     pub version: String,
     pub protocol: u32,
-    /// 發佈前是空字串（J4 寫入）。
+    /// 空字串代表測試版：不能下載，改從本機的 zip 或資料夾安裝。
     pub url: String,
+    /// 空字串時不核對整個 zip，只逐檔核對 `component.json`。
     pub sha256: String,
     pub size: u64,
+}
+
+impl Lock {
+    /// 發佈的檔名，例如 `anvill10n-component-1.0.0.zip`。
+    pub fn file_name(&self) -> &str {
+        self.url.rsplit('/').next().unwrap_or_default()
+    }
+
+    /// 可以用瀏覽器開啟的發佈頁（GitHub 的寫法）。
+    pub fn page(&self) -> String {
+        self.url.rsplit_once('/').map(|(folder, _)| folder.replace("/download/", "/tag/")).unwrap_or_default()
+    }
 }
 
 /// 元件資料夾裡的 `component.json`。
@@ -223,6 +246,10 @@ mod tests {
     #[test]
     fn embedded_lock_is_valid() {
         assert_eq!((LOCK.name.as_str(), LOCK.protocol), ("anvill10n", 1));
+        // 和 dist/ 裡的 zip 是否相同，由 `npm run check:lock` 核對。
+        assert!(LOCK.url.starts_with("https://") && LOCK.file_name().contains(&LOCK.version), "{}", LOCK.url);
+        assert_eq!(LOCK.page(), format!("https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v{}", LOCK.version));
+        assert!(LOCK.sha256.len() == 64 && LOCK.sha256.bytes().all(|b| b.is_ascii_hexdigit()) && LOCK.size > 0);
     }
 
     #[test]

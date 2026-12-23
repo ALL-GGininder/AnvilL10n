@@ -39,9 +39,9 @@ export function closeDialogs(): Unsaved[] {
   });
 }
 
-/** 另一個視窗換了地圖，這一筆不能存。把打好的字留給使用者複製。 */
+/** 離開了這張地圖，這一筆不能存。把打好的字留給使用者複製。 */
 export function movedDialog(map: string, { source, text }: Unsaved): void {
-  notice("這一筆還沒有存檔", kit.message("warning", `另一個視窗換成了別張地圖，所以沒有寫入。請先複製，換回「${map}」後再貼上。`),
+  notice("這一筆還沒有存檔", kit.message("warning", `地圖換成了別張，或剛才重新載入，所以沒有寫入。請先複製，回到「${map}」後再貼上。`),
     kit.text(`原文：${source}`, "soft", { wrap: true }),
     kit.scrollArea("你的譯文", kit.textArea(text, () => {}, { label: "你的譯文", font: "system", readOnly: true, rows: 3 })));
 }
@@ -57,29 +57,60 @@ const listed = (label: string, lines: string[], tone: kit.Tone = "soft"): HTMLEl
   kit.scrollArea(label, ...lines.slice(0, LISTED).map((line) => kit.text(line, tone, { wrap: true })),
     ...(lines.length > LISTED ? [kit.text(`還有 ${lines.length - LISTED} 項。`, "muted")] : []));
 
+/** 做了幾秒才開始顯示時間；很快做完的不必。 */
+const SHOW_SECONDS = 3;
+
 let working: string | null = null;
+let showJob: (label: string | null, percent?: number) => void = () => {};
+/** 背景工作的進度也顯示在頁籤上，彈窗關掉或切到別的工具時還看得到。`null` 是做完了。 */
+export const watchJobs = (show: typeof showJob): void => { showJob = show; };
 /** 正在做的背景工作，例如「建立中文地圖」。 */
 export const runningJob = (): string | null => working;
 
-/** 等背景工作做完，期間顯示進度。關掉視窗不會停止工作。`kept` 說明中途停止時，原來的東西怎麼樣了。 */
-export async function runJob<Result>(title: string, start: () => Promise<Job<Result>>, kept = ""): Promise<Result> {
+/**
+ * 等背景工作做完，期間顯示進度。關掉視窗不會停止工作。`kept` 說明中途停止時，原來的東西怎麼樣了。
+ * `after` 是做完之後、顯示結果之前還要等的事，也算在進度裡。
+ */
+export async function runJob<Result>(title: string, start: () => Promise<Job<Result>>, kept = "", after?: { step: string; run: () => Promise<void> }): Promise<Result> {
   const said = kit.text("準備中", "soft", { wrap: true });
   const bar = kit.progress(title, 0);
   const box: HTMLDialogElement = mapDialog({ title, body: [said, bar], actions: [kit.button("在背景繼續", () => box.close())] });
-  let mine = false;
+  // 元件一次只做一件；已經有別的在做時，這次會被拒絕，不能把它的記號清掉。
+  let mine = working === null;
+  working ??= title;
+  const from = performance.now();
+  let step = "準備中";
+  // 一個步驟可能要幾十秒，時間會動才看得出沒有當掉。
+  const draw = () => {
+    const seconds = Math.floor((performance.now() - from) / 1000);
+    kit.setText(said, seconds < SHOW_SECONDS ? step : `${step}（已經 ${seconds} 秒）`);
+  };
+  const ticking = setInterval(draw, 1000);
   try {
     const job = await start();
     mine = true;
     working = title;
-    return await finish(job, (message, percent) => {
-      kit.setText(said, message);
+    const show = (message: string, percent: number) => {
+      step = message;
+      draw();
       bar.value = percent;
-    });
+      showJob(title, percent);
+    };
+    const result = await finish(job, show);
+    if (after) {
+      show(after.step, 99);
+      await after.run();
+    }
+    return result;
   } catch (error) {
     if (error instanceof Interrupted) throw new Error(`地圖翻譯做到一半停止了，這次沒有完成。${kept}請再做一次「${title}」。`);
     throw error;
   } finally {
-    if (mine) working = null;
+    clearInterval(ticking);
+    if (mine) {
+      working = null;
+      showJob(null);
+    }
     box.close();
   }
 }

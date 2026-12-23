@@ -166,15 +166,27 @@ export interface ComponentStatus {
   /** 主程式固定要用的版本，以及下載大小（位元組）。 */
   version: string;
   size: number;
-  /** 測試版從本機的 zip 或資料夾安裝；正式版只能下載。 */
+  /** 發佈的檔名與網頁；測試版是空字串。 */
+  file: string;
+  page: string;
+  /** 測試版從本機的 zip 或資料夾安裝；發佈版可以下載，或選自己下載的那個 zip。 */
   sources: ("download" | "zip" | "folder")[];
   /** 安裝中：正在做什麼。`missing`、`broken`：上次失敗或不能用的原因與下一步。 */
   message?: string;
   percent?: number;
 }
 
+/** 固定的錯誤代碼（介面規格第 3 節）。句子可能會改，程式只看代碼。 */
+export type ErrorCode = "workspace_exists" | "workspace_changed";
+
 /** 元件的錯誤。`tool` 是工具說明的原因，可以再試；`component` 是元件沒有安裝、當掉或啟動失敗。 */
-export interface ComponentError { kind: "tool" | "component"; message: string }
+export interface ComponentError {
+  kind: "tool" | "component";
+  message: string;
+  /** 大多數錯誤沒有。`workspace` 是和它有關的工作區。 */
+  code?: ErrorCode;
+  workspace?: string;
+}
 
 export interface Settings {
   /** 使用者指定的遊戲資料夾；`null` 是自動尋找。 */

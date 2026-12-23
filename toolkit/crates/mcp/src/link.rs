@@ -124,17 +124,35 @@ async fn last_line(log: JoinHandle<Option<String>>) -> Option<String> {
 
 /// 呼叫工具的錯誤，介面依 `kind` 決定要怎麼顯示。
 #[derive(Debug, Serialize)]
-#[serde(tag = "kind", content = "message", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CallError {
     /// 工具拒絕這次操作，文字說明原因和下一步。
-    Tool(String),
+    Tool {
+        message: String,
+        /// 固定的錯誤代碼，與和它有關的工作區（介面規格第 3 節）；大多數錯誤沒有。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
+    },
     /// 元件沒有安裝、當掉或啟動失敗。
-    Component(String),
+    Component { message: String },
+}
+
+impl CallError {
+    fn component(message: impl Into<String>) -> Self {
+        Self::Component { message: message.into() }
+    }
+
+    fn refused(result: &CallToolResult) -> Self {
+        let detail = |key: &str| Some(result.structured_content.as_ref()?[key].as_str()?.to_owned());
+        Self::Tool { message: text_of(result), code: detail("code"), workspace: detail("workspace") }
+    }
 }
 
 impl fmt::Display for CallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (Self::Tool(message) | Self::Component(message)) = self;
+        let (Self::Tool { message, .. } | Self::Component { message }) = self;
         f.write_str(message)
     }
 }
@@ -176,27 +194,29 @@ impl Session {
 
     /// 呼叫工具，成功時是它回傳的 JSON 物件。
     pub async fn call(&self, tool: String, arguments: JsonObject) -> Result<Value, CallError> {
-        let link = self.link().await.map_err(|e| CallError::Component(e.to_string()))?;
+        let link = self.link().await.map_err(|e| CallError::component(e.to_string()))?;
         let mut request = CallToolRequestParams::new(tool);
         request.arguments = Some(arguments);
         let Ok(answer) = timeout(CALL_LIMIT, link.call(request)).await else {
             link.close().await;
-            return Err(CallError::Component(format!(
+            return Err(CallError::component(format!(
                 "地圖翻譯 {} 秒沒有回應，已經停止它。請再試一次。",
                 CALL_LIMIT.as_secs()
             )));
         };
         let result = answer.map_err(|e| match e {
-            ServiceError::McpError(e) => CallError::Tool(e.message.into_owned()),
+            ServiceError::McpError(e) => {
+                CallError::Tool { message: e.message.into_owned(), code: None, workspace: None }
+            }
             e => {
                 eprintln!("呼叫地圖翻譯失敗：{e}");
-                CallError::Component(STOPPED.into())
+                CallError::component(STOPPED)
             }
         })?;
         if result.is_error == Some(true) {
-            return Err(CallError::Tool(text_of(&result)));
+            return Err(CallError::refused(&result));
         }
-        result.structured_content.ok_or_else(|| CallError::Component("地圖翻譯的回答看不懂。請重新安裝。".into()))
+        result.structured_content.ok_or_else(|| CallError::component("地圖翻譯的回答看不懂。請重新安裝。"))
     }
 
     /// 結束元件；下次呼叫會再啟動。

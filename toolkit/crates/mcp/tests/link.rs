@@ -35,7 +35,7 @@ async fn call(session: &Session, tool: &str, arguments: Value) -> Result<Value, 
 
 fn component_error(result: Result<Value, CallError>) -> String {
     match result {
-        Err(CallError::Component(message)) => message,
+        Err(CallError::Component { message }) => message,
         other => panic!("應該是元件的錯誤：{other:?}"),
     }
 }
@@ -49,8 +49,28 @@ async fn calls_tools_and_keeps_the_process() {
     assert_eq!(first["pid"], again["pid"]);
 
     let refused = call(&session, "progress", json!({})).await.unwrap_err();
-    assert!(matches!(&refused, CallError::Tool(m) if m.contains("請先在工具包裡選一張地圖")), "{refused:?}");
-    assert_eq!(serde_json::to_value(&refused).unwrap()["kind"], "tool");
+    let message = refused.to_string();
+    assert!(message.contains("請先在工具包裡選一張地圖"), "{message}");
+    assert_eq!(serde_json::to_value(&refused).unwrap(), json!({"kind": "tool", "message": message}));
+    session.close().await;
+}
+
+/// 固定的錯誤代碼要交給介面，介面不解讀句子。
+#[tokio::test]
+async fn passes_on_the_error_code() {
+    let (dir, home, session) = start(Package::new("1.0.0", 1));
+    let map = dir.path().join("Sea Town");
+    std::fs::create_dir(&map).unwrap();
+    call(&session, "import_map", json!({"path": map})).await.unwrap();
+    let begin = Instant::now();
+    while !home.workspaces().join("sea-town/state.json").exists() {
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    call(&session, "select_workspace", json!({"name": "sea-town"})).await.unwrap();
+    let refused = call(&session, "confirm_names", json!({"all": true, "workspace": "other"})).await.unwrap_err();
+    let shown = serde_json::to_value(&refused).unwrap();
+    assert_eq!((&shown["code"], &shown["workspace"]), (&json!("workspace_changed"), &json!("sea-town")), "{shown}");
     session.close().await;
 }
 

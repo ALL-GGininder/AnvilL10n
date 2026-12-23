@@ -4,7 +4,7 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -12,7 +12,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, GetDiskFreeSpaceExW};
 use zip::ZipArchive;
 
 use crate::download::{download, wide};
@@ -30,6 +30,13 @@ pub enum InstallError {
         free: u64,
     },
     Download(String),
+    /// 網址上沒有這個檔案；內容是檔名。
+    NotPublished(String),
+    /// 本機的檔案不是這一版發佈的那一個。
+    OtherFile {
+        name: String,
+        wanted: String,
+    },
     /// 內容和記錄的 SHA-256 不同；內容是哪個檔案。
     WrongHash(String),
     /// 少了檔案、`component.json` 損壞、版本或協定不合。
@@ -54,6 +61,14 @@ impl fmt::Display for InstallError {
                 free / (1 << 20)
             ),
             Self::Download(reason) => write!(f, "下載沒有完成（{reason}）。請確認網路連線後再按一次安裝。"),
+            Self::NotPublished(name) => write!(
+                f,
+                "發佈頁上找不到「{name}」（伺服器回應 404），可能還沒公開或已經移走。請晚一點再試；已經有這個檔案時，可以從本機壓縮檔安裝。"
+            ),
+            Self::OtherFile { name, wanted } => write!(
+                f,
+                "「{name}」和這一版需要的檔案不同，可能是別的版本，或下載不完整，所以沒有安裝。請選從發佈頁下載的「{wanted}」。"
+            ),
             Self::WrongHash(name) => {
                 write!(f, "「{name}」的內容和發佈的不同，可能下載不完整或被改過，所以沒有安裝。請再安裝一次。")
             }
@@ -78,7 +93,7 @@ type Result<T> = std::result::Result<T, InstallError>;
 pub enum Source<'a> {
     /// 主程式內建的網址。
     Download,
-    /// 本機的元件資料夾或 zip（測試版用）。
+    /// 本機的 zip；發佈版只收內容和 `Lock::sha256` 相同的那一個。測試版也可以是資料夾。
     Local(&'a Path),
 }
 
@@ -104,12 +119,10 @@ impl<'a> Installer<'a> {
         let work = Work::new(&components)?;
         let ready = work.0.join("ready");
         match source {
-            Source::Local(path) if path.is_dir() => self.unpack(&mut Folder(path), &ready, 0)?,
-            Source::Local(path) => {
-                let file = File::open(path)
-                    .map_err(|e| InstallError::Unusable(format!("打不開「{}」（{e}）", path.display())))?;
-                self.unpack(&mut Archive::open(file)?, &ready, 0)?;
+            Source::Local(path) if path.is_dir() && self.lock.sha256.is_empty() => {
+                self.unpack(&mut Folder(path), &ready, 0)?;
             }
+            Source::Local(path) => self.unpack(&mut Archive::open(self.open_local(path)?)?, &ready, 0)?,
             Source::Download => {
                 let file = work.0.join("download.zip");
                 self.fetch(&file)?;
@@ -119,6 +132,27 @@ impl<'a> Installer<'a> {
         }
         (self.report)("完成安裝", 99);
         self.swap(&ready, &components)
+    }
+
+    /// 打開本機的 zip，並確認它就是發佈的那一個。安裝期間別的程式不能改它。
+    fn open_local(&self, path: &Path) -> Result<File> {
+        let shown = |e: io::Error| InstallError::Unusable(format!("打不開「{}」（{e}）", path.display()));
+        let mut file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(path).map_err(shown)?;
+        if self.lock.sha256.is_empty() {
+            return Ok(file);
+        }
+        (self.report)("正在核對", 0);
+        let mut hash = Hashing::new(io::sink());
+        // 大小不同就不必讀完。
+        if file.metadata().map_err(shown)?.len() == self.lock.size {
+            io::copy(&mut file, &mut hash).map_err(shown)?;
+        }
+        if hash.finish() != self.lock.sha256.to_lowercase() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            return Err(InstallError::OtherFile { name, wanted: self.lock.file_name().into() });
+        }
+        file.rewind().map_err(shown)?;
+        Ok(file)
     }
 
     fn fetch(&self, file: &Path) -> Result<()> {
@@ -133,6 +167,7 @@ impl<'a> Installer<'a> {
         report(0);
         let received = download(url, &mut out, *size, &report).map_err(|e| match e.kind() {
             io::ErrorKind::StorageFull => write_error(e),
+            io::ErrorKind::NotFound => InstallError::NotPublished(self.lock.file_name().into()),
             _ => InstallError::Download(e.to_string()),
         })?;
         if received != *size {
