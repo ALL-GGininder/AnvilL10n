@@ -155,9 +155,33 @@ py -3.14 scripts\setup_dev.py
 .venv\Scripts\python.exe -m pytest -q -m server -rs
 ```
 
+## 打包成元件
+
+工具包使用的是打包好的元件，不需要安裝 Python 或 Git。一個指令就能重做，結果在 `dist/`（不進版控）：
+
+```powershell
+.venv\Scripts\python.exe tools\package.py
+```
+
+| 產物 | 內容 |
+| :-- | :-- |
+| `dist/anvill10n-component/` | 元件資料夾；`component.json` 列出每個檔案的 SHA-256，`licenses/` 是第三方授權 |
+| `dist/anvill10n-component-<版本>.zip` | 同樣的內容，發佈用 |
+| `dist/component.lock.json` | zip 的大小與 SHA-256，格式和 `toolkit/component.lock.json` 相同；網址要在發佈後填入 |
+
+- 用 PyInstaller 的資料夾模式。原始碼與套件相同時，每次做出來的檔案都相同。
+- 不包含選配的 Gemini、測試工具與 numpy。程式不使用 Git。
+- 做完會檢查：檔案只來自本專案、`.venv` 與 Python，每個套件都有授權文字，沒有本機的路徑或使用者名稱。有一項不對就失敗。
+- **公開散佈前要加上 `--release`**。有些套件把別人的程式庫編進 `.pyd`，它們的授權文字放在 `tools/licenses/static/<名稱>.txt`；沒有 `--release` 時只列出還缺的，加上後有缺就失敗，不產生 zip。
+- 換元件版本時，改 `src/anvill10n/__init__.py` 和 `pyproject.toml` 的版本。
+
+執行檔沒有簽章，**有些防毒軟體會擋下剛做好的程式**（例如從 PowerShell 啟動時出現「存取被拒」），這時可以改從命令提示字元啟動。
+
+元件的指令和原始碼執行相同，例如 `dist\anvill10n-component\anvill10n-component.exe scan 地圖.zip`。驗收方法見 [A4 驗收](docs/acceptance/A4.md)。
+
 ## 第三方元件
 
-直接使用的套件列在 `pyproject.toml`，完整的鎖定版本在 `requirements.lock`。表格與簡體字規則用到：
+直接使用的套件列在 `pyproject.toml`，完整的鎖定版本在 `requirements.lock`（numpy 只有測試使用）。打包好的元件裡，`licenses/README.txt` 列出所有第三方程式與授權。表格與簡體字規則用到：
 
 | 名稱 | 版本 | 授權 | 用途 |
 | :-- | :-- | :-- | :-- |

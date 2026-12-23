@@ -176,6 +176,13 @@ def render(workspace: Path, font: str) -> list[PictureItem]:
         blocks = [
             (Block(tuple(text.box), text.line_height, text.centered), text.translation) for text in texts
         ]  # fmt: skip
+        for number, (block, _) in enumerate(blocks, 1):
+            left, top, right, bottom = block.box
+            if not (max(left, 0) < min(right, original.width) and max(top, 0) < min(bottom, original.height)):
+                raise WorkspaceError(
+                    f"{item.file} 第 {number} 段的 box {list(block.box)} 不在圖片裡（{original.width}×{original.height}），"
+                    "請修改 pictures.json 再執行一次"
+                )
         candidate, crowded = redraw(original, blocks, font)
         item.warning = None
         if crowded:

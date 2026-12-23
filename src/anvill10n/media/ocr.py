@@ -11,7 +11,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-import numpy
 from PIL import Image, ImageOps
 
 SCRIPT = Path(__file__).with_name("ocr.ps1")
@@ -93,9 +92,9 @@ def _prepare(image: Image.Image) -> tuple[Image.Image, int]:
 
 def _background(image: Image.Image) -> tuple[int, int, int, int]:
     """透明部分要填的顏色：和不透明部分的明暗相反，文字才看得見。"""
-    grey, alpha = numpy.asarray(image.convert("L")), numpy.asarray(image.getchannel("A"))
-    visible = grey[alpha > 127]
-    dark = not visible.size or visible.mean() < 128
+    visible = image.getchannel("A").point(lambda alpha: 255 if alpha > 127 else 0)
+    counts = image.convert("L").histogram(visible)
+    dark = sum(grey * count for grey, count in enumerate(counts)) < 128 * max(1, sum(counts))
     return (255, 255, 255, 255) if dark else (0, 0, 0, 255)
 
 

@@ -24,6 +24,14 @@ py -3.14 scripts\setup_dev.py
 function l10n { & .venv\Scripts\python.exe -m anvill10n @args }
 ```
 
+也可以用打包好的元件，不需要 Python；指令與結果都相同，但沒有附選配的 Gemini：
+
+```powershell
+function l10n { & "C:\工具\anvill10n-component\anvill10n-component.exe" @args }
+```
+
+執行檔沒有簽章。PowerShell 顯示「存取被拒」時，可能是防毒軟體擋下了，請改用命令提示字元執行。
+
 ## 步驟
 
 ### 1. 匯入
@@ -33,6 +41,8 @@ l10n scan "C:\下載\Some Map.zip" --name some_map
 ```
 
 可以是下載來的 zip，或世界資料夾。原始檔案只讀取，不會修改。資源包如果是另外下載的，加上 `--resource-pack "路徑"`。
+
+工作區要放在路徑短的地方，例如 `C:\maps`。Windows 的路徑有長度限制，放得太深時會警告「路徑太長」，那些檔案的文字不會翻譯；請換位置再匯入一次。
 
 ### 2. 抽取文字
 

@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from anvill10n import records
+from anvill10n import nbtlib_light, records  # nbtlib_light 要在 mecha 之前  # noqa: F401
 from anvill10n.extract import content, itemmodel, mcfunction, players, syntax, world
 from anvill10n.extract.jsonfile import JsonError, LineIndex, Node, parse
 from anvill10n.extract.packs import Pack, find_packs

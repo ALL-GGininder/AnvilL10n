@@ -58,6 +58,8 @@ RESTORING = "restoring.json"  # 還原到一半的記號，見 snapshots.py
 RESTORED = "restored.json"  # 還原的批次；譯文已經換回去，但成品還沒換上
 BUILD = "build.json"  # 成品的說明，放在成品資料夾裡，和成品一起換
 
+_TOO_LONG = 248  # 資料夾的上限；檔案是 260
+SHORTER = "請把工作區放到路徑較短的資料夾（例如 C:\\maps），再匯入一次"
 _CHUNK = 1024 * 1024
 _RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?", re.IGNORECASE)
 _ILLEGAL = re.compile(r'[<>:"|?*\\\x00-\x1f]')
@@ -84,6 +86,8 @@ def describe(error: OSError, state: str = "") -> str:
     """讀寫失敗的原因、目前的狀態與下一步。"""
     if error.errno == errno.ENOSPC:
         reason, advice = "磁碟空間不足", "請清出空間再試"
+    elif len(str(error.filename or "")) >= _TOO_LONG:
+        reason, advice = f"路徑太長，Windows 無法讀寫：{error.filename}", SHORTER
     else:
         reason, advice = f"讀寫檔案失敗：{error}", "請確認磁碟可以寫入，而且檔案沒有被其他程式開著，再試一次"
     return "。".join(filter(None, (reason, state, advice)))
@@ -163,7 +167,7 @@ def scan(
                 },
                 "files": files,
                 "packs": packs,
-                "warnings": importer.warnings,
+                "warnings": importer.finish(),
             }
             _write_manifest(building, manifest)
             _set_read_only(building / ORIGINAL)
@@ -370,9 +374,21 @@ def _open_zip(path: Path) -> Iterator[_Zip]:
 
 
 def _refuse_if_running(lock: Path) -> None:
-    """遊戲開啟世界時會鎖住 session.lock；此時複製可能得到不完整的存檔。"""
+    """遊戲開啟世界時會鎖住 session.lock；此時複製可能得到不完整的存檔。
+
+    檢查時也會短暫鎖住它，所以被鎖住時多試幾次，不把另一個同時匯入的程序當成遊戲。
+    """
     if not lock.is_file():
         return
+    for wait in (0.05, 0.1, 0.2, 0.4):
+        if not _locked(lock):
+            return
+        time.sleep(wait)
+    if error := _locked(lock):
+        raise WorkspaceError("這張地圖正被 Minecraft 開啟，請先關閉遊戲或離開世界") from error
+
+
+def _locked(lock: Path) -> OSError | None:
     try:
         with lock.open("rb") as file:
             if os.name == "nt":
@@ -386,7 +402,8 @@ def _refuse_if_running(lock: Path) -> None:
 
                 fcntl.lockf(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
     except OSError as error:
-        raise WorkspaceError("這張地圖正被 Minecraft 開啟，請先關閉遊戲或離開世界") from error
+        return error
+    return None
 
 
 # ---------------------------------------------------------------- 寫入工作區
@@ -402,7 +419,14 @@ class _Importer:
         # 成品放在 built.new，比 original 長一個字
         self._room = MAX_PATH - max(len(str(building.resolve())), len(str(target.resolve()))) - 2
         self._taken: dict[str, bool] = {}  # 已使用的路徑（不分大小寫）→ 是否為資料夾
+        self._long: set[str] = set()  # 路徑太長，不能照原名存放的檔案
         self._raw = 0
+
+    def finish(self) -> list[str]:
+        """全部寫入後的警告。"""
+        if self._long:
+            self.warnings.append(f"有 {len(self._long)} 個檔案的路徑太長，只能原樣保留，裡面的文字不會翻譯。{SHORTER}")
+        return self.warnings
 
     def container(self, container: _Container, root: str) -> list[dict]:
         """寫入最外層的內容，回傳清單。"""
@@ -458,7 +482,7 @@ class _Importer:
         record = {"name": entry.name, **_zip_meta(entry)}
         packed = self.building / "pack.tmp"
         record["sha256"] = self._write(container, entry, packed)
-        before = dict(self._taken), self._raw, self.count
+        before = dict(self._taken), set(self._long), self._raw, self.count
         if self._claim(stored, is_dir=True):
             try:
                 with _open_zip(packed) as pack:
@@ -470,11 +494,13 @@ class _Importer:
                 return record
             except _Unreadable as error:
                 self.warnings.append(f"{entry.name} 解不開，裡面的文字不會翻譯：{error}")
-        else:
+        elif not self._too_deep(stored):
             self.warnings.append(f"{entry.name} 的檔名無法解開成資料夾，裡面的文字不會翻譯")
         record.pop("files", None)
         remove_tree(self.building / stored)
-        self._taken, self._raw, self.count = before
+        self._taken, self._long, self._raw, self.count = before
+        if self._too_deep(stored):
+            self._long.add(stored)
         record["path"] = self._place(*stored.split("/", 1))
         (self.building / record["path"]).parent.mkdir(parents=True, exist_ok=True)
         packed.replace(self.building / record["path"])
@@ -486,10 +512,16 @@ class _Importer:
         stored = f"{area}/{relative}"
         if self._claim(stored, is_dir=False):
             return stored
+        if self._too_deep(stored):
+            self._long.add(stored)
         self._raw += 1
         stored = f"{area.split('/')[0]}/{RAW}/{self._raw:05d}"
         self._claim(stored, is_dir=False, force=True)
         return stored
+
+    def _too_deep(self, stored: str) -> bool:
+        """放不下是因為工作區的位置太深；名稱本身就太長的，換位置也沒有用。"""
+        return self._room < len(stored) <= MAX_PATH - 40
 
     def _claim(self, stored: str, *, is_dir: bool, force: bool = False) -> bool:
         if not force and (len(stored) > self._room or not all(map(_usable, stored.split("/")))):

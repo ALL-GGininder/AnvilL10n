@@ -3,9 +3,9 @@
 顏色表取自 26.1 client jar 的 MapColor 類別；編號順序從 1.17 起只有往後增加，沒有變動過。
 """
 
+import sys
 from functools import cache
 
-import numpy
 from PIL import Image
 
 SIZE = 128
@@ -20,38 +20,44 @@ _FIRST = 4  # 0～3 是透明
 
 
 @cache
-def palette() -> numpy.ndarray:
+def palette() -> list[tuple[int, ...]]:
     """編號 → RGB。"""
     colors = [bytes.fromhex(base) for base in _BASE]
-    return numpy.array(
-        [[channel * shade // 255 for channel in color] for color in colors for shade in _SHADES], dtype=numpy.uint8
-    )
+    return [tuple(channel * shade // 255 for channel in color) for color in colors for shade in _SHADES]
+
+
+@cache
+def _tables() -> list[bytes]:
+    """編號 → R、G、B、A 各自的值；不認得的編號是全透明。"""
+    known = [(*color, 255 if index >= _FIRST else 0) for index, color in enumerate(palette())]
+    return [bytes(channel) for channel in zip(*known, *[(0, 0, 0, 0)] * (256 - len(known)))]
 
 
 def decode(data: bytes) -> Image.Image:
     """地圖畫的內容 → 128×128 的圖片。"""
     if len(data) != SIZE * SIZE:
         raise ValueError(f"地圖畫的大小不對：{len(data)}")
-    index = numpy.frombuffer(data, dtype=numpy.uint8).reshape(SIZE, SIZE)
-    known = index < len(palette())
-    pixels = numpy.zeros((SIZE, SIZE, 4), dtype=numpy.uint8)
-    pixels[..., :3][known] = palette()[index[known]]
-    pixels[..., 3] = numpy.where(known & (index >= _FIRST), 255, 0)
-    return Image.fromarray(pixels, "RGBA")
+    return Image.merge("RGBA", [Image.frombytes("L", (SIZE, SIZE), data.translate(table)) for table in _tables()])
 
 
 def encode(image: Image.Image, original: bytes) -> bytes:
     """圖片 → 地圖畫的內容；沒有改變的像素沿用原本的編號。"""
     if image.size != (SIZE, SIZE):
         raise ValueError("地圖畫必須是 128×128")
-    pixels = numpy.asarray(image.convert("RGBA"), dtype=numpy.int32)
-    before = numpy.asarray(decode(original), dtype=numpy.int32)
-    result = numpy.frombuffer(original, dtype=numpy.uint8).reshape(SIZE, SIZE).copy()
-    changed = (pixels != before).any(axis=2)
-    if changed.any():
-        colors = palette()[_FIRST:].astype(numpy.int32)
-        targets = pixels[changed]
-        distance = ((targets[:, None, :3] - colors[None]) ** 2).sum(axis=2)
-        nearest = distance.argmin(axis=1) + _FIRST
-        result[changed] = numpy.where(targets[:, 3] < 128, 0, nearest)
-    return result.tobytes()
+    pixels, before = (memoryview(i.convert("RGBA").tobytes()).cast("I") for i in (image, decode(original)))
+    result = bytearray(original)
+    if pixels != before:
+        nearest = cache(_nearest)
+        for index, (pixel, old) in enumerate(zip(pixels, before)):
+            if pixel != old:
+                result[index] = nearest(pixel.to_bytes(4, sys.byteorder))
+    return bytes(result)
+
+
+def _nearest(pixel: bytes) -> int:
+    """最接近的顏色的編號；半透明以下當成透明。"""
+    *color, alpha = pixel
+    if alpha < 128:
+        return 0
+    distances = [sum((a - b) ** 2 for a, b in zip(color, known)) for known in palette()[_FIRST:]]
+    return distances.index(min(distances)) + _FIRST

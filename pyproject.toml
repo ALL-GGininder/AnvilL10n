@@ -1,6 +1,6 @@
 [project]
 name = "anvill10n"
-version = "0.0.1"
+version = "1.0.0"
 description = "把 Minecraft Java 版英文地圖漢化成台灣繁體中文的工具"
 readme = "README.md"
 requires-python = ">=3.14"
@@ -11,13 +11,12 @@ dependencies = [
     "lz4==4.4.5",
     "jsonschema==4.26.0",
     "mcp==2.4.0",
-    "numpy==2.5.5",
     "pillow==13.0.0",
     "openpyxl==3.1.5",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest==9.2.0", "pytest-xdist==3.9.0", "hypothesis==6.177.1"]
+dev = ["pytest==9.2.0", "numpy==2.5.5", "pytest-xdist==3.9.0", "hypothesis==6.177.1"]
 build = ["pyinstaller==6.22.3"]
 
 [project.scripts]

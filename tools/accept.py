@@ -6,6 +6,7 @@
     python tools/accept.py A1 agent
     python tools/accept.py A2 --workspace <…>                    重建的時間，以及還原後是否逐檔相同
     python tools/accept.py A3 excel [--workspace <…>]             用本機的 Excel 開啟、修改、存檔表格
+    python tools/accept.py A4 [--workspace <…>]                   打包，在隔離環境跑完全部流程，量大小與啟動時間
 
 暫存檔放在 cache/accept（不進 repo），可以用 --out 換位置。只輸出數字，不輸出地圖的文字。指定的工作區只讀取，會先複製到 --out。agent 只用測試裡自編的
 地圖，因為內容會送給模型。
@@ -24,6 +25,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 
+import isolated  # noqa: E402
+import package as packaging  # noqa: E402
 from agents import fake, run, select, separate, work  # noqa: E402
 from build_maps import IDS, build  # noqa: E402
 
@@ -42,7 +45,6 @@ from anvill10n.translate import translate  # noqa: E402
 MAX_SECONDS = 3  # 每次提交的上限
 MAX_ANSWER = 45  # 任何工具的回應時間上限
 MAX_BUILD = 40  # 重建一次的上限
-EXECUTABLE = "anvill10n-component"
 MODEL = "haiku"
 OUT = REPO / "cache/accept"
 
@@ -122,16 +124,17 @@ def speed(arguments: argparse.Namespace) -> bool:
 
 def package(arguments: argparse.Namespace) -> bool:
     out = fresh(arguments.out / "package")
-    program = bundle(out)
-    size = sum(path.stat().st_size for path in program.parent.rglob("*") if path.is_file())
-    print(f"資料夾 {size / 1024**2:.0f} MB，{sum(path.is_file() for path in program.parent.rglob('*'))} 個檔案")
+    folder = packaging.build(out / "dist", out / "work")
+    program = folder / f"{folder.name}.exe"
+    files, size = packaging.total(folder)
+    print(f"資料夾 {size / 1024**2:.0f} MB，{files} 個檔案")
 
     maps = [build(map_id, out / "maps" / map_id) for map_id in IDS]
     if arguments.workspace:
         copy = copied(arguments.workspace, out / "original")
         workspaces.remove_tree(copy / workspaces.BUILT)
         maps.append(workspaces.export(copy, out / "maps/real.zip"))
-    environment = system_only()
+    environment = packaging.system_only()
     print(f"PATH 有 {environment['PATH'].count(os.pathsep) + 1} 個資料夾，都是系統資料夾")
     same = 0
     for number, source in enumerate(maps):
@@ -153,30 +156,6 @@ def package(arguments: argparse.Namespace) -> bool:
             same += equal
     served = serve_from(program, out / "from_package", environment)
     return same == len(maps) and served
-
-
-def bundle(out: Path) -> Path:
-    """用 PyInstaller 做成資料夾；回傳執行檔。"""
-    entry = out / "entry.py"
-    entry.write_text("from anvill10n.cli import main\n\nraise SystemExit(main())\n", encoding="utf-8")
-    subprocess.run(
-        [
-            sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--console", "--name", EXECUTABLE,
-            "--distpath", out / "dist", "--workpath", out / "work", "--specpath", out, "--paths", REPO / "src",
-            "--collect-data", "anvill10n", "--collect-all", "mecha", "--collect-all", "beet", entry,
-        ],
-        cwd=out, check=True, stdout=(out / "build.log").open("wb"), stderr=subprocess.STDOUT,
-    )  # fmt: skip
-    return out / "dist" / EXECUTABLE / f"{EXECUTABLE}.exe"
-
-
-def system_only() -> dict[str, str]:
-    """只剩系統資料夾的環境，確認不需要另外安裝 Python 或 Git。"""
-    system = Path(os.environ["SystemRoot"])
-    keep = ("SystemRoot", "SystemDrive", "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "USERPROFILE", "ComSpec", "PATHEXT")
-    return {key: os.environ[key] for key in keep if key in os.environ} | {
-        "PATH": os.pathsep.join(map(str, (system / "System32", system)))
-    }
 
 
 def serve_from(program: Path, root: Path, environment: dict[str, str]) -> bool:
@@ -395,7 +374,44 @@ def excel_file(file: Path):
         program.Quit()
 
 
-STEPS = {"A1": {"speed": speed, "package": package, "agent": agent}, "A2": {"build": rebuilding}, "A3": {"excel": excel}}
+# ---------------------------------------------------------------- 打包成元件
+
+
+def bundle(arguments: argparse.Namespace) -> bool:
+    return isolated.bundle(fresh(arguments.out / "component"))
+
+
+def flows(arguments: argparse.Namespace) -> bool:
+    """要先執行 bundle。真實地圖只用複本，做完全部刪除。"""
+    out, copy = arguments.out / "component", arguments.out / "component-real"
+    for name in ("maps", "原始碼 執行", "隔離 環境"):
+        workspaces.remove_tree(out / name)
+    real = None
+    try:
+        if arguments.workspace:
+            path = copied(arguments.workspace, fresh(copy) / "original")
+            workspaces.remove_tree(path / workspaces.BUILT)
+            real = workspaces.export(path, copy / "real.zip")
+        return isolated.flows(out, real)
+    finally:
+        if arguments.workspace:
+            for name in ("原始碼 執行", "隔離 環境"):
+                workspaces.remove_tree(out / name)
+            workspaces.remove_tree(copy)
+
+
+def startup(arguments: argparse.Namespace) -> bool:
+    """要先執行 bundle。"""
+    workspaces.remove_tree(arguments.out / "component/啟動")
+    return isolated.startup(arguments.out / "component")
+
+
+STEPS = {
+    "A1": {"speed": speed, "package": package, "agent": agent},
+    "A2": {"build": rebuilding},
+    "A3": {"excel": excel},
+    "A4": {"bundle": bundle, "flows": flows, "startup": startup},
+}
 NEED_MAP = ("speed", "build")
 
 

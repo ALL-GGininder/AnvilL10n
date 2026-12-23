@@ -3,11 +3,14 @@
 尺寸不變；不透明的圖片維持不透明，透明背景上的字也只用原本出現過的透明度範圍。
 """
 
-from collections.abc import Sequence
+from array import array
+from bisect import bisect_left, insort
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from math import inf, nextafter
+from statistics import median
 
-import numpy
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont, ImageMath
 
 MIN_FONT = 7
 _SPREAD = 200  # 填補底色時的反覆次數
@@ -26,9 +29,11 @@ def redraw(
     image: Image.Image, blocks: Sequence[tuple[Block, str]], font_path: str
 ) -> tuple[Image.Image, list[int]]:
     """把每一段的文字換成新的內容；另外回傳放不進原本範圍的段落編號。"""
-    pixels = numpy.asarray(image.convert("RGBA")).astype(numpy.float32).copy()
-    styles = [_erase(pixels, block) for block, _ in blocks]
-    canvas = Image.fromarray(pixels.round().astype(numpy.uint8), "RGBA")
+    canvas = image.convert("RGBA")
+    bands = [band.convert("F") for band in canvas.split()]
+    styles = [_erase(bands, block) for block, _ in blocks]
+    # 轉回整數時會捨去小數，先加 0.5 才是四捨五入
+    canvas = Image.merge("RGBA", [band.point(lambda value: value * 1 + 0.5).convert("L") for band in bands])
     crowded = []
     for index, ((block, text), (color, alpha, transparent)) in enumerate(zip(blocks, styles)):
         mask, fits = _text_mask(canvas.size, block, text, font_path)
@@ -38,74 +43,126 @@ def redraw(
     return canvas, crowded
 
 
-def _erase(pixels: numpy.ndarray, block: Block) -> tuple[numpy.ndarray, int, bool]:
-    """擦掉文字；回傳（文字的顏色, 文字的不透明度, 背景是否透明）。"""
-    height, width = pixels.shape[:2]
+def _erase(bands: list[Image.Image], block: Block) -> tuple[tuple[int, ...], int, bool]:
+    """擦掉文字；回傳（文字的顏色, 文字的不透明度, 背景是否透明）。bands 是四個浮點數的色版。"""
     pad = max(2, block.line_height // 6)
     left, top, right, bottom = block.box
-    left, top, right, bottom = max(0, left - pad), max(0, top - pad), min(width, right + pad), min(height, bottom + pad)
-    region = pixels[top:bottom, left:right]
-    edge = numpy.concatenate([region[0], region[-1], region[:, 0], region[:, -1]])
-    transparent = bool(numpy.median(edge[:, 3]) < 128)
+    box = max(0, left - pad), max(0, top - pad), min(bands[0].width, right + pad), min(bands[0].height, bottom + pad)
+    region = [band.crop(box) for band in bands]
+    width, height = region[0].size
+    red, green, blue, alpha = channels = [_values(band) for band in region]
+    edge = [*alpha[:width], *alpha[-width:], *alpha[::width], *alpha[width - 1 :: width]]
+    transparent = median(edge) < 128
     if transparent:
-        inked = region[..., 3] >= 32
+        strength, enough = alpha, 32.0
     else:
-        background = _background(region)
-        distance = numpy.abs(region[..., :3] - background).max(axis=2)
-        noise = numpy.concatenate([distance[:2].ravel(), distance[-2:].ravel()])
-        inked = distance > max(20.0, float(numpy.percentile(noise, 90)) * 1.3)
-    if not inked.any():
-        return numpy.array([0.0, 0.0, 0.0]), 255, transparent
+        strength = _distance(channels[:3], width, height)
+        noise = [*strength[: 2 * width], *strength[-2 * width :]]
+        enough = nextafter(max(20.0, _percentile(noise, 90) * 1.3), inf)  # 要大於，不含等於
+    inked = [value >= enough for value in strength]
+    if not any(inked):
+        return (0, 0, 0), 255, transparent
 
     # 取和背景差異最大的一群像素當文字顏色，避開邊緣的漸層
+    limit = _percentile([value for value, ink in zip(strength, inked) if ink], 60)
+    strong = [index for index, value in enumerate(strength) if inked[index] and value >= limit]
+    color = tuple(round(median([channel[index] for index in strong])) for channel in (red, green, blue))
+    opacity = int(max(alpha[index] for index in strong))
+    mask = Image.frombytes("L", (width, height), bytes(255 * ink for ink in inked))
+    grown = _grow(mask, max(1, block.line_height // 14))
     if transparent:
-        strong = region[inked & (region[..., 3] >= numpy.percentile(region[inked][:, 3], 60))]
+        for band in region:
+            band.paste(0, None, grown)
     else:
-        strong = region[inked & (distance >= numpy.percentile(distance[inked], 60))]
-    color, alpha = numpy.median(strong[:, :3], axis=0), int(strong[:, 3].max())
-    grown = _grow(inked, max(1, block.line_height // 14))
-    if transparent:
-        region[grown] = 0
-    else:
-        _fill(region, grown)
-    return color, alpha, transparent
+        region[:3] = _fill(region[:3], grown)
+    for band, part in zip(bands, region):
+        band.paste(part, box)
+    return color, opacity, transparent
 
 
-def _background(region: numpy.ndarray) -> numpy.ndarray:
-    """推估文字底下的顏色：由上緣到下緣漸變，左右方向先平滑掉紋理。"""
-    height, width = region.shape[:2]
-    reach = max(1, width // 12)
-
-    def smooth(row: numpy.ndarray) -> numpy.ndarray:
-        padded = numpy.pad(row, ((reach, reach), (0, 0)), mode="edge")
-        return numpy.stack([numpy.median(padded[x : x + 2 * reach + 1], axis=0) for x in range(width)])
-
-    top, bottom = smooth(region[:2, :, :3].mean(axis=0)), smooth(region[-2:, :, :3].mean(axis=0))
-    weight = numpy.linspace(0, 1, height)[:, None, None]
-    return top[None] * (1 - weight) + bottom[None] * weight
+def _values(band: Image.Image) -> array:
+    """浮點數色版的內容，由左到右、由上到下。"""
+    return array("f", band.tobytes())
 
 
-def _grow(mask: numpy.ndarray, amount: int) -> numpy.ndarray:
+def _percentile(values: Iterable[float], percent: int) -> float:
+    ordered = sorted(values)
+    place, part = divmod((len(ordered) - 1) * percent, 100)
+    return ordered[place] + (ordered[min(place + 1, len(ordered) - 1)] - ordered[place]) * part / 100
+
+
+def _distance(channels: Sequence[array], width: int, height: int) -> list[float]:
+    """每個像素和背景相差多少，取差最多的顏色。
+
+    背景是文字底下的顏色：由上緣到下緣漸變，左右方向先平滑掉紋理。
+    """
+    result = [0.0] * (width * height)
+    for channel in channels:
+        above, below = channel[: 2 * width], channel[-2 * width :]  # 只有一列時，兩列都是它
+        upper = _smooth([(a + b) / 2 for a, b in zip(above, above[width:] or above)])
+        lower = _smooth([(a + b) / 2 for a, b in zip(below, below[width:] or below)])
+        for y in range(height):
+            weight, start = y / max(1, height - 1), y * width
+            row = channel[start : start + width]
+            background = [a + (b - a) * weight for a, b in zip(upper, lower)]
+            result[start : start + width] = [
+                max(old, abs(value - behind)) for old, value, behind in zip(result[start : start + width], row, background)
+            ]
+    return result
+
+
+def _smooth(row: list[float]) -> list[float]:
+    """每一點換成左右一段範圍的中位數；超出邊緣的用邊緣的值補上。"""
+    reach = max(1, len(row) // 12)
+    padded = [row[0]] * reach + row + [row[-1]] * reach
+    window = sorted(padded[: 2 * reach + 1])  # 隨著範圍移動，保持排好的順序
+    result = [window[reach]]
+    for old, new in zip(padded, padded[2 * reach + 1 :]):
+        del window[bisect_left(window, old)]
+        insort(window, new)
+        result.append(window[reach])
+    return result
+
+
+def _shifted(band: Image.Image, padding: int | None = None) -> list[Image.Image]:
+    """往上下左右各移一格的四張圖；空出來的一排填 padding，省略時沿用邊緣的值。"""
+    width, height = band.size
+    wide = Image.new(band.mode, (width + 2, height + 2), padding or 0)
+    if padding is None:
+        for x, y in ((0, 1), (2, 1), (1, 0), (1, 2)):
+            wide.paste(band, (x, y))
+    wide.paste(band, (1, 1))
+    return [wide.crop((x, y, x + width, y + height)) for x, y in ((1, 0), (1, 2), (0, 1), (2, 1))]
+
+
+def _grow(mask: Image.Image, amount: int) -> Image.Image:
     for _ in range(amount):
-        padded = numpy.pad(mask, 1)
-        mask = padded[1:-1, 1:-1] | padded[:-2, 1:-1] | padded[2:, 1:-1] | padded[1:-1, :-2] | padded[1:-1, 2:]
+        for moved in _shifted(mask, 0):
+            mask = ImageChops.lighter(mask, moved)
     return mask
 
 
-def _fill(region: numpy.ndarray, mask: numpy.ndarray) -> None:
+def _fill(bands: Sequence[Image.Image], mask: Image.Image) -> Sequence[Image.Image]:
     """用周圍的顏色填補擦掉的部分。"""
-    colors = region[..., :3]
-    known = ~mask
-    if not known.any():
-        return
-    colors[mask] = numpy.median(colors[known], axis=0)
+    hidden = mask.tobytes()
+    if all(hidden):
+        return bands
+    for band in bands:
+        band.paste(median([value for value, inside in zip(_values(band), hidden) if not inside]), None, mask)
     for _ in range(_SPREAD):
-        padded = numpy.pad(colors, ((1, 1), (1, 1), (0, 0)), mode="edge")
-        average = (padded[:-2, 1:-1] + padded[2:, 1:-1] + padded[1:-1, :-2] + padded[1:-1, 2:]) / 4
-        change = numpy.abs(average[mask] - colors[mask]).max()
-        colors[mask] = average[mask]
+        results, change = [], 0.0
+        for band in bands:
+            around = dict(zip("abcd", _shifted(band)))
+            average = ImageMath.lambda_eval(lambda x: (x["a"] + x["b"] + x["c"] + x["d"]) / 4, **around)
+            result = band.copy()
+            result.paste(average, None, mask)
+            low, high = ImageMath.lambda_eval(lambda x: x["new"] - x["old"], new=result, old=band).getextrema()
+            results.append(result)
+            change = max(change, -low, high)
+        bands = results
         if change < 0.25:
             break
+    return bands
 
 
 def _text_mask(size: tuple[int, int], block: Block, text: str, font_path: str) -> tuple[Image.Image, bool]:
@@ -144,17 +201,13 @@ def _wrap(text: str, font: ImageFont.FreeTypeFont, width: int) -> list[str]:
     return lines
 
 
-def _paint(canvas: Image.Image, mask: Image.Image, color: numpy.ndarray, alpha: int, transparent: bool) -> None:
-    layer = Image.new("RGBA", canvas.size, (*(int(value) for value in color.round()), 255))
-    if not transparent:
-        opacity = canvas.getchannel("A")
-        canvas.paste(layer, (0, 0), mask)
-        canvas.putalpha(opacity)
-        return
-    # 透明背景：文字以外維持透明，文字的不透明度不超過原本的
-    shape = mask.point(lambda value: value * alpha // 255)
-    base = numpy.asarray(canvas).copy()
-    drawn = numpy.asarray(shape)
-    base[drawn > 0, :3] = [int(value) for value in color.round()]
-    base[..., 3] = numpy.maximum(base[..., 3], drawn)
-    canvas.paste(Image.fromarray(base, "RGBA"))
+def _paint(canvas: Image.Image, mask: Image.Image, color: tuple[int, ...], alpha: int, transparent: bool) -> None:
+    layer = Image.new("RGBA", canvas.size, (*color, 255))
+    opacity = canvas.getchannel("A")
+    if transparent:
+        # 文字以外維持透明，文字的不透明度不超過原本的
+        shape = mask.point(lambda value: value * alpha // 255)
+        opacity = ImageChops.lighter(opacity, shape)
+        mask = shape.point(lambda value: 255 if value else 0)
+    canvas.paste(layer, (0, 0), mask)
+    canvas.putalpha(opacity)

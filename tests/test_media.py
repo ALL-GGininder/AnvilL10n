@@ -109,6 +109,13 @@ def line(text: str, *box: int) -> dict:
     return {"text": text, "box": list(box)}
 
 
+@pytest.mark.parametrize("size", [(64, 1), (64, 2), (1, 16), (1, 1)])
+def test_very_small_pictures(size):
+    """只有一列或一欄時，沒有第二列可以算背景。"""
+    after, _ = redraw(Image.new("RGB", size, "#808080"), [(Block((0, 0, *size), 1, True), "請勿進入")], FONT)
+    assert after.size == size and alpha_range(after) == (255, 255)
+
+
 def test_neighbouring_lines_become_one_paragraph():
     found = pictures.group_lines([
         line("a king ordered", 20, 40, 180, 60),
@@ -310,6 +317,15 @@ def test_corrections_are_kept(workspace):
     sent = {item["text"] for batch in engine.batches for item in batch.strings}
     assert "KEEP OUT! DANGER HERE!" in sent
     assert {item["kind"] for batch in engine.batches for item in batch.strings} == {"picture"}
+
+
+def test_boxes_outside_the_picture_are_explained(workspace):
+    items = pictures.load(workspace)
+    text = next(item for item in items if item.file == POSTER).texts[0]
+    text.translation, text.box = "請勿進入", [0, -20, 50, -5]
+    pictures.save(workspace, items)
+    with pytest.raises(WorkspaceError, match="不在圖片裡"):
+        pictures.render(workspace, FONT)
 
 
 def test_missing_steps_are_explained(tmp_path):

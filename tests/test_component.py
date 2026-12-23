@@ -1,0 +1,148 @@
+"""打包成元件：不需要 numpy，以及打包工具的檢查。執行檔本身由 tools/accept.py A4 驗收。"""
+
+import json
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+from build_maps import build
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+import package  # noqa: E402
+
+# 沒有安裝 numpy 的樣子；openpyxl 等套件會自己避開
+NO_NUMPY = "import sys; sys.modules['numpy'] = None\n"
+
+
+def python(code: str, *arguments: object, prepare: str = NO_NUMPY) -> list:
+    """在另一個程序執行，回傳它印出的 JSON。"""
+    command = [sys.executable, "-X", "utf8", "-c", prepare + code, *map(str, arguments)]
+    result = subprocess.run(command, cwd=ROOT, capture_output=True, encoding="utf-8")
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout.splitlines()[-1])
+
+
+ARRAYS = """
+import io, json
+import nbtlib
+from nbtlib import ByteArray, Compound, IntArray, parse_nbt
+tag = parse_nbt("{a:[B;1b,-2b,127b],b:[I;1,-5,2147483647],c:[L;1l,-9223372036854775808l],d:[I;],e:[5,6]}")
+seen = [tag.snbt(), tag.unpack(json=True), repr(IntArray([7])[0]), ByteArray(length=2).snbt()]
+for order in ("big", "little"):
+    data = io.BytesIO()
+    tag.write(data, byteorder=order)
+    data.seek(0)
+    back = Compound.parse(data, byteorder=order)
+    seen += [data.getvalue().hex(), back.snbt(), back["c"][1:].tolist(), [type(item).__name__ for item in back["a"]]]
+try:
+    ByteArray([200])
+except OverflowError:
+    seen.append("overflow")
+print(json.dumps(seen))
+"""
+
+
+def test_nbt_arrays_are_the_same_without_numpy():
+    pytest.importorskip("numpy")
+    light = python(ARRAYS, prepare=NO_NUMPY + "import anvill10n.nbtlib_light\n")
+    assert light == python(ARRAYS, prepare="")
+    assert light[0].startswith("{a: [B; 1B, -2B, 127B]") and light[-1] == "overflow"
+
+
+def test_everything_runs_without_numpy(tmp_path):
+    """元件沒有附 numpy：匯入、翻譯、產生地圖、表格、圖片的模組與伺服器都要能用。"""
+    source = build("snbt_1_21_8", tmp_path / "source")
+    steps = python(
+        """
+import json, sys
+from pathlib import Path
+import anvill10n.serve
+from anvill10n.cli import main
+from anvill10n.media import mapart, ocr, redraw
+source, root = sys.argv[1:]
+demo, table = f"{root}/demo", f"{root}/table.xlsx"
+steps = [
+    ["scan", source, "--name", "demo", "--workspaces", root], ["extract", demo], ["translate", demo, "--engine", "fake"],
+    ["glossary", demo, "--lock"], ["build", demo], ["export-table", demo, table], ["import-table", demo, table], ["visual", demo, "--no-images"],
+]
+results = [main(step) for step in steps]
+print(json.dumps([results, sys.modules["numpy"] is None]))
+""",
+        source, tmp_path / "root",
+    )  # fmt: skip
+    assert steps == [[0] * 8, True]
+
+
+def test_loading_nbtlib_leaves_the_real_numpy_alone():
+    pytest.importorskip("numpy")
+    code = "import json, anvill10n.extract, numpy; print(json.dumps([hasattr(numpy, 'linspace'), numpy.asarray([1, 2]).sum().item()]))"
+    assert python(code, prepare="") == python(code, prepare="import numpy\n") == [True, 3]
+
+
+@pytest.mark.parametrize("code", ["utf-8", "utf-16-le"])
+def test_local_paths_are_found(tmp_path, code):
+    (tmp_path / "clean.txt").write_text(r"C:\Windows\System32 與 C:\Users\runneradmin\x", encoding="utf-8")
+    assert package.local_paths(tmp_path) == []
+    data = b"\0\1" + str(Path.home() / "x.py").upper().encode(code)
+    (tmp_path / "program.dll").write_bytes(data)
+    with zipfile.ZipFile(tmp_path / "library.zip", "w", zipfile.ZIP_DEFLATED) as file:
+        file.writestr("module.pyc", data)
+        file.writestr("other.pyc", str(ROOT).replace("\\", "/"))
+    # 壓縮過的內容要解開才看得到
+    assert package.local_paths(tmp_path) == ["library.zip/module.pyc", "library.zip/other.pyc", "program.dll"]
+
+
+def test_libraries_inside_packages_have_licenses(tmp_path):
+    """編進 .pyd 的程式庫：有文字的要附上，沒有的要列出來，不能當作齊全。"""
+    used = {name: package.distribution(name) for name in ("cryptography", "pydantic_core", "rpds-py", "lz4")}
+    folder = tmp_path / package.LICENSES
+    lines = package._static(folder / "static", used)
+    folder.mkdir(exist_ok=True)
+    (folder / "README.txt").write_text("\n".join(lines), encoding="utf-8")
+    named = {match for line in lines for match in re.findall(r"static/[\w.-]+\.txt", line)}
+    assert named == {path.relative_to(folder).as_posix() for path in folder.glob("static/*")}
+    assert any("asn1 " in line and "BSD-3-Clause" in line for line in lines)
+    assert any("foldhash" in line and "static/foldhash.txt" in line for line in lines)
+    assert not any(" syn " in line or "pyo3-macros" in line for line in lines)  # 不會編進去
+    missing = package.missing_licenses(tmp_path)
+    assert len(missing) == sum(package.MISSING in line for line in lines)
+    for line in missing:
+        assert not (package.STATIC / f"{line.split('內的 ')[1].split('：')[0].split()[0]}.txt").exists()
+
+
+def test_release_needs_every_license(tmp_path, monkeypatch, capsys):
+    def build(out, work):
+        (out / package.LICENSES).mkdir(parents=True, exist_ok=True)
+        (out / package.LICENSES / "README.txt").write_text(f"甲 內的 乙：MIT（{package.MISSING}）\n", encoding="utf-8")
+        return out
+
+    monkeypatch.setattr(package, "build", build)
+    monkeypatch.setattr(package, "pack", lambda folder: pytest.fail("授權不齊時不能產生 zip"))
+    monkeypatch.setattr(sys, "argv", ["package.py", "--out", str(tmp_path), "--release"])
+    assert package.main() == 1
+    assert "甲 內的 乙" in capsys.readouterr().err
+
+
+def test_old_component_in_use_is_left_complete(tmp_path):
+    folder = tmp_path / package.NAME
+    (folder / "a").mkdir(parents=True)
+    for name in ("a/1.txt", "b.pyd", "c.txt"):
+        (folder / name).write_bytes(b"x")
+    with (folder / "b.pyd").open("rb"), pytest.raises(package.PackageError, match="沒有變動"):
+        package._discard(folder)
+    assert package.total(folder) == (3, 3)
+    package._discard(folder)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_environment_for_building_has_only_system_folders(monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", "somewhere")
+    environment = package.system_only()
+    assert not [name for name in environment if name.upper().startswith("PYTHON")]
+    windows = Path(environment["SystemRoot"])
+    assert all(Path(folder).is_relative_to(windows) for folder in environment["PATH"].split(";"))

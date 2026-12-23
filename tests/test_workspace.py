@@ -275,6 +275,23 @@ def test_map_open_in_the_game_is_refused(world, workspaces):
     scan(world, workspaces)  # 關閉遊戲後就可以匯入
 
 
+def test_checking_at_the_same_time_is_not_the_game(world, workspaces, monkeypatch):
+    """另一個程序正在檢查同一張地圖：session.lock 只會鎖住一下子。"""
+    locked, asked = iter([OSError(13, "locked"), OSError(13, "locked"), None]), []
+    monkeypatch.setattr(ws, "_locked", lambda path: asked.append(path) or next(locked))
+    scan(world, workspaces)
+    assert len(asked) == 3
+
+
+def test_paths_that_are_too_long_are_explained(world, tmp_path):
+    room = ws.MAX_PATH - len(str(tmp_path.resolve())) - 60  # 留給檔案的長度很短
+    deep = tmp_path / "/".join(["a" * 30] * (room // 31))
+    result = scan(world, deep, name="demo")
+    assert any("路徑太長" in warning and "較短" in warning for warning in result.warnings)
+    assert "路徑太長" in ws.describe(FileNotFoundError(2, "No such file", "C:/" + "a" * 260))
+    assert "確認磁碟" in ws.describe(FileNotFoundError(2, "No such file", "C:/a"))
+
+
 @pytest.mark.parametrize(
     ("levels", "match"),
     [([], "找不到 level.dat"), (["One/level.dat", "Two/level.dat"], "2 個世界")],
