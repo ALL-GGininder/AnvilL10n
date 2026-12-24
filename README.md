@@ -98,4 +98,4 @@ NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR 
 - [命令列用法](docs/命令列.md)：想用指令操作的人
 - [開發](docs/開發.md)：想改程式的人
 - [文件目錄](docs/README.md)：計畫、驗收紀錄和其他文件
-- [更新計畫 v4.1](docs/plans/AnvilL10n-更新計畫-v4.1.md)：接下來要做的新功能
+- [更新計畫 v4.2](docs/plans/AnvilL10n-更新計畫-v4.2.md)：接下來要做的新功能

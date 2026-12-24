@@ -7,7 +7,7 @@
 - [docs/介面規格.md](docs/介面規格.md)：主程式和元件的約定；要改就兩邊一起改
 - [docs/README.md](docs/README.md)：文件目錄；計畫的狀態、驗收紀錄放在哪裡
 - [更新計畫 v3.6](docs/plans/AnvilL10n-更新計畫-v3.6.md) 第 0 節：目前的狀態與待辦
-- [更新計畫 v4.1](docs/plans/AnvilL10n-更新計畫-v4.1.md)：接下來的三個新功能，還沒有開工
+- [更新計畫 v4.2](docs/plans/AnvilL10n-更新計畫-v4.2.md)：接下來的四個新功能，還沒有開工
 
 說明、註解、畫面訊息和 commit 訊息都用台灣繁體中文，短而直接；識別字用英文。
 
