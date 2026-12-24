@@ -61,7 +61,7 @@ pub fn run(args: &[String], report: &mut Report) {
     });
     if started {
         println!(
-            "\n讀回通過的版本，請在 crates/core/src/data.rs 的 VERSIONS 改成 Verified，並更新 docs/acceptance/T1.md。"
+            "\n讀回通過的版本，請在 crates/core/src/data.rs 的 VERSIONS 改成 Verified，並更新 docs/acceptance/P3/T1.md。"
         );
     }
 }

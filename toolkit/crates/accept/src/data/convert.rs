@@ -92,7 +92,7 @@ pub fn borrow_enchantments(versions: &mut [VersionData], servers: &Path) -> Fall
 /// 1.20.5、1.20.6 的互斥規則寫在程式碼裡，和 1.21 不同的有 9 種；42 種的上限都相同。
 ///
 /// 從 1.20.5、1.20.6 的 jar 初始化登錄表後，兩兩呼叫遊戲的相容判斷得到
-///（`docs/acceptance/T1.md`）。`accept -- T1 --server` 會再用 `/enchant` 核對一次。
+///（`docs/acceptance/P3/T1.md`）。`accept -- T1 --server` 會再用 `/enchant` 核對一次。
 fn old_exclusions(enchantments: &mut [EnchantmentData]) -> Fallible<()> {
     const OLD: [(&str, &str); 9] = [
         ("bane_of_arthropods", "impaling sharpness smite"),
@@ -163,7 +163,7 @@ const EXPERIMENT_WINTER_DROP: &str = "\
 /// 物品一旦有自己的屬性清單，遊戲就不再套用它們，所以編譯器必須知道才能補回。
 ///
 /// 數值從 1.21.2 的報告補上。用 1.20.6、1.21.1 的 jar 初始化登錄表後逐條核對過，
-/// 30 個物品、64 條都相同（`docs/acceptance/T1-資料.md`）。
+/// 30 個物品、64 條都相同（`docs/acceptance/P3/T1-資料.md`）。
 pub fn fill_armor(versions: &mut [VersionData]) -> Fallible<()> {
     let source = versions.iter().find(|v| v.version == "1.21.2").ok_or("缺少 1.21.2")?.items.clone();
     for version in versions.iter_mut().filter(|v| v.syntax < Syntax::V1_21_2) {

@@ -622,6 +622,7 @@ describe.each(STYLES)("元件有問題，%s 風格（%s）", (theme) => {
       await screen.shows("從原圖重建");
       await screen.click("在背景繼續");
       await screen.click("換地圖");
+      await screen.shows("sea-town-2");
       await app.page.eval(`[...document.querySelectorAll("#panel-map .kit-entry")].find((b) => b.textContent.includes("Sea Town")).click()`);
       await screen.shows("「Quiet Cave」已經做好");
       await screen.shot("built-elsewhere");

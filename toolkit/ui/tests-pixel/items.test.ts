@@ -4,7 +4,7 @@
 // 選擇資料夾的視窗由測試代答；剪貼簿換成測試用的，才不會蓋掉使用者複製的東西。
 // 只跑這個檔案：`npm run test:app -- items`。`ANVILKIT_SHOTS` 是要留下截圖的資料夾。
 import type { PNG } from "pngjs";
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, onTestFinished, test } from "vitest";
 import type { Built, Item } from "../src/api";
 import { type Browser, openApp } from "./browser";
 import { FAKE_VERSION } from "./fake-game";
@@ -338,7 +338,12 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
         return count;
       };
       // 關掉動畫效果就不會自己轉，才能比對固定的角度。
-      const calm = (value: string) => screen.page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value }] });
+      const calm = async (value: string) => {
+        await screen.page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value }] });
+        // 網頁到下一次更新畫面才知道改了。太早按 Home，會停在轉到一半的角度。
+        await screen.page.settle();
+      };
+      onTestFinished(() => calm(""));
       await calm("reduce");
       await screen.page.eval(`document.querySelector(".kit-model").focus()`);
       await screen.page.key("Home");

@@ -341,7 +341,7 @@ fn damaged_input_never_panics() {
     }
 }
 
-/// 遊戲會拒絕、以前卻放行的寫法。每一條都用該版本的物品解析器試過（`docs/acceptance/T1.md`）。
+/// 遊戲會拒絕、以前卻放行的寫法。每一條都用該版本的物品解析器試過（`docs/acceptance/P3/T1.md`）。
 #[test]
 fn whatever_the_game_rejects_is_an_error() {
     let text = "stone[custom_name=";

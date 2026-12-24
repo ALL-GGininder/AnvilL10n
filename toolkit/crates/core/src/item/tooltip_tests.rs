@@ -116,7 +116,7 @@ fn potions_and_discs_have_their_own_lines() {
     }
 }
 
-/// 例子和遊戲 26.4.1 的說明框對照過（`docs/acceptance/E2E.md`）。
+/// 例子和遊戲 26.4.1 的說明框對照過（`docs/acceptance/P3/E2E.md`）。
 #[test]
 fn enchantments_add_their_own_attribute_lines() {
     let tip = |json: &str, version: &str| show(&tooltip(&serde_json::from_str(json).unwrap(), version, None).unwrap());

@@ -1,7 +1,7 @@
 //! `/give` 的對象：目標選擇器或玩家名稱。
 //!
 //! 規則照遊戲的 `EntitySelectorParser`：只收會選到玩家的寫法。用 26.1 的解析器逐一對照過
-//! （`docs/acceptance/E2E.md`）。不認得的實體種類不檢查，因為附帶的資料沒有實體清單。
+//! （`docs/acceptance/P3/E2E.md`）。不認得的實體種類不檢查，因為附帶的資料沒有實體清單。
 
 use std::collections::HashSet;
 

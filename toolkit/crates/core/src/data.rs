@@ -468,7 +468,7 @@ mod tests {
         assert!(!data.has_component("attribute_modiifers"));
     }
 
-    /// 各版的物品數，和官方登錄表相同；10 個版本另外和 mcmeta 比對過（`docs/acceptance/T1-資料.md`）。
+    /// 各版的物品數，和官方登錄表相同；10 個版本另外和 mcmeta 比對過（`docs/acceptance/P3/T1-資料.md`）。
     const ITEM_COUNTS: [usize; VERSIONS.len()] = [
         1330, 1330, 1333, 1333, 1375, 1375, 1385, 1396, 1415, 1416, 1416, 1488, 1488, 1505, 1506, 1506, 1506, 1537,
         1658, 1686, 1686,

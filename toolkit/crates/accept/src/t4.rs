@@ -1,4 +1,4 @@
-//! T4 的伺服器驗收：`cargo run -p accept -- T4 --server …`（docs/T4-村民商人與生怪磚.md）。
+//! T4 的伺服器驗收：`cargo run -p accept -- T4 --server …`（docs/plans/P3-T4-村民商人與生怪磚.md）。
 //!
 //! 在 8 個代表版本的真正伺服器上：
 //!

@@ -26,7 +26,7 @@ from mcp import StdioServerParameters
 from openpyxl import load_workbook
 from test_media import picture, png
 
-# 上限：依 2026-12-23 的實測訂，見 docs/acceptance/A4.md
+# 上限：依 2026-12-23 的實測訂，見 docs/acceptance/P3/A4.md
 MAX_ZIP = 30_000_000
 MAX_FOLDER = 75_000_000
 MAX_COLD = 6  # 秒；剛解開，或檔案不在記憶體時的第一次啟動，取最長的一次
