@@ -11,6 +11,14 @@
 
 說明、註解、畫面訊息和 commit 訊息都用台灣繁體中文，短而直接；識別字用英文。
 
+## 開始與結束工作時，看修改記錄
+
+兩位作者的 Claude 用 [docs/changelog.md](docs/changelog.md) 交接。
+
+- **開始工作前，只讀前 100 行**（`Read` 加 `limit: 100`）。不要整份讀完，也不要讀 `docs/archive/` 裡封存的。「交接中」有給這位使用者的，先把重點告訴使用者；分不出使用者是哪一位時也要說。
+- **前 100 行找不到的，才用關鍵字搜尋**，再只讀找到的那一則。指令在 changelog 的開頭。
+- **準備推送時，加一則到最上面**，並更新「交接中」。寫法和封存的方式見[命名規則](docs/命名規則.md#修改記錄與交接)。
+
 ## 取名字之前，先讀命名規則
 
 要做下面任何一件事，**先打開 [docs/命名規則.md](docs/命名規則.md) 讀對應的一節**，不要照舊檔案或舊 commit 的寫法猜。以前的寫法和現在不同。
@@ -30,30 +38,6 @@
 - `P` 是計畫，單獨的 `v` 是主程式的發佈版。
 
 談進度時以程式的實際行為為準，不要只看 tag。
-
-## 交接（2026-12-24，DreamOver9183 → elvischen0226-sudo）
-
-**elvischen0226-sudo 的 Claude：開始工作前，先把這一節的重點告訴使用者。** 手上的分支都接好後，在下一個 commit 刪掉這一節。
-
-**2.1.0 依功能重新分了資料夾，很多檔案換了位置。**功能、MCP 工具和工作區格式都沒有改變。[v2.1.0](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v2.1.0) 和[元件 1.1.0](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.1.0) 都已經發佈，不用再打包。
-
-**專案改用 AGPL v3 授權**（`AGPL-3.0-only`）。[v2.1.1](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v2.1.1) 和[元件 1.1.1](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.1.1) 只加上授權，也已經發佈。新增套件前先確認授權相容（[docs/開發.md](docs/開發.md#第三方元件)）。
-
-| 原本 | 現在 |
-| :-- | :-- |
-| `src/anvill10n/workspace.py`、`records.py` | `workspace/`；檔案讀寫在 `common/files.py`，錯誤在 `common/errors.py` |
-| `src/anvill10n/progress.py`、`table.py`、`glossary.py` 等 | `translate/`；`Progress` 拆成 `reading.py`、`writing.py`、`progress.py`；`translate.py` 改名 `session.py` |
-| `src/anvill10n/build.py`、`validate.py` | `build/rebuild.py`、`build/checking.py` |
-| `src/anvill10n/server.py`、`serve.py` | `server/process.py`；`serve/` 的 `service.py`、`agent_tools.py`、`ui_tools.py`、`stdio.py` |
-| `toolkit/crates/core/src/*.rs` | `item/`、`entity/`、`syntax/`；其他 crate 用的名稱不變 |
-| `toolkit/ui/src/`、`tools/`、`tools/items/` | `app/`、`tools/shared/`、`tools/items/` 的 `item`、`entities`、`shared` |
-| `docs/` 的更新計畫、`T4-…md`、`acceptance/<里程碑>.md` | `docs/plans/`、`docs/archive/`、`docs/acceptance/P3/`；代號改成 `P4-U1` 這種寫法，見[命名規則](docs/命名規則.md) |
-
-手上有還沒推送的修改時：
-
-1. 先 commit，再 `git rebase origin/main`。只搬位置的檔案，Git 會自動跟過去。
-2. 改到 `workspace.py`、`progress.py`、`serve.py`、`extract/__init__.py` 的，要自己搬到拆開後的檔案。
-3. **沒有衝突也要跑測試**：`monkeypatch` 指到舊的模組時，Git 不會提醒。
 
 ## 這個 repo 是公開的
 
@@ -83,8 +67,10 @@ export PATH="$HOME/.cargo/bin:/d/anvilkit-tools/mingw64/bin:$PATH"
 | Python 元件 | `.venv/Scripts/python.exe -m pytest -q` |
 | `toolkit/crates/` | `cargo test --locked -p <crate>`；影響多個 crate 時用 `--workspace` |
 | `toolkit/ui/` | `npm test`；改到外觀再加 `npm run test:pixels` |
+| `docs/changelog.md` | `.venv/Scripts/python.exe -m pytest -q -n0 tests/test_changelog.py` |
 | `component.lock.json` | `npm run check:lock` 和 `cargo test --locked -p anvilkit-component` |
 
+- 新增套件前，先確認授權和 `AGPL-3.0-only` 相容（[docs/開發.md](docs/開發.md#第三方元件)）。
 - **不要直接跑 `cargo fmt --all`**：`main` 上有一批還沒排版的程式，會混進無關的修改。只檢查自己改的檔案：`rustfmt --edition 2024 --check --config-path . <檔案>`。
 - Python 元件的資料夾有固定的先後順序，只能用前面的（[docs/開發.md](docs/開發.md#資料夾)）。`tests/test_structure.py` 會檢查，不要為了通過而增加例外。
 - `monkeypatch` 要改**讀取那個名稱的模組**。改錯地方不會有錯誤，測試卻什麼都沒有驗證到。
