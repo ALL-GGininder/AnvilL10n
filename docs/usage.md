@@ -20,7 +20,7 @@ AnvilKit 有兩個工具：**地圖翻譯**和**物品產生器**。兩個互不
 ## 開始之前
 
 1. 電腦是 Windows 11，並用官方啟動器安裝、啟動過一次 Minecraft Java 版。
-2. 到[發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v2.0.1)下載 `AnvilKit` 開頭的壓縮檔，解壓縮，開啟 `anvilkit.exe`。
+2. 到[發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v2.1.0)下載 `AnvilKit` 開頭的壓縮檔，解壓縮，開啟 `anvilkit.exe`。
 3. 按左上角的齒輪，開啟「設定」。寫著「使用遊戲 … 的圖示與譯名」就是找到遊戲了。找不到時，齒輪上會有驚嘆號，見[常見問題](#找不到-minecraft)。
 4. 要翻譯地圖時，按上方的「地圖翻譯」，再按「安裝」。元件大約 25 MB，只要裝一次。
 
@@ -315,13 +315,13 @@ Agent 記得的是舊位置，會連不上。下次開啟 AnvilKit 時會提醒�
 
 ### Windows 或防毒軟體擋下程式
 
-AnvilKit 沒有程式碼簽章，所以可能被提醒或擋下。Windows 內建防毒在開發用的電腦上沒有擋下 2.0.1；SmartScreen 還沒有測過。
+AnvilKit 沒有程式碼簽章，所以可能被提醒或擋下。Windows 內建防毒在開發用的電腦上沒有擋下 2.1.0；SmartScreen 還沒有測過。
 
-1. 確認檔案是從[本專案的發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v2.0.1)下載的。
+1. 確認檔案是從[本專案的發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v2.1.0)下載的。
 2. 核對檔案有沒有被換過。在下載資料夾的空白處按右鍵，選「在終端機中開啟」，輸入（檔名換成你下載的）：
 
    ```powershell
-   Get-FileHash .\AnvilKit-2.0.1-windows-x64.zip
+   Get-FileHash .\AnvilKit-2.1.0-windows-x64.zip
    ```
 
    顯示的那一長串，要和發佈頁上寫的 SHA-256 相同，大小寫不同沒關係。
@@ -338,7 +338,7 @@ AnvilKit 沒有程式碼簽章，所以可能被提醒或擋下。Windows 內建
 2. 重新解壓縮，不要用 PowerShell。在壓縮檔上按右鍵，選「解壓縮全部」；或在「命令提示字元」切換到下載資料夾，輸入：
 
    ```bat
-   tar -xf AnvilKit-2.0.1-windows-x64.zip
+   tar -xf AnvilKit-2.1.0-windows-x64.zip
    ```
 
 3. 在檔案總管開啟 `AnvilKit` 資料夾裡的 `anvilkit.exe`，或在命令提示字元輸入 `AnvilKit\anvilkit.exe`。
@@ -356,7 +356,7 @@ AnvilKit 沒有程式碼簽章，所以可能被提醒或擋下。Windows 內建
 
 ### 元件不能安裝
 
-- 不能下載：從[元件的發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.0.1)下載 `anvill10n-component-1.0.1.zip`，不用解壓縮，按「從本機壓縮檔安裝」。
+- 不能下載：從[元件的發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.1.0)下載 `anvill10n-component-1.1.0.zip`，不用解壓縮，按「從本機壓縮檔安裝」。
 - 說「正在使用中」：先關閉 Agent（例如 Claude Code），再按一次。
 - 說檔案不同：下載不完整，或是別的版本。請重新下載。
 
