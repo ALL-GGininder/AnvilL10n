@@ -234,6 +234,128 @@ test("存檔時元件停止，打的字還在，可以再存一次", async () =>
   expect(called("edit_text").at(-1)!.args).toEqual({ id: "t1", translation: "辛苦打的字", base_version: "v1", workspace: "map-1" });
 });
 
+const editor = () => document.querySelector<HTMLTextAreaElement>(".kit-tr textarea");
+const press = (target: Element, key: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+const translations = () => [...document.querySelectorAll(".kit-list .kit-tr")].map((row) => row.lastElementChild!.textContent);
+/** 讓下一次的回答等到呼叫回傳的函式。 */
+const hold = (name: string) => {
+  const waiting: (() => void)[] = [];
+  world.answers[name] = (args) => new Promise((done, fail) => waiting.push(() => { try { done(tools[name](args)); } catch (error) { fail(error); } }));
+  return () => { delete world.answers[name]; waiting.splice(0).forEach((go) => go()); };
+};
+
+test("衝突和不合格的彈窗等使用者改完手上這一筆才出現，焦點也不在按鈕或欄位上", async () => {
+  await open();
+  world.answers.edit_text = ({ id, translation, base_version }) => {
+    if (base_version === "x1") return { item: item(1, { translation, version: "x2" }) };
+    if (id === "t1") return { conflict: true, mine: translation, theirs: "對方", item: item(1, { translation: "對方", version: "x1" }) };
+    throw { kind: "tool", message: "譯文沒有儲存：少了「%s」" };
+  };
+  edit(0, "我的");
+  edit(1, "打到一半", false);
+  await wait(3000);
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(editor()!.value).toBe("打到一半");
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("改完這一筆後會顯示");
+  press(editor()!, "Enter");
+  await wait(300);
+  expect(boxText()).toContain("這一筆剛才也被改過");
+  expect(document.activeElement).toBe(document.querySelector("dialog"));
+  // 一次只出現一個。
+  expect(document.querySelectorAll("dialog")).toHaveLength(1);
+  button("用我的").click();
+  await wait(300);
+  expect(boxText()).toContain("少了「%s」");
+  expect(document.activeElement).toBe(document.querySelector("dialog"));
+  expect(document.querySelector<HTMLTextAreaElement>("dialog textarea")!.value).toBe("打到一半");
+  button("放棄修改").click();
+  expect(document.querySelector("dialog")).toBeNull();
+});
+
+test("還沒輪到顯示的彈窗，換地圖時裡面的譯文也留給使用者", async () => {
+  await open();
+  world.answers.edit_text = ({ translation }) => ({ conflict: true, mine: translation, theirs: "對方", item: item(1, { translation: "對方" }) });
+  edit(0, "辛苦打的字");
+  edit(1, "另一筆", false);
+  await wait(500);
+  switched();
+  await wait(1100);
+  expect([...document.querySelectorAll<HTMLTextAreaElement>("dialog textarea")].map((box) => box.value).sort()).toEqual(["另一筆", "辛苦打的字"]);
+});
+
+test("換了篩選還在讀的時候開始打字，讀完不會關掉編輯框或跳到別筆", async () => {
+  await open();
+  const go = hold("list_texts");
+  button("待翻").click();
+  await wait(10);
+  edit(2, "打到一半", false);
+  go();
+  await wait(100);
+  expect(editor()!.value).toBe("打到一半");
+  expect(document.querySelector('.kit-tr[aria-selected="true"]')!.textContent).toContain("Sign 3");
+  expect(called("edit_text")).toHaveLength(0);
+});
+
+test("換篩選時元件停止：再試一次會重讀，讀好之前不能整份退回", async () => {
+  await open();
+  world.down = "地圖翻譯中途停止了。";
+  button("待你確認").click();
+  await wait(10);
+  const all = () => [...document.querySelectorAll("button")].find((b) => b.textContent === "全部退回重翻")!;
+  expect(text()).toContain("Sign 1");
+  expect(all().hidden).toBe(true);
+  world.down = null;
+  world.answers.list_texts = (args) => ({ total: 0, revision: 1, items: args.filter === "person" ? [] : world.items });
+  button("再試一次").click();
+  await wait(100);
+  expect(called("list_texts").at(-1)!.args.filter).toBe("person");
+  expect(text()).not.toContain("Sign 1");
+});
+
+test("清單還沒重讀完就再改同一筆：看到的是剛存的字，也不會被當成別人改過", async () => {
+  await open();
+  world.answers.edit_text = ({ id, translation, base_version }) => {
+    const at = world.items.findIndex((i) => i.id === id);
+    if (world.items[at].version !== base_version) return { conflict: true, mine: translation, theirs: world.items[at].translation, item: world.items[at] };
+    world.items = world.items.map((i, n) => (n === at ? { ...i, translation, version: `v:${translation}`, status: "translated" } : i));
+    world.revision++;
+    return { item: world.items[at] };
+  };
+  const go = hold("list_texts");
+  edit(0, "第一次");
+  await wait(10);
+  expect(translations()[0]).toBe("第一次");
+  edit(0, "第二次");
+  await wait(10);
+  // 存檔的回答還沒回來，又改了一次。
+  edit(0, "第三次");
+  edit(0, "第四次");
+  await wait(10);
+  expect(translations()[0]).toBe("第四次");
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(called("edit_text").map(({ args }) => args.base_version)).toEqual(["v1", "v:第一次", "v:第二次", "v:第三次"]);
+  go();
+  await wait(1100);
+  expect(translations()[0]).toBe("第四次");
+});
+
+test("清單還在重讀時，接著按別筆的「不翻譯」也有作用", async () => {
+  await open();
+  world.answers.set_status = () => { world.revision++; return { changed: 1 }; };
+  const go = hold("list_texts");
+  for (const index of [0, 1, 2]) {
+    document.querySelectorAll<HTMLElement>(".kit-list .kit-tr")[index].dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true }));
+    // 篩選也有一顆「不翻譯」。
+    [...document.querySelectorAll("button")].filter((b) => b.textContent === "不翻譯").at(-1)!.click();
+    await wait(400);
+  }
+  expect(called("set_status").map(({ args }) => args.ids)).toEqual([["t1"], ["t2"], ["t3"]]);
+  expect(translations()[0]).toContain("正在更新清單");
+  go();
+  await wait(1100);
+  expect(translations()[0]).not.toContain("正在更新清單");
+});
+
 test("大地圖要讀好幾次時，先顯示進度和已經讀到的；之後的更新全部讀完才換", async () => {
   world.items = Array.from({ length: 1200 }, (_, n) => item(n));
   const waiting: (() => void)[] = [];

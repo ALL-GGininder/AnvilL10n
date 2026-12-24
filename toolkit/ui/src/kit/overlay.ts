@@ -66,6 +66,10 @@ export interface DialogOptions {
   onClose?: () => void;
   /** 內容要並列或很長時用寬的。放不下時中間會捲動，標題和按鈕一直看得到。 */
   wide?: boolean;
+  /**
+   * 不是使用者剛按出來的。焦點放在彈窗本身，不放在欄位或按鈕上，這時打的字和按的 Enter 才不會進去。
+   */
+  calm?: boolean;
 }
 
 /** 彈窗。開啟後焦點留在裡面，按 Esc 關閉。用回傳的 `close()` 關閉。 */
@@ -87,7 +91,10 @@ export function dialog(options: DialogOptions): HTMLDialogElement {
   document.body.append(node);
   node.showModal();
   // 有欄位時直接可以打字；否則焦點在第一顆按鈕，不停在可以捲動的內容上。
-  (node.querySelector<HTMLElement>("input, textarea") ?? node.querySelector<HTMLElement>("button:not([disabled])"))?.focus();
+  if (options.calm) {
+    node.tabIndex = -1;
+    node.focus();
+  } else (node.querySelector<HTMLElement>("input, textarea") ?? node.querySelector<HTMLElement>("button:not([disabled])"))?.focus();
   return node;
 }
 

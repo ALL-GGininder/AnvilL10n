@@ -2,11 +2,12 @@
 import { pickPath, testConnection } from "../../api";
 import * as kit from "../../kit";
 import { agentDialog } from "../shared/agent";
+import { keep as keepUnsaved } from "../shared/unsaved";
 import {
   type Action, type Filter, type Leftover, type NameItem, type Progress, type TextItem, type Workspace, call, codeOf, isDown, isWrite, reason, worded,
 } from "./component";
 import {
-  ask, buildDialog, builtDialog, checkedDialog, closeDialogs, conflictDialog, exportTable, exportedDialog, failed, importTable, movedDialog, notice,
+  ask, buildDialog, builtDialog, checkedDialog, closeDialogs, conflictDialog, dialogsUnsaved, exportTable, exportedDialog, failed, importTable, movedDialog, notice,
   rejectedDialog, runJob, runningJob, snapshotsDialog,
 } from "./dialogs";
 import { settingsDialog, tableFont } from "./settings";
@@ -16,6 +17,10 @@ import type { Page } from "./start";
 const POLL_MS = 1000;
 /** 元件一次最多給 500 筆。 */
 const PAGE = 500;
+/** 清單多久還沒更新好，就先在那一列說明。 */
+const SLOW_MS = 300;
+/** 關閉視窗前，最多等存檔多久。 */
+const SAVE_MS = 10_000;
 
 type View = "names" | Filter;
 const VIEWS: { value: View; label: string }[] = [
@@ -86,6 +91,12 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
   let restoring: Progress["unfinished_restore"] = null;
   let view: View = "all";
   let query = "";
+  /** `rows` 是哪個篩選的；換了篩選，大地圖要讀好幾秒，這段時間還是舊的。 */
+  let listed: View = view;
+  /** `rows` 就是目前的篩選和搜尋，而且讀完了。 */
+  let ready = false;
+  /** 上一次沒有讀完，版本沒變也要重讀。 */
+  let stale = false;
   let left = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const file = fileName(map.map_name);
@@ -106,47 +117,93 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
 
   // ---------- 表格 ----------
 
+  /** 正在存的譯文：存好之前先顯示打好的字。同一筆又改一次時，排在前一次後面。 */
+  const saving = new Map<string, { text: string; done: Promise<void> }>();
+  /** 自己存好的：大地圖要好幾秒才重讀完，在那之前先用它更新那一列。 */
+  const saved = new Map<string, { from: string; item: TextItem }>();
   // 第一次讀完之前只有一列「讀取中」。
   const table = kit.translationTable({
-    label: "譯文對照", count: 1, row: (index) => rows[index], font: tableFont(), empty: "這裡沒有文字。",
+    label: "譯文對照", count: 1, font: tableFont(), empty: "這裡沒有文字。",
+    row: (index) => {
+      const row = rows[index];
+      const typed = row && saving.get(row.id);
+      return typed ? { ...row, translation: typed.text } : row;
+    },
     onEdit: (id, translation, version) => void save(id, translation, String(version)),
-    onSelect: () => drawButtons(),
+    onSelect: () => {
+      // 讀取時使用者已經選了別筆，就不要再捲走。
+      jump = null;
+      drawButtons();
+    },
   });
   const sourceOf = (id: string) => rows.find((row) => row.id === id)?.text ?? "";
   const save = async (id: string, text: string, version: string, keep = false, source = sourceOf(id)): Promise<void> => {
+    const before = saving.get(id)?.done;
+    const mine = { text, done: (before ?? Promise.resolve()).then(() => store(id, text, version, keep, source)) };
+    saving.set(id, mine);
+    await mine.done;
+    if (saving.get(id) === mine) saving.delete(id);
+    if (left) return;
+    table.refresh();
+    await refresh();
+  };
+  const store = async (id: string, text: string, version: string, keep: boolean, source: string): Promise<void> => {
+    // 編輯時看到的是上一次存檔之前的版本：那是自己改的，不算別人改過。
+    const own = saved.get(id);
+    const base = own?.from === version ? own.item.version : version;
     try {
-      const answer = await here("edit_text", { id, translation: text, base_version: version, ...(keep ? { keep_simplified: true } : {}) });
+      const answer = await here("edit_text", { id, translation: text, base_version: base, ...(keep ? { keep_simplified: true } : {}) });
       if ("conflict" in answer) {
         if (left) movedDialog(map.map_name, { source, text });
         else conflictDialog(answer.mine, answer.theirs, answer.item, () => void save(id, answer.mine, answer.item.version, keep, source));
+        return;
       }
+      saved.set(id, { from: version, item: answer.item });
+      rows = rows.map((row) => (row.id === id ? edited(row, answer.item) : row));
     } catch (error) {
       if (left || error instanceof Moved) movedDialog(map.map_name, { source, text });
       else rejectedDialog(reason(error), source, text, (next, keep) => void save(id, next, version, keep, source));
     }
-    await refresh();
   };
+  const edited = (row: Row, item: TextItem): Row => ({
+    ...row, translation: item.translation ?? "", version: item.version,
+    note: listed === "names" ? { kind: "done", text: "已確認" } : textRow(item).note,
+  });
 
   let turn = 0;
   /** 換了篩選或搜尋，讀完後要捲到這一筆；它不在裡面時回到最上面。`null` 是不用捲。 */
   let jump: string | null = null;
   const load = async () => {
     const mine = ++turn;
+    const [wanted, words] = [view, query];
+    /** 開始讀之前就存好的，讀到的一定已經包含。 */
+    const included = new Map(saved);
     // 平常全部讀完才換掉畫面，捲動時才不會看到空白；還沒有東西可看時，大地圖要讀好幾秒，讀到多少先顯示多少。
     const blank = rows.length === 0;
-    const next = await loadRows(view, query, (part) => {
+    const next = await loadRows(wanted, words, (part) => {
       if (!blank || mine !== turn || left) return;
       rows = [...part];
+      listed = wanted;
       table.refresh(rows.length);
+    }).catch((error) => {
+      if (mine === turn) stale = true;
+      throw error;
     });
     if (mine !== turn || left) return;
-    rows = next;
+    [listed, ready, stale] = [wanted, true, false];
+    rows = next.map((row) => {
+      const own = saved.get(row.id);
+      return own && included.get(row.id) !== own ? edited(row, own.item) : row;
+    });
+    if (!table.editing) for (const [id, own] of included) if (saved.get(id) === own) saved.delete(id);
+    // 重新整理時選取的那一筆可能不見，會改選別筆；這不是使用者選的。
+    const wantedRow = jump;
     table.refresh(rows.length);
-    // 停在原來的位置會看不到選取的列，下面的按鈕卻是對它做。
-    if (jump !== null) table.select(Math.max(0, rows.findIndex(({ id }) => id === jump)));
+    // 停在原來的位置會看不到選取的列，下面的按鈕卻是對它做。已經開始打字的就不要動。
+    if (wantedRow !== null && !table.editing) table.select(Math.max(0, rows.findIndex(({ id }) => id === wantedRow)));
     jump = null;
     // 進度的總數不含不能翻譯的文字，和清單對不起來，所以用清單自己的筆數。
-    if (view === "all" && query === "") filters.setCount("all", rows.length);
+    if (wanted === "all" && words === "") filters.setCount("all", rows.length);
     drawButtons();
   };
 
@@ -164,7 +221,7 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
       restoring = now.unfinished_restore;
       drawRestoring();
       const before = progress;
-      if (before?.revision === now.revision) return;
+      if (before?.revision === now.revision && !stale) return;
       // 先讀文字再換上方的數字，兩邊才會一致；第一次沒有舊的數字，先顯示。讀取失敗時不記下，下次會再讀。
       if (!before) drawProgress(now);
       await load();
@@ -204,7 +261,8 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     left = true;
     clearTimeout(timer);
     // 正在打的字先交出來，才不會跟著表格消失；`left` 已經是真的，不會寫進去。
-    if (table.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    table.commit();
+    forget();
     for (const one of closeDialogs()) movedDialog(map.map_name, one);
   };
   const report = (error: unknown) => {
@@ -230,7 +288,8 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     } catch (error) {
       failed(title, error);
     }
-    await refresh();
+    // 不等清單重讀：大地圖要好幾秒，等的話按鈕這段時間都沒有反應。
+    void refresh();
   };
 
   // ---------- 上方：進度與下一步 ----------
@@ -241,12 +300,13 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
   const filters = kit.filters<View>("篩選", VIEWS, view, (chosen) => show(chosen));
   const reload = () => {
     jump = selected() ?? "";
+    ready = false;
+    drawButtons();
     void load().catch(report);
   };
   const show = (chosen: View) => {
     view = chosen;
     filters.setValue(chosen);
-    drawButtons();
     reload();
   };
   const confirmAll = () => act("名稱沒有確認", async () => {
@@ -281,11 +341,19 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
   const status = async (action: Action) => {
     const id = selected();
     if (id === undefined) return;
+    let done = false;
     await act("沒有改變", async () => {
-      if (view === "names" && action === "confirm") return here("confirm_names", { ids: [id] });
-      const { changed } = await here("set_status", { ids: [id], action });
-      if (changed === 0) kit.toast("沒有改變", "這一筆已經是這個狀態，或不能翻譯。");
+      if (listed === "names" && action === "confirm") await here("confirm_names", { ids: [id] });
+      else if ((await here("set_status", { ids: [id], action })).changed === 0) return kit.toast("沒有改變", "這一筆已經是這個狀態，或不能翻譯。");
+      done = true;
     });
+    if (!done) return;
+    // 大地圖要好幾秒才重讀完，先說已經改了，才不會以為沒有按到。
+    const slow = setTimeout(() => {
+      rows = rows.map((row) => (row.id === id ? { ...row, note: { kind: "info", text: "已經改了，正在更新清單…" } } : row));
+      table.refresh();
+    }, SLOW_MS);
+    void queue.then(() => clearTimeout(slow));
   };
   /** 同名但意思不同的地方單獨翻譯，或併回去。 */
   const separate = async (): Promise<void> => {
@@ -298,23 +366,27 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     show("all");
     kit.toast("選要單獨翻譯的那一處", "這個名稱用在好幾個地方。選好之後再按一次「單獨翻譯」。", 10);
   };
-  const releaseAll = () => {
+  const releaseAll = async () => {
+    // 清單可能還是改變之前的；退回重翻會清掉譯文，所以先更新到最新。
+    await refresh();
+    if (left || !ready || stale || rows.length === 0) return;
     const ids = rows.map((row) => row.id);
     ask("全部交還給 Agent？", `這 ${ids.length} 筆會回到待翻，重新計算次數。目前的譯文會清掉。`, "退回重翻",
       () => void act("沒有退回", () => here("set_status", { ids, action: "release" })));
   };
-  const skip = kit.button("不翻譯", () => status(view === "skipped" ? "unskip" : "skip"));
+  const skip = kit.button("不翻譯", () => status(listed === "skipped" ? "unskip" : "skip"));
   const confirm = kit.button("確認這筆", () => status("confirm"));
   const release = kit.button("退回重翻", () => status("release"));
   const apart = kit.button("單獨翻譯", separate);
   const everything = kit.button("全部退回重翻", releaseAll);
   const drawButtons = () => {
-    kit.setText(skip.querySelector<HTMLElement>(".t")!, view === "skipped" ? "恢復翻譯" : "不翻譯");
+    kit.setText(skip.querySelector<HTMLElement>(".t")!, listed === "skipped" ? "恢復翻譯" : "不翻譯");
     for (const button of [skip, confirm, release]) button.disabled = rows.length === 0;
     const name = rows[table.selected]?.name;
     apart.hidden = !name;
     kit.setText(apart.querySelector<HTMLElement>(".t")!, name?.separate ? "併回同名" : "單獨翻譯");
-    everything.hidden = !["person", "failed"].includes(view) || rows.length === 0;
+    // 換了篩選還沒讀完時，`rows` 是別的篩選的，不能整份退回。
+    everything.hidden = !["person", "failed"].includes(view) || !ready || rows.length === 0;
   };
 
   // ---------- 建立、匯出、還原 ----------
@@ -390,6 +462,15 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
       kit.button("建立中文地圖", build, { tone: "primary" })),
   }));
   drawButtons();
+  const forget = keepUnsaved({
+    unsaved: () => table.changed || saving.size > 0 || dialogsUnsaved(),
+    save: async () => {
+      table.commit();
+      await Promise.race([Promise.all([...saving.values()].map(({ done }) => done)), new Promise((late) => setTimeout(late, SAVE_MS))]);
+      // `saving` 在 `done` 之後才清掉。
+      await Promise.resolve();
+    },
+  });
   void poll();
   return leave;
 };

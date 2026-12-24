@@ -5,19 +5,18 @@ import {
   Interrupted, type Built, type Checked, type Exported, type Job, type Leftover, type Problems, type Snapshot, type TextItem,
   call, finish, isSimplified, reason, worded,
 } from "./component";
+import { type Unsaved, dropWaiting, later, waitingUnsaved } from "./later";
 
 /** 一次最多列幾項，其餘只說數量。 */
 const LISTED = 200;
 
-/** 說明一件事，只有「關閉」。 */
-export function notice(title: string, ...body: kit.Child[]): void {
-  const box: HTMLDialogElement = kit.dialog({ title, body, actions: [kit.button("關閉", () => box.close())] });
+function tell(title: string, body: kit.Child[], calm: boolean): void {
+  const box: HTMLDialogElement = kit.dialog({ title, body, calm, actions: [kit.button("關閉", () => box.close())] });
 }
+/** 說明一件事，只有「關閉」。 */
+export const notice = (title: string, ...body: kit.Child[]): void => tell(title, body, false);
 
-export const failed = (title: string, error: unknown): void => notice(title, kit.message("error", reason(error)));
-
-/** 還沒存檔的譯文。 */
-export interface Unsaved { source: string; text: string }
+export const failed = (title: string, error: unknown): void => later(title, () => tell(title, [kit.message("error", reason(error))], true));
 
 /** 只能用在目前這張地圖的彈窗，和裡面還沒存檔的譯文。 */
 const bound = new Map<HTMLDialogElement, () => Unsaved | null>();
@@ -32,18 +31,21 @@ function mapDialog(options: kit.DialogOptions, unsaved: () => Unsaved | null = (
 export function closeDialogs(): Unsaved[] {
   const open = [...bound].filter(([box]) => box.open);
   bound.clear();
-  return open.flatMap(([box, unsaved]) => {
+  return [...open.flatMap(([box, unsaved]) => {
     const text = unsaved();
     box.close();
     return text ? [text] : [];
-  });
+  }), ...dropWaiting()];
 }
+
+/** 彈窗裡，或還沒顯示的彈窗裡，有沒有還沒存檔的譯文。 */
+export const dialogsUnsaved = (): boolean => waitingUnsaved() || [...bound.values()].some((unsaved) => unsaved() !== null);
 
 /** 離開了這張地圖，這一筆不能存。把打好的字留給使用者複製。 */
 export function movedDialog(map: string, { source, text }: Unsaved): void {
-  notice("這一筆還沒有存檔", kit.message("warning", `地圖換成了別張，或剛才重新載入，所以沒有寫入。請先複製，回到「${map}」後再貼上。`),
+  tell("這一筆還沒有存檔", [kit.message("warning", `地圖換成了別張，或剛才重新載入，所以沒有寫入。請先複製，回到「${map}」後再貼上。`),
     kit.text(`原文：${source}`, "soft", { wrap: true }),
-    kit.scrollArea("你的譯文", kit.textArea(text, () => {}, { label: "你的譯文", font: "system", readOnly: true, rows: 3 })));
+    kit.scrollArea("你的譯文", kit.textArea(text, () => {}, { label: "你的譯文", font: "system", readOnly: true, rows: 3 }))], true);
 }
 
 export function ask(title: string, detail: string, action: string, onYes: () => void): void {
@@ -75,6 +77,7 @@ export async function runJob<Result>(title: string, start: () => Promise<Job<Res
   const said = kit.text("準備中", "soft", { wrap: true });
   const bar = kit.progress(title, 0);
   const box: HTMLDialogElement = mapDialog({ title, body: [said, bar], actions: [kit.button("在背景繼續", () => box.close())] });
+  box.dataset.job = "";
   // 元件一次只做一件；已經有別的在做時，這次會被拒絕，不能把它的記號清掉。
   let mine = working === null;
   working ??= title;
@@ -117,10 +120,14 @@ export async function runJob<Result>(title: string, start: () => Promise<Job<Res
 
 /** 人和 Agent 改到同一筆：兩份都顯示，由人選。關閉視窗等於保留對方的。 */
 export function conflictDialog(mine: string, theirs: string | null, item: TextItem, onMine: () => void): void {
+  later("這一筆剛才也被改過", () => showConflict(mine, theirs, item, onMine), { map: true, unsaved: { source: item.text, text: mine } });
+}
+
+function showConflict(mine: string, theirs: string | null, item: TextItem, onMine: () => void): void {
   const side = (title: string, value: string) =>
     kit.stack(kit.text(title, "muted"), kit.scrollArea(title, kit.text(value || "（還沒翻）", "normal", { wrap: true })));
   const box: HTMLDialogElement = mapDialog({
-    title: "這一筆剛才也被改過", wide: true,
+    title: "這一筆剛才也被改過", wide: true, calm: true,
     body: [
       kit.message("warning", "你編輯的時候，Agent 或另一個視窗交了新的譯文。你的還沒存檔，請選一份。"),
       kit.text(`原文：${item.text}`, "soft", { wrap: true }),
@@ -132,11 +139,15 @@ export function conflictDialog(mine: string, theirs: string | null, item: TextIt
 
 /** 沒有存檔時留著使用者打的字，改好再存。因為簡體字被退回時，可以確認用字正確，照樣存檔（`keep`）。 */
 export function rejectedDialog(why: string, source: string, text: string, onSave: (text: string, keep: boolean) => void): void {
+  later("譯文還沒有存檔", () => showRejected(why, source, text, onSave), { map: true, unsaved: { source, text } });
+}
+
+function showRejected(why: string, source: string, text: string, onSave: (text: string, keep: boolean) => void): void {
   let typed = text;
   const save = (label: string, keep: boolean, tone: kit.ButtonOptions["tone"] = "normal") =>
     kit.button(label, () => { box.close(); onSave(typed, keep); }, { tone });
   const box: HTMLDialogElement = mapDialog({
-    title: "譯文還沒有存檔", wide: true,
+    title: "譯文還沒有存檔", wide: true, calm: true,
     body: [kit.message("error", why), kit.text(`原文：${source}`, "soft", { wrap: true }),
       kit.scrollArea("譯文", kit.textArea(text, (next) => { typed = next; }, { label: "譯文", font: "system", rows: 3 }))],
     actions: [kit.button("放棄修改", () => box.close()), ...(isSimplified(why) ? [save("用字沒錯，照樣存檔", true)] : []), save("存檔", false, "primary")],
@@ -195,20 +206,25 @@ function findings({ errors, warnings }: Problems, leftovers: Leftover[], kept: B
     kit.scrollArea("檢查結果", ...details.slice(0, LISTED), ...(details.length > LISTED ? [kit.text(`還有 ${details.length - LISTED} 項。`, "muted")] : []))];
 }
 
-export function checkedDialog(result: Checked): void {
+export const checkedDialog = (result: Checked): void => later("檢查中文地圖", () => showChecked(result));
+
+function showChecked(result: Checked): void {
   const found = findings(result, result.leftovers);
   const box: HTMLDialogElement = kit.dialog({
-    title: "檢查中文地圖", wide: found.length > 0,
+    title: "檢查中文地圖", wide: found.length > 0, calm: true,
     body: [result.errors.length ? kit.message("error", "有問題要處理。請修改相關的譯文，再建立一次。") : kit.message("done", "沒有發現錯誤。"), ...found],
     actions: [kit.button("關閉", () => box.close())],
   });
 }
 
 /** `leftovers` 是殘留的英文；查不到時是 `null`。 */
-export function builtDialog(title: string, result: Built, leftovers: Leftover[] | null, onExport: () => void): void {
+export const builtDialog = (title: string, result: Built, leftovers: Leftover[] | null, onExport: () => void): void =>
+  later(title, () => showBuilt(title, result, leftovers, onExport), { map: true });
+
+function showBuilt(title: string, result: Built, leftovers: Leftover[] | null, onExport: () => void): void {
   const found = findings(result.report, leftovers ?? [], result.kept_english);
   const box: HTMLDialogElement = mapDialog({
-    title, wide: found.length > 0,
+    title, wide: found.length > 0, calm: true,
     body: [
       kit.message(result.report.errors.length ? "error" : "done", `寫入 ${result.written} 筆，改了 ${result.changed_files} 個檔案，花了 ${result.seconds.toFixed(1)} 秒。`),
       ...found,
@@ -217,9 +233,11 @@ export function builtDialog(title: string, result: Built, leftovers: Leftover[] 
   });
 }
 
-export function exportedDialog({ path, not_built }: Exported): void {
+export const exportedDialog = (result: Exported): void => later("已匯出", () => showExported(result));
+
+function showExported({ path, not_built }: Exported): void {
   const box: HTMLDialogElement = kit.dialog({
-    title: "已匯出",
+    title: "已匯出", calm: true,
     body: [
       kit.message("done", path),
       ...(not_built > 0 ? [kit.message("warning", `建立之後又有 ${not_built} 筆譯文改變，不在這一份裡。需要時請重新建立再匯出。`)] : []),
@@ -300,17 +318,22 @@ async function previewTable(path: string, keep: string[], call: Call, sources: S
     box.close();
     void previewTable(path, [...keep, ...simplified], call, sources, isLeft, onDone).catch((error) => failed("表格沒有匯入", error));
   });
-  const box: HTMLDialogElement = mapDialog({
-    title: "匯入表格", wide: true,
+  let box: HTMLDialogElement;
+  later("匯入表格", () => { box = mapDialog({
+    title: "匯入表格", wide: true, calm: true,
     body: [
       kit.text(changes.length ? `會改變 ${changes.length} 筆，視為你親自確認的譯文。` : "沒有要改變的譯文。", "soft", { wrap: true }),
       ...(changes.length ? [listed("會改變的譯文", changes.map(line))] : []),
       ...(notices.length ? [kit.message("warning", `有 ${notices.length} 個地方請看一下，套用後仍可修改：`),
         listed("請看一下", notices.map(({ id, reason }) => `「${after(id)}」：${reason}`))] : []),
       ...(skipped.length ? [kit.message("warning", `${skipped.length} 列不會套用：`),
-        listed("不套用的列", skipped.map(({ sheet, row, reason }) => `${sheet ? `「${sheet}」` : ""}第 ${row} 列：${worded(reason)}`))] : []),
+        listed("不套用的列", skipped.map(({ sheet, row, reason }) => {
+          // 元件的原因開頭就寫了是哪個工作表，不要再說一次。
+          const place = sheet ? `「${sheet}」` : "";
+          return `${place}第 ${row} 列：${worded(place && reason.startsWith(`${place}工作表：`) ? reason.slice(place.length + 4) : reason)}`;
+        }))] : []),
     ],
     actions: [kit.button("取消", () => box.close()), ...(simplified.length > 0 ? [again] : []),
       kit.button("套用", () => { box.close(); void apply(); }, { tone: "primary", disabled: changes.length === 0 })],
-  });
+  }); }, { map: true });
 }

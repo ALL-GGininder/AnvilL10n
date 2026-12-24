@@ -2,6 +2,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
+/** 主程式問可不可以關閉視窗時的回答；`false` 是還在處理，先不要關。只有 `unsaved.ts` 使用。 */
+export const answerClose = (close: boolean): Promise<void> => invoke("answer_close", { close });
+
 export type Operation = "add_value" | "add_multiplied_base" | "add_multiplied_total";
 export type Slot =
   | "any" | "hand" | "mainhand" | "offhand" | "armor"

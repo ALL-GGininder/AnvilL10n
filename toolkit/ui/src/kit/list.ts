@@ -248,6 +248,12 @@ export interface TableControl extends HTMLDivElement {
   select(index: number): void;
   /** 開始編輯目前選取的列。 */
   edit(): void;
+  /** 編輯框開著。 */
+  readonly editing: boolean;
+  /** 編輯框裡有還沒交給 `onEdit` 的修改。 */
+  readonly changed: boolean;
+  /** 關閉編輯框，改過的字交給 `onEdit`。 */
+  commit(): void;
   setFont(font: "system" | "game"): void;
 }
 
@@ -462,6 +468,9 @@ export function translationTable(options: TableOptions): TableControl {
   };
   describe();
   setFont(options.font ?? "system");
-  return Object.defineProperty(Object.assign(node, { select, edit, setFont, refresh }),
-    "selected", { get: () => selected }) as unknown as TableControl;
+  return Object.defineProperties(Object.assign(node, { select, edit, setFont, refresh, commit: () => finish(true) }), {
+    selected: { get: () => selected },
+    editing: { get: () => editor !== null },
+    changed: { get: () => editor !== null && editor.box.input.value !== editor.start.translation },
+  }) as unknown as TableControl;
 }
