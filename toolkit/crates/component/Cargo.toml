@@ -1,6 +1,6 @@
 [package]
 name = "anvilkit-component"
-description = "安裝、核對、啟動、結束外部元件"
+description = "安裝、核對、啟動、結束外部元件；使用者的設定與存檔"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,6 +16,8 @@ windows-sys = { workspace = true, features = [
   "Win32_Networking_WinHttp",
   "Win32_Storage_FileSystem",
   "Win32_System_SystemInformation",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
 ] }
 zip.workspace = true
 

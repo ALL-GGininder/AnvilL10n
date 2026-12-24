@@ -1,7 +1,8 @@
 // 物品產生器的畫面邏輯。主程式的回答由測試給；真的 Rust 由 tests-pixel/items.test.ts 檢查。
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import type { Built, Catalog, Enchantment, FieldError, Item, Notice, Preview } from "../src/api";
+import type { Built, Catalog, Enchantment, FieldError, Item, Notice, Preview, Saved, SavedRow } from "../src/api";
+import shared from "./library.json";
 import { type Draft, clean, isTouched, notes, previewer } from "../src/tools/items/shared/draft";
 import { enchantmentPanel } from "../src/tools/items/item/enchantments";
 import { joinWords, splitWords } from "../src/tools/items/item/form";
@@ -628,4 +629,161 @@ test("附魔的訊息用譯名；有設定被省略的提醒排在前面", () =>
   ];
   expect(notes(preview([], warnings), catalog).map((n) => n.text)).toEqual([
     "1.0 沒有「lunge」這個附魔。已省略。", "測試鋒利：太高", "原版不能同時有「測試鋒利」和「測試剋星」；指令可以。"]);
+});
+
+// ---------- 存檔（P4-U1） ----------
+
+/** 假的存檔資料夾，行為和 Rust 的 `library.rs` 相同；欄位由 `library.json` 兩邊一起核對。 */
+function saves(...start: Partial<Saved<Item>>[]) {
+  const files = new Map<string, Saved<Item>>(start.map((one) => [one.name!, { ...shared.saved, ...one } as Saved<Item>]));
+  const broken: SavedRow[] = [];
+  const taken = (name: string, except?: string) => [...files.keys()].find((file) => file.toLowerCase() === name.toLowerCase() && file !== except);
+  const answers = {
+    library_list: () => [...[...files].map(([file, { name, version, saved_at }]) => ({ ...shared.listed[0], file, name, version, saved_at })), ...broken],
+    library_load: ({ file }: any) => files.get(file),
+    library_save: ({ draft: { name, ...draft }, replace }: any) => {
+      const old = taken(name);
+      if (old && !replace) throw shared.exists.kind === "exists" && { ...shared.exists, name: old };
+      if (old) files.delete(old);
+      files.set(name, { ...shared.saved, ...draft, name });
+      return name;
+    },
+    library_rename: ({ file, name, replace }: any) => {
+      const old = taken(name, file);
+      if (old && !replace) throw { ...shared.exists, name: old };
+      const one = files.get(file)!;
+      files.delete(file);
+      if (old) files.delete(old);
+      files.set(name, { ...one, name });
+      return name;
+    },
+    library_delete: ({ file }: any) => { files.delete(file); return null; },
+  };
+  return { files, broken, answers };
+}
+const box = () => [...document.querySelectorAll("dialog")].at(-1);
+const inBox = (label: string) => [...box()!.querySelectorAll("button")].find((b) => b.textContent === label)!;
+const rowsIn = () => [...box()!.querySelectorAll(".kit-scroll button")].map((b) => b.textContent);
+const nameIn = () => box()!.querySelector("input")!;
+
+test("存檔再開啟：內容、給誰和輸出方式都放回去；再存一次沿用名稱，同名先問", async () => {
+  const { files, answers } = saves();
+  const { body, command } = mount(answers);
+  await vi.waitFor(() => expect(command()).toContain("iron_sword"));
+  type(input(body, "名稱"), "自編之劍");
+  type(input(body, "給誰"), "@a");
+  await vi.waitFor(() => expect(command()).toContain("自編之劍"));
+  const before = command();
+  button("存檔").click();
+  expect(nameIn().value).toBe("自編之劍");
+  type(nameIn(), "守夜人");
+  press(nameIn(), "Enter");
+  await vi.waitFor(() => expect(box()).toBeUndefined());
+  expect(files.get("守夜人")).toMatchObject({ kind: "item", version: "2.0", places: { selector: "@a" }, form: "command", value: { id: "iron_sword", custom_name: { text: "自編之劍" } } });
+
+  type(input(body, "名稱"), "改過了");
+  await vi.waitFor(() => expect(command()).toContain("改過了"));
+  button("開啟存檔").click();
+  await vi.waitFor(() => expect(rowsIn()).toHaveLength(1));
+  inBox("開啟").click();
+  // 沒存檔的修改會不見，要先問。
+  await vi.waitFor(() => expect(box()!.textContent).toContain("還沒存檔的修改會不見"));
+  inBox("取消").click();
+  expect(command()).toContain("改過了");
+  button("開啟存檔").click();
+  await vi.waitFor(() => expect(inBox("開啟").disabled).toBe(false));
+  inBox("開啟").click();
+  await vi.waitFor(() => expect(box()!.textContent).toContain("還沒存檔的修改會不見"));
+  inBox("開啟").click();
+  await vi.waitFor(() => expect(command()).toBe(before));
+  expect(input(body, "給誰").value).toBe("@a");
+
+  button("存檔").click();
+  expect(nameIn().value).toBe("守夜人");
+  inBox("存檔").click();
+  await vi.waitFor(() => expect(box()!.textContent).toContain("已經有「守夜人」了"));
+  inBox("取消").click();
+  expect([files.size, nameIn().value]).toEqual([1, "守夜人"]);
+  inBox("存檔").click();
+  await vi.waitFor(() => expect(box()!.textContent).toContain("已經有「守夜人」了"));
+  inBox("取代").click();
+  await vi.waitFor(() => expect(box()).toBeUndefined());
+  // 重置之後是另一個東西，不再沿用原來的名稱。
+  button("重置").click();
+  inBox("清除").click();
+  button("存檔").click();
+  expect(nameIn().value).toBe("測試iron_sword");
+});
+
+test("存檔時的版本不同：維持目前的版本並說明；打到一半的欄位不能存", async () => {
+  const { answers } = saves({ name: "舊的", version: "1.0", form: "argument", value: { id: "stone" } });
+  const { body, command } = mount(answers);
+  await vi.waitFor(() => expect(command()).toContain("iron_sword"));
+  button("開啟存檔").click();
+  await vi.waitFor(() => expect(inBox("開啟").disabled).toBe(false));
+  inBox("開啟").click();
+  await vi.waitFor(() => expect(command()).toBe("參數"));
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("存檔時的版本是 1.0，現在用 2.0 輸出");
+  type(input(body, "數量"), "abc");
+  button("存檔").click();
+  expect(box()!.textContent).toContain("還不能存檔");
+  expect(box()!.textContent).toContain("數量：這裡只能填數字");
+});
+
+test("清單：壞掉的看得到原因但不能開啟；改名撞名先問；刪除先確認，失敗時說明", async () => {
+  const { files, broken, answers } = saves({ name: "甲" }, { name: "乙" });
+  broken.push(shared.listed[1] as SavedRow);
+  let fail = true;
+  const { command } = mount({ ...answers, library_delete: (args: any) => { if (fail) throw { ...shared.failed, message: "沒有刪除，檔案還在（測試）。" }; return answers.library_delete(args); } });
+  await vi.waitFor(() => expect(command()).toContain("iron_sword"));
+  button("開啟存檔").click();
+  await vi.waitFor(() => expect(rowsIn()).toHaveLength(3));
+  const choose = (name: string) => [...box()!.querySelectorAll<HTMLElement>(".kit-scroll button")].find((b) => b.textContent!.startsWith(name))!.click();
+  choose("壞掉");
+  expect(rowsIn()[2]).toContain("檔案損壞");
+  expect(["開啟", "改名", "刪除", "在資料夾顯示"].map((name) => inBox(name).disabled)).toEqual([true, true, false, false]);
+
+  choose("乙");
+  inBox("改名").click();
+  expect(nameIn().value).toBe("乙");
+  type(nameIn(), "甲");
+  inBox("改名").click();
+  await vi.waitFor(() => expect(box()!.textContent).toContain("已經有「甲」了"));
+  inBox("取消").click();
+  expect([...files.keys()]).toEqual(["甲", "乙"]);
+  type(nameIn(), "丙");
+  inBox("改名").click();
+  await vi.waitFor(() => expect(rowsIn().some((row) => row!.startsWith("丙"))).toBe(true));
+  expect([...files.keys()]).toEqual(["甲", "丙"]);
+
+  choose("丙");
+  inBox("刪除").click();
+  expect(box()!.textContent).toContain("資源回收筒");
+  inBox("取消").click();
+  expect(files.size).toBe(2);
+  inBox("刪除").click();
+  inBox("刪除").click();
+  await vi.waitFor(() => expect(box()!.textContent).toContain("檔案還在"));
+  expect(files.size).toBe(2);
+  inBox("關閉").click();
+  fail = false;
+  inBox("刪除").click();
+  inBox("刪除").click();
+  await vi.waitFor(() => expect(rowsIn()).toHaveLength(2));
+  expect([...files.keys()]).toEqual(["甲"]);
+});
+
+test("還沒有存檔、讀不到資料夾時都說明", async () => {
+  const { answers } = saves();
+  let broken = false;
+  const { command } = mount({ ...answers, library_list: () => { if (broken) throw { ...shared.failed, message: "讀不到存檔的資料夾（測試）。" }; return []; } });
+  await vi.waitFor(() => expect(command()).toContain("iron_sword"));
+  button("開啟存檔").click();
+  await vi.waitFor(() => expect(box()!.textContent).toContain("還沒有存檔"));
+  expect(inBox("開啟").disabled).toBe(true);
+  inBox("取消").click();
+  broken = true;
+  button("開啟存檔").click();
+  await vi.waitFor(() => expect(box()!.textContent).toContain("讀不到存檔的資料夾（測試）"));
+  expect(document.querySelectorAll("dialog")).toHaveLength(1);
 });

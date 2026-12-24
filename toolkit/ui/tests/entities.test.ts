@@ -3,6 +3,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { Catalog, EntityOptions, FieldError, Item, Notice, Spawner, Villager } from "../src/api";
 import { items } from "../src/tools/items";
+import shared from "./library.json";
 import { summary, tidy } from "../src/tools/items/entities/entities";
 
 beforeAll(() => {
@@ -461,4 +462,88 @@ test("其他 NBT 照原文送出", async () => {
   expect([button("套用").disabled, document.querySelector("dialog .kit-error")?.textContent]).toEqual([true, expect.stringContaining("已經有「powered」")]);
   type(again, "Tags");
   expect([button("套用").disabled, document.querySelector("dialog .kit-error")]).toEqual([false, null]);
+});
+
+// ---------- 存檔（P4-U1） ----------
+
+const stored = (value: object, more: object = {}) => ({ ...shared.saved, value, ...more });
+const box = () => [...document.querySelectorAll("dialog")].at(-1);
+const inBox = (label: string) => [...box()!.querySelectorAll("button")].find((b) => b.textContent === label)!;
+/** 箭頭選單裡的按鈕；選單平常是收起來的。 */
+const inMenu = (label: string) => [...document.querySelectorAll<HTMLElement>(".kit-screen:not([hidden]) .kit-flyout-content button")].find((b) => b.textContent === label)!;
+/** 從清單選第一個存檔。 */
+const pickFirst = async () => {
+  await vi.waitFor(() => expect(inBox("放進去").disabled).toBe(false));
+  inBox("放進去").click();
+};
+
+test("交易格：從存檔選，空的格子也可以；帶著全部設定和數量，改存檔不影響放進去的", async () => {
+  const sword = stored({ id: "iron_sword", count: 100, enchantments: { sharpness: 5 } });
+  const { value } = await open("村民商人", { library_list: () => [shared.listed[0]], library_load: () => sword });
+  button("新增交易").click();
+  await vi.waitFor(() => expect(slots()).toHaveLength(2));
+  button("從存檔選").click();
+  await vi.waitFor(() => expect(box()!.textContent).toContain("複本"));
+  await pickFirst();
+  const sold = () => value<Villager>().trades!.at(-1)!.sell;
+  // 超過 99 由主程式的檢查說明，數量不能自己改掉。
+  await vi.waitFor(() => expect(sold()).toEqual({ id: "iron_sword", count: 100, enchantments: { sharpness: 5 } }));
+  (sword.value as any).enchantments.sharpness = 1;
+  type(input("名稱"), "老王");
+  await vi.waitFor(() => expect(value<Villager>().name).toEqual({ text: "老王" }));
+  expect(sold().enchantments).toEqual({ sharpness: 5 });
+});
+
+test("裝備格：從存檔選，或在物品畫面開啟存檔，數量都是 1", async () => {
+  const sword = stored({ id: "iron_sword", count: 64, custom_name: { text: "自編之劍" } });
+  const { value } = await open("生怪磚", { library_list: () => [shared.listed[0]], library_load: () => sword });
+  const worn = () => value<Spawner>().mobs[0].equipment;
+  await vi.waitFor(() => expect(button("主手：沒有")).toBeDefined());
+  button("主手：沒有").click();
+  inBox("從存檔選").click();
+  await pickFirst();
+  await vi.waitFor(() => expect(box()!.querySelector("input")!.value).toBe("鐵劍"));
+  expect(box()!.textContent).toContain("自編之劍");
+  inBox("套用").click();
+  await vi.waitFor(() => expect(worn()).toEqual({ mainhand: { id: "iron_sword", custom_name: { text: "自編之劍" } } }));
+
+  button("頭：沒有").click();
+  inBox("從存檔選").click();
+  await pickFirst();
+  await vi.waitFor(() => expect(inBox("名稱、附魔等設定").disabled).toBe(false));
+  inBox("名稱、附魔等設定").click();
+  await vi.waitFor(() => expect(button("完成")).toBeDefined());
+  // 借用物品畫面時再開啟一次存檔，數量 64 也不能帶回來。
+  inMenu("開啟存檔").click();
+  await vi.waitFor(() => expect(inBox("開啟").disabled).toBe(false));
+  inBox("開啟").click();
+  await vi.waitFor(() => expect(box()!.textContent).toContain("還沒存檔的修改會不見"));
+  inBox("開啟").click();
+  await vi.waitFor(() => expect(box()).toBeUndefined());
+  await vi.waitFor(() => expect(input("數量").value).toBe("64"));
+  button("完成").click();
+  await vi.waitFor(() => expect(worn()!.head).toEqual({ id: "iron_sword", custom_name: { text: "自編之劍" } }));
+});
+
+test("生怪磚存檔：不限亮度照原樣；開啟時座標和輸出方式都放回去", async () => {
+  const kept: any[] = [];
+  const saved = stored({ mobs: [{ id: "cow" }], light: {} }, { kind: "spawner", name: "牧場", places: { position: "1 2 3", selector: "@a" }, form: "give" });
+  const { value, asked } = await open("生怪磚", { library_list: () => [shared.listed[0]], library_load: () => saved, library_save: ({ draft }: any) => { kept.push(draft); return draft.name; } });
+  await choose("亮度與地形：", "不限");
+  await vi.waitFor(() => expect(value<Spawner>().light).toEqual({}));
+  inMenu("存檔").click();
+  expect(box()!.querySelector("input")!.value).toBe("殭屍");
+  inBox("存檔").click();
+  await vi.waitFor(() => expect(kept).toHaveLength(1));
+  expect(kept[0]).toMatchObject({ name: "殭屍", form: "command", places: { position: "~ ~1 ~" }, value: { mobs: [{ id: "zombie" }], light: {} } });
+  inMenu("開啟存檔").click();
+  await vi.waitFor(() => expect(inBox("開啟").disabled).toBe(false));
+  inBox("開啟").click();
+  await vi.waitFor(() => expect(box()!.textContent).toContain("還沒存檔的修改會不見"));
+  inBox("開啟").click();
+  await vi.waitFor(() => expect(value<Spawner>()).toEqual({ mobs: [{ id: "cow" }], light: {} }));
+  await vi.waitFor(() => expect(command()).toBe("給予"));
+  expect(asked.at(-1)!.options.selector).toBe("@a");
+  await choose("輸出：", "放置指令");
+  expect(input("座標").value).toBe("1 2 3");
 });

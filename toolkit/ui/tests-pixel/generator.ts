@@ -116,6 +116,31 @@ export class Screen {
     await this.page.key("Enter");
   }
 
+  /** 按箭頭選單裡的按鈕，例如「存檔」。 */
+  async menu(name: string): Promise<void> {
+    await this.page.eval(`[...document.querySelectorAll(".kit-flyout-arrow")].find((b) => b.offsetParent).click()`);
+    await this.click(this.button(name));
+  }
+
+  /** 存成 `name`。 */
+  async save(name: string): Promise<void> {
+    await this.menu("存檔");
+    await this.fill("名稱", name);
+    await this.page.key("Enter");
+    await this.until(`document.querySelector("dialog") === null`);
+  }
+
+  /** 開啟存檔 `name`；`sure` 是目前的內容改過，要再確認一次。 */
+  async openSave(name: string, sure = false): Promise<void> {
+    await this.menu("開啟存檔");
+    const row = `[...document.querySelectorAll("dialog .kit-scroll button")].find((b) => b.textContent.startsWith(${q(name)}))`;
+    await this.until(`${row} !== undefined`);
+    await this.click(row);
+    await this.click(this.button("開啟"));
+    if (sure) await this.click(this.button("開啟"));
+    await this.until(`document.querySelector("dialog") === null`);
+  }
+
   /** 打開箭頭選單裡的版本，不經過滑鼠；放上去才打開的動作另外測。 */
   async versions(): Promise<void> {
     await this.page.eval(`document.querySelector(".kit-flyout-arrow").click()`);

@@ -1,7 +1,8 @@
 // 村民商人的畫面（T4）：中央是交易清單，右側是選取的那一格和那一筆交易。
 import { type Item, type Trade, type Villager, parseVillager, previewVillager } from "../../../api";
 import * as kit from "../../../kit";
-import { clean } from "../shared/draft";
+import { clean, plainText } from "../shared/draft";
+import { pickItem } from "../shared/library";
 import { type Editor, type View, entityPage, extraEditor, flags, heading, inside, keepFocus, named, summary, tidy } from "./entities";
 import { type Page, type Shell, itemSearch, short } from "../shared/shell";
 import { textLine } from "../shared/texts";
@@ -27,6 +28,7 @@ export const villagerPage = (shell: Shell): Page => entityPage<Villager>(shell, 
     ...(value.kind === "wandering_trader" ? { profession: undefined, biome: undefined, level: undefined } : {}),
   }),
   preview: previewVillager, parse: parseVillager,
+  suggest: ({ name }) => (named(name) ? plainText(name!).trim() : "") || "村民商人",
   example: "貼上 /summon villager…、給予生怪蛋的 /give，或 {…}",
 });
 
@@ -153,6 +155,7 @@ function view(editor: Editor<Villager>): View {
     const down = kit.button("下移", () => move(1), { disabled: row === trades().length - 1 });
     body.replaceChildren(kit.stack(
       kit.text(title, "warning"), kit.field("物品", search),
+      kit.button("從存檔選", () => pickItem(pick)),
       ...(chosen ? [
         kit.field("數量", count),
         ...(own ? [kit.text(`已設定：${own}`, "soft", { wrap: true })] : []),

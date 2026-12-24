@@ -5,11 +5,13 @@
 //! | `lib.rs` | 找到已安裝的元件，組出啟動指令 |
 //! | `install.rs` | 下載、核對、解開、換掉舊的、清理 |
 //! | `download.rs` | 用 WinHTTP 下載 |
+//! | `library.rs` | 玩家的存檔 |
 //! | `log.rs` | 元件的記錄檔 |
 //! | `settings.rs` | 使用者的設定 |
 
 mod download;
 mod install;
+pub mod library;
 mod log;
 mod settings;
 

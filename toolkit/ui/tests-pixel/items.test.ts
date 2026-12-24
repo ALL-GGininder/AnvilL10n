@@ -3,6 +3,8 @@
 // 同一組測試跑兩種介面風格：找不到遊戲（內建風格）、自製的假遊戲（原版風格）。
 // 選擇資料夾的視窗由測試代答；剪貼簿換成測試用的，才不會蓋掉使用者複製的東西。
 // 只跑這個檔案：`npm run test:app -- items`。`ANVILKIT_SHOTS` 是要留下截圖的資料夾。
+import { mkdirSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import type { PNG } from "pngjs";
 import { afterAll, beforeAll, beforeEach, describe, expect, onTestFinished, test } from "vitest";
 import type { Built, Item } from "../src/api";
@@ -487,6 +489,56 @@ test("手動選擇遊戲資料夾後，譯名、圖示和風格立刻換掉", as
     expect(await screen.page.eval(`document.querySelector("dialog").textContent`)).toContain(FAKE_VERSION);
     await screen.page.eval(`document.querySelector("dialog").close()`);
     expect(await screen.page.eval(`${screen.button("選擇遊戲資料夾")}`)).toBeFalsy();
+  } finally {
+    await app.stop();
+  }
+});
+
+test("存檔、關掉程式、重新開啟：指令和輸出方式都和存檔前相同；改名、撞名、刪除的確認", async () => {
+  const home = join(made.empty, "存檔的家");
+  mkdirSync(home);
+  const environment = { ANVILKIT_MINECRAFT: made.game };
+  let app = await openApp(made.exe, environment, home);
+  let before = "";
+  try {
+    const screen = await Screen.open(app.page);
+    await screen.fill("名稱", "自編之劍");
+    await screen.fill("給誰", "@a");
+    await screen.page.eval(`[...document.querySelectorAll("button")].find((b) => b.textContent.startsWith("輸出：")).click()`);
+    await screen.click(`[...document.querySelectorAll(".kit-popup [role=option]")].find((o) => o.textContent.startsWith("物品參數"))`);
+    await screen.until(`${screen.input("指令")}.value.startsWith("iron_sword[")`);
+    before = await screen.command();
+    await screen.save("守夜人/之劍");
+    await screen.save("備用");
+    expect(app.page.errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+  // 檔名不能用的字換掉了，名稱照原來的顯示。
+  expect(readdirSync(join(home, "library/items")).sort()).toEqual(["備用.json", "守夜人_之劍.json"].sort());
+
+  app = await openApp(made.exe, environment, home);
+  try {
+    const screen = await Screen.open(app.page);
+    expect(await screen.command()).toBe("/give @p iron_sword");
+    await screen.openSave("守夜人/之劍");
+    await screen.until(`${screen.input("指令")}.value === ${q(before)}`);
+    expect(await screen.page.eval(`${screen.input("名稱")}.value`)).toBe("自編之劍");
+    // 改成別人的名稱時先問，按取消兩個都還在；只改大小寫照樣可以。
+    await screen.menu("開啟存檔");
+    const row = `[...document.querySelectorAll("dialog .kit-scroll button")].find((b) => b.textContent.startsWith("備用"))`;
+    await screen.until(`${row} !== undefined`);
+    await screen.click(row);
+    await screen.click(screen.button("改名"));
+    await screen.fill("名稱", "守夜人:之劍");
+    await screen.page.key("Enter");
+    await screen.until(`[...document.querySelectorAll("dialog")].at(-1).textContent.includes("已經有「守夜人/之劍」了")`);
+    await screen.shot("存檔-撞名");
+    await screen.page.key("Escape");
+    await screen.page.key("Escape");
+    await screen.page.key("Escape");
+    expect(readdirSync(join(home, "library/items"))).toHaveLength(2);
+    expect(app.page.errors).toEqual([]);
   } finally {
     await app.stop();
   }

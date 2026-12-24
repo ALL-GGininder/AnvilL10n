@@ -6,13 +6,15 @@ import { type Item, type Preview, type Span, describeItem, itemCatalog, parseIte
 import * as kit from "../../../kit";
 import { pickGame } from "../../shared/game";
 import { confirmDialog, importDialog, notesDialog } from "../shared/dialogs";
-import { type Draft, blanks, clean, isTouched, notes, previewer, written } from "../shared/draft";
+import { type Draft, type Form, blanks, clean, isTouched, itemLabel, lines, notes, plainText, previewer, written } from "../shared/draft";
 import { enchantmentPanel } from "./enchantments";
 import { itemForm } from "./form";
 import { itemModel } from "./model";
+import { library } from "../shared/library";
 import { type Page, type Shell, itemSearch, kindMenu, output, pageMenu, pictures, reasonOf } from "../shared/shell";
 
 const FIRST_ITEM = "iron_sword";
+const FORMS: Form[] = ["command", "argument", "stack_snbt"];
 
 export interface ItemPage extends Page {
   /** 借給其他畫面設定一個物品。`done` 收到設定好的物品，取消時是 `null`；之後恢復原來編輯的內容。 */
@@ -140,14 +142,33 @@ export async function itemPage(shell: Shell): Promise<ItemPage> {
     Object.assign(draft, { item, selector });
     return reload();
   };
+  const saves = library<Item>({
+    kind: "item", title: "物品",
+    read: () => ({
+      value: clean(draft.item), places: { selector: draft.selector }, form: draft.form, version: draft.version,
+      name: (draft.item.custom_name ? plainText(draft.item.custom_name).trim() : "") || itemName(),
+    }),
+    problems: () => lines(form.problems(), [], draft.catalog, (field) => itemLabel(field, draft.catalog)),
+    touched: () => isTouched(draft.item),
+    restore({ value, places, form: saved }) {
+      // 借給別的畫面時，給誰和輸出方式都不是這裡決定的。
+      if (lent) return restore(value, draft.selector);
+      draft.form = FORMS.find((known) => known === saved) ?? "command";
+      return restore(value, places?.selector ?? "@p");
+    },
+  });
   const menu = pageMenu(shell, () => importDialog(draft.version, "貼上 /give 指令、物品參數，或 {id:…,count:…}", parseItem, async ({ item, selector, warnings }) => {
+    saves.forget();
     await restore(item, selector);
     const said = [...blanks(item), ...notes({ built: { warnings } as Preview["built"], errors: [], tooltip: { lines: [], glint: false } }, draft.catalog)];
     if (said.length > 0) notesDialog("已匯入，請留意", said);
     else kit.toast("已匯入", itemName());
-  }));
+  }), saves);
   const clear = kit.button("重置", () => {
-    const reset = () => void restore({ id: draft.item.id });
+    const reset = () => {
+      saves.forget();
+      void restore({ id: draft.item.id });
+    };
     if (!isTouched(draft.item)) return reset();
     confirmDialog("清除全部設定？", `名稱、附魔和其他設定都會清掉，只留下「${itemName()}」。`, "清除", reset);
   });

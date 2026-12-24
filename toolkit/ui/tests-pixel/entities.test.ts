@@ -1,6 +1,8 @@
 // 村民商人與生怪磚：在主程式真正的視窗裡，用滑鼠和鍵盤完成一個商人和一個生怪磚，每個 command 都由 Rust 回答。
 //
 // 只跑這個檔案：`npm run test:app -- entities`。`ANVILKIT_SHOTS` 是要留下截圖的資料夾。
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import type { EntityPreview, Spawner, Villager } from "../src/api";
 import { type Browser, openApp } from "./browser";
@@ -213,4 +215,59 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
       await screen.shot(`${theme}-${kind}-最小`);
     }
   });
+});
+
+test("存檔、關掉程式、重新開啟：商人和生怪磚都和存檔前相同，存好的劍可以放進交易和主手", async () => {
+  const home = join(made.empty, "存檔的家");
+  mkdirSync(home);
+  const start = async () => {
+    const app = await openApp(made.exe, { ANVILKIT_MINECRAFT: made.game }, home);
+    return { app, screen: Object.assign(new Entities(app.page), await Screen.open(app.page)) as Entities };
+  };
+  let { app, screen } = await start();
+  const before: Record<string, string> = {};
+  const sword = { id: "iron_sword", custom_name: { text: "自編之劍" } };
+  try {
+    await screen.fill("名稱", "自編之劍");
+    await screen.fill("數量", "64");
+    await screen.until(`${screen.input("指令")}.value.endsWith("64")`);
+    await screen.save("劍");
+
+    await screen.choose("產生：", "村民商人");
+    await screen.click(screen.button("新增交易"));
+    await screen.until(`document.activeElement === ${screen.input("物品")}`);
+    await screen.click(screen.button("從存檔選"));
+    await screen.click(screen.button("放進去"));
+    await screen.becomes("villager", { profession: "farmer", trades: [{ buy: { id: "emerald" }, sell: { id: "bread" } }, { buy: { id: "emerald" }, sell: { ...sword, count: 64 } }] });
+    await screen.choose("輸出：", "給予生怪蛋");
+    await screen.until(`${screen.input("指令")}.value.startsWith("/give ")`);
+    before.village = await screen.command();
+    await screen.save("老王的店");
+
+    await screen.choose("產生：", "生怪磚");
+    await screen.choose("亮度與地形：", "不限");
+    await screen.click(screen.slot("主手"));
+    await screen.click(screen.button("從存檔選"));
+    await screen.click(screen.button("放進去"));
+    await screen.shot("存檔-裝備");
+    await screen.click(screen.button("套用"));
+    before.spawner = await screen.becomes("spawner", { mobs: [{ id: "zombie", equipment: { mainhand: sword } }], light: {} });
+    await screen.save("牧場");
+    expect(app.page.errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+
+  ({ app, screen } = await start());
+  try {
+    await screen.choose("產生：", "村民商人");
+    await screen.openSave("老王的店");
+    await screen.until(`${screen.input("指令")}.value === ${q(before.village)}`);
+    await screen.choose("產生：", "生怪磚");
+    await screen.openSave("牧場");
+    await screen.until(`${screen.input("指令")}.value === ${q(before.spawner)}`);
+    expect(app.page.errors).toEqual([]);
+  } finally {
+    await app.stop();
+  }
 });

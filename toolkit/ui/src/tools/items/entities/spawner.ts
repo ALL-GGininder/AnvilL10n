@@ -4,6 +4,7 @@ import * as kit from "../../../kit";
 import { clean, plainText } from "../shared/draft";
 import { type Editor, type View, entityPage, extraEditor, flags, heading, inside, keepFocus, named, summary, tidy } from "./entities";
 import { levelText } from "../shared/labels";
+import { pickItem } from "../shared/library";
 import { type Page, type Shell, itemSearch, mobSearch, short } from "../shared/shell";
 import { textLine } from "../shared/texts";
 
@@ -36,6 +37,7 @@ const cleanSpawner = (value: Spawner): Spawner => ({
 export const spawnerPage = (shell: Shell): Page => entityPage<Spawner>(shell, {
   kind: "spawner", title: "生怪磚", forms: { command: "放置指令", give: "給予生怪磚" }, first, view, clean: cleanSpawner,
   preview: previewSpawner, parse: parseSpawner,
+  suggest: ({ mobs }, things) => mobs.filter(({ id }) => id !== "").slice(0, 3).map(({ id, name }) => (named(name) ? plainText(name!).trim() : "") || things.mob(id).name).join("、") || "生怪磚",
   example: "貼上 /setblock … spawner{…}、給予生怪磚的 /give，或 {…}",
 });
 
@@ -184,11 +186,11 @@ function view(editor: Editor<Spawner>): View {
     hand.hidden = !bare;
     if (bare) hand.replaceChildren(kit.button(`主手拿${things.item(weapon).name}`, () => wear("mainhand", { id: weapon }, now().drop_chances?.mainhand)));
   };
-  /** `chance` 沒有時照原版的機率。 */
+  /** `chance` 沒有時照原版的機率。身上只能有一個，所以存檔或物品畫面設定的數量都不留。 */
   const wear = (slot: EquipSlot, item: Item | null, chance: number | undefined) => {
     const { [slot]: _, ...worn } = now().equipment ?? {};
     const { [slot]: __, ...chances } = now().drop_chances ?? {};
-    set({ equipment: item ? { ...worn, [slot]: item } : worn, drop_chances: item && chance !== undefined ? { ...chances, [slot]: chance } : chances });
+    set({ equipment: item ? { ...worn, [slot]: { ...item, count: undefined } } : worn, drop_chances: item && chance !== undefined ? { ...chances, [slot]: chance } : chances });
     void draw();
   };
   /** 選裝備的彈窗。`start` 是目前的物品。 */
@@ -209,6 +211,13 @@ function view(editor: Editor<Spawner>): View {
       drawSaid();
     });
     if (item) find.setValue(things.item(item.id).name);
+    const stored = kit.button("從存檔選", () => pickItem(async (picked) => {
+      // 先查好譯名，搜尋欄才不會只有 ID。
+      await things.load([picked.id], []);
+      item = { ...picked, count: undefined };
+      find.setValue(things.item(picked.id).name);
+      drawSaid();
+    }));
     const drop = kit.numberField(chance === undefined ? undefined : round(chance * 100), (value) => {
       broken = value !== undefined && (value < 0 || value > 100);
       drop.setInvalid(broken ? "要在 0～100 之間。" : null);
@@ -226,7 +235,7 @@ function view(editor: Editor<Spawner>): View {
       editor.edit(item!, `「${things.mob(now().id).name}」的${label}`, (done) => wear(slot, done, chance));
     });
     const box: HTMLDialogElement = kit.dialog({
-      title: label, body: [kit.field("物品", find), said, more, kit.field("死亡時掉落的機率（%）", drop)],
+      title: label, body: [kit.field("物品", find), stored, said, more, kit.field("死亡時掉落的機率（%）", drop)],
       actions: [...(start ? [kit.button("拿掉", () => finish(null))] : []), kit.button("取消", () => box.close()), ok],
     });
     drawSaid();

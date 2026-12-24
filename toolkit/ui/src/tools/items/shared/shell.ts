@@ -3,6 +3,7 @@ import { type Catalog, type Found, type Item, type VersionInfo, describeItem, de
 import * as kit from "../../../kit";
 import { notesDialog } from "./dialogs";
 import type { Note } from "./draft";
+import type { Library } from "./library";
 import { pictureUrl } from "./picture";
 
 /** 三個畫面。 */
@@ -46,8 +47,8 @@ export function kindMenu(shell: Shell, own: Kind): HTMLElement {
 
 export interface PageMenu { node: HTMLElement; /** 顯示目前的版本。 */ sync(): void }
 
-/** 中央左上角的箭頭：匯入指令和指令版本。 */
-export function pageMenu(shell: Shell, onImport: () => void): PageMenu {
+/** 中央左上角的箭頭：匯入指令、存檔和指令版本。 */
+export function pageMenu(shell: Shell, onImport: () => void, saves: Library): PageMenu {
   // 大多數版本的狀態相同，所以寫在選單最下面，不必每個都標。
   const inferred = shell.versions.filter(({ support }) => support !== "verified").length;
   const some = inferred > 0 && inferred < shell.versions.length;
@@ -57,7 +58,7 @@ export function pageMenu(shell: Shell, onImport: () => void): PageMenu {
     groups.at(-1)!.options.push({ value: version, label: version, note: some && support !== "verified" ? "?" : undefined });
   }
   const versions = kit.sideMenu(groups, shell.version, (next) => shell.setVersion(next), "指令版本：", some ? "有 ? 的是推定" : inferred ? "以上都是推定" : "");
-  const node = kit.flyout("", kit.button("匯入指令", onImport), versions);
+  const node = kit.flyout("", kit.button("匯入指令", onImport), kit.button("存檔", saves.save), kit.button("開啟存檔", saves.open), versions);
   const sync = () => {
     versions.setValue(shell.version);
     // 收起來時看不到版本，所以寫在箭頭的名稱裡。

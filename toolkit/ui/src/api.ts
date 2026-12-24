@@ -94,6 +94,26 @@ export const buildItem = (item: Item, version: string, options?: { selector: str
 /** 失敗時丟出 `ParseError`。 */
 export const parseItem = (command: string, version: string) => invoke<Parsed>("parse_item", { command, version });
 
+// ---------- 存檔（P4-U1） ----------
+
+export type SaveKind = "item" | "villager" | "spawner";
+/** 給誰與座標；沒有用到的不會有。 */
+export interface Places { selector?: string; position?: string }
+export interface SaveDraft<T> { name: string; version: string; places: Places; form: string; value: T }
+export interface Saved<T> extends SaveDraft<T> { format: number; kind: SaveKind; /** UTC。 */ saved_at: string }
+/** 清單的一列。`file` 在開啟、改名、刪除時交回去；`problem` 是不能開啟的原因。 */
+export interface SavedRow { file: string; name: string; path: string; version: string | null; saved_at: string | null; problem: string | null }
+/** `exists` 是已經有同名的存檔，`name` 是它的名稱。 */
+export type LibraryError = { kind: "exists"; name: string } | { kind: "failed"; message: string };
+
+export const listSaves = (kind: SaveKind) => invoke<SavedRow[]>("library_list", { kind });
+export const loadSave = <T>(kind: SaveKind, file: string) => invoke<Saved<T>>("library_load", { kind, file });
+/** 回傳檔名；失敗時丟出 `LibraryError`。 */
+export const storeSave = <T>(kind: SaveKind, draft: SaveDraft<T>, replace: boolean) => invoke<string>("library_save", { kind, draft, replace });
+export const renameSave = (kind: SaveKind, file: string, name: string, replace: boolean) => invoke<string>("library_rename", { kind, file, name, replace });
+/** 移到資源回收筒。 */
+export const deleteSave = (kind: SaveKind, file: string) => invoke<void>("library_delete", { kind, file });
+
 // ---------- 物品產生器（T2） ----------
 
 /** 物品的貼圖，由下往上疊。`flat` 是平面物品，可以擠出厚度。 */

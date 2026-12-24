@@ -1,15 +1,17 @@
 // 村民商人與生怪磚共用的骨架：編輯中的內容、指令、匯入、重置，以及兩邊都有的欄位。
 import {
-  type Catalog, type EntityCatalog, type EntityOptions, type EntityPreview, type FieldError, type Item, type ParsedEntity, type Text,
+  type Catalog, type EntityCatalog, type EntityOptions, type EntityPreview, type FieldError, type Item, type ParsedEntity, type SaveKind, type Text,
   entityCatalog, itemCatalog,
 } from "../../../api";
 import * as kit from "../../../kit";
 import { confirmDialog, importDialog, notesDialog } from "../shared/dialogs";
 import { type Note, clean, itemLabel, latest, lines, plainText } from "../shared/draft";
+import { library } from "../shared/library";
 import { type Kind, type Page, type Shell, Things, kindMenu, output, pageMenu, pictures, reasonOf } from "../shared/shell";
 
 /** 召喚或放置、給予、只有 NBT。 */
 type Form = "command" | "give" | "nbt";
+const FORMS: Form[] = ["command", "give", "nbt"];
 /** 超過聊天欄的指令要貼到指令方塊。 */
 const CHAT = 256;
 /** 會讓結果和預期不同的排在前面。這兩種指令幾乎都要貼到指令方塊，所以那一則放在它們後面，複製時還會再提醒一次。 */
@@ -58,6 +60,8 @@ export interface EntityKind<T> {
   /** 匯入欄位裡的提示。 */
   example: string;
   view(editor: Editor<T>): View;
+  /** 存檔時建議的名稱。 */
+  suggest(value: T, things: Things): string;
 }
 
 /** 預設放在上面一格：從指令方塊執行時，才不會把它自己蓋掉。 */
@@ -154,14 +158,30 @@ export function entityPage<T extends object>(shell: Shell, type: EntityKind<T>):
 
   // ---------- 箭頭選單與重置 ----------
 
+  const isFresh = () => JSON.stringify(type.clean(value)) === JSON.stringify(type.clean(type.first()));
+  const saves = library<T>({
+    kind: type.kind as SaveKind, title: type.title,
+    read: () => ({ value: type.clean(value), places: { position: options.position, selector: options.selector }, form, version: shell.version, name: type.suggest(value, things) }),
+    problems: () => lines(fields.problems(), [], catalog, label),
+    touched: () => !isFresh(),
+    restore(saved) {
+      form = FORMS.find((known) => known === saved.form) ?? "command";
+      forms.setValue(form);
+      restore(saved.value, saved.places ?? {});
+    },
+  });
   const menu = pageMenu(shell, () => importDialog(shell.version, type.example, type.parse, ({ value: read, position, selector, warnings }) => {
+    saves.forget();
     restore(read, { position, selector });
     if (warnings.length > 0) notesDialog("已匯入，請留意", lines([], warnings, catalog, label, URGENT));
     else kit.toast("已匯入", type.title);
-  }));
+  }), saves);
   const clear = kit.button("重置", () => {
-    const reset = () => restore(type.first());
-    if (JSON.stringify(type.clean(value)) === JSON.stringify(type.clean(type.first()))) return reset();
+    const reset = () => {
+      saves.forget();
+      restore(type.first());
+    };
+    if (isFresh()) return reset();
     confirmDialog("清除全部設定？", `目前的${type.title}會變回剛打開的樣子。`, "清除", reset);
   });
   const ready = async () => {

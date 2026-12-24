@@ -1,0 +1,13 @@
+{
+  "draft": { "name": "守夜人之劍", "version": "1.21.4", "places": { "selector": "@p" }, "form": "command", "value": { "id": "iron_sword", "enchantments": { "sharpness": 5 } } },
+  "saved": {
+    "format": 1, "kind": "item", "saved_at": "2026-12-25T02:30:00Z",
+    "name": "守夜人之劍", "version": "1.21.4", "places": { "selector": "@p" }, "form": "command", "value": { "id": "iron_sword", "enchantments": { "sharpness": 5 } }
+  },
+  "listed": [
+    { "file": "守夜人之劍", "name": "守夜人之劍", "path": "C:\\存檔\\守夜人之劍.json", "version": "1.21.4", "saved_at": "2026-12-25T02:30:00Z", "problem": null },
+    { "file": "壞掉", "name": "壞掉", "path": "C:\\存檔\\壞掉.json", "version": null, "saved_at": null, "problem": "檔案損壞，讀不懂內容。" }
+  ],
+  "exists": { "kind": "exists", "name": "守夜人之劍" },
+  "failed": { "kind": "failed", "message": "原因" }
+}
