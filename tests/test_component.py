@@ -138,7 +138,7 @@ def test_version_has_one_source(tmp_path):
 
     info = run(scenario, ui(tmp_path))
     assert {key: info[key] for key in ("name", "version", "protocol")} == {key: manifest[key] for key in ("name", "version", "protocol")}
-    assert info["version"] == __version__ == "1.0.1"
+    assert info["version"] == __version__ == "1.1.0"
     assert f"'FileVersion', '{__version__}'" in package._version_info(__version__)
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert "version" not in project["project"] and "version" in project["project"]["dynamic"]
