@@ -91,7 +91,7 @@ beforeEach(() => {
     const isTool = command === "component_call";
     const name = isTool ? args.tool : command;
     world.calls.push({ name, args: isTool ? args.args : args, ...(args.kind ? { kind: args.kind } : {}) });
-    if (command === "component_status") return { state: "ready", sources: ["zip", "folder"], size: 0 } as unknown as ComponentStatus;
+    if (command === "component_status" && !world.answers.component_status) return { state: "ready", sources: ["zip", "folder"], size: 0 } as unknown as ComponentStatus;
     if (command === "get_settings") return world.settings;
     if (command === "agent_state") return { active: null, last: null, terminal: null };
     if (command === "agent_check") return { state: "missing" };
@@ -376,6 +376,33 @@ test("一邊正在工作，另一邊照常；換專案不會關掉另一邊的�
   bar.select("map");
   await wait(1200);
   expect(text(box())).toContain("沒有完成");
+});
+
+test("在另一個分頁裝好元件：切回來就能用，不必再裝一次；正在裝時看得到進度", async () => {
+  const status = { state: "missing", sources: ["download"], size: 1, version: "1.0.0" };
+  world.answers.component_status = () => ({ ...status });
+  await open("map");
+  expect(text(panel("map"))).toContain("安裝地圖翻譯");
+  bar.select("mods");
+  await wait(20);
+  expect(text(panel("mods"))).toContain("安裝模組翻譯");
+  // 在地圖那邊按了安裝，還沒裝完。
+  let installed = () => {};
+  world.answers.component_install = () => { Object.assign(status, { state: "installing", message: "正在下載", percent: 40 }); return new Promise<void>((done) => { installed = done; }); };
+  bar.select("map");
+  button("安裝", panel("map")).click();
+  await wait(400);
+  bar.select("mods");
+  await wait(400);
+  expect(text(panel("mods"))).toContain("正在下載");
+  expect(called("component_install")).toHaveLength(1);
+  Object.assign(status, { state: "ready", message: undefined });
+  installed();
+  await wait(800);
+  expect(text(panel("mods"))).toContain("燈塔包");
+  bar.select("map");
+  await wait(20);
+  expect(text(panel("map"))).toContain("海風小鎮");
 });
 
 test("每次呼叫都說是哪一種專案；給其他 Agent 的設定和地圖分開", async () => {

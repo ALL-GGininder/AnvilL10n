@@ -79,7 +79,17 @@ export const installPage = (kind: Kind, status: ComponentStatus, onReady: () => 
     kit.text(`${verb}時可以先用物品產生器，它不受影響。`, "muted", { wrap: true }),
     ...(status.file ? [kit.text(`不能下載時，也可以從 ${status.page} 下載「${status.file}」，再從本機壓縮檔安裝。`, "muted", { wrap: true })] : []),
     said, bar, ...buttons, kit.button("連接其他 Agent", () => agentDialog(kind))));
+  // 兩個分頁共用一個元件：在另一邊裝好，或正在裝時，切回來就要看得到。
+  const shown = new MutationObserver(async () => {
+    if (panel.hidden || !bar.hidden) return;
+    const now = await componentStatus().catch(() => null);
+    if (left || !bar.hidden) return;
+    if (now?.state === "ready") onReady();
+    else if (now?.state === "installing") working(true);
+  });
+  shown.observe(panel, { attributeFilter: ["hidden"] });
   return () => {
+    shown.disconnect();
     left = true;
     working(false);
   };
