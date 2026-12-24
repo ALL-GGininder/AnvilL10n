@@ -119,5 +119,7 @@
 | 終端機裡的工具限制 | 有效，只有那 5 個工具，也沒有詢問權限 |
 | 信任資料夾的詢問 | 每個新的資料夾第一次會問，**預設停在「No, exit」** |
 | `xterm.js` 6.0.0 在 WebView2 | 沒有 CSP 錯誤，中文剛好佔兩格 |
+| 使用條款（2026-12-25 查 [Legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)） | 使用者可以用自己的訂閱登入**沒有修改過的** Claude Code，登入要走 Anthropic 自己的流程。不允許第三方在自己的程式裡提供 Claude.ai 登入、替使用者轉送訂閱的請求、保存登入資料，產品名稱也不能用 Claude Code。**沒有直接寫到「由桌面程式啟動使用者自己安裝的 Claude Code」可不可以** |
+| 以後可能改變（[Headless](https://code.claude.com/docs/en/headless)） | `--bare` 以後會變成 `-p` 的預設值，而它不使用訂閱登入。改了之後，背景翻譯會說沒有登入，要跟著改參數 |
 | 大小 | `anvilkit.exe`＋`WebView2Loader.dll` 是 5,789,296 位元組（含 U1、U2），上限 6,000,000 |
 | 真的帳號，自編地圖 | 名稱 16 筆、其他 43 筆，全部合格；其他文字在 AnvilKit 裡 33 秒翻完 |

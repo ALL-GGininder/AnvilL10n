@@ -332,7 +332,8 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     await screen.click("連接其他 Agent");
     await screen.click("複製設定");
     expect(await app.page.eval("window.copied")).toBe(`claude mcp add --scope user anvilkit-map -- "${exe}" mcp map`);
-    expect(JSON.parse(readFileSync(join(home, "settings.json"), "utf8")).agent_exe).toBe(exe);
+    // 複製到剪貼簿之後才記下位置。
+    await expect.poll(() => JSON.parse(readFileSync(join(home, "settings.json"), "utf8")).agent_exe).toBe(exe);
     await screen.click("測試連線");
     await screen.shows("地圖翻譯：連線正常");
     await screen.shot("agent");
