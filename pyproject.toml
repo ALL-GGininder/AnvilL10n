@@ -3,6 +3,7 @@ name = "anvill10n"
 dynamic = ["version"]
 description = "把 Minecraft Java 版英文地圖漢化成台灣繁體中文的工具"
 readme = "README.md"
+license = "AGPL-3.0-only"
 requires-python = ">=3.14"
 dependencies = [
     "beet==0.122.0",

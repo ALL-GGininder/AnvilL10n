@@ -4,6 +4,7 @@ description = "Minecraft Java 版的地圖翻譯與指令產生工具包"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [features]

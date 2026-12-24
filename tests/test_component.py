@@ -1,5 +1,6 @@
 """打包成元件：不需要 numpy，以及打包工具的檢查。執行檔本身由 tools/accept.py A4 驗收。"""
 
+import hashlib
 import json
 import re
 import subprocess
@@ -143,6 +144,18 @@ def test_version_has_one_source(tmp_path):
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert "version" not in project["project"] and "version" in project["project"]["dynamic"]
     assert project["tool"]["setuptools"]["dynamic"]["version"] == {"attr": "anvill10n.__version__"}
+
+
+def test_project_license_is_the_same_everywhere():
+    """授權全文和各個設定檔標示的相同；全文不能改字。"""
+    text = (ROOT / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
+    assert hashlib.sha256(text).hexdigest() == "0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0"
+    stated = [
+        tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["license"],
+        tomllib.loads((ROOT / "toolkit/Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["license"],
+        json.loads((ROOT / "toolkit/package.json").read_text(encoding="utf-8"))["license"],
+    ]
+    assert stated == ["AGPL-3.0-only"] * 3
 
 
 def test_line_endings_of_the_checkout_do_not_matter(tmp_path, monkeypatch):

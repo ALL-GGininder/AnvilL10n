@@ -1,4 +1,4 @@
-// 產生 dist/AnvilKit/licenses：連結進 anvilkit.exe 的每個套件、執行階段和字型的授權全文。
+// 產生 dist/AnvilKit/licenses：AnvilKit 自己的，以及連結進 anvilkit.exe 的每個套件、執行階段和字型的授權全文。
 //
 // 套件清單直接問 cargo，所以改了相依也不會漏。授權文字取自套件自己的檔案；套件沒有附時，
 // 用 toolkit/licenses/ 裡從原專案取得的那一份。兩邊都沒有就停止，不能散布。
@@ -75,6 +75,7 @@ export function writeLicenses(folder) {
   const std = join(sysroot, "share/doc/rust/COPYRIGHT-library.html");
   if (!existsSync(std)) throw new Error(`找不到 Rust 標準函式庫的授權：${std}。請用 rustup 安裝完整的工具鏈（rust-docs 以外的部分）。`);
   copyFileSync(std, join(folder, "Rust-std.html"));
+  copyFileSync(join(root, "../LICENSE"), join(folder, "AnvilKit.txt"));
   copyFileSync(join(root, "crates/theme/font/OFL.txt"), join(folder, "Unifont-OFL.txt"));
   for (const name of ["MinGW-w64.txt", "WebView2Loader.txt"]) copyFileSync(join(root, "licenses", name), join(folder, name));
   return packages.length;

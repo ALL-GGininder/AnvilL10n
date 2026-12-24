@@ -69,7 +69,13 @@ https://github.com/ALL-GGininder/AnvilL10n/issues
 
 【授權與聲明】
 
-這個專案還沒有選定授權。用到的第三方程式與字型，授權全文在 licenses 資料夾。
+Copyright (C) 2026 DreamOver9183、elvischen0226-sudo
+
+AnvilKit 以 GNU Affero General Public License 第 3 版（AGPL-3.0-only）授權，
+不提供任何擔保。授權全文在 licenses 資料夾的 AnvilKit.txt。
+原始碼：https://github.com/ALL-GGininder/AnvilL10n
+
+用到的第三方程式與字型各有自己的授權，全文也在 licenses 資料夾。
 
 NOT AN OFFICIAL MINECRAFT PRODUCT.
 NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.

@@ -4,6 +4,7 @@ description = "測試用的假元件：照介面規格第 2～4 節實作，文�
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

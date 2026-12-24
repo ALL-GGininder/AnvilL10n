@@ -70,6 +70,8 @@ pub fn run(exe: &Path, report: &mut Report) {
         for name in ["tauri", "option-ext", "webview2-com-sys", "@tauri-apps/api"] {
             ensure!(packages.contains(&format!("\n{name} ")), "授權清單少了 {name}");
         }
+        let own = fs::read_to_string(folder.join("licenses/AnvilKit.txt"))?;
+        ensure!(own.contains("GNU AFFERO GENERAL PUBLIC LICENSE"), "AnvilKit 自己的授權檔不對");
         for name in ["MinGW-w64.txt", "WebView2Loader.txt", "Rust-std.html"] {
             ensure!(folder.join("licenses").join(name).is_file(), "licenses 少了 {name}");
         }

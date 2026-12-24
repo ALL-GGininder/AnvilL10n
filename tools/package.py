@@ -41,7 +41,7 @@ SUMS = "SHA256SUMS.txt"
 LICENSES = "licenses"
 MISSING = "授權文字待補"
 TIME = 1_767_225_600  # 2026-01-01；檔案裡的時間固定，結果才會每次相同
-OWN = (REPO / "src", TOOLS)  # 本專案的檔案；取出時的換行可能被 git 換成 CRLF
+OWN = (REPO / "src", TOOLS, REPO / "LICENSE")  # 本專案的檔案；取出時的換行可能被 git 換成 CRLF
 STATIC = TOOLS / "licenses/static"
 # 只在編譯時執行、不會編進 .pyd 的 Rust 套件
 _BUILD_ONLY = re.compile(r"syn|quote|proc-macro2|unicode-ident|heck|synstructure|displaydoc|enum_dispatch|.+[-_](derive|macros?|macros?-(backend|support)|macro-support)")
@@ -202,10 +202,13 @@ def _licenses(folder: Path, sources: set[Path]) -> None:
 
     target = folder / LICENSES
     lines = [
-        "AnvilL10n 地圖翻譯元件包含以下第三方程式，都沒有修改過，授權全文在同一個資料夾。",
+        "AnvilL10n 地圖翻譯元件以 GNU AGPL 第 3 版授權（AGPL-3.0-only），不提供任何擔保，全文在 AnvilL10n/LICENSE。",
+        "原始碼：https://github.com/ALL-GGininder/AnvilL10n", "",
+        "元件包含以下第三方程式，都沒有修改過，授權全文在同一個資料夾。",
         "Python 套件的原始碼可以在 https://pypi.org/project/<名稱>/<版本>/ 取得。", "",
     ]  # fmt: skip
     lines += [f"Python {sys.version.split()[0]}：PSF License（Python/，包含內建的 OpenSSL、expat、libffi、zlib 等）"]
+    _copy(REPO / "LICENSE", target / "AnvilL10n/LICENSE")
     _copy(Path(sys.base_prefix) / "LICENSE.txt", target / "Python/LICENSE.txt")
     _copy(TOOLS / "licenses/Python-incorporated-software.txt", target / "Python/incorporated-software.txt")
     for name, dist in sorted(used.items(), key=lambda item: item[0].lower()):

@@ -4,6 +4,7 @@ description = "介面的材質與字型：讀取使用者的遊戲，缺少的�
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

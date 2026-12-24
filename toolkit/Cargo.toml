@@ -6,6 +6,7 @@ members = ["crates/core", "crates/theme", "crates/mcp", "crates/component", "cra
 version = "2.1.0"
 edition = "2024"
 rust-version = "1.92"
+license = "AGPL-3.0-only"
 publish = false
 
 # 直接使用的套件都鎖定版本；間接的由 Cargo.lock 鎖定。

@@ -4,6 +4,7 @@ description = "安裝、核對、啟動、結束外部元件"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

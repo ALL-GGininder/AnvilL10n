@@ -17,6 +17,7 @@ export function aboutDialog({ version, home }: AppInfo): void {
       kit.scrollArea("關於", kit.stack(
         line("這不是 Minecraft 的官方產品，沒有經過 Mojang 或 Microsoft 認可，也和它們沒有關係。"),
         line("遊戲的材質、字型和譯名在執行時從你電腦上的遊戲讀取，沒有放進這個程式。找不到遊戲時使用自製的材質。"),
+        line("AnvilKit 以 GNU AGPL 第 3 版授權，不提供任何擔保。你可以依授權條款使用、修改和散布。原始碼在 https://github.com/ALL-GGininder/AnvilL10n，授權全文是 licenses 資料夾的 AnvilKit.txt。"),
         line("這個程式使用 Tauri、Unifont 字型等第三方的程式和字型。完整的清單、原始碼的網址和授權全文在程式旁邊的 licenses 資料夾；地圖翻譯元件的在元件自己的 licenses 資料夾。"),
         kit.text("隱私", "muted"), ...PRIVACY.map(line),
         kit.text("設定、元件、記錄檔，以及地圖和譯文放在", "muted"), line(home),

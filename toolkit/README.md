@@ -54,7 +54,7 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 **要散布的檔案一律由 `npm run pack` 產生**，不要直接複製 `target/release/`。量執行檔大小也用它：直接 `cargo build` 不會拿掉沒用到的 tauri 指令，會大將近 1 MB。
 
 - `anvilkit.exe` 旁邊一定要有 `WebView2Loader.dll`，否則連 `mcp` 模式都打不開。
-- `licenses/` 由 `scripts/licenses.mjs` 產生：`Packages.txt` 列出連結進執行檔的每個套件、原始碼網址和授權全文。套件沒有附授權檔時，`pack` 會停下來，要把原專案的授權放進 `licenses/`。
+- `licenses/` 由 `scripts/licenses.mjs` 產生：`AnvilKit.txt` 是專案自己的授權（根目錄的 `LICENSE`），`Packages.txt` 列出連結進執行檔的每個套件、原始碼網址和授權全文。套件沒有附授權檔時，`pack` 會停下來，要把原專案的授權放進 `licenses/`。
 - `讀我.txt` 給使用者看，改版本時要更新第一行和裡面的網址，不符就不能打包。
 - 直接建置的執行檔會含有這台電腦的使用者名稱（原始碼路徑），`pack` 會換掉並檢查。
 
