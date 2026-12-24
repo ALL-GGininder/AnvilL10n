@@ -453,11 +453,30 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
 });
 
 /** 另開一個視窗，用照 `options` 出錯的假元件。 */
-const open = async (name: string, ...options: string[]) => {
+const open = (name: string, ...options: string[]) => openWith(name, {}, ...options);
+const openWith = async (name: string, env: Record<string, string>, ...options: string[]) => {
   const home = join(files, `home ${name}`);
   cpSync(pack(`元件 ${name}`, "1.0.0", ...options), join(home, "components/anvill10n/1.0.0"), { recursive: true });
-  const app = await openApp(exe, { ANVILKIT_HOME: home, ANVILKIT_MINECRAFT: minecraft }, home);
+  const app = await openApp(exe, { ANVILKIT_HOME: home, ANVILKIT_MINECRAFT: minecraft, ...env }, home);
   return { home, app, screen: await Screen.open(app) };
+};
+
+/** 假的 Claude Code，行為見 `crates/agent/examples/fake_claude.rs`。放在有中文和空白的資料夾。 */
+const fakeClaude = (name: string, settings: object = {}) => {
+  cargo("build", "-q", "-p", "anvilkit-agent", "--example", "fake_claude");
+  const folder = join(files, `我的 claude ${name}`);
+  mkdirSync(folder, { recursive: true });
+  const built = join(JSON.parse(cargo("metadata", "--format-version=1", "--no-deps")).target_directory, "debug/examples/fake_claude.exe");
+  cpSync(built, join(folder, "claude.exe"));
+  writeFileSync(join(folder, "fake-claude.json"), JSON.stringify(settings));
+  const path = join(folder, "fake-claude.log");
+  const log = () => (existsSync(path) ? readFileSync(path, "utf8") : "");
+  return {
+    exe: join(folder, "claude.exe"), log,
+    forget: () => rmSync(path, { force: true }),
+    /** 最後一次翻譯的 `claude` 和它開的 `mcp map`。 */
+    pids: () => [...log().slice(log().lastIndexOf("啟動 -p")).matchAll(/^(?:程序|工具) (\d+)$/gm)].map(([, id]) => Number(id)),
+  };
 };
 
 /** 匯入一張自編的地圖，等表格出現。 */
@@ -682,6 +701,132 @@ describe.each(STYLES)("元件有問題，%s 風格（%s）", (theme) => {
       expect(app.page.errors).toEqual([]);
     } finally {
       await app.stop();
+    }
+  });
+
+  test("在這裡叫 Claude 翻譯：第一次先說明，翻名稱、全部確認、翻完、建立中文地圖，都不用離開", async () => {
+    const claude = fakeClaude("翻譯");
+    const { app, screen } = await openWith("Claude", { ANVILKIT_CLAUDE: claude.exe });
+    try {
+      await bring(screen, join(files, "Sea Town.zip"), "Sea Town");
+      await screen.click("翻譯名稱");
+      await screen.shows("地圖的文字會離開這台電腦");
+      await screen.shot("claude-first");
+      await screen.click("知道了，繼續");
+      await screen.shows("名稱都翻好了", 30_000);
+      await screen.click("全部確認");
+      await screen.click("翻譯其他文字");
+      await screen.shows("Claude 翻完了", 30_000);
+      await screen.shows("都翻好了，可以建立中文地圖");
+      await screen.shot("claude-done");
+      await screen.click("建立中文地圖");
+      await screen.click("建立");
+      await screen.shows("建立中文地圖：完成");
+      expect(claude.log().match(/啟動 -p/g)).toHaveLength(2);
+      expect(app.page.errors).toEqual([]);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  test("登入與對話用真的終端機：登入完就能翻，中文往返不變，Ctrl+C 能複製，結束後不能輸入", async () => {
+    const claude = fakeClaude("終端機", { auth: "none" });
+    const { app, screen } = await openWith("終端機", { ANVILKIT_CLAUDE: claude.exe });
+    /** 終端機裡看得到的字。中文一個字佔兩格，xterm 畫的時候中間沒有空白。 */
+    const shown = (text: string) => screen.wait(`終端機的「${text}」`, `document.querySelector(".claude-terminal .xterm-rows")?.textContent.replaceAll("\u00a0", " ").includes(${JSON.stringify(text)})`);
+    try {
+      await bring(screen, join(files, "Lake Town.zip"), "Lake Town");
+      await screen.click("登入 Claude");
+      await shown("claude.example/login");
+      await shown("按 Enter 完成");
+      await screen.shot("claude-login");
+      await app.page.key("Enter");
+      await screen.wait("登入完，視窗自己關閉", `document.querySelector("dialog") === null`);
+      await screen.click("和 Claude 對話");
+      await screen.click("知道了，繼續");
+      await shown("你好，海風小鎮");
+      await app.page.type("中文往返");
+      await app.page.key("Enter");
+      await shown("收到：中文往返");
+      expect(claude.log()).toContain("輸入 中文往返");
+      await screen.click("送出翻譯指示");
+      await expect.poll(() => claude.log()).toContain("輸入 請用 anvilkit-map 的工具翻譯");
+      await screen.shot("claude-talk");
+      // 寬度：中文剛好佔兩格，後面的字才不會疊在一起。
+      const [wide, narrow] = await app.page.eval<number[]>(`(() => {
+        const row = [...document.querySelectorAll(".xterm-rows > div")].find((r) => r.textContent.includes("收到：中文往返"));
+        const box = (from, to) => { const range = document.createRange(); const node = row.querySelector("span").firstChild; range.setStart(node, from); range.setEnd(node, to); return range.getBoundingClientRect().width; };
+        const cell = document.querySelector(".xterm-screen").clientWidth / Math.round(document.querySelector(".xterm-screen").clientWidth / 8.4);
+        return [box(0, 1), cell];
+      })()`);
+      expect(Math.abs(wide - narrow * 2)).toBeLessThan(2.5);
+      // Esc 是給 Claude 的，不會關掉視窗。
+      await app.page.key("Escape");
+      expect(await app.page.eval(`document.querySelector("dialog") !== null`)).toBe(true);
+      await app.page.key("Backspace");
+      await app.page.type("exit");
+      await app.page.key("Enter");
+      await screen.shows("不能再輸入");
+      await screen.click("關閉");
+      await screen.wait("可以再按", `[...document.querySelectorAll("#panel-map button")].some((b) => b.textContent === "翻譯名稱" && !b.disabled)`);
+      expect(app.page.errors).toEqual([]);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  test("翻到一半：停止、關閉視窗、強制結束主程式，Claude 和它開的程序 5 秒內都不在，已交回的還在", async () => {
+    const claude = fakeClaude("停止", { mode: "stuck" });
+    const { home, app, screen } = await openWith("停止", { ANVILKIT_CLAUDE: claude.exe });
+    const translated = () => JSON.parse(readFileSync(join(home, "workspaces/hill-town/state.json"), "utf8")).entries.filter((entry: any) => entry.translation !== null).length;
+    const start = async (screen: Screen, first = false) => {
+      claude.forget();
+      await screen.click("翻譯名稱");
+      if (first) await screen.click("知道了，繼續");
+      await screen.shows("已交回 1 筆");
+      const pids = claude.pids();
+      expect(pids.length).toBeGreaterThan(1);
+      expect(pids.every(alive)).toBe(true);
+      return pids;
+    };
+    const gone = async (pids: number[]) => {
+      const from = performance.now();
+      while (pids.some(alive)) {
+        expect(performance.now() - from).toBeLessThan(5000);
+        await sleep(50);
+      }
+    };
+    let last: Browser | undefined;
+    try {
+      await bring(screen, join(files, "Hill Town.zip"), "Hill Town");
+      let pids = await start(screen, true);
+      await screen.shot("claude-running");
+      await screen.click("停止");
+      await screen.shows("已停止翻譯");
+      await gone(pids);
+      expect(translated()).toBe(1);
+      // 名稱只剩一個，翻完這一個就換階段，所以先把第一個退回。
+      await app.page.eval(`document.querySelector("#panel-map .kit-list .kit-tr").click()`);
+      await screen.click("退回重翻");
+      await expect.poll(translated).toBe(0);
+      pids = await start(screen);
+      await app.close();
+      await gone(pids);
+      expect(translated()).toBe(1);
+
+      last = await openApp(exe, { ANVILKIT_HOME: home, ANVILKIT_MINECRAFT: minecraft, ANVILKIT_CLAUDE: claude.exe }, home);
+      const again = await Screen.open(last);
+      await again.shows("Welcome to Hill Town!");
+      await last.page.eval(`document.querySelector("#panel-map .kit-list .kit-tr").click()`);
+      await again.click("退回重翻");
+      await expect.poll(translated).toBe(0);
+      pids = await start(again);
+      process.kill(last.pid);
+      await gone(pids);
+      expect(translated()).toBe(1);
+    } finally {
+      await app.close().catch(() => {});
+      await last?.stop().catch(() => {});
     }
   });
 

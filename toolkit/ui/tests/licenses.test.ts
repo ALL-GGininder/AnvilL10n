@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { licenseTexts, render } from "../../scripts/licenses.mjs";
+import { bundled, licenseTexts, render } from "../../scripts/licenses.mjs";
+import { dependencies } from "../../package.json";
 
 const one = (name: string, texts: string[], license: string | null = "MIT") => ({ name, version: "1.2.3", license, source: `https://crates.io/crates/${name}/1.2.3`, texts });
 
@@ -15,6 +16,13 @@ test("列出每個套件、來源，相同的授權文字只寫一次", () => {
 test("少了授權文字就不能打包", () => {
   expect(() => render([one("alpha", ["甲授權"]), one("beta", [])])).toThrow("beta 1.2.3");
   expect(() => render([one("gamma", ["甲授權"], null)])).toThrow("gamma 1.2.3");
+});
+
+test("打包進介面的 npm 套件全部列出，都有授權文字", () => {
+  const packages = bundled();
+  expect(packages.map(({ name }) => name)).toEqual(Object.keys(dependencies).sort());
+  expect(packages.length).toBeGreaterThan(1);
+  expect(render(packages)).toContain("@xterm/xterm 6.0.0\n  授權：MIT");
 });
 
 test("認得各種授權檔的名稱", () => {

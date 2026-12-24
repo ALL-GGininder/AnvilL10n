@@ -28,7 +28,7 @@ export async function terminalDialog(options: TerminalOptions): Promise<void> {
 
   const terminal = new Terminal({
     // 等寬字型裡沒有中文時，由後面的補上；寬度由 xterm 依字元決定。
-    fontFamily: '"Cascadia Mono", Consolas, "Microsoft JhengHei", monospace', fontSize: 14, scrollback: 5000,
+    fontFamily: '"Cascadia Mono", Consolas, "Microsoft JhengHei", monospace', fontSize: 16, scrollback: 5000,
     theme: { background: "#0c0c0c" },
   });
   const fit = new FitAddon();

@@ -129,7 +129,9 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `components/` | 元件，只留目前和前一版；正在使用的不刪 |
 | `workspaces/` | 地圖，可以在「設定」換位置 |
 | `settings.json` | 遊戲與地圖資料夾、介面大小、表格字型、看過隱私說明沒有 |
-| `logs/` | 元件的記錄，介面和 Agent 各一份，超過 1 MB 換新檔並留一份舊的 |
+| `logs/` | 元件的記錄，介面和 Agent 各一份；`agent.log` 是在程式裡叫 Claude Code 翻譯的經過，不含地圖文字。超過 1 MB 換新檔並留一份舊的 |
+| `library/` | 玩家的存檔：`items/`、`villagers/`、`spawners/`，一個 JSON 一份 |
+| `agent/` | 在程式裡啟動 Claude Code 的工作資料夾：`mcp.json` 和 `lock` |
 
 ## 執行
 
@@ -137,14 +139,14 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 |---|---|
 | `anvilkit.exe` | 開啟介面 |
 | `anvilkit.exe mcp items` | 物品產生器的 MCP（stdio） |
-| `anvilkit.exe mcp map` | 啟動地圖翻譯元件並轉送（stdio） |
+| `anvilkit.exe mcp map` | 啟動地圖翻譯元件並轉送（stdio）。`--at <工作區完整路徑>` 固定在一張地圖，`--task names` 或 `text` 只給這個階段的文字；程式自己叫 Claude Code 翻譯時才用 |
 
 不需要安裝，也不寫登錄檔。移除時：
 
 1. 先匯出還要的地圖，並從 Agent 的設定拿掉 `anvilkit-items`、`anvilkit-map`。
 2. 刪除程式的資料夾和 `%LOCALAPPDATA%\AnvilKit`。**地圖和譯文也在裡面**（`workspaces/`），刪掉就救不回來；在「設定」換過位置時，它們在你選的資料夾。
 
-環境變數只給開發和測試用：`ANVILKIT_HOME` 換掉 `%LOCALAPPDATA%\AnvilKit`；`ANVILKIT_MINECRAFT` 指定遊戲資料夾。`ANVILKIT_LOCK` 見「地圖翻譯元件」，發佈版沒有作用。
+環境變數只給開發和測試用：`ANVILKIT_HOME` 換掉 `%LOCALAPPDATA%\AnvilKit`；`ANVILKIT_MINECRAFT` 指定遊戲資料夾；`ANVILKIT_CLAUDE` 指定要執行的 `claude`（自動測試用假的）。`ANVILKIT_LOCK` 見「地圖翻譯元件」，發佈版沒有作用。
 
 ## 資料夾與負責的里程碑
 
@@ -153,6 +155,7 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `crates/core/` | 中介格式、版本資料、編譯器、讀取遊戲檔案；依功能分成 `item/`（物品）、`entity/`（村民商人與生怪磚）、`syntax/`（共用的語法），各檔案的分工寫在 `src/lib.rs` | T1；`item/` 的 `parse.rs`、`search.rs`、`describe.rs` 是 T3，`tooltip.rs`、`look.rs` 是 T2；`entity/` 是 T4 |
 | `crates/theme/` | 介面的材質與字型：讀遊戲的，缺少的用自製的補上；內建字型在 `font/` | S1 |
 | `crates/mcp/` | `items.rs`、`arguments.rs`、`input.rs`、`map.rs`、`link.rs` | T3；後兩個是 J1 |
+| `crates/agent/` | 啟動 Claude Code：背景執行、終端機、登入狀態。`examples/fake_claude.rs` 是測試用的假 Claude Code | P4-U3 |
 | `crates/component/` | 元件的位置、核對、啟動 | J1 |
 | `component.lock.json` | 固定的元件版本、網址與雜湊；`scripts/check-lock.mjs` 核對 | J1、J4 |
 | `crates/accept/` | 〔機〕驗收，一個里程碑一個檔案；`cdp.rs` 可以操作 release 版的視窗 | 各里程碑 |

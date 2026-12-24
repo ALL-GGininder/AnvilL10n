@@ -1,0 +1,279 @@
+// 在 AnvilKit 裡叫 Claude Code 翻譯的那一排按鈕（P4-U3）。真的程序在 crates/agent 和 tests-pixel/map.test.ts 測。
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import type { AgentCheck, AgentRefusal, AgentState } from "../src/api";
+import { type ClaudeControl, claudeRow } from "../src/tools/shared/claude";
+import shared from "./agent.json";
+
+/** 只記下寫了什麼的終端機；真的 xterm 要有畫布，在 tests-pixel 測。 */
+const typed = vi.hoisted(() => ({ data: (_: string) => {}, shown: [] as string[], keys: (_: KeyboardEvent): boolean => true, selection: "" }));
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    cols = 100; rows = 30; options = {};
+    loadAddon() {}
+    onData(listen: (text: string) => void) { typed.data = listen; }
+    onResize() {}
+    attachCustomKeyEventHandler(listen: typeof typed.keys) { typed.keys = listen; }
+    open() {} focus() {} dispose() {} clearSelection() { typed.selection = ""; }
+    hasSelection() { return typed.selection !== ""; }
+    getSelection() { return typed.selection; }
+    write(text: string) { typed.shown.push(text); }
+  },
+}));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
+vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
+
+const IDLE: AgentState = { active: null, last: null, terminal: null };
+const running = shared.running as AgentState;
+const report = (serial: number, outcome: object, more: object = {}): AgentState =>
+  ({ ...IDLE, last: { ...(shared.done as AgentState).last!, serial, workspace: "first", outcome, ...more } as AgentState["last"] });
+
+let calls: { command: string; args: any }[];
+let check: AgentCheck;
+let state: AgentState | (() => never);
+let answers: Record<string, (args: any) => unknown>;
+let serial = 100;
+const called = (command: string) => calls.filter((call) => call.command === command);
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  document.body.replaceChildren();
+  localStorage.clear();
+  [calls, check, state, answers, typed.shown] = [[], shared.check as AgentCheck, IDLE, {}, []];
+  mockIPC((command, args) => {
+    calls.push({ command, args });
+    if (answers[command]) return answers[command](args);
+    if (command === "agent_check") return check;
+    if (command === "agent_state") return typeof state === "function" ? state() : state;
+    if (["agent_start", "agent_stop", "terminal_open", "terminal_write", "terminal_resize", "terminal_close", "change_settings"].includes(command)) return null;
+    if (command.startsWith("plugin:")) return null;
+    throw new Error(`沒有預期的呼叫：${command}`);
+  });
+});
+let row: ClaudeControl | undefined;
+afterEach(() => {
+  row?.leave();
+  for (const box of document.querySelectorAll("dialog")) box.close();
+  clearMocks();
+  vi.useRealTimers();
+});
+
+const wait = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+const changed = vi.fn();
+const show = async (stage: Parameters<ClaudeControl["setStage"]>[0] = "names") => {
+  row = claudeRow({ workspace: "first", onChange: changed });
+  document.body.append(row);
+  row.setStage(stage);
+  await wait(5);
+  return row;
+};
+const box = () => [...document.querySelectorAll("dialog")].at(-1);
+const button = (label: string) => [...(box() ?? document).querySelectorAll("button")].find((b) => b.textContent === label)!;
+const refuse = (kind: AgentRefusal["kind"]) => { throw shared.refusals.find((one) => one.kind === kind); };
+
+test("按鈕跟著階段：名稱、其他文字；等人確認和做完時不顯示", async () => {
+  const row = await show("names");
+  expect(button("翻譯名稱")).toBeDefined();
+  row.setStage("text");
+  expect(button("翻譯其他文字")).toBeDefined();
+  for (const stage of ["waiting_for_person", "done"] as const) {
+    row.setStage(stage);
+    expect(row.hidden).toBe(true);
+  }
+});
+
+test("第一次先說明文字送到哪裡：記下來才開始，記不下來就停在這裡", async () => {
+  let read = false;
+  answers.agent_start = () => (read ? null : refuse("unread"));
+  answers.change_settings = () => { throw "設定沒有存檔（測試）"; };
+  await show();
+  button("翻譯名稱").click();
+  await wait();
+  expect(box()!.textContent).toContain("Anthropic");
+  button("知道了，繼續").click();
+  await wait();
+  expect(box()!.textContent).toContain("設定沒有存檔（測試）");
+  expect(called("agent_start")).toHaveLength(1);
+  answers.change_settings = ({ changes }) => { expect(changes).toEqual({ agent_read: true }); read = true; return null; };
+  button("知道了，繼續").click();
+  await wait();
+  expect(box()).toBeUndefined();
+  expect(called("agent_start").at(-1)!.args).toEqual({ task: "names", model: null, allowApiKey: false });
+});
+
+test("另外收費時要先同意；取消就不開始", async () => {
+  answers.agent_start = ({ allowApiKey }) => (allowApiKey ? null : refuse("metered"));
+  await show("text");
+  button("翻譯其他文字").click();
+  await wait();
+  expect(box()!.textContent).toContain("另外收費");
+  button("取消").click();
+  await wait();
+  expect(called("agent_start")).toHaveLength(1);
+  expect(button("翻譯其他文字").disabled).toBe(false);
+  button("翻譯其他文字").click();
+  await wait();
+  button("我知道，繼續").click();
+  await wait();
+  expect(called("agent_start").at(-1)!.args).toEqual({ task: "text", model: null, allowApiKey: true });
+});
+
+test("沒有安裝：說明去哪裡裝，再檢查一次就好；不能開始的其他原因照樣說明", async () => {
+  check = { ...check, claude: false, billing: null };
+  await show();
+  button("怎麼安裝").click();
+  expect(box()!.querySelector("input")!.value).toBe("https://example.com/");
+  check = shared.check as AgentCheck;
+  button("再檢查一次").click();
+  await wait();
+  answers.agent_start = () => refuse("other");
+  button("翻譯名稱").click();
+  await wait();
+  expect(box()!.textContent).toContain("原因");
+});
+
+test("沒有登入：在終端機登入，結束後按鈕自動變成可以用", async () => {
+  check = { ...check, billing: null };
+  await show();
+  let screen: any;
+  answers.terminal_open = (args) => { expect(args).toMatchObject({ login: true, columns: 100, rows: 30, model: null }); screen = args.screen; return null; };
+  button("登入 Claude").click();
+  await vi.waitFor(() => expect(screen).toBeDefined());
+  await wait();
+  screen.onmessage({ kind: "text", text: "請在瀏覽器登入" });
+  expect(typed.shown).toEqual(["請在瀏覽器登入"]);
+  expect([...box()!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["關閉"]);
+  check = shared.check as AgentCheck;
+  screen.onmessage({ kind: "ended" });
+  await wait(10);
+  expect(box()).toBeUndefined();
+  expect(called("terminal_close")).toHaveLength(0);
+  expect(button("翻譯名稱").disabled).toBe(false);
+});
+
+test("對話：開好之前打的字不會不見，照順序送；按鈕只送一行；有選取時 Ctrl+C 是複製；結束後不能再輸入", async () => {
+  check = { ...check, prompt: "第一行\n第二行" };
+  await show();
+  let opened!: () => void;
+  let screen: any;
+  answers.terminal_open = (args) => { screen = args.screen; return new Promise<void>((done) => { opened = done; }); };
+  button("和 Claude 對話").click();
+  await vi.waitFor(() => expect(screen).toBeDefined());
+  typed.data("早");
+  typed.data("安");
+  expect(called("terminal_write")).toHaveLength(0);
+  opened();
+  await wait(5);
+  button("送出翻譯指示").click();
+  await wait(5);
+  expect(called("terminal_write").map(({ args }) => args.text)).toEqual(["早安", "第一行 第二行\r"]);
+  const copied: string[] = [];
+  vi.stubGlobal("navigator", { clipboard: { writeText: async (text: string) => { copied.push(text); } } });
+  typed.selection = "https://claude.example/login";
+  const press = (key: string) => typed.keys(new KeyboardEvent("keydown", { key, ctrlKey: true, cancelable: true }));
+  expect([press("c"), press("c"), press("v")]).toEqual([false, true, false]);
+  expect(copied).toEqual(["https://claude.example/login"]);
+  vi.unstubAllGlobals();
+  // Esc 要交給 Claude，不能關掉視窗。
+  const cancel = new Event("cancel", { cancelable: true });
+  box()!.dispatchEvent(cancel);
+  expect(cancel.defaultPrevented).toBe(true);
+  screen.onmessage({ kind: "ended" });
+  expect(button("送出翻譯指示").disabled).toBe(true);
+  expect(box()!.textContent).toContain("不能再輸入");
+  typed.data("還在嗎");
+  await wait(5);
+  expect(called("terminal_write")).toHaveLength(2);
+  button("關閉").click();
+  await wait(5);
+  expect(called("terminal_close")).toHaveLength(0);
+});
+
+test("翻譯中：顯示交回幾筆與等待重試，交回時更新表格；可以停止", async () => {
+  await show();
+  changed.mockClear();
+  state = running;
+  button("翻譯名稱").click();
+  await wait(5);
+  expect(row!.textContent).toContain("Claude 正在翻名稱，已交回 3 筆");
+  expect(row!.busy).toBe(true);
+  expect(changed).toHaveBeenCalledTimes(1);
+  state = { ...running, active: { ...running.active!, accepted: 5, retrying: true } };
+  await wait(1000);
+  expect(row!.textContent).toContain("已交回 5 筆。服務忙碌，正在等待重試");
+  expect(changed).toHaveBeenCalledTimes(2);
+  answers.agent_stop = () => { state = report(++serial, { kind: "stopped" }, { accepted: 5 }); return null; };
+  button("停止").click();
+  await wait(5);
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("已停止翻譯");
+  expect([row!.busy, button("翻譯名稱").disabled]).toEqual([false, false]);
+});
+
+test("問不到狀態時留著原來的畫面，下次再問", async () => {
+  await show();
+  state = running;
+  button("翻譯名稱").click();
+  await wait(5);
+  const stop = button("停止");
+  state = () => { throw new Error("問不到（測試）"); };
+  await wait(3000);
+  expect(button("停止")).toBe(stop);
+  expect(box()).toBeUndefined();
+  state = report(++serial, { kind: "done" }, { task: "names" });
+  await wait(1000);
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("全部確認");
+});
+
+test("每一種結束都說明，而且只說一次；別的專案的不在這裡說", async () => {
+  for (const [outcome, said] of [
+    [{ kind: "back" }, "要先處理名稱"], [{ kind: "no_progress" }, "沒有交回合格的譯文"],
+    [(shared.failed as any).last.outcome, "額度用完了"],
+  ] as const) {
+    state = report(++serial, outcome);
+    await show("text");
+    expect(box()!.textContent).toContain(said);
+    box()!.close();
+    row!.leave();
+    row!.remove();
+    // 換了畫面再回來。
+    await show("text");
+    expect(box()).toBeUndefined();
+    row!.leave();
+    row!.remove();
+  }
+  state = report(++serial, { kind: "no_progress" }, { workspace: "second" });
+  await show("text");
+  expect(box()).toBeUndefined();
+});
+
+test("登入過期：說明之後，按鈕換成登入", async () => {
+  state = report(++serial, { kind: "failed", reason: "login", message: "登入已經過期" });
+  await show();
+  expect(box()!.textContent).toContain("登入已經過期");
+  box()!.close();
+  await wait(5);
+  expect(row!.textContent).toContain("要先登入 Claude");
+});
+
+test("離開專案時停止翻譯，之後不再問", async () => {
+  state = running;
+  await show();
+  row!.leave();
+  expect(called("agent_stop")).toHaveLength(1);
+  const asked = called("agent_state").length;
+  await wait(5000);
+  expect(called("agent_state")).toHaveLength(asked);
+});
+
+test("模型選了就記住", async () => {
+  await show();
+  button("模型：帳號預設").click();
+  [...document.querySelectorAll<HTMLElement>("[role=option]")].find((o) => o.textContent!.startsWith("Haiku"))!.click();
+  button("翻譯名稱").click();
+  await wait();
+  expect(called("agent_start")[0].args.model).toBe("haiku");
+  row!.leave();
+  document.body.replaceChildren();
+  await show();
+  expect(button("模型：Haiku（最省額度）")).toBeDefined();
+});

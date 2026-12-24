@@ -11,7 +11,10 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TARGET = "x86_64-pc-windows-gnu";
 const IS_LICENSE = /^(licen[cs]e|copying|copyright|notice|unlicense)/i;
 /** 套件沒有附授權檔時用哪一份。 */
-const FALLBACK = { "alloc-stdlib": "alloc-stdlib.txt", "webview2-com": "webview2-com.txt", "webview2-com-sys": "webview2-com.txt" };
+const FALLBACK = {
+  "alloc-stdlib": "alloc-stdlib.txt", "webview2-com": "webview2-com.txt", "webview2-com-sys": "webview2-com.txt",
+  "winapi-x86_64-pc-windows-gnu": "winapi.txt",
+};
 
 const read = (path) => readFileSync(path, "utf8").replaceAll("\r\n", "\n").trim();
 
@@ -59,9 +62,18 @@ export function linked() {
       texts: own.length === 0 && spare ? [read(join(root, "licenses", spare))] : own,
     };
   });
-  const api = join(root, "node_modules/@tauri-apps/api");
-  const { version, license } = JSON.parse(readFileSync(join(api, "package.json"), "utf8"));
-  return [...crates, { name: "@tauri-apps/api", version, license, source: `https://www.npmjs.com/package/@tauri-apps/api/v/${version}`, texts: licenseTexts(api) }];
+  return [...crates, ...bundled()];
+}
+
+/** 打包進介面的 npm 套件。只有直接使用的：它們都沒有再用別的套件，有的話就停下來。 */
+export function bundled() {
+  const { dependencies } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  return Object.keys(dependencies).sort().map((name) => {
+    const folder = join(root, "node_modules", name);
+    const { version, license, dependencies: more = {} } = JSON.parse(readFileSync(join(folder, "package.json"), "utf8"));
+    if (Object.keys(more).length > 0) throw new Error(`${name} 還用了別的套件：${Object.keys(more).join("、")}。請把它們也列進 licenses.mjs。`);
+    return { name, version, license, source: `https://www.npmjs.com/package/${name}/v/${version}`, texts: licenseTexts(folder) };
+  });
 }
 
 /** 寫進 `folder`，回傳套件數。 */

@@ -1354,3 +1354,22 @@ test("匯入完成的通知也不顯示顏色代碼", async () => {
   expect(text()).toContain("海風小鎮，共 3 筆文字");
   expect(text()).not.toContain("§");
 });
+
+test("Claude 正在翻時換地圖要先問；取消就繼續，確定才停止並離開", async () => {
+  world.answers = {
+    agent_check: () => ({ claude: true, install_page: "", billing: "subscription", problem: null, prompt: "" }),
+    agent_state: () => ({ active: { workspace: "map-1", task: "text", accepted: 2, retrying: false }, last: null, terminal: null }),
+    agent_stop: () => null,
+  };
+  await open();
+  expect(text()).toContain("Claude 正在翻其他文字，已交回 2 筆");
+  button("換地圖").click();
+  expect(document.querySelector("dialog")!.textContent).toContain("停止翻譯，換地圖？");
+  button("取消").click();
+  expect(called("agent_stop")).toHaveLength(0);
+  button("換地圖").click();
+  button("停止並換地圖").click();
+  await wait(10);
+  expect(called("agent_stop")).toHaveLength(1);
+  expect(text()).toContain("已匯入的地圖");
+});

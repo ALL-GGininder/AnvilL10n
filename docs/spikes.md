@@ -85,3 +85,26 @@
 | 三種都寫 | 相容 | 不相容（`UNKNOWN`） |
 
 **限制**：只執行讀取的程式，沒有看遊戲畫面，也沒有經過載入器排列資源包的那一步。沒試過 1.17～1.19、1.21.11、26.4.1、NeoForge 和 Quilt。
+
+## P4-U3.0：在 AnvilKit 裡啟動 Claude Code —— 可行
+
+日期：2026-12-25，Claude Code 2.1.337，Windows 11。給[更新計畫 v4.2](plans/AnvilL10n-更新計畫-v4.2.md) 的 U3 用。
+
+**做法**：用元件 1.1.4、自編地圖和獨立的 `ANVILKIT_HOME`。需要很多次的項目，讓真的 `claude.exe` 連到本機寫的假服務（`ANTHROPIC_BASE_URL`），不用帳號，也不送出文字；最後再用真的帳號各翻一次。
+
+| 項目 | 結果 |
+| :-- | :-- |
+| 計畫的背景參數，提示從 stdin 送 | 5 個工具都能呼叫，沒有詢問權限。工具的回答在 `user` 事件的 `tool_result`，`content` 是 JSON 文字，另有 `tool_use_result.structuredContent` |
+| `--max-turns 1` | `subtype` 是 `error_max_turns`，原因在 `errors`，結束代碼 1 |
+| 不認得的參數 | 沒有 `result`，`stderr` 是 `error: unknown option '…'`，結束代碼 1 |
+| 服務回 429 | 一直送 `system/api_retry`，最多 10 次，間隔越來越長 |
+| 使用者設定裡的 hook 和 MCP | 沒有執行、沒有載入；拿掉 `--setting-sources`、`--strict-mcp-config` 對照時都有 |
+| 使用者的 `CLAUDE.md` | **`--setting-sources project` 擋不住**，要設 `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`。`--safe-mode` 會連工具一起關掉，不能用 |
+| `claude.exe`、`claude.cmd`，路徑有中文和空白 | 都能啟動，中文不變 |
+| `claude auth status --json` | `authMethod` 分得出 `none`、`claude.ai`、`api_key`。**登入已經過期時仍可能說有登入**，要等真的執行才知道，所以執行時的「登入過期」也要處理 |
+| 終端機（ConPTY＋`portable-pty`） | 能啟動、改變大小、結束，中文往返不變。Windows 會先問游標在哪裡（`ESC[6n`），沒有回答就一直等；xterm.js 會自動回答 |
+| 終端機裡的工具限制 | 有效，只有那 5 個工具，也沒有詢問權限 |
+| 信任資料夾的詢問 | 每個新的資料夾第一次會問，**預設停在「No, exit」** |
+| `xterm.js` 6.0.0 在 WebView2 | 沒有 CSP 錯誤，中文剛好佔兩格 |
+| 大小 | `anvilkit.exe`＋`WebView2Loader.dll` 是 5,789,296 位元組（含 U1、U2），上限 6,000,000 |
+| 真的帳號，自編地圖 | 名稱 16 筆、其他 43 筆，全部合格；其他文字在 AnvilKit 裡 33 秒翻完 |

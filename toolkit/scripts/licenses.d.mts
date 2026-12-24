@@ -3,3 +3,4 @@ export function licenseTexts(folder: string): string[];
 export function render(packages: Package[]): string;
 export function linked(): Package[];
 export function writeLicenses(folder: string): number;
+export function bundled(): Package[];

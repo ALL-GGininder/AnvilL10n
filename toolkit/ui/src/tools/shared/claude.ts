@@ -150,7 +150,7 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
     try {
       await terminalDialog({
         title: "和 Claude 對話", login: false, model: model || null, allowApiKey, prompt: check?.prompt ?? "",
-        hint: "Claude 只能用翻譯的工具，不能改你的檔案。第一次會問要不要信任資料夾，選「Yes」。按「送出翻譯指示」就開始翻。",
+        hint: "Claude 只能用翻譯的工具，不能改你的檔案。第一次會問要不要信任資料夾：按 ↓ 選「Yes」，再按 Enter。之後按「送出翻譯指示」就開始翻。",
         onEnd: () => { void poll(); options.onChange(); },
       });
       await poll();

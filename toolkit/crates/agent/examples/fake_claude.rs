@@ -60,6 +60,7 @@ fn failed(said: &str, status: Value) -> ExitCode {
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     log(&format!("啟動 {}", args.join(" ")));
+    log(&format!("程序 {}", std::process::id()));
     log(&format!("不讀 CLAUDE.md {}", std::env::var("CLAUDE_CODE_DISABLE_CLAUDE_MDS").unwrap_or_default()));
     let mut now = settings();
     let mode = now["mode"].as_str().unwrap_or("work").to_owned();
