@@ -30,6 +30,8 @@ pub struct Settings {
     pub enchant_order: Option<Vec<String>>,
     /// 看過「使用 Agent 時文字會送到哪裡」的說明。
     pub privacy_read: bool,
+    /// 看過「在這裡翻譯時，由你的 Claude Code 送出文字」的說明。和上面分開記，因為看過上面的人沒看過這個用途。
+    pub agent_read: bool,
 }
 
 /// 固定的介面大小；只有 2 倍和 4 倍（計畫 3.5）。

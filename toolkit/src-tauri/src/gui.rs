@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use anvilkit_agent::{Runner, Terminal};
 use anvilkit_component::{Home, Kind, LOCK, Mode, try_write};
 use anvilkit_mcp::link::Session;
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
@@ -41,11 +42,14 @@ pub fn run() -> Result<(), String> {
         return Err("找不到 Microsoft Edge WebView2 Runtime，AnvilKit 要用它顯示畫面。\n\n請到 https://developer.microsoft.com/microsoft-edge/webview2/ 下載「常青版」並安裝，再重新開啟。".into());
     }
     let webview: PathBuf = home.webview();
+    let exe = std::env::current_exe().map_err(|e| format!("找不到主程式的位置（{e}）。請重新開啟。"))?;
     tauri::Builder::default()
         .manage(mcasset::Assets::default())
         .manage(theme::Themes::default())
         .manage(commands::items::Translations::default())
         .manage(Session::new(home.clone(), LOCK.clone(), Kind::Map, Mode::Ui))
+        .manage(Runner::new(home.clone(), exe.clone()))
+        .manage(Terminal::new(home.clone(), exe))
         .manage(commands::map::Installing::default())
         .manage(closing::Closing::default())
         .manage(home)
@@ -81,6 +85,14 @@ pub fn run() -> Result<(), String> {
             commands::library::library_save,
             commands::library::library_rename,
             commands::library::library_delete,
+            commands::agent::agent_check,
+            commands::agent::agent_start,
+            commands::agent::agent_state,
+            commands::agent::agent_stop,
+            commands::agent::terminal_open,
+            commands::agent::terminal_write,
+            commands::agent::terminal_resize,
+            commands::agent::terminal_close,
             commands::map::component_status,
             commands::map::component_install,
             commands::map::component_call,
@@ -116,8 +128,11 @@ pub fn run() -> Result<(), String> {
         .build(tauri::generate_context!())
         .map_err(|error| format!("視窗開不起來：{error}"))?
         .run(|app, event| {
-            // 視窗已經關了，等元件自己結束；10 秒後強制停止。
+            // 視窗已經關了：先停下 Claude，再等元件自己結束；10 秒後強制停止。
             if let RunEvent::Exit = event {
+                if let Err(e) = commands::agent::end_all(app) {
+                    eprintln!("{e}");
+                }
                 tauri::async_runtime::block_on(app.state::<Session>().close());
             }
         });

@@ -82,7 +82,13 @@ pub async fn component_install(app: AppHandle, path: Option<PathBuf>) -> Result<
     if !free {
         return Err("正在安裝，請等它完成。".into());
     }
-    // 自己開的那一份要先結束，才移得開舊的資料夾。
+    let worker = app.clone();
+    // 自己開的那一份和 Claude 用的那一份都要先結束，才移得開舊的資料夾。
+    let ended = tauri::async_runtime::spawn_blocking(move || super::agent::end_all(&worker)).await;
+    if let Err(reason) = ended.unwrap_or_else(|e| Err(e.to_string())) {
+        installing.change(|now| *now = Progress { running: None, failure: Some(reason.clone()) });
+        return Err(reason);
+    }
     app.state::<Session>().close().await;
     let worker = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -116,6 +122,7 @@ pub struct SettingsView {
     /// `null` 是預設順序。
     enchant_order: Option<Vec<String>>,
     privacy_read: bool,
+    agent_read: bool,
 }
 
 impl SettingsView {
@@ -128,6 +135,7 @@ impl SettingsView {
             table_font: settings.table_font,
             enchant_order: settings.enchant_order,
             privacy_read: settings.privacy_read,
+            agent_read: settings.agent_read,
         }
     }
 }
@@ -151,6 +159,7 @@ pub struct SettingsChange {
     #[serde(default, deserialize_with = "present")]
     enchant_order: Option<Option<Vec<String>>>,
     privacy_read: Option<bool>,
+    agent_read: Option<bool>,
 }
 
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(value: D) -> Result<Option<Option<T>>, D::Error> {
@@ -159,6 +168,7 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(value: D) -> Result<O
 
 #[tauri::command(async)]
 pub fn change_settings(
+    app: AppHandle,
     home: State<'_, Home>,
     assets: State<'_, Assets>,
     changes: SettingsChange,
@@ -168,6 +178,8 @@ pub fn change_settings(
     }
     if let Some(folder) = &changes.workspaces {
         check_writable(folder)?;
+        // 正在翻的地圖在原來的資料夾。
+        super::agent::end_all(&app)?;
     }
     let game_changed = changes.game_folder.is_some();
     home.change_settings(|settings| {
@@ -183,6 +195,7 @@ pub fn change_settings(
             settings.enchant_order = order;
         }
         settings.privacy_read = changes.privacy_read.unwrap_or(settings.privacy_read);
+        settings.agent_read = changes.agent_read.unwrap_or(settings.agent_read);
     })
     .map_err(|e| format!("設定沒有存檔（{e}）。請確認磁碟空間後再試。"))?;
     if game_changed {

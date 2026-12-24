@@ -15,6 +15,7 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build.workspace = true
 
 [dependencies]
+anvilkit-agent.workspace = true
 anvilkit-component.workspace = true
 anvilkit-core.workspace = true
 anvilkit-mcp.workspace = true

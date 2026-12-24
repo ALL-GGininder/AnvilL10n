@@ -1,4 +1,4 @@
-// 連接 Agent：各家的設定寫法、複製、測試連線（計畫 3.3、M6）。兩個工具共用。
+// 連接其他 Agent：各家的設定寫法、複製、測試連線（計畫 3.3、M6）。兩個工具共用。
 import { agentCopied, agentSetup, changeSettings, getSettings, testConnection } from "../../api";
 import * as kit from "../../kit";
 import { PRIVACY } from "./privacy";
@@ -109,7 +109,7 @@ async function openAgent(first: Server): Promise<void> {
   const testButton = kit.button("測試連線", () => test());
   draw();
   const box: HTMLDialogElement = kit.dialog({
-    title: "連接 Agent", wide: true,
+    title: "連接其他 Agent", wide: true,
     body: [
       kit.row(
         kit.dropdown(AGENTS, agent, (next) => { agent = next; localStorage.setItem(AGENT_KEY, next); draw(); }, "Agent："),
@@ -128,6 +128,6 @@ export async function remindMoved(): Promise<void> {
   const box: HTMLDialogElement = kit.dialog({
     title: "請重新複製 Agent 的設定",
     body: [kit.message("warning", "主程式換了位置，Agent 還在找原來的地方，所以會連不上。")],
-    actions: [kit.button("稍後", () => box.close()), kit.button("連接 Agent", () => { box.close(); void agentDialog("map"); }, { tone: "primary" })],
+    actions: [kit.button("稍後", () => box.close()), kit.button("連接其他 Agent", () => { box.close(); void agentDialog("map"); }, { tone: "primary" })],
   });
 }

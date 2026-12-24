@@ -570,18 +570,18 @@ test("第一次連接 Agent 前先說明文字會送到哪裡，看過就不再�
     change_settings: ({ changes }) => { read = changes.privacy_read; return {}; },
   };
   await open();
-  button("連接 Agent").click();
+  button("連接其他 Agent").click();
   await wait(10);
   expect(text()).toContain("地圖的文字會離開這台電腦");
   expect(called("agent_setup")).toHaveLength(0);
   button("取消").click();
-  button("連接 Agent").click();
+  button("連接其他 Agent").click();
   await wait(10);
   button("知道了，繼續").click();
   await wait(10);
   expect(button("複製設定")).toBeDefined();
   button("關閉").click();
-  button("連接 Agent").click();
+  button("連接其他 Agent").click();
   await wait(10);
   expect(button("複製設定")).toBeDefined();
 });

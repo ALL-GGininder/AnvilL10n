@@ -1,5 +1,5 @@
 // 和 Rust 之間的唯一通道。型別照 crates/core/src/item/mod.rs 與 data.rs，兩邊一起改。
-import { invoke } from "@tauri-apps/api/core";
+import { type Channel, invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 /** 主程式問可不可以關閉視窗時的回答；`false` 是還在處理，先不要關。只有 `unsaved.ts` 使用。 */
@@ -328,6 +328,8 @@ export interface Settings {
   enchant_order: string[] | null;
   /** 看過「使用 Agent 時文字會送到哪裡」。 */
   privacy_read: boolean;
+  /** 看過「在這裡翻譯時，由你的 Claude Code 送出文字」。 */
+  agent_read: boolean;
 }
 
 export interface PickOptions {
@@ -357,6 +359,37 @@ export const showInFolder = (path: string) => invoke<void>("show_in_folder", { p
 export const agentSetup = () => invoke<{ exe: string; moved: boolean }>("agent_setup");
 /** 使用者複製了設定，記下主程式現在的位置。 */
 export const agentCopied = () => invoke<void>("agent_copied");
+// ---------- 在這裡叫 Claude Code 翻譯（P4-U3） ----------
+
+/** 翻譯的一個階段。 */
+export type AgentTask = "names" | "text";
+/** `billing`：用訂閱的額度，或依用量另外收費；`null` 是沒有登入，或看 `problem`。 */
+export interface AgentCheck { claude: boolean; install_page: string; billing: "subscription" | "metered" | null; problem: string | null; prompt: string }
+/** 沒有開始的原因。 */
+export type AgentRefusal = { kind: "unread" | "no_claude" | "logged_out" | "metered" } | { kind: "other"; message: string };
+export type AgentOutcome =
+  | { kind: "done" | "stopped" | "back" | "no_progress" }
+  | { kind: "failed"; reason: "login" | "limit" | "offline" | "unsupported" | "model" | "crashed" | "silent" | "other"; message: string };
+export interface AgentState {
+  active: { workspace: string; task: AgentTask; accepted: number; retrying: boolean } | null;
+  last: { serial: number; workspace: string; task: AgentTask; accepted: number; outcome: AgentOutcome } | null;
+  /** 終端機開著時，是不是在登入。 */
+  terminal: boolean | null;
+}
+export type TerminalScreen = { kind: "text"; text: string } | { kind: "ended" };
+
+export const agentCheck = () => invoke<AgentCheck>("agent_check");
+/** 開始翻一個階段，馬上回來。不能開始時丟出 `AgentRefusal`。 */
+export const startAgent = (task: AgentTask, model: string | null, allowApiKey: boolean) => invoke<void>("agent_start", { task, model, allowApiKey });
+export const agentState = () => invoke<AgentState>("agent_state");
+/** 等到程序都結束才回來。 */
+export const stopAgent = () => invoke<void>("agent_stop");
+/** 不能開始時丟出 `AgentRefusal`。 */
+export const openTerminal = (options: { login: boolean; columns: number; rows: number; model: string | null; allowApiKey: boolean; screen: Channel<TerminalScreen> }) => invoke<void>("terminal_open", { ...options });
+export const writeTerminal = (text: string) => invoke<void>("terminal_write", { text });
+export const resizeTerminal = (columns: number, rows: number) => invoke<void>("terminal_resize", { columns, rows });
+export const closeTerminal = () => invoke<void>("terminal_close");
+
 /** 主程式照 Agent 的方式啟動自己並呼叫一次工具。 */
 export const testConnection = (server: "map" | "items") => invoke<{ ok: boolean; message: string }>("test_connection", { server });
 

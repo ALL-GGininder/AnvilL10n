@@ -55,6 +55,7 @@ dependencies = [
 name = "anvilkit"
 version = "2.1.3"
 dependencies = [
+ "anvilkit-agent",
  "anvilkit-component",
  "anvilkit-core",
  "anvilkit-mcp",

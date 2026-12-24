@@ -2,6 +2,7 @@
 import { pickPath, testConnection } from "../../api";
 import * as kit from "../../kit";
 import { agentDialog } from "../shared/agent";
+import { claudeRow } from "../shared/claude";
 import { keep as keepUnsaved } from "../shared/unsaved";
 import {
   type Action, type Edited, type Filter, type Leftover, type NameItem, type Progress, type TextItem, type Workspace, call, codeOf, isDown, isWrite, reason, worded,
@@ -305,6 +306,7 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     if (left) return;
     left = true;
     clearTimeout(timer);
+    claude.leave();
     // 正在打的字先交出來，才不會跟著表格消失；`left` 已經是真的，不會寫進去。
     table.commit();
     forget();
@@ -362,7 +364,9 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     if (rest) notice("還有名稱沒確認", kit.message("warning", `確認了 ${confirmed} 個。${rest}`));
     else kit.toast("名稱已確認", "Agent 可以繼續翻其他文字了。");
   });
+  const claude = claudeRow({ workspace: map.name, onChange: () => void refresh() });
   const drawProgress = ({ stage, counts, person, names }: Progress) => {
+    claude.setStage(stage);
     kit.setText(done, `已翻好 ${counts.translated}／${counts.total}`);
     bar.value = counts.total ? (counts.translated / counts.total) * 100 : 0;
     const waiting = person + counts.failed;
@@ -495,17 +499,22 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     query = typed.trim();
     reload();
   }, { label: "搜尋", placeholder: "搜尋" });
+  /** 正在翻譯時換地圖會停下來，先問。 */
+  const choose = () => {
+    if (!claude.busy) return actions.onChoose();
+    ask("停止翻譯，換地圖？", "Claude 正在翻這張地圖，換地圖會讓它停下來。已經交回的譯文都會留著。", "停止並換地圖", actions.onChoose);
+  };
   tools.replaceChildren(
-    kit.button("換地圖", actions.onChoose), kit.button("匯出地圖", () => exportMap()),
+    kit.button("換地圖", choose), kit.button("匯出地圖", () => exportMap()),
     kit.button("設定", () => settingsDialog(actions.onRestart, table.setFont)));
   panel.replaceChildren(kit.screen({
-    header: kit.stack(kit.row(map.map_name, kit.stack(done, bar)), next, reminder, colors, trouble),
+    header: kit.stack(kit.row(map.map_name, kit.stack(done, bar)), next, claude, reminder, colors, trouble),
     left: kit.panel("menu", search, filters, everything, kit.spacer(),
       kit.button("匯出表格", () => act("表格沒有匯出", () => exportTable(file, here))),
       kit.button("匯入表格", () => act("表格沒有匯入", () => importTable(here, sources, () => left, () => void refresh()))),
       checker, kit.button("還原", restore)),
     leftWidth: 122, main: table,
-    footer: kit.row(kit.button("連接 Agent", () => agentDialog("map")), kit.button("測試連線", () => test()), kit.spacer(), apart, skip, confirm, release,
+    footer: kit.row(kit.button("連接其他 Agent", () => agentDialog("map")), kit.button("測試連線", () => test()), kit.spacer(), apart, skip, confirm, release,
       kit.button("建立中文地圖", build, { tone: "primary" })),
   }));
   drawButtons();

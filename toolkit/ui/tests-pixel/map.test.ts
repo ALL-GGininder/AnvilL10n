@@ -368,7 +368,7 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     await screen.wait("通知消失", `document.querySelectorAll(".kit-toast").length === 0`);
     expect(await outside()).toEqual([]);
     await screen.shot("small-table");
-    for (const [label, name] of [["連接 Agent", "small-privacy"], ["建立中文地圖", "small-build"], ["設定", "small-settings"]]) {
+    for (const [label, name] of [["連接其他 Agent", "small-privacy"], ["建立中文地圖", "small-build"], ["設定", "small-settings"]]) {
       await screen.click(label);
       await sleep(300);
       await screen.shot(name);
@@ -385,7 +385,7 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     await screen.shot("small-about");
     expect(await outside(), "關於").toEqual([]);
     await screen.click("關閉");
-    await screen.click("連接 Agent");
+    await screen.click("連接其他 Agent");
     await screen.click("知道了，繼續");
     await screen.shows("複製設定");
     await screen.shot("small-agent");
@@ -418,7 +418,7 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
   });
 
   test("連接 Agent：設定指向主程式，兩個工具都能測試連線", async () => {
-    await screen.click("連接 Agent");
+    await screen.click("連接其他 Agent");
     await screen.click("複製設定");
     expect(await app.page.eval("window.copied")).toBe(`claude mcp add --scope user anvilkit-map -- "${exe}" mcp map`);
     expect(JSON.parse(readFileSync(join(home, "settings.json"), "utf8")).agent_exe).toBe(exe);

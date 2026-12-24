@@ -97,7 +97,7 @@ export const installPage = (status: ComponentStatus, onReady: () => void, proble
       : `把英文地圖翻成繁體中文，可以自己翻，也可以交給你的 Agent。這個功能要另外安裝${size}。`, "soft", { wrap: true }),
     kit.text(`${verb}時可以先用物品產生器，它不受影響。`, "muted", { wrap: true }),
     ...(status.file ? [kit.text(`不能下載時，也可以從 ${status.page} 下載「${status.file}」，再從本機壓縮檔安裝。`, "muted", { wrap: true })] : []),
-    said, bar, ...buttons, kit.button("連接 Agent", () => agentDialog("map"))));
+    said, bar, ...buttons, kit.button("連接其他 Agent", () => agentDialog("map"))));
   return () => {
     left = true;
     working(false);

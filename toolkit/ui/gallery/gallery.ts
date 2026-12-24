@@ -116,7 +116,7 @@ function tableScreen(panel: HTMLElement) {
   panel.append(kit.screen({
     header: kit.row("海風小鎮", kit.stack(kit.text("已翻好 412／640", "done"), kit.progress("翻譯進度", 64))),
     left: side, leftWidth: 122, main: table,
-    footer: kit.row(kit.button("連接 Agent", nothing), kit.button("測試連線", nothing), kit.spacer(), kit.button("退回重翻", nothing), kit.button("建立中文地圖", nothing, { tone: "primary" })),
+    footer: kit.row(kit.button("連接其他 Agent", nothing), kit.button("測試連線", nothing), kit.spacer(), kit.button("退回重翻", nothing), kit.button("建立中文地圖", nothing, { tone: "primary" })),
   }));
 }
 

@@ -367,6 +367,13 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-toasts { position: absolute; top: 0; right: 0; z-index: 15; display: flex; flex-direction: column; pointer-events: none; }
 .kit-toast { --s: var(--s-toast); --w: var(--w-toast); width: 172g; min-height: 32g; padding: 7g 9g 8g 18g; display: flex; flex-direction: column; gap: 2g; }
 
+/* ---------- Claude Code ---------- */
+.claude-row[hidden] { display: none; }
+/* 終端機盡量大；字的大小不跟著介面放大，才放得下 80 欄。 */
+.claude-terminal-box .kit-dialog-box { width: min(1180px, calc(100% - 16g)); height: calc(100% - 16g); }
+.claude-terminal-box .kit-dialog-body { flex: 1 1 auto; }
+.claude-terminal { flex: 1 1 0 !important; min-height: 0; background: #0c0c0c; padding: 4px; overflow: hidden; }
+
 /* ---------- 譯文表格 ---------- */
 /* 一段字可能跨好幾行，所以底線與刪除線用瀏覽器畫的。 */
 .kit-styled .t::before, .kit-styled .t::after { content: none; }
