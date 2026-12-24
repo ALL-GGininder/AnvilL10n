@@ -13,8 +13,10 @@ from helpers import contents, put_product
 
 from anvill10n import workspace as ws
 from anvill10n.cli import main
+from anvill10n.common.errors import WorkspaceError, describe
+from anvill10n.common.files import remove_tree
 from anvill10n.profiles import UnsupportedVersion
-from anvill10n.workspace import WorkspaceError, export, read_manifest, scan
+from anvill10n.workspace import export, read_manifest, scan
 
 
 def snapshot(path: Path) -> dict:
@@ -82,7 +84,7 @@ def test_the_original_is_read_only(world, workspaces):
     path = scan(world, workspaces, "demo").path
     with pytest.raises(PermissionError):
         (path / "original/map/level.dat").write_bytes(b"x")
-    ws.remove_tree(path)  # 刪除工作區時不受影響
+    remove_tree(path)  # 刪除工作區時不受影響
     assert not path.exists()
 
 
@@ -290,8 +292,8 @@ def test_paths_that_are_too_long_are_explained(world, tmp_path):
     deep = tmp_path / "/".join(["a" * 30] * (room // 31))
     result = scan(world, deep, name="demo")
     assert any("路徑太長" in warning and "較短" in warning for warning in result.warnings)
-    assert "路徑太長" in ws.describe(FileNotFoundError(2, "No such file", "C:/" + "a" * 260))
-    assert "確認磁碟" in ws.describe(FileNotFoundError(2, "No such file", "C:/a"))
+    assert "路徑太長" in describe(FileNotFoundError(2, "No such file", "C:/" + "a" * 260))
+    assert "確認磁碟" in describe(FileNotFoundError(2, "No such file", "C:/a"))
 
 
 @pytest.mark.parametrize(

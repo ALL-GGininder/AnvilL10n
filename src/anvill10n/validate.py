@@ -11,14 +11,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from anvill10n import guardrail, leftovers, records
+from anvill10n.common.files import write_atomic
 from anvill10n.extract import Extractor, itemmodel, mcfunction, world
 from anvill10n.extract.jsonfile import JsonError, LineIndex, parse
 from anvill10n.extract.packs import Pack
-from anvill10n.glossary import NAME_KINDS
 from anvill10n.nbt import NbtError
 from anvill10n.nbt import parse as parse_nbt
 from anvill10n.patch import FileFailed, Patcher, batch_of, chinese_beside
-from anvill10n.records import write_atomic
+from anvill10n.records import NAME_KINDS
 from anvill10n.refgraph import PAIR_KINDS
 from anvill10n.textcomp import ComponentError
 from anvill10n.textcomp.markup import visible_text

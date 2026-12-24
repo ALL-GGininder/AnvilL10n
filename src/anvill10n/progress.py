@@ -23,10 +23,11 @@ from pathlib import Path
 
 from anvill10n import glossary, guardrail, records
 from anvill10n.chunking import Task, chunk, load_calls
-from anvill10n.glossary import NAME_KINDS, SHARED_KINDS, OfficialTerms, Term, mentioned
-from anvill10n.records import AGENT, PERSON, Record, read_shared, write_atomic
+from anvill10n.common.errors import WorkspaceError
+from anvill10n.common.files import read_shared, write_atomic
+from anvill10n.glossary import OfficialTerms, Term, mentioned
+from anvill10n.records import AGENT, NAME_KINDS, PERSON, SHARED_KINDS, Record
 from anvill10n.textcomp.markup import visible_text
-from anvill10n.workspace import WorkspaceError
 
 STATE = "l10n/progress.json"
 MAX_REJECTED = 3

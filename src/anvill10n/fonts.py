@@ -6,8 +6,8 @@ import zipfile
 from collections.abc import Callable, Mapping
 from functools import cache
 
+from anvill10n.common.game import minecraft_dir
 from anvill10n.profiles import RELEASES
-from anvill10n.server import minecraft_dir
 
 _COMPLETE = {"default", "uniform", "include/unifont", "include/default"}  # 原版字型，內含或會接上 unifont
 _SAMPLE = "的一是不了人我在有他"

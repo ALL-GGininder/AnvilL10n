@@ -13,8 +13,7 @@ from pathlib import Path
 
 from anvill10n import records
 from anvill10n.extract import GRAPH
-from anvill10n.glossary import NAME_KINDS, SHARED_KINDS
-from anvill10n.records import Record
+from anvill10n.records import NAME_KINDS, SHARED_KINDS, Record
 
 MAX_CHARS = 20_000  # 一批序列化後的上限；batch.py 整個 prompt 的上限是 30,000
 TARGET_CHARS = 6_000  # 小檔案合併到大約這個大小，減少呼叫次數

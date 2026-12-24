@@ -11,7 +11,8 @@ import pytest
 from beet import Function
 from mecha import AstNode, DiagnosticError, Mecha
 
-from anvill10n.server import MinecraftNotFound, minecraft_dir, server_command
+from anvill10n.common.game import MinecraftNotFound, minecraft_dir
+from anvill10n.server import server_command
 
 # ---------------------------------------------------------------- S1
 

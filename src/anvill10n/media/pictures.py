@@ -16,6 +16,8 @@ from PIL import Image
 
 from anvill10n import glossary, records
 from anvill10n.chunking import Chunk, Task
+from anvill10n.common.errors import WorkspaceError
+from anvill10n.common.files import write_atomic
 from anvill10n.engines import Engine
 from anvill10n.extract import Extractor
 from anvill10n.glossary import OfficialTerms
@@ -24,10 +26,9 @@ from anvill10n.media.redraw import Block, redraw
 from anvill10n.nbt import parse as parse_nbt
 from anvill10n.nbt import write as write_nbt
 from anvill10n.nbt.container import NbtFile
-from anvill10n.records import sha256, write_atomic
+from anvill10n.records import sha256
 from anvill10n.translate import Session
 from anvill10n.visual import TODO, map_colors, open_texture
-from anvill10n.workspace import WorkspaceError
 
 FOLDER = "l10n/media"
 LIST = f"{FOLDER}/pictures.json"

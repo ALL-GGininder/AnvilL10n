@@ -5,8 +5,9 @@ from pathlib import Path
 
 from build_maps import IDS, build
 
+from anvill10n.common.files import remove_tree
 from anvill10n.extract import extract
-from anvill10n.workspace import remove_tree, scan
+from anvill10n.workspace import scan
 
 WORKSPACES = Path(__file__).resolve().parent.parent / "workspaces"
 

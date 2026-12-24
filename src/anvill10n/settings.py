@@ -3,7 +3,7 @@
 import tomllib
 from pathlib import Path
 
-from anvill10n.workspace import WorkspaceError
+from anvill10n.common.errors import WorkspaceError
 
 CONFIG = "anvill10n.toml"
 

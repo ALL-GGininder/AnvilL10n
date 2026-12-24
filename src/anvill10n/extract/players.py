@@ -14,9 +14,11 @@ import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
+from anvill10n.common.files import read_shared, write_atomic
 from anvill10n.extract.words import COMMON
-from anvill10n.records import MANUAL, PLACEHOLDER, PLAYER_NAME, SHOWN_AGAIN, Record, read_shared, write_atomic
+from anvill10n.records import MANUAL, PLAYER_NAME, SHOWN_AGAIN, Record
 from anvill10n.textcomp import ComponentError, json_codec, snbt_codec
+from anvill10n.textcomp.markup import PLACEHOLDER
 
 HIDDEN = "（含有玩家名稱，不送給 AI）"
 NAMES = "l10n/players.json"  # 找到的玩家名稱；只留在本機，用來檢查工作區的名稱

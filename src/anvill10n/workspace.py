@@ -17,13 +17,11 @@
 檔案的位置都寫成 map/…、outer/…、packs/…，依序到 built、original 裡找。原始地圖只讀取，不寫入。
 """
 
-import errno
 import hashlib
 import json
 import lzma
 import os
 import re
-import secrets
 import shutil
 import stat
 import time
@@ -37,6 +35,8 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
+from anvill10n.common.errors import SHORTER, Busy, WorkspaceError, WorkspaceExists
+from anvill10n.common.files import long_path, remove_tree, rename, temporary_folder, temporary_folders
 from anvill10n.profiles import PROFILES, LevelInfo, read_level
 
 MAX_FILES = 300_000
@@ -58,8 +58,6 @@ RESTORING = "restoring.json"  # 還原到一半的記號，見 snapshots.py
 RESTORED = "restored.json"  # 還原的批次；譯文已經換回去，但成品還沒換上
 BUILD = "build.json"  # 成品的說明，放在成品資料夾裡，和成品一起換
 
-_TOO_LONG = 248  # 資料夾的上限；檔案是 260
-SHORTER = "請把工作區放到路徑較短的資料夾（例如 C:\\maps），再匯入一次"
 _CHUNK = 1024 * 1024
 _RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?", re.IGNORECASE)
 _ILLEGAL = re.compile(r'[<>:"|?*\\\x00-\x1f]')
@@ -72,51 +70,6 @@ _ZIP_ERRORS = (
     RuntimeError,
     OSError,
 )
-
-
-class WorkspaceError(Exception):
-    """無法完成操作；訊息直接顯示給使用者。
-
-    code 是介面要分辨的錯誤才有的固定代碼，列在 docs/介面規格.md；訊息的句子可以改，代碼不能改。
-    workspace 是和這個錯誤有關的工作區名稱。
-    """
-
-    code: str | None = None
-    workspace: str | None = None
-
-
-class WorkspaceExists(WorkspaceError):
-    """同名的工作區已經存在。"""
-
-    code = "workspace_exists"
-
-    def __init__(self, path: Path) -> None:
-        super().__init__(f"工作區已經存在：{path}")
-        self.workspace = path.name
-
-
-class Busy(WorkspaceError):
-    """工作區正被另一個程序使用。"""
-
-
-def describe(error: OSError, state: str = "") -> str:
-    """讀寫失敗的原因、目前的狀態與下一步。"""
-    if error.errno == errno.ENOSPC:
-        reason, advice = "磁碟空間不足", "請清出空間再試"
-    elif len(str(error.filename or "")) >= _TOO_LONG:
-        reason, advice = f"路徑太長，Windows 無法讀寫：{error.filename}", SHORTER
-    else:
-        reason, advice = f"讀寫檔案失敗：{error}", "請確認磁碟可以寫入，而且檔案沒有被其他程式開著，再試一次"
-    return "。".join(filter(None, (reason, state, advice)))
-
-
-@contextmanager
-def explained(state: str) -> Iterator[None]:
-    """讀寫失敗時說明原因；state 說明目前的狀態，例如舊的成品沒有變動。"""
-    try:
-        yield
-    except OSError as error:
-        raise WorkspaceError(describe(error, state)) from error
 
 
 class _Unreadable(WorkspaceError):
@@ -605,7 +558,7 @@ def export(workspace: Path, out: Path | None = None, wait: float = 0, *, replace
     for folder in out.resolve().parents:  # 工作區裡的檔案由程式管理，不能夾帶別的東西
         if (folder / MANIFEST).is_file() and out.resolve().relative_to(folder).parts[0].casefold() != "out":
             raise WorkspaceError(f"不能匯出到工作區裡面，請換一個位置：{out}")
-    parent = _long(out.parent)
+    parent = long_path(out.parent)
     with build_lock(workspace, wait):
         verify_original(workspace)
         if damage := damaged(workspace, workspace / BUILT):
@@ -643,7 +596,7 @@ def export_world(workspace: Path, out: Path, *, original: bool = False) -> None:
     """
     manifest = read_manifest(workspace)
     [profile] = [profile for profile in PROFILES if profile.id == manifest["profile"]]
-    parent = _long(out.parent)
+    parent = long_path(out.parent)
     with nullcontext() if original else build_lock(workspace):
         _write_world(workspace, manifest, parent / out.name, profile.resource_pack, original)
 
@@ -818,7 +771,7 @@ def build_lock(workspace: Path, wait: float = 0, cancelled: Callable[[], bool] =
                 remove_tree(old)
             else:  # 換到一半就中斷：先回到舊的，做好的新成品留在 built.new
                 rename(old, built)
-        for folder in [*_temporary_folders(workspace), *_temporary_folders(workspace / "out")]:
+        for folder in [*temporary_folders(workspace), *temporary_folders(workspace / "out")]:
             try:
                 remove_tree(folder)
             except OSError:
@@ -916,7 +869,7 @@ def read_build(workspace: Path, built: Path | None = None) -> dict:
 def damaged(workspace: Path, built: Path) -> dict[str, str]:
     """成品產生之後被其他程式動過的檔案 → 原因。"""
     expected = read_build(workspace, built)["files"]
-    folder = _long(built)
+    folder = long_path(built)
     stored = {path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file()} - {BUILD}
     found = {}
     for name in sorted({*expected, *stored}):
@@ -1017,55 +970,9 @@ def remove_abandoned(workspaces: Path, older_than: float = 24 * 3600) -> None:
 
     地圖資料夾由使用者選，裡面可能有別人的東西，所以只認自己取的名稱；清不掉也不影響使用。
     """
-    for folder in _temporary_folders(workspaces):
+    for folder in temporary_folders(workspaces):
         try:
             if time.time() - folder.stat().st_mtime > older_than:
                 remove_tree(folder)
         except OSError:
             pass
-
-
-def _temporary_folders(parent: Path) -> list[Path]:
-    """temporary_folder 在 parent 建立的資料夾。"""
-    found = [path for path in parent.glob(".tmp-*") if re.fullmatch(r"\.tmp-[0-9a-f]{12}", path.name)]
-    return [path for path in found if path.is_dir() and not path.is_symlink() and not path.is_junction()]
-
-
-def temporary_folder(parent: Path) -> Path:
-    # 不用 tempfile.mkdtemp：它在 Windows 會限制存取權限，改名後權限仍會留著
-    folder = parent / f".tmp-{secrets.token_hex(6)}"
-    folder.mkdir()
-    return folder
-
-
-def remove_tree(path: Path) -> None:
-    """刪除資料夾；原圖的複本是唯讀的，要先解除。"""
-
-    def retry(function, name, _error):
-        os.chmod(name, stat.S_IWRITE)
-        function(name)
-
-    if os.name == "nt" and not str(path).startswith("\\\\"):
-        path = Path(f"\\\\?\\{os.path.abspath(path)}")  # 裡面可能有超過 260 字的路徑；不用 _long，它會跟著連結走
-    if path.exists():
-        shutil.rmtree(path, onexc=retry)
-
-
-def rename(source: Path, target: Path, *, replace: bool = False) -> None:
-    """改名；Windows 上防毒軟體可能短暫占用檔案，所以稍候再試。replace 為真時取代已有的檔案。"""
-    for delay in (0.1, 0.3, 1, 3, None):
-        try:
-            source.replace(target) if replace else source.rename(target)
-            return
-        except PermissionError:
-            if delay is None:
-                raise
-            time.sleep(delay)
-
-
-def _long(folder: Path) -> Path:
-    """Windows 上超過 260 字的路徑要加上開頭的記號才能讀寫。"""
-    folder = folder.resolve()
-    if os.name != "nt" or str(folder).startswith("\\\\"):
-        return folder
-    return Path(f"\\\\?\\{folder}")

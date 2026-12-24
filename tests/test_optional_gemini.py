@@ -16,12 +16,13 @@ from samples import record
 
 from anvill10n import engines, records
 from anvill10n.cli import main
+from anvill10n.common.errors import WorkspaceError
 from anvill10n.engines import EngineError
 from anvill10n.optional import gemini
 from anvill10n.optional.gemini import GeminiEngine, read_doctor
 from anvill10n.settings import load_settings
 from anvill10n.translate import translate
-from anvill10n.workspace import WorkspaceError, scan
+from anvill10n.workspace import scan
 
 ROOT = Path(__file__).resolve().parent.parent
 

@@ -16,6 +16,8 @@ from pathlib import Path
 
 from anvill10n import __version__, records, snapshots
 from anvill10n import workspace as workspaces
+from anvill10n.common.errors import WorkspaceError, explained
+from anvill10n.common.files import remove, remove_tree, rename, temporary_folder
 from anvill10n.extract import GRAPH
 from anvill10n.media import pictures
 from anvill10n.patch import BATCHES, Patcher, parse_pairs
@@ -23,7 +25,7 @@ from anvill10n.progress import Progress
 from anvill10n.records import STRINGS
 from anvill10n.snapshots import Snapshot
 from anvill10n.validate import REPORT, Report, save_report, validate
-from anvill10n.workspace import BUILD, NEW, RESTORED, RESTORING, WorkspaceError, build_lock, explained, lock, read_build
+from anvill10n.workspace import BUILD, NEW, RESTORED, RESTORING, build_lock, lock, read_build
 
 Notify = Callable[[str, int], None]  # 說明、百分比
 UNCHANGED = "舊的成品沒有變動"
@@ -131,16 +133,16 @@ def _rebuild(
     if new.exists() and read_build(workspace, new)["inputs"] == _identity(workspace, snapshot):
         report = validate(workspace, new, records.parse(contents[STRINGS]))  # 上次做好了，只是沒換上
     else:
-        workspaces.remove_tree(new)
+        remove_tree(new)
         report = _write(workspace, snapshot, contents, notify)
     save_report(workspace, report)
     if report.new_issues:
-        workspaces.remove_tree(new)
+        remove_tree(new)
         raise CheckFailed(report)
     notify("換上新的成品", 95)
     workspaces.swap_in(workspace)
     with explained("新的成品已經換上，但後續的紀錄沒有存好"):
-        records.remove(workspace / RESTORED)
+        remove(workspace / RESTORED)
         info = read_build(workspace)
         if info["failed"]:
             with lock(workspace, wait, cancelled):
@@ -155,7 +157,7 @@ def _write(workspace: Path, snapshot: Snapshot, contents: dict[str, bytes], noti
     """在暫存資料夾組出成品並檢查，完成後放到 built.new。"""
     found = records.parse(contents[STRINGS])
     patcher = Patcher(workspace, found, parse_pairs(contents[GRAPH]) if GRAPH in contents else {})
-    folder = workspaces.temporary_folder(workspace)
+    folder = temporary_folder(workspace)
     try:
         notify("寫入譯文", 15)
         composed = patcher.compose(snapshot.batches)
@@ -175,13 +177,13 @@ def _write(workspace: Path, snapshot: Snapshot, contents: dict[str, bytes], noti
         _put(folder / BUILD, f"{text}\n".encode())
         notify("檢查", 60)
         report = validate(workspace, folder, found)
-        workspaces.rename(folder, workspace / NEW)
+        rename(folder, workspace / NEW)
     except OSError as error:
         if shutil.disk_usage(workspace).free < 1024**2:  # 磁碟滿時不一定回報空間不足
             raise OSError(errno.ENOSPC, "No space left on device") from error
         raise
     finally:
-        workspaces.remove_tree(folder)
+        remove_tree(folder)
     return report
 
 

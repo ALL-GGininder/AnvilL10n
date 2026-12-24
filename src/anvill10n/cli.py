@@ -10,6 +10,8 @@ from pathlib import Path
 
 from anvill10n import __version__, glossary, guardrail, records, snapshots, table, visual
 from anvill10n.build import BuildResult, CheckFailed, build, not_built, restore
+from anvill10n.common.errors import WorkspaceError, describe
+from anvill10n.common.game import MinecraftNotFound
 from anvill10n.engines import OPTIONAL, Engine, EngineError, create
 from anvill10n.extract import extract
 from anvill10n.media import pictures
@@ -17,12 +19,12 @@ from anvill10n.media.ocr import OcrUnavailable, WindowsOcr
 from anvill10n.patch import BATCHES
 from anvill10n.profiles import UnsupportedVersion, release_for
 from anvill10n.progress import Progress
-from anvill10n.server import MinecraftNotFound, ServerError
+from anvill10n.server import ServerError
 from anvill10n.servercheck import check_server, heal
 from anvill10n.settings import load_settings
 from anvill10n.translate import suggest_terms, translate
 from anvill10n.validate import REPORT, Report, validate
-from anvill10n.workspace import WorkspaceError, build_lock, describe, export, lock, read_manifest, scan, tidy
+from anvill10n.workspace import build_lock, export, lock, read_manifest, scan, tidy
 
 
 def main(argv: Sequence[str] | None = None) -> int:

@@ -16,9 +16,10 @@ from PIL import Image, ImageDraw, ImageFont
 from test_translate import Script
 
 from anvill10n import records, snapshots, visual
-from anvill10n.build import build as rebuild
 from anvill10n.build import restore
+from anvill10n.build import build as rebuild
 from anvill10n.cli import main
+from anvill10n.common.errors import WorkspaceError
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
 from anvill10n.media import mapart, pictures
@@ -28,7 +29,7 @@ from anvill10n.nbt import parse
 from anvill10n.nbt.container import NbtFile
 from anvill10n.translate import translate
 from anvill10n.visual import map_colors
-from anvill10n.workspace import WorkspaceError, map_files, scan
+from anvill10n.workspace import map_files, scan
 
 FONT = "C:/Windows/Fonts/msjhbd.ttc"
 POSTER = "resources.zip/assets/quest/textures/gui/poster.png"

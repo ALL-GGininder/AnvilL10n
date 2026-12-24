@@ -4,10 +4,10 @@ from samples import record
 
 from anvill10n import glossary, records
 from anvill10n.cli import main
+from anvill10n.common.game import MinecraftNotFound
 from anvill10n.extract import extract
 from anvill10n.glossary import OfficialTerms, Term, candidates, occurs, official_terms
 from anvill10n.profiles import release_for
-from anvill10n.server import MinecraftNotFound
 from anvill10n.workspace import scan
 
 SMALL = OfficialTerms(

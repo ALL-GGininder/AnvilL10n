@@ -16,12 +16,14 @@ from datetime import datetime
 from pathlib import Path
 
 from anvill10n import glossary, records
+from anvill10n.common.errors import WorkspaceError, explained
+from anvill10n.common.files import read_shared, remove, write_atomic
 from anvill10n.extract import GRAPH
 from anvill10n.glossary import GLOSSARY
 from anvill10n.media import pictures
 from anvill10n.progress import State, load_state, save_state
-from anvill10n.records import STRINGS, sha256, write_atomic
-from anvill10n.workspace import RESTORED, RESTORING, WorkspaceError, explained
+from anvill10n.records import STRINGS, sha256
+from anvill10n.workspace import RESTORED, RESTORING
 
 FOLDER = "snapshots"
 MAX_SNAPSHOTS = 20
@@ -66,7 +68,7 @@ def _number(path: Path) -> int:
 def _load(path: Path) -> Snapshot | None:
     """讀不懂的回傳 None；列出清單時別的程序可能剛好把它刪掉。"""
     try:
-        snapshot = Snapshot(**json.loads(records.read_shared(path)))
+        snapshot = Snapshot(**json.loads(read_shared(path)))
         return snapshot if snapshot.id == path.stem and isinstance(snapshot.files, dict) else None
     except (FileNotFoundError, ValueError, TypeError):
         return None
@@ -83,7 +85,7 @@ def get(workspace: Path, name: str) -> Snapshot:
 
 def capture(workspace: Path, batches: Collection[int], note: str, *, reuse: bool = False) -> Snapshot:
     """把目前的輸入存成新的快照。reuse 為真時，和最新的一份相同就沿用，不重複存。"""
-    contents = {name: records.read_shared(workspace / name) for name in _FILES if (workspace / name).exists()}
+    contents = {name: read_shared(workspace / name) for name in _FILES if (workspace / name).exists()}
     contents |= pictures.candidates(workspace)
     files = {name: sha256(data) for name, data in sorted(contents.items())}
     existing = list_all(workspace)
@@ -115,7 +117,7 @@ def read(workspace: Path, snapshot: Snapshot, name: str) -> bytes | None:
         return None
     if (data := _stored(workspace, digest)) is None:
         current = workspace / name  # 目前的內容剛好相同時就用它，例如 graph.json 很少改變
-        data = records.read_shared(current) if current.exists() else b""
+        data = read_shared(current) if current.exists() else b""
         if sha256(data) != digest:
             raise WorkspaceError(f"快照 {snapshot.id} 的內容不見了或已損壞，不能使用；請選另一份")
     return data
@@ -124,7 +126,7 @@ def read(workspace: Path, snapshot: Snapshot, name: str) -> bytes | None:
 def _stored(workspace: Path, digest: str) -> bytes | None:
     """存好的內容；不見了或損壞時回傳 None。"""
     try:
-        data = gzip.decompress(records.read_shared(_data_path(workspace, digest)))
+        data = gzip.decompress(read_shared(_data_path(workspace, digest)))
     except (FileNotFoundError, gzip.BadGzipFile, EOFError, zlib.error):
         return None
     return data if sha256(data) == digest else None
@@ -139,11 +141,11 @@ def prune(workspace: Path) -> None:
     kept = {snapshot.id: snapshot for snapshot in list_all(workspace)[:MAX_SNAPSHOTS]}
     for path in _paths(workspace):
         if path.stem not in kept:
-            records.remove(path)
+            remove(path)
     used = {digest for snapshot in kept.values() for digest in snapshot.files.values()}
     for path in (workspace / FOLDER / "data").glob("*"):
         if path.name.removesuffix(".gz") not in used:
-            records.remove(path)
+            remove(path)
 
 
 def _data_path(workspace: Path, digest: str) -> Path:
@@ -161,7 +163,7 @@ def replace_with(workspace: Path, snapshot: Snapshot, batches: Collection[int]) 
     if not _usable(read_all(workspace, snapshot)):  # 先確認內容都完整
         raise WorkspaceError(f"快照 {snapshot.id} 保存時，地圖的紀錄已經損壞，不能使用；請選另一份")
     # 損壞的也存起來，想手動修復時還找得到
-    current = {name: records.read_shared(workspace / name) for name in _FILES if (workspace / name).exists()}
+    current = {name: read_shared(workspace / name) for name in _FILES if (workspace / name).exists()}
     capture(workspace, batches, BEFORE_RESTORE if _usable(current) else BROKEN)
     state = load_state(workspace)
     marker = {"id": snapshot.id, "restores": state.restores + 1, "revision": records.revision(workspace) + 1}
@@ -185,7 +187,7 @@ def finish_restore(workspace: Path) -> None:
     """完成記號所說的還原；重複執行結果相同。"""
     with explained("還原還沒做完，之後執行任何指令都會先接著做；舊的成品沒有變動"):
         try:
-            marker = json.loads(records.read_shared(workspace / RESTORING))
+            marker = json.loads(read_shared(workspace / RESTORING))
         except ValueError as error:
             raise WorkspaceError("上次的還原沒有做完，紀錄也損壞了；請從快照清單再還原一次") from error
         snapshot = get(workspace, marker["id"])
@@ -194,12 +196,12 @@ def finish_restore(workspace: Path) -> None:
         save_state(workspace, State(id=load_state(workspace).id, restores=marker["restores"]))
         for name in _FILES:
             if name not in contents:
-                records.remove(workspace / name)
+                remove(workspace / name)
         for name, data in contents.items():
             write_atomic(workspace / name, data)
         write_atomic(workspace / records.REVISION, str(marker["revision"]).encode())
         write_atomic(workspace / RESTORED, json.dumps({"batches": snapshot.batches}).encode())
-        records.remove(workspace / RESTORING)
+        remove(workspace / RESTORING)
         prune(workspace)
 
 
@@ -209,7 +211,7 @@ def unfinished_restore(workspace: Path) -> dict | None:
     batches 是快照當時的批次；記號或那份快照損壞，要改選另一份時是 None。
     """
     try:
-        return {"batches": get(workspace, json.loads(records.read_shared(workspace / RESTORING))["id"]).batches}
+        return {"batches": get(workspace, json.loads(read_shared(workspace / RESTORING))["id"]).batches}
     except FileNotFoundError:
         batches = restored_batches(workspace)
         return None if batches is None else {"batches": batches}
@@ -220,6 +222,6 @@ def unfinished_restore(workspace: Path) -> dict | None:
 def restored_batches(workspace: Path) -> list[int] | None:
     """還原後還沒換上成品時，快照當時的批次；否則是 None。"""
     try:
-        return json.loads(records.read_shared(workspace / RESTORED))["batches"]
+        return json.loads(read_shared(workspace / RESTORED))["batches"]
     except (FileNotFoundError, ValueError):
         return None

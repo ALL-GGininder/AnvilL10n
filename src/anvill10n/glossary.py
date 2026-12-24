@@ -14,16 +14,14 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from anvill10n import records
+from anvill10n.common.files import read_shared
+from anvill10n.common.game import MinecraftNotFound, minecraft_dir
 from anvill10n.profiles import RELEASES, Release
-from anvill10n.records import Record, read_shared
-from anvill10n.server import MinecraftNotFound, minecraft_dir
+from anvill10n.records import NAME_KINDS, Record
+from anvill10n.textcomp.markup import PLACEHOLDER
 
 GLOSSARY = "l10n/glossary.json"
 
-# 整張地圖裡同樣的原文必須有相同譯名的類型：物品要能堆疊，名稱比對也不能斷
-NAME_KINDS = {"item_name", "entity_name", "bossbar", "objective", "team", "book_title"}
-# 同樣的原文在整張地圖共用一個譯文的類型；說明不同的物品不能堆疊，內文不同的書也不能交易
-SHARED_KINDS = NAME_KINDS | {"item_lore", "book"}
 
 _CATEGORIES = {"item", "block", "entity", "biome", "effect", "enchantment"}
 _NAME = r"[A-Z][A-Za-z\u00c0-\u024f'’\-]*"
@@ -182,7 +180,7 @@ def candidates(found: Iterable[Record], official: OfficialTerms | None) -> dict[
     for record in found:
         if record.status not in (records.PENDING, records.TRANSLATED, records.GUARD_FAILED):
             continue
-        text = records.PLACEHOLDER.sub(" ", record.raw_text_joined)
+        text = PLACEHOLDER.sub(" ", record.raw_text_joined)
         if record.kind in NAME_KINDS and _PHRASE.fullmatch(name := text.strip()):
             certain.add(name)
         if speaker := _SPEAKER.match(text):

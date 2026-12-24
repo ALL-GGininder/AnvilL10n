@@ -14,16 +14,18 @@ import pytest
 from build_maps import build
 
 from anvill10n import records, server
+from anvill10n.common.files import long_path
+from anvill10n.common.game import MinecraftNotFound
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
 from anvill10n.translate import translate
-from anvill10n.workspace import BUILD, BUILT, _long, locate, read_build, scan
+from anvill10n.workspace import BUILD, BUILT, locate, read_build, scan
 
 
 def contents(source: Path | bytes) -> list[tuple]:
     """列出每個檔案的名稱與 SHA-256；zip 依序比對內容成員，包括裡面的 zip。"""
     if isinstance(source, Path) and source.is_dir():
-        source = _long(source)  # 工作區裡的路徑可能超過 Windows 的 260 字
+        source = long_path(source)  # 工作區裡的路徑可能超過 Windows 的 260 字
         paths = sorted(source.rglob("*"))
         items = [(p.relative_to(source).as_posix(), None if p.is_dir() else p.read_bytes()) for p in paths]
     else:
@@ -113,7 +115,7 @@ def use_real_server(monkeypatch, version: str) -> None:
     try:
         server.require_eula()
         server.server_command(version)
-    except (server.EulaNotAccepted, server.MinecraftNotFound) as error:
+    except (server.EulaNotAccepted, MinecraftNotFound) as error:
         pytest.skip(str(error))
 
 

@@ -7,7 +7,8 @@ from collections.abc import Mapping
 import mutf8
 
 from anvill10n import hans
-from anvill10n.glossary import NAME_KINDS, mentioned
+from anvill10n.glossary import mentioned
+from anvill10n.records import NAME_KINDS
 from anvill10n.textcomp.markup import MarkupError, split_markup, tags_of, visible_text
 
 SIGN_LINES = 4

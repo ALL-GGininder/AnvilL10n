@@ -10,8 +10,8 @@ from samples import record
 from test_translate import Script
 
 from anvill10n import records, server, servercheck
-from anvill10n.cli import main
 from anvill10n.build import build as rebuild
+from anvill10n.cli import main
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
 from anvill10n.server import EulaNotAccepted, LogEntry, Server, ServerError, require_eula

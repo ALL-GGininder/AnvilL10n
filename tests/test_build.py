@@ -22,15 +22,17 @@ import gapmap
 
 from anvill10n import records, snapshots
 from anvill10n import workspace as ws
-from anvill10n.build import build as rebuild
 from anvill10n.build import CheckFailed, not_built, restore
+from anvill10n.build import build as rebuild
 from anvill10n.cli import main
+from anvill10n.common.errors import WorkspaceError
+from anvill10n.common.files import remove, write_atomic
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import GRAPH, extract
 from anvill10n.patch import MAX_COMMAND, NAME_DOES_NOT_FIT, NAME_IS_INCOMPLETE, NAME_IS_LOCKED
 from anvill10n.progress import Progress, version_of
 from anvill10n.translate import translate
-from anvill10n.workspace import WorkspaceError, export, scan
+from anvill10n.workspace import export, scan
 
 FUNCTION = "map/datapacks/gap/data/q/function/talk.mcfunction"
 
@@ -656,7 +658,7 @@ def test_restoring_while_someone_reads_the_marker(marker, workspace, monkeypatch
     before = product(workspace)
     rebuild(workspace)
     readers = []
-    write = records.write_atomic
+    write = write_atomic
 
     def opened_right_after(path, data):
         write(path, data)
@@ -677,39 +679,39 @@ def test_removing_a_file_that_is_being_read(tmp_path):
     path = tmp_path / "marker"
     path.write_bytes(b"x")
     reader = _busy(path)
-    records.remove(path)
+    remove(path)
     assert not path.exists()
-    records.remove(path)  # 已經沒有了也可以
+    remove(path)  # 已經沒有了也可以
     reader.join()
 
 
 def test_two_programs_writing_the_same_file(tmp_path, monkeypatch):
     """兩邊同時換地圖：都要成功，而且不會換上對方寫到一半的內容。"""
     path = tmp_path / "selected.json"
-    replace, other = records.os.replace, iter([b"theirs"])
+    replace, other = os.replace, iter([b"theirs"])
 
     def meanwhile(source, target):
         for data in other:
-            records.write_atomic(path, data)  # 自己換上去之前，另一邊從頭寫完了
+            write_atomic(path, data)  # 自己換上去之前，另一邊從頭寫完了
             assert path.read_bytes() == b"theirs"
         replace(source, target)
 
-    monkeypatch.setattr(records.os, "replace", meanwhile)
-    records.write_atomic(path, b"mine")
+    monkeypatch.setattr(os, "replace", meanwhile)
+    write_atomic(path, b"mine")
     assert path.read_bytes() == b"mine"
     assert list(tmp_path.iterdir()) == [path]
 
 
 def test_a_failed_write_leaves_the_old_file_only(tmp_path, monkeypatch):
     path = tmp_path / "selected.json"
-    records.write_atomic(path, b"old")
+    write_atomic(path, b"old")
 
     def full(source, target):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(records.os, "replace", full)
+    monkeypatch.setattr(os, "replace", full)
     with pytest.raises(OSError):
-        records.write_atomic(path, b"new")
+        write_atomic(path, b"new")
     assert path.read_bytes() == b"old" and list(tmp_path.iterdir()) == [path]
 
 

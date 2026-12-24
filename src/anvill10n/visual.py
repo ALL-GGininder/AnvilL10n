@@ -15,14 +15,14 @@ from pathlib import Path
 from PIL import Image
 
 from anvill10n import fonts, records, width
+from anvill10n.common.files import write_atomic
+from anvill10n.common.game import minecraft_dir
 from anvill10n.extract import Extractor
 from anvill10n.media import mapart
 from anvill10n.media.ocr import Lines, OcrEngine, english_lines, read_carefully
 from anvill10n.nbt import NbtError
 from anvill10n.nbt import parse as parse_nbt
 from anvill10n.nbt.container import NbtFile
-from anvill10n.records import write_atomic
-from anvill10n.server import minecraft_dir
 
 TODO = "l10n/visual_todo.json"
 BATCH = 150  # 一次送進 OCR 的圖片數

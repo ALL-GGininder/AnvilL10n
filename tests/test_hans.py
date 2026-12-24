@@ -5,8 +5,8 @@ import json
 import pytest
 
 from anvill10n import glossary, guardrail, hans
+from anvill10n.common.game import MinecraftNotFound
 from anvill10n.profiles import RELEASES
-from anvill10n.server import MinecraftNotFound
 
 # 繁體的正確用字，包括拆開看會像簡體的詞
 PROPER = """

@@ -18,11 +18,11 @@ from helpers import contents, product, translated_workspace
 from anvill10n import records, serve, snapshots, table
 from anvill10n import workspace as workspaces
 from anvill10n.cli import main
+from anvill10n.common.errors import WorkspaceError
 from anvill10n.extract import extract, players
-from anvill10n.glossary import NAME_KINDS
 from anvill10n.patch import NAME_IS_LOCKED
 from anvill10n.progress import MAX_CHARS, MAX_ISSUED, MAX_REJECTED, STATE, Progress, dumps, load_state, save_state, version_of
-from anvill10n.records import AGENT, PERSON
+from anvill10n.records import AGENT, NAME_KINDS, PERSON
 from anvill10n.textcomp.markup import visible_text
 from anvill10n.workspace import read_build
 
@@ -215,7 +215,7 @@ def test_failed_import_leaves_nothing(root, tmp_path, monkeypatch):
     world = build("json_1_21_4", tmp_path / "source")
 
     def broken(workspace):
-        raise workspaces.WorkspaceError("抽取失敗")
+        raise WorkspaceError("抽取失敗")
 
     async def scenario(call):
         assert "找不到地圖" in (await call.job("import_map", path=str(tmp_path / "missing")))["error"]
@@ -404,7 +404,7 @@ def test_progress_tells_about_an_unfinished_restore(root, monkeypatch):
     path = root / "demo"
 
     def blocked(workspace):
-        raise workspaces.WorkspaceError("舊的成品正被使用")
+        raise WorkspaceError("舊的成品正被使用")
 
     async def scenario(person, helper):
         async def unfinished():
@@ -1426,7 +1426,7 @@ def test_a_wrong_guess_can_be_released(tmp_path):
     assert {record.uid: (record.status, record.translation) for record in records.load(path)} == before
     assert [record.line for record in hidden_texts(path)] == [3]
     (path / records.HIDDEN_TEXTS).unlink()
-    with pytest.raises(workspaces.WorkspaceError, match="重新匯入"):
+    with pytest.raises(WorkspaceError, match="重新匯入"):
         Progress(path).set_status([hidden_texts(path)[0].uid], "release")
 
 

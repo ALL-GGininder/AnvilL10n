@@ -6,19 +6,16 @@
 file、line、span 都以原圖為準，不隨翻譯改變。譯文有沒有寫進成品記在成品的 build.json。
 """
 
-import contextlib
 import hashlib
 import json
-import os
 import re
-import secrets
-import time
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from anvill10n.textcomp.markup import PLACEHOLDER  # noqa: F401  其他模組由這裡取用
-from anvill10n.workspace import WorkspaceError, read_manifest
+from anvill10n.common.errors import WorkspaceError
+from anvill10n.common.files import read_shared, write_atomic
+from anvill10n.workspace import read_manifest
 
 STRINGS = "l10n/strings.jsonl"
 REVISION = "l10n/revision"  # 每次寫入譯文或名稱表就加 1，讓介面知道內容有變
@@ -49,6 +46,11 @@ SHOWN_AGAIN = ("status", "reason", "raw_text_joined", "markup", "placeholders")
 # by：譯文由誰決定
 PERSON = "person"
 AGENT = "agent"
+
+# 整張地圖裡同樣的原文必須有相同譯名的類型：物品要能堆疊，名稱比對也不能斷
+NAME_KINDS = {"item_name", "entity_name", "bossbar", "objective", "team", "book_title"}
+# 同樣的原文在整張地圖共用一個譯文的類型；說明不同的物品不能堆疊，內文不同的書也不能交易
+SHARED_KINDS = NAME_KINDS | {"item_lore", "book"}
 
 
 @dataclass
@@ -161,40 +163,3 @@ def _dump(value: dict) -> str:
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-def write_atomic(path: Path, data: bytes) -> None:
-    """先寫到暫存檔再換上去，中途中斷也不會留下寫到一半的檔案。
-
-    暫存檔每次用不同的名稱：兩邊同時寫同一個檔案時，才不會換上對方寫到一半的內容。
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
-    try:
-        temporary.write_bytes(data)
-        _retry(lambda: os.replace(temporary, path))
-    except BaseException:
-        with contextlib.suppress(OSError):
-            temporary.unlink(missing_ok=True)
-        raise
-
-
-def read_shared(path: Path) -> bytes:
-    """讀取其他程序可能正在替換的檔案。"""
-    return _retry(path.read_bytes)
-
-
-def remove(path: Path) -> None:
-    """刪除其他程序可能正在讀取的檔案；本來就沒有也可以。"""
-    _retry(lambda: path.unlink(missing_ok=True))
-
-
-def _retry(action):
-    """Windows 上，別的程序正在讀取或替換同一個檔案時會短暫失敗，稍候再試。"""
-    for delay in (0.01, 0.03, 0.1, 0.3, 0.6, None):
-        try:
-            return action()
-        except PermissionError:
-            if delay is None:
-                raise
-            time.sleep(delay)

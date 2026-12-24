@@ -28,16 +28,19 @@ from helpers import built, contents, edit, product, put_product, translated_work
 
 from anvill10n import glossary, patch, records, snapshots
 from anvill10n import workspace as ws
-from anvill10n.build import build as rebuild
 from anvill10n.build import not_built, restore
+from anvill10n.build import build as rebuild
 from anvill10n.cli import main
+from anvill10n.common.errors import WorkspaceError
+from anvill10n.common.files import long_path, remove_tree
 from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
-from anvill10n.glossary import NAME_KINDS, Term
+from anvill10n.glossary import Term
 from anvill10n.nbt.region import Region
+from anvill10n.records import NAME_KINDS
 from anvill10n.translate import translate
 from anvill10n.validate import validate
-from anvill10n.workspace import WorkspaceError, export, scan
+from anvill10n.workspace import export, scan
 
 HERE = Path(__file__).resolve().parent
 MAP = "snbt_1_21_8"
@@ -64,7 +67,7 @@ def workspace(tmp_path: Path) -> Path:
 def _shared_folder() -> Path:
     """這個程序共用的暫存資料夾，結束時刪除。"""
     folder = Path(tempfile.mkdtemp(prefix="anvill10n-"))
-    atexit.register(ws.remove_tree, folder)
+    atexit.register(remove_tree, folder)
     return folder
 
 
@@ -1082,7 +1085,7 @@ def test_6m_external_chunk_built_twice(tmp_path):
     assert first.failed == []
     assert "map/region/c.0.-32.mcc" in first.files
     before = product(path)
-    ws.remove_tree(path / ws.BUILT)
+    remove_tree(path / ws.BUILT)
     assert rebuild(path, [3]).failed == []
     assert product(path) == before
 
@@ -1293,13 +1296,13 @@ def test_7g_a_killed_export_with_long_names_does_not_block_the_next_one(tmp_path
         (folder / ("n" * (250 - len(str(folder.resolve())) - 5) + ".txt")).write_bytes(b"x")
         path = scan(source, tmp_path / "workspaces-with-a-longer-name", "demo").path
     finally:
-        ws.remove_tree(source)
+        remove_tree(source)
     assert cli("extract", path).returncode == 0
     assert cli("build", path).returncode == 0
     Paused(tmp_path, "exported", "export", path).kill()
     [left] = (path / "out").iterdir()
     assert left.name.startswith(".tmp-")
-    assert max(len(str(item)) for item in ws._long(left).rglob("*")) > 264
+    assert max(len(str(item)) for item in long_path(left).rglob("*")) > 264
     for command in ("build", "validate", "export"):
         result = cli(command, path)
         assert result.returncode == 0, result.stderr

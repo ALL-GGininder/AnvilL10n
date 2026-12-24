@@ -11,10 +11,11 @@ from pathlib import Path
 
 from anvill10n import glossary, guardrail, records
 from anvill10n.chunking import Chunk, Task, chunk, load_calls, shared_kind
+from anvill10n.common.files import write_atomic
 from anvill10n.engines import Batch, Engine
-from anvill10n.glossary import NAME_KINDS, SHARED_KINDS, OfficialTerms, occurs
+from anvill10n.glossary import OfficialTerms, occurs
 from anvill10n.progress import Progress
-from anvill10n.records import Record, write_atomic
+from anvill10n.records import NAME_KINDS, SHARED_KINDS, Record
 from anvill10n.textcomp.markup import visible_text
 
 MAX_ATTEMPTS = 3

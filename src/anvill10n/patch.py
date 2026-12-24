@@ -12,18 +12,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from anvill10n import records
+from anvill10n.common.errors import WorkspaceError
 from anvill10n.extract import GRAPH, PAIR_FORMS, Extractor, itemmodel, mcfunction, syntax
 from anvill10n.extract.jsonfile import parse
 from anvill10n.extract.world import get_plain, source_type
-from anvill10n.glossary import NAME_KINDS
 from anvill10n.nbt import NbtError, Tag, from_plain, replace_at, to_plain
 from anvill10n.nbt import parse as parse_nbt
 from anvill10n.nbt import write as write_nbt
-from anvill10n.records import Record, sha256
+from anvill10n.records import NAME_KINDS, Record, sha256
 from anvill10n.refgraph import PAIR_KINDS, swap_site
 from anvill10n.textcomp import ComponentError, MarkupError, dumps
 from anvill10n.textcomp.markup import visible_text
-from anvill10n.workspace import RAW, WorkspaceError, read_original
+from anvill10n.workspace import RAW, read_original
 
 BATCHES = {
     1: "語言檔、字幕等資源包的文字，與資料包、資源包的說明",

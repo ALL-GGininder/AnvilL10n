@@ -7,12 +7,13 @@ from build_maps import IDS
 from helpers import built, contents, edit_zip, product, translated_workspace
 
 from anvill10n import records
-from anvill10n import workspace as ws
 from anvill10n.build import build as rebuild
+from anvill10n.common.errors import WorkspaceError
+from anvill10n.common.files import remove_tree
 from anvill10n.engines import FakeEngine
 from anvill10n.patch import DOES_NOT_FIT
 from anvill10n.translate import translate
-from anvill10n.workspace import WorkspaceError, export, map_files, read_original
+from anvill10n.workspace import export, map_files, read_original
 
 META = b'{"pack":{"pack_format":64,"description":"Pack"}}'
 LANG = "map/resources.zip/assets/quest/lang/zh_tw.json"
@@ -77,7 +78,7 @@ def test_building_again_gives_the_same_files(tmp_path):
     path = translated_workspace("snbt_1_21_8", tmp_path)
     rebuild(path)
     before = product(path)
-    ws.remove_tree(path / "built")
+    remove_tree(path / "built")
     rebuild(path)
     assert product(path) == before
 

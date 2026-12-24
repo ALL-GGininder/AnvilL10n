@@ -32,13 +32,15 @@ from build_maps import IDS, build  # noqa: E402
 
 from anvill10n import records, snapshots  # noqa: E402
 from anvill10n import workspace as workspaces  # noqa: E402
-from anvill10n.build import build as rebuild  # noqa: E402
 from anvill10n.build import restore  # noqa: E402
-from anvill10n.extract import GRAPH, extract  # noqa: E402
-from anvill10n.glossary import NAME_KINDS  # noqa: E402
+from anvill10n.build import build as rebuild  # noqa: E402
+from anvill10n.common.errors import WorkspaceError  # noqa: E402
+from anvill10n.common.files import remove_tree  # noqa: E402
 from anvill10n.engines import FakeEngine  # noqa: E402
+from anvill10n.extract import GRAPH, extract  # noqa: E402
 from anvill10n.guardrail import normalize  # noqa: E402
 from anvill10n.progress import Progress, dumps  # noqa: E402
+from anvill10n.records import NAME_KINDS  # noqa: E402
 from anvill10n.table import export_table, import_table  # noqa: E402
 from anvill10n.translate import translate  # noqa: E402
 
@@ -50,7 +52,7 @@ OUT = REPO / "cache/accept"
 
 
 def fresh(folder: Path) -> Path:
-    workspaces.remove_tree(folder)
+    remove_tree(folder)
     folder.mkdir(parents=True)
     return folder
 
@@ -132,7 +134,7 @@ def package(arguments: argparse.Namespace) -> bool:
     maps = [build(map_id, out / "maps" / map_id) for map_id in IDS]
     if arguments.workspace:
         copy = copied(arguments.workspace, out / "original")
-        workspaces.remove_tree(copy / workspaces.BUILT)
+        remove_tree(copy / workspaces.BUILT)
         maps.append(workspaces.export(copy, out / "maps/real.zip"))
     environment = packaging.system_only()
     print(f"PATH 有 {environment['PATH'].count(os.pathsep) + 1} 個資料夾，都是系統資料夾")
@@ -256,7 +258,7 @@ def rebuilding(arguments: argparse.Namespace) -> bool:
 
     times, first = [], None
     for number in range(3):
-        workspaces.remove_tree(path / workspaces.BUILT)  # 真的重做一次，不沿用
+        remove_tree(path / workspaces.BUILT)  # 真的重做一次，不沿用
         result = rebuild(path)
         times.append(result.seconds)
         first = first or (result, product())
@@ -305,7 +307,7 @@ def excel(arguments: argparse.Namespace) -> bool:
         try:
             results.append(excel_round(copy, out / "real.xlsx", "真實地圖"))
         finally:  # 含有地圖的文字，不留下
-            workspaces.remove_tree(copy)
+            remove_tree(copy)
             (out / "real.xlsx").unlink(missing_ok=True)
     return all(results)
 
@@ -327,7 +329,7 @@ def excel_round(path: Path, file: Path, label: str) -> bool:
     def refused(action) -> bool:
         try:
             action()
-        except workspaces.WorkspaceError as error:
+        except WorkspaceError as error:
             return "先在 Excel 關閉" in str(error)
         return False
 
@@ -385,24 +387,24 @@ def flows(arguments: argparse.Namespace) -> bool:
     """要先執行 bundle。真實地圖只用複本，做完全部刪除。"""
     out, copy = arguments.out / "component", arguments.out / "component-real"
     for name in ("maps", "原始碼 執行", "隔離 環境"):
-        workspaces.remove_tree(out / name)
+        remove_tree(out / name)
     real = None
     try:
         if arguments.workspace:
             path = copied(arguments.workspace, fresh(copy) / "original")
-            workspaces.remove_tree(path / workspaces.BUILT)
+            remove_tree(path / workspaces.BUILT)
             real = workspaces.export(path, copy / "real.zip")
         return isolated.flows(out, real)
     finally:
         if arguments.workspace:
             for name in ("原始碼 執行", "隔離 環境"):
-                workspaces.remove_tree(out / name)
-            workspaces.remove_tree(copy)
+                remove_tree(out / name)
+            remove_tree(copy)
 
 
 def startup(arguments: argparse.Namespace) -> bool:
     """要先執行 bundle。"""
-    workspaces.remove_tree(arguments.out / "component/啟動")
+    remove_tree(arguments.out / "component/啟動")
     return isolated.startup(arguments.out / "component")
 
 

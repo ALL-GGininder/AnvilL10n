@@ -18,22 +18,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from anvill10n.common.game import MinecraftNotFound, minecraft_dir
+
 _OS_NAME = {"win32": "windows", "darwin": "osx"}.get(sys.platform, "linux")
 _JAVA_EXE = "java.exe" if sys.platform == "win32" else "java"
-
-
-class MinecraftNotFound(Exception):
-    """本機缺少啟動伺服器需要的檔案。"""
-
-
-def minecraft_dir() -> Path:
-    if override := os.environ.get("ANVILL10N_MINECRAFT"):
-        return Path(override)
-    if sys.platform == "win32":
-        return Path(os.environ["APPDATA"]) / ".minecraft"
-    if sys.platform == "darwin":
-        return Path.home() / "Library/Application Support/minecraft"
-    return Path.home() / ".minecraft"
 
 
 def _allowed(library: dict) -> bool:

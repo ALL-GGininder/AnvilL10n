@@ -9,17 +9,18 @@ import pytest
 from build_maps import IDS, build, nbt_bytes, region_bytes
 from helpers import built, product, translated_workspace
 
-from anvill10n import extract as extraction
 from anvill10n import records
+from anvill10n import extract as extraction
 from anvill10n.build import build as rebuild
 from anvill10n.cli import main
+from anvill10n.common.errors import WorkspaceError
 from anvill10n.extract import extract
 from anvill10n.nbt import Tag, parse, to_plain
 from anvill10n.nbt.container import open_container
 from anvill10n.nbt.region import compress
 from anvill10n.nbt.tags import COMPOUND, LIST
 from anvill10n.validate import validate
-from anvill10n.workspace import WorkspaceError, map_files, read_build, read_original, scan
+from anvill10n.workspace import map_files, read_build, read_original, scan
 
 REGION = "region/r.0.-1.mca"
 ENTITIES = "entities/r.0.-1.mca"

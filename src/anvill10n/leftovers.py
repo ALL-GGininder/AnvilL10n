@@ -9,7 +9,8 @@ from collections.abc import Iterable
 
 from anvill10n import fonts, records
 from anvill10n.progress import reason_of
-from anvill10n.records import PLACEHOLDER, Record
+from anvill10n.records import Record
+from anvill10n.textcomp.markup import PLACEHOLDER
 
 _LEFT = {records.MANUAL, records.UNPARSED, records.LOGIC_BOUND, records.GUARD_FAILED}
 _CONTENT = re.compile(r"\{\w+\}")  # 不能翻譯的內容，例如 {selector}
