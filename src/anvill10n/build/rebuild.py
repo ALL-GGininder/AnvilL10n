@@ -7,7 +7,6 @@
 """
 
 import errno
-import json
 import shutil
 import time
 from collections.abc import Callable, Collection
@@ -174,8 +173,7 @@ def _write(workspace: Path, snapshot: Snapshot, contents: dict[str, bytes], noti
             "failed": [record.uid for record in composed.failed],
             "files": {stored: records.sha256(data) for stored, data in files.items()},
         }
-        text = json.dumps(info, ensure_ascii=False, indent=1)
-        _put(folder / BUILD, f"{text}\n".encode())
+        _put(folder / BUILD, records.json_file(info))
         notify("檢查", 60)
         report = validate(workspace, folder, found)
         rename(folder, workspace / NEW)

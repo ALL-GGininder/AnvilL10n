@@ -6,7 +6,7 @@ import { type Item, type Preview, type Span, describeItem, itemCatalog, parseIte
 import * as kit from "../../../kit";
 import { pickGame } from "../../shared/game";
 import { confirmDialog, importDialog, notesDialog } from "../shared/dialogs";
-import { type Draft, clean, isTouched, notes, previewer, written } from "../shared/draft";
+import { type Draft, blanks, clean, isTouched, notes, previewer, written } from "../shared/draft";
 import { enchantmentPanel } from "./enchantments";
 import { itemForm } from "./form";
 import { itemModel } from "./model";
@@ -53,6 +53,8 @@ export async function itemPage(shell: Shell): Promise<ItemPage> {
     const all = notes(now, draft.catalog).filter(({ code }) => (code === "use_command_block" ? !lent && draft.form === "command"
       : code !== "no_stack_form" || lent || draft.form === "stack_snbt"));
     bottom.show(written(now.built, draft.form), all);
+    // 打到一半的欄位還是舊值，這時交回去，使用者會以為改好了。
+    if (complete) complete.disabled = problems.length > 0;
     form.mark(now);
   };
   const preview = previewer(read, show, (reason) => bottom.fail(reason));
@@ -140,7 +142,8 @@ export async function itemPage(shell: Shell): Promise<ItemPage> {
   };
   const menu = pageMenu(shell, () => importDialog(draft.version, "貼上 /give 指令、物品參數，或 {id:…,count:…}", parseItem, async ({ item, selector, warnings }) => {
     await restore(item, selector);
-    if (warnings.length > 0) notesDialog("已匯入，請留意", notes({ built: { warnings } as Preview["built"], errors: [], tooltip: { lines: [], glint: false } }, draft.catalog));
+    const said = [...blanks(item), ...notes({ built: { warnings } as Preview["built"], errors: [], tooltip: { lines: [], glint: false } }, draft.catalog)];
+    if (said.length > 0) notesDialog("已匯入，請留意", said);
     else kit.toast("已匯入", itemName());
   }));
   const clear = kit.button("重置", () => {
@@ -158,6 +161,7 @@ export async function itemPage(shell: Shell): Promise<ItemPage> {
   // ---------- 借給其他畫面 ----------
 
   let lent = false;
+  let complete: HTMLButtonElement | undefined;
   const kinds = kindMenu(shell, "item");
   const header = kit.el("div", { hidden: true });
   const lend: ItemPage["lend"] = (item, title, done) => {
@@ -175,8 +179,8 @@ export async function itemPage(shell: Shell): Promise<ItemPage> {
       void restore(mine.item, mine.selector);
       done(result);
     };
-    header.replaceChildren(kit.row(kit.text(title, "warning"), kit.spacer(),
-      kit.button("取消", () => finish(null)), kit.button("完成", () => finish(clean(draft.item)), { tone: "primary" })));
+    complete = kit.button("完成", () => finish(clean(draft.item)), { tone: "primary" });
+    header.replaceChildren(kit.row(kit.text(title, "warning"), kit.spacer(), kit.button("取消", () => finish(null)), complete));
     lending(true);
     void restore(item);
   };

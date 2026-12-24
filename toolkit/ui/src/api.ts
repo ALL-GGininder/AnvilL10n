@@ -2,6 +2,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
+/** 主程式問可不可以關閉視窗時的回答；`false` 是還在處理，先不要關。只有 `unsaved.ts` 使用。 */
+export const answerClose = (close: boolean): Promise<void> => invoke("answer_close", { close });
+
 export type Operation = "add_value" | "add_multiplied_base" | "add_multiplied_total";
 export type Slot =
   | "any" | "hand" | "mainhand" | "offhand" | "armor"
@@ -77,6 +80,8 @@ export interface AppInfo {
   version: string;
   home: string;
   game: { found: { version: string } } | { missing: { reason: string } };
+  /** 設定檔有讀不懂的地方時的說明。 */
+  settings_problem?: string | null;
 }
 
 export const appInfo = () => invoke<AppInfo>("app_info");
@@ -259,6 +264,8 @@ export interface ComponentStatus {
   state: "missing" | "installing" | "ready" | "broken";
   /** 主程式固定要用的版本，以及下載大小（位元組）。 */
   version: string;
+  /** 已經裝過的前一版；有的話是更新，不是第一次安裝。 */
+  previous?: string | null;
   size: number;
   /** 發佈的檔名與網頁；測試版是空字串。 */
   file: string;

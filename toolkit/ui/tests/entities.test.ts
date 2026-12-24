@@ -319,6 +319,12 @@ test("亮度：不限送出空的限制，自訂可以只填一邊", async () =>
   await vi.waitFor(() => expect(value<Spawner>().light).toEqual({ block_max: 7, sky_min: 4 }));
   await choose("亮度與地形：", "照原版");
   await vi.waitFor(() => expect(value<Spawner>()).not.toHaveProperty("light"));
+  // 打錯之後改成別種，藏起來的欄位不能繼續擋住指令。
+  await choose("亮度與地形：", "自訂");
+  type(input("火把等光源最高"), "99");
+  await vi.waitFor(() => expect(command()).toBe(""));
+  await choose("亮度與地形：", "不限");
+  await vi.waitFor(() => expect(command()).toContain('"light":{}'));
 });
 
 test("多種生物顯示機率；選了另一種，右側換成它的設定", async () => {
@@ -355,9 +361,51 @@ test("會空手的生物可以一鍵拿回武器；裝備可以設定掉落機�
   type(input("死亡時掉落的機率"), "50");
   button("套用").click();
   await vi.waitFor(() => expect(value<Spawner>().mobs[0].drop_chances).toEqual({ mainhand: 0.5 }));
+  // 清空是照原版，不能留著原來的。
+  await vi.waitFor(() => button("主手：弓").click());
+  type(input("死亡時掉落的機率"), "");
+  button("套用").click();
+  await vi.waitFor(() => expect(value<Spawner>().mobs[0]).not.toHaveProperty("drop_chances"));
   await vi.waitFor(() => button("主手：弓").click());
   button("拿掉").click();
   await vi.waitFor(() => expect(value<Spawner>().mobs[0]).toEqual({ id: "skeleton", health: 40 }));
+});
+
+test("選好裝備再去設定附魔：那邊取消時，選好的物品和機率還在；數字打到一半不能完成", async () => {
+  const { value } = await open("生怪磚");
+  button("主手：沒有").click();
+  await find("物品", "bow");
+  type(input("死亡時掉落的機率"), "50");
+  await vi.waitFor(() => expect(button("名稱、附魔等設定").disabled).toBe(false));
+  button("名稱、附魔等設定").click();
+  await vi.waitFor(() => expect(input("物品").value).toBe("弓"));
+  type(input("數量"), "12a");
+  await vi.waitFor(() => expect(button("完成").disabled).toBe(true));
+  type(input("數量"), "1");
+  await vi.waitFor(() => expect(button("完成").disabled).toBe(false));
+  button("取消").click();
+  await vi.waitFor(() => expect(value<Spawner>().mobs[0]).toMatchObject({ equipment: { mainhand: { id: "bow" } }, drop_chances: { mainhand: 0.5 } }));
+});
+
+test("連點兩下換畫面時，第二下不會按到新畫面的按鈕", async () => {
+  const { body } = await open("村民商人");
+  const panel = body.querySelector<HTMLElement>(".kit-screen:not([hidden])")!.parentElement!;
+  const press = (node: Element, x: number) => {
+    node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientX: x, clientY: 9 }));
+    node.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, clientX: x, clientY: 9 }));
+  };
+  const under = vi.fn();
+  const below = document.createElement("button");
+  below.addEventListener("click", under);
+  panel.append(below);
+  press(button("名稱、附魔等設定"), 50);
+  await vi.waitFor(() => expect(button("完成")).toBeDefined());
+  press(below, 50);
+  expect(under).not.toHaveBeenCalled();
+  // 換個地方按，或用鍵盤按，都照常。
+  press(below, 200);
+  below.click();
+  expect(under).toHaveBeenCalledTimes(2);
 });
 
 test("效果與屬性：新增、修改、移除", async () => {
@@ -365,8 +413,10 @@ test("效果與屬性：新增、修改、移除", async () => {
   button("新增效果").click();
   await choose("加速", "中毒");
   type(input("等級"), "3");
-  type(input("持續幾秒"), "0");
-  expect(button("套用").disabled).toBe(true);
+  for (const wrong of ["0", "999999999"]) {
+    type(input("持續幾秒"), wrong);
+    expect(button("套用").disabled).toBe(true);
+  }
   type(input("持續幾秒"), "1.5");
   button("套用").click();
   await vi.waitFor(() => expect(value<Spawner>().mobs[0].effects).toEqual([{ id: "poison", level: 3, duration: 30 }]));
@@ -403,4 +453,12 @@ test("其他 NBT 照原文送出", async () => {
   type(content, "1b");
   button("套用").click();
   await vi.waitFor(() => expect(value<Spawner>().mobs[0].extra).toEqual({ powered: "1b" }));
+  // 名稱相同會蓋掉原來那一項，要先說。
+  button("新增 NBT").click();
+  const [again, other] = [...document.querySelectorAll<HTMLInputElement>("dialog input, dialog textarea")];
+  type(other, "0b");
+  type(again, "powered");
+  expect([button("套用").disabled, document.querySelector("dialog .kit-error")?.textContent]).toEqual([true, expect.stringContaining("已經有「powered」")]);
+  type(again, "Tags");
+  expect([button("套用").disabled, document.querySelector("dialog .kit-error")]).toEqual([false, null]);
 });

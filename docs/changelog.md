@@ -10,35 +10,23 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 
 ## 交接中
 
-### 給 elvischen0226-sudo：檔案換了位置
+### 給 elvischen0226-sudo：2.1.2 已經合併，接下來從 `main` 開始
 
-2.1.0 依功能重新分了資料夾，`docs/` 也整理過。功能、MCP 工具和工作區格式都沒有改變。
+- 2.1.2 的修改都在 `main` 了。已經合併的分支會刪掉，發佈頁和 tag 不變；新的工作從 `origin/main` 開分支。
+- **已發佈的 2.1.2（元件 1.1.3）有一個 bug**：Agent 把名稱的標記寫壞 3 次之後，匯出表格會失敗。`main` 已經修好，還沒發佈。
+- 元件的原始碼是 1.1.4，但 `component.lock.json` 仍指向已發佈的 1.1.3。**打包主程式之前要先發佈元件 1.1.4，再更新鎖定檔**，否則多色名稱還是存不進去。
 
-| 原本 | 現在 |
-| :-- | :-- |
-| `src/anvill10n/workspace.py`、`records.py` | `workspace/`；檔案讀寫在 `common/files.py`，錯誤在 `common/errors.py` |
-| `src/anvill10n/progress.py`、`table.py`、`glossary.py` 等 | `translate/`；`Progress` 拆成 `reading.py`、`writing.py`、`progress.py`，名稱與狀態的部分在 `names.py`、`state.py`；`translate.py` 改名 `session.py` |
-| `src/anvill10n/build.py`、`validate.py` | `build/rebuild.py`、`build/checking.py` |
-| `src/anvill10n/server.py`、`serve.py` | `server/process.py`；`serve/` 的 `service.py`、`agent_tools.py`、`ui_tools.py`、`stdio.py` |
-| `toolkit/crates/core/src/*.rs` | `item/`、`entity/`、`syntax/`；其他 crate 用的名稱不變 |
-| `toolkit/ui/src/`、`tools/`、`tools/items/` | `app/`、`tools/shared/`、`tools/items/` 的 `item`、`entities`、`shared` |
-| `docs/` 的更新計畫、`T4-…md`、`acceptance/<里程碑>.md` | `docs/plans/`、`docs/archive/`、`docs/acceptance/P3/` |
-
-手上有還沒推送的修改時：
-
-1. 先 commit 並另開一個備份分支，再 `git rebase origin/main`。只搬位置的檔案，Git 會自動跟過去。
-2. 改到 `workspace.py`、`progress.py`、`serve.py`、`extract/__init__.py` 的，要自己搬到拆開後的檔案。
-3. **沒有衝突也要跑測試**：`monkeypatch` 指到舊的模組時，Git 不會提醒。
-
-完成條件：手上的分支都接好了。
-
-### 給 elvischen0226-sudo：2.1.2 留給你
-
-內容由你決定。DreamOver9183 這邊的版本已經改成 2.1.3，等 2.1.2 進到 `main` 才推送，而且先不打包。
-
-完成條件：2.1.2 已經推送到 `main`，或告訴 DreamOver9183 不用等。
+完成條件：你已經看過，而且元件 1.1.4 已經發佈。
 
 ## 修改記錄
+
+### 2026-12-24｜DreamOver9183｜合併 2.1.2 到 `main`（主程式 2.1.3、元件 1.1.4，都還沒打包）
+
+- 兩邊修過同一個下拉選單，留下 `kit-menu-body` 的寫法。
+- 譯文存檔在 `screen.ts` 是手寫合併的：表格和彈窗都走 `attempt()`，排隊、關閉視窗前的等待才會都有效。
+- 有些地方 Git 沒有報衝突，合起來卻壞掉，例如 `service.start()` 改成回傳執行緒之後的 `add_styles`。細節見[測試紀錄](acceptance/v2.1.3.md#合併-212-之後)。
+- 上次的兩件交接都完成了：檔案換位置的分支已接好，2.1.2 已進 `main`。
+- 沒做完：打包、`app` 和 `real` 視窗測試、從正式網址安裝。
 
 ### 2026-12-24｜DreamOver9183｜整理 docs，加上命名規則與修改記錄
 

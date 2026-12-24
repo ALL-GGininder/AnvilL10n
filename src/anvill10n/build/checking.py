@@ -307,7 +307,7 @@ class _Checker:
                     continue
                 if entry not in chinese:
                     yield Issue("missing_key", file, line(node.start), f"zh_tw.json 缺少 {entry}")
-                elif isinstance(chinese[entry].value, str):
+                elif isinstance(chinese[entry].value, str) and chinese[entry].value != node.value:  # 照抄的原文不會更糟
                     for problem in guardrail.format_arguments(node.value, chinese[entry].value):
                         was_there = entry in (parse(existing[1].removeprefix("\ufeff")).value if existing else {})
                         yield Issue("arguments", file, line(node.start), f"{entry}：{problem}", was_there)

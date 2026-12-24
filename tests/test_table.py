@@ -778,6 +778,19 @@ def test_damaged_files_are_explained(make, capsys):
     assert "讀不懂這個表格" in capsys.readouterr().err
 
 
+def test_a_name_with_a_broken_tag_can_still_be_exported(make):
+    """Agent 三次都漏寫 </1>：留下的壞標記不能讓整份表格匯出失敗。"""
+    name = record({"text": "", "extra": [{"text": "Harbor", "color": "gold"}, " Bell"]}, "item_name")
+    path = make(name)
+    for _ in range(3):
+        progress = Progress(path)
+        batch = progress.next_batch(10, None)
+        progress.submit(batch["batch"], [{"id": item["id"], "text": "<1>港灣之鐘"} for item in batch["items"]])
+    assert Progress(path).by_uid[name.uid].status == records.GUARD_FAILED
+    rows = load_workbook(exported(path))[NAMES].iter_rows(min_row=2, values_only=True)
+    assert [row[TARGET] for row in rows] == ["<1>港灣之鐘"]
+
+
 def test_a_huge_file_is_refused(make, monkeypatch):
     path = make(record("One"))
     file = exported(path)

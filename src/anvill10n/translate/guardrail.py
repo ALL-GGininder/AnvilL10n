@@ -141,9 +141,16 @@ def _layout(source: str, text: str, kind: str) -> list[str]:
         problems.append(f"換行數量不同（原文 {source.count(chr(10))} 個，譯文 {text.count(chr(10))} 個）")
     if "\\n" in text and "\\n" not in source:
         problems.append("把換行寫成了文字 \\n")
+    if kind == "say" and _continues(text) and not _continues(source):
+        problems.append("結尾不能是反斜線，否則遊戲會把下一行指令接進這段訊息")
     if kind in NAME_KINDS and "\t" in text:
         problems.append("名稱不能有定位字元")
     return problems
+
+
+def _continues(line: str) -> bool:
+    """遊戲會去掉行尾的空白，再看最後一個字是不是反斜線。"""
+    return line.rstrip().endswith("\\")
 
 
 SIMPLIFIED = "含有簡體字："

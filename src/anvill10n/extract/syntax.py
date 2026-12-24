@@ -391,6 +391,7 @@ def _append_newline(parts: list) -> None:
 class _Chat:
     def __init__(self, source: str) -> None:
         self.selectors = _selectors(source)
+        self.continues = source.rstrip().endswith("\\")
         self.message = Message(["", *_split_selectors(source)], "json")
 
     def units(self) -> list[Unit]:
@@ -401,6 +402,8 @@ class _Chat:
         result = "".join(segment.content.get("selector", segment.text) for segment in segments)
         if re.search(r"[\r\n]", result):
             raise ComponentError("這個指令的訊息不能換行")
+        if result.rstrip().endswith("\\") and not self.continues:
+            raise ComponentError("訊息結尾的反斜線會把下一行指令接進來")
         if _selectors(result) != self.selectors:
             raise ComponentError("譯文多出或少了選擇器")
         return result

@@ -21,7 +21,7 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
-pub use install::{InstallError, Installer, Source, clean};
+pub use install::{InstallError, Installer, Source, clean, previous};
 pub use settings::{Scale, Settings, TableFont, check_writable, try_write};
 
 /// 測試與開發用：換掉 `%LOCALAPPDATA%\AnvilKit`。
@@ -145,6 +145,42 @@ pub enum ComponentError {
     NotInstalled,
     /// 裝了但不能用：`component.json` 損壞、缺啟動檔、版本或協定不合。
     Broken(String),
+    /// 存放地圖的資料夾不能用（例如隨身碟拔掉了）和原因。元件本身沒有問題，重新安裝也沒用。
+    Folder(PathBuf, String),
+}
+
+impl ComponentError {
+    /// 給 Agent 看的說明：不含本機的路徑，裡面有使用者的帳號名稱。
+    pub fn without_path(&self) -> String {
+        match self {
+            Self::Folder(..) => {
+                "找不到存放地圖的資料夾。請使用者開啟 AnvilKit 的「地圖翻譯」，裡面會說明怎麼處理。".into()
+            }
+            _ => hide_user(&self.to_string()),
+        }
+    }
+}
+
+/// 把使用者資料夾的位置換成「…」。
+pub fn hide_user(message: &str) -> String {
+    let Some(home) = std::env::var("USERPROFILE").ok().filter(|home| !home.is_empty()) else { return message.into() };
+    // Windows 的路徑不分大小寫；反斜線在引號裡會寫兩次。
+    let hide = |text: String, home: &str| {
+        let (lower, wanted) = (text.to_lowercase(), home.to_lowercase());
+        // 轉成小寫後長度會變的字很少見，這時位置對不上，就不處理。
+        if lower.len() != text.len() {
+            return text;
+        }
+        let mut out = String::new();
+        let mut from = 0;
+        for (at, _) in lower.match_indices(&wanted) {
+            out += &text[from..at];
+            out += "…";
+            from = at + wanted.len();
+        }
+        out + &text[from..]
+    };
+    hide(hide(message.into(), &home), &home.replace('\\', r"\\"))
 }
 
 impl fmt::Display for ComponentError {
@@ -154,6 +190,11 @@ impl fmt::Display for ComponentError {
             Self::Broken(reason) => {
                 write!(f, "地圖翻譯不能啟動：{reason}。請再試一次；一直失敗時，請在工具包裡重新安裝。")
             }
+            Self::Folder(folder, reason) => write!(
+                f,
+                "找不到存放地圖的資料夾：{}（{reason}）。放在隨身碟或其他磁碟的話，請接上再試一次；也可以按「設定」換一個資料夾。",
+                folder.display()
+            ),
         }
     }
 }
@@ -218,6 +259,15 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn user_folders_are_hidden() {
+        let home = std::env::var("USERPROFILE").unwrap();
+        let escaped = home.replace('\\', r"\\");
+        let shown = hide_user(&format!("讀不到 {}\\地圖，也讀不到 '{escaped}\\\\b'。", home.to_uppercase()));
+        assert_eq!(shown, r"讀不到 …\地圖，也讀不到 '…\\b'。");
+        assert_eq!(hide_user("沒有路徑"), "沒有路徑");
+    }
 
     fn lock() -> Lock {
         Lock {

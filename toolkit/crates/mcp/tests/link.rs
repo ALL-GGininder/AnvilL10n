@@ -123,6 +123,44 @@ async fn follows_the_workspace_folder() {
     session.close().await;
 }
 
+/// 隨身碟拔掉、資料夾被移走：元件沒有壞，不能叫使用者重新安裝。
+#[tokio::test]
+async fn a_missing_map_folder_is_not_a_broken_component() {
+    let (dir, home, session) = start(Package::new("1.0.0", 1));
+    let folder = dir.path().join("隨身碟");
+    home.change_settings(|s| s.workspaces = Some(folder.clone())).unwrap();
+    call(&session, "component_info", json!({})).await.unwrap();
+    let refused = async || match call(&session, "list_workspaces", json!({})).await {
+        Err(CallError::Folder { message }) => message,
+        other => panic!("應該是資料夾的錯誤：{other:?}"),
+    };
+    // 用到一半不見了，和一開始就不能用（這裡用同名的檔案擋住）。
+    std::fs::remove_dir(&folder).unwrap();
+    let gone = refused().await;
+    std::fs::write(&folder, b"").unwrap();
+    session.close().await;
+    for message in [gone, refused().await] {
+        assert!(message.contains("隨身碟") && message.contains("「設定」") && !message.contains("重新安裝"), "{message}");
+    }
+    // 給 Agent 的說明沒有本機的路徑。
+    let error = session.link().await.err().unwrap();
+    assert!(!error.without_path().contains("隨身碟"), "{}", error.without_path());
+    std::fs::remove_file(&folder).unwrap();
+    call(&session, "list_workspaces", json!({})).await.unwrap();
+    session.close().await;
+}
+
+/// 官方譯名要從使用者選的遊戲讀；換了資料夾就重新啟動。
+#[tokio::test]
+async fn passes_on_the_game_folder() {
+    let (dir, home, session) = start(Package::new("1.0.0", 1));
+    let game = async || call(&session, "component_info", json!({})).await.unwrap()["game"].clone();
+    assert_eq!(game().await, Value::Null);
+    home.change_settings(|s| s.game_folder = Some(dir.path().join("我的遊戲"))).unwrap();
+    assert_eq!(game().await, json!(dir.path().join("我的遊戲")));
+    session.close().await;
+}
+
 /// 關閉後元件會自己結束；不肯結束的，10 秒後強制停止。
 #[tokio::test]
 async fn closing_ends_the_process() {

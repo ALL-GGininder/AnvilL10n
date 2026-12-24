@@ -577,6 +577,24 @@ describe.each(STYLES)("元件有問題，%s 風格（%s）", (theme) => {
     }
   });
 
+  test("打字到一半就關閉視窗：先存好才關，重新開啟還在", async () => {
+    const { home, app, screen } = await open("關閉");
+    try {
+      await bring(screen, join(files, "打到一半.zip"), "打到一半");
+      await screen.edit("Welcome to 打到一半!");
+      await app.page.type("歡迎來到還沒按 Enter 的小鎮！");
+      await app.close();
+    } finally {
+      await app.close();
+    }
+    const again = await openApp(exe, { ANVILKIT_HOME: home, ANVILKIT_MINECRAFT: minecraft }, home);
+    try {
+      await (await Screen.open(again)).shows("歡迎來到還沒按 Enter 的小鎮！");
+    } finally {
+      await again.stop();
+    }
+  });
+
   test("元件一直沒有回應：10 秒內關得掉，測試連線說明真正的原因", async () => {
     const { app, screen } = await open("沒回應", "silent=true");
     try {

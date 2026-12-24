@@ -3,8 +3,12 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::thread::sleep;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::Home;
 
@@ -59,22 +63,78 @@ pub enum TableFont {
     Game,
 }
 
+/// 讀不懂時，改設定之前先留一份原來的。
+const BACKUP: &str = "settings.bak.json";
+
+/// 讀懂多少算多少：一欄不認得只丟掉那一欄。第二個值是給人看的說明，都讀懂時是 `None`。
+fn parse(text: &[u8]) -> (Settings, Option<String>) {
+    // 用記事本改過的檔案，開頭可能有 BOM。
+    let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
+    let Ok(Value::Object(all)) = serde_json::from_slice(text) else {
+        let message = format!(
+            "設定檔讀不懂，現在用的是預設值。換過地圖資料夾的話，請在「地圖翻譯」的「設定」重新選原來的資料夾，地圖都還在。改設定時，原來的設定檔會留在 {BACKUP}。"
+        );
+        return (Settings::default(), Some(message));
+    };
+    let fits = |key: &String, value: &Value| {
+        let only = Map::from_iter([(key.clone(), value.clone())]);
+        serde_json::from_value::<Settings>(Value::Object(only)).is_ok()
+    };
+    let (good, bad): (Map<_, _>, Map<_, _>) = all.into_iter().partition(|(key, value)| fits(key, value));
+    let settings = serde_json::from_value(Value::Object(good)).unwrap_or_default();
+    let bad: Vec<&str> = bad.keys().map(String::as_str).collect();
+    let problem = (!bad.is_empty()).then(|| {
+        format!("設定檔有讀不懂的項目（{}），那幾項用的是預設值，其他的照舊。", bad.join("、"))
+    });
+    (settings, problem)
+}
+
+/// 同一個程式裡一次只改一項，後改的才不會蓋掉先改的。
+static CHANGING: Mutex<()> = Mutex::new(());
+
 impl Home {
     fn settings_file(&self) -> PathBuf {
         self.path().join("settings.json")
     }
 
+    /// 設定檔的內容；還沒有時是 `None`。別的程式正在讀寫時會短暫失敗，稍候再試。
+    fn read_settings(&self) -> io::Result<Option<Vec<u8>>> {
+        for left in (0..5).rev() {
+            match fs::read(self.settings_file()) {
+                Ok(text) => return Ok(Some(text)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(e) if left == 0 => return Err(e),
+                Err(_) => sleep(Duration::from_millis(20)),
+            }
+        }
+        unreachable!("最後一次一定會回傳")
+    }
+
     /// 還沒有設定或檔案損壞時是預設值，不能因此打不開程式。
     pub fn settings(&self) -> Settings {
-        fs::read(self.settings_file()).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
+        self.checked_settings().0
+    }
+
+    /// 設定，以及要告訴使用者的問題。
+    pub fn checked_settings(&self) -> (Settings, Option<String>) {
+        match self.read_settings() {
+            Ok(None) => (Settings::default(), None),
+            Ok(Some(text)) => parse(&text),
+            Err(e) => (Settings::default(), Some(format!("讀不到設定檔，現在用的是預設值（{e}）。"))),
+        }
     }
 
     /// 改一部分設定。先寫到旁邊再換掉，中途當掉不會留下一半的檔案。
     pub fn change_settings(&self, change: impl FnOnce(&mut Settings)) -> io::Result<Settings> {
-        let mut settings = self.settings();
+        let _one = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+        // 讀不到不等於沒有設定；當成預設值再寫回去，原來的就不見了。
+        let (mut settings, problem) = self.read_settings()?.map_or_else(Default::default, |text| parse(&text));
         change(&mut settings);
         fs::create_dir_all(self.path())?;
         let file = self.settings_file();
+        if problem.is_some() {
+            fs::copy(&file, self.path().join(BACKUP))?;
+        }
         let draft = file.with_extension(format!("{}.tmp", std::process::id()));
         fs::write(&draft, serde_json::to_vec_pretty(&settings)?)?;
         fs::rename(&draft, &file)?;
@@ -142,6 +202,56 @@ mod tests {
         assert_eq!(home.settings(), Settings::default());
         home.change_settings(|s| s.workspaces = Some("W:/a".into())).unwrap();
         assert_eq!(home.workspaces(), Path::new("W:/a"));
+        assert_eq!(fs::read_to_string(home.path().join(BACKUP)).unwrap(), "{壞掉", "原來的要留一份");
+        assert_eq!(home.checked_settings().1, None);
+    }
+
+    #[test]
+    fn one_bad_item_does_not_lose_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        for (bad, name) in [
+            (r#""scale": 3"#, Some("scale")),
+            (r#""table_font": "comic""#, Some("table_font")),
+            (r#""privacy_read": "yes""#, Some("privacy_read")),
+            (r#""new_in_the_future": [1]"#, None),
+        ] {
+            // 記事本存的 BOM 也要讀得懂。
+            fs::write(home.settings_file(), format!("\u{feff}{{{bad}, \"workspaces\": \"W:/地圖\"}}")).unwrap();
+            let (settings, problem) = home.checked_settings();
+            assert_eq!(settings.workspaces.as_deref(), Some(Path::new("W:/地圖")), "{bad}");
+            assert_eq!(problem.is_some(), name.is_some(), "{bad}");
+            assert!(name.is_none_or(|name| problem.unwrap().contains(name)), "{bad}");
+            home.change_settings(|s| s.privacy_read = true).unwrap();
+            assert_eq!(home.workspaces(), Path::new("W:/地圖"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_file_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        // 資料夾讀不出內容，和被別的程式鎖住一樣是讀取失敗。
+        fs::create_dir(home.settings_file()).unwrap();
+        assert!(home.checked_settings().1.unwrap().contains("讀不到"));
+        assert!(home.change_settings(|s| s.privacy_read = true).is_err());
+        assert!(home.settings_file().is_dir());
+    }
+
+    #[test]
+    fn changes_at_the_same_time_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        for _ in 0..30 {
+            home.change_settings(|s| *s = Settings::default()).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| home.change_settings(|s| s.workspaces = Some("W:/a".into())).unwrap());
+                scope.spawn(|| home.change_settings(|s| s.privacy_read = true).unwrap());
+                scope.spawn(|| home.change_settings(|s| s.scale = Some(Scale::Two)).unwrap());
+            });
+            let now = home.settings();
+            assert_eq!((now.workspaces.is_some(), now.privacy_read, now.scale), (true, true, Some(Scale::Two)));
+        }
     }
 
     #[test]

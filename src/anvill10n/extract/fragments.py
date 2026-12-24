@@ -164,7 +164,11 @@ class Source:
 
     def _units(self, fragment, kind: str, form: str, span, place: dict, extra: dict, source) -> list[Record]:
         found = []
-        for index, unit in enumerate(fragment.units()):
+        units = fragment.units()
+        if units and kind in PAIR_KINDS and units[0].whole and not any(unit.is_whole for unit in units):
+            # 例如 {"translate": "gem"}：不像英文，所以不翻譯，但遊戲照樣顯示 gem，機關也比對得到
+            self.extractor.named_by_key.add(units[0].whole.strip())
+        for index, unit in enumerate(units):
             if not unit.text.strip():
                 continue
             is_outer = not unit.owner  # 直接在這個片段裡，不是滑鼠提示或指令裡的
@@ -212,7 +216,7 @@ class Source:
         place = span or (anchor.get("chunk"), anchor.get("paths"), *anchor.get("command", ()))
         identity = "\0".join(map(str, (self.file, anchor["kind"], place, anchor["unit"])))
         return Record(
-            uid=f"{self.source_type}_{hashlib.sha256(identity.encode()).hexdigest()[:12]}",
+            uid=f"{self.source_type}_{hashlib.sha256(identity.encode("utf-8", "surrogatepass")).hexdigest()[:12]}",
             source_type=self.source_type,
             file=self.file,
             anchor=anchor,

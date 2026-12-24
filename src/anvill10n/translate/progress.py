@@ -16,7 +16,7 @@ import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 
 from anvill10n.common.errors import WorkspaceError
-from anvill10n.textcomp.markup import visible_text
+from anvill10n.textcomp.markup import MarkupError, split_markup, tags_of, visible_text
 from anvill10n.translate import glossary, guardrail
 from anvill10n.translate.chunking import Task, chunk, load_calls
 from anvill10n.translate.glossary import OfficialTerms, mentioned
@@ -177,6 +177,10 @@ class Progress(Writing):
                 self._remember(group[0], task.text.strip())
             return None
         text = guardrail.normalize(task.text, text)
+        try:
+            split_markup(text, tags_of(task.text))
+        except MarkupError as error:  # 標記壞掉的讀不出文字，只退這一筆
+            return self._reject(group, text, str(error), used)
         shown, source = visible_text(text), visible_text(task.text)
         locked = glossary.locked(self.terms.values())
         exact = None

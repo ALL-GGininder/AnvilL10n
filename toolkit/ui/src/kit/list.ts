@@ -1,5 +1,5 @@
 // 長清單：只建立看得到的列。每列高度可以不同，第一次顯示時量好記下來。
-import { type Tone, el, guiPixel, text } from "./base";
+import { type Tone, el, guiPixel, setText, text } from "./base";
 import { type TextControl, textArea } from "./controls";
 import { type TipText, icon, styledText } from "./display";
 
@@ -234,8 +234,8 @@ export interface TableOptions {
    */
   onEdit(id: string, translation: string, version?: number | string): void;
   onSelect?(index: number): void;
-  /** 沒有任何資料時顯示的說明。 */
-  empty?: string;
+  /** 沒有任何資料時顯示的說明；每次重新整理都會再問一次。 */
+  empty?: () => string;
   font?: "system" | "game";
 }
 
@@ -250,6 +250,12 @@ export interface TableControl extends HTMLDivElement {
   select(index: number): void;
   /** 開始編輯目前選取的列。 */
   edit(): void;
+  /** 編輯框開著。 */
+  readonly editing: boolean;
+  /** 編輯框裡有還沒交給 `onEdit` 的修改。 */
+  readonly changed: boolean;
+  /** 關閉編輯框，改過的字交給 `onEdit`。 */
+  commit(): void;
   setFont(font: "system" | "game"): void;
 }
 
@@ -324,6 +330,7 @@ export function translationTable(options: TableOptions): TableControl {
     if (selected >= 0) list.setAttribute("aria-activedescendant", id(selected));
     else list.removeAttribute("aria-activedescendant");
     empty.hidden = count > 0;
+    setText(nothing, options.empty?.() ?? "沒有符合的文字。");
   };
   const select = (index: number) => {
     if (index < 0 || index >= count) return;
@@ -465,7 +472,8 @@ export function translationTable(options: TableOptions): TableControl {
   });
 
   const head = el("div", { className: "kit-tr kit-th", ariaHidden: "true" }, text("位置", "muted"), text("原文", "muted"), text("譯文", "muted"));
-  const empty = el("div", { className: "kit-empty" }, text(options.empty ?? "沒有符合的文字。", "muted", { wrap: true }));
+  const nothing = text("", "muted", { wrap: true });
+  const empty = el("div", { className: "kit-empty" }, nothing);
   const node = el("div", { className: "kit-table" }, head, empty, list);
   const setFont = (font: "system" | "game") => {
     finish(true);
@@ -474,6 +482,9 @@ export function translationTable(options: TableOptions): TableControl {
   };
   describe();
   setFont(options.font ?? "system");
-  return Object.defineProperty(Object.assign(node, { select, edit, setFont, refresh }),
-    "selected", { get: () => selected }) as unknown as TableControl;
+  return Object.defineProperties(Object.assign(node, { select, edit, setFont, refresh, commit: () => finish(true) }), {
+    selected: { get: () => selected },
+    editing: { get: () => editor !== null },
+    changed: { get: () => editor !== null && editor.box.input.value !== editor.start.translation },
+  }) as unknown as TableControl;
 }

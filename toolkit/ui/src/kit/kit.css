@@ -349,6 +349,7 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-dialog { position: fixed; inset: 0; width: calc(var(--gui-width) * var(--g)); height: calc(var(--gui-height) * var(--g)); max-width: none; max-height: none; border: 0; background: #000000a8; overflow: hidden; }
 .kit-dialog[open] { display: flex; align-items: center; justify-content: center; }
 .kit-dialog::backdrop { background: none; }
+.kit-dialog:focus { outline: none; }
 .kit-dialog-box { --s: var(--s-popup); --w: var(--w-popup); width: 236g; max-height: calc(100% - 8g); padding: 11g 12g; display: flex; flex-direction: column; gap: 7g; }
 .kit-wide { width: min(440g, round(down, calc(100% - 16g), 2g)); }
 /* 內容多時只捲動中間，標題和底部的按鈕一直看得到。外框不能跟著捲，否則字會跑到框外。 */

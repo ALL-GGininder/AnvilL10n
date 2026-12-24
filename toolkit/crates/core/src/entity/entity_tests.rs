@@ -496,6 +496,41 @@ fn unknown_content_is_kept_or_reported() {
     assert_eq!((parsed.value.mobs.len(), parsed.warnings[0].field.as_str()), (2, "light"));
 }
 
+/// 匯入後少了什麼都要說，不能悄悄不見。
+#[test]
+fn dropped_content_is_always_reported() {
+    let trades = "Offers:{Recipes:[{buy:{id:\"emerald\",count:1},sell:{id:\"bread\",count:1}}]}";
+    let egg = format!("/give @p villager_spawn_egg[custom_name=\"老王\",entity_data={{id:\"villager\",{trades}}}] 5");
+    let parsed = parse_villager(&egg, "26.4.1").unwrap();
+    assert!(parsed.warnings.iter().any(|n| n.message.contains("數量、名稱")), "{:?}", parsed.warnings);
+
+    // 更高的等級和 5 相同；不改的話，輸出時會說等級不對，畫面上又選不到。
+    let high = format!("{{VillagerData:{{profession:\"farmer\",level:99}},{trades}}}");
+    let parsed = parse_villager(&high, "26.4.1").unwrap();
+    assert_eq!((parsed.value.level, parsed.warnings[0].field.as_str()), (5, "level"));
+    villager_of(&parsed.value, "26.4.1");
+
+    // 平常是 0 的資料，只有刻意設定過的才留。
+    let set = "{SpawnData:{entity:{id:\"zombie\",CanPickUpLoot:1b,CanBreakDoors:1b,LeftHanded:0b,AbsorptionAmount:0f}}}";
+    let parsed = parse_spawner(set, "26.4.1").unwrap().value;
+    assert_eq!(parsed.mobs[0].extra.keys().collect::<Vec<_>>(), ["CanBreakDoors", "CanPickUpLoot"]);
+
+    let list = "SpawnPotentials:[{weight:1,data:{entity:{id:\"zombie\"}}},{weight:3,data:{entity:{id:\"husk\"}}}]";
+    for (first, reported) in [("creeper", true), ("zombie", false), ("husk", false)] {
+        let command = format!("{{SpawnData:{{entity:{{id:\"{first}\"}}}},{list}}}");
+        let warnings = parse_spawner(&command, "26.4.1").unwrap().warnings;
+        assert_eq!(warnings.iter().any(|n| n.message.contains(first)), reported, "{first}：{warnings:?}");
+    }
+}
+
+#[test]
+fn a_very_long_effect_says_so() {
+    let long = Effect { id: "speed".into(), level: 1, duration: Some(3_000_000_000), hide_particles: false };
+    let mob = Mob { effects: vec![long], ..mob("zombie") };
+    let errors = build_spawner(&cage(vec![mob]), "26.4.1", &EntityOptions::default()).unwrap_err();
+    assert!(errors[0].message.contains("時間太長，最多 107374182 秒"), "{}", errors[0].message);
+}
+
 #[test]
 fn read_back_comparison_ignores_only_additions() {
     let expected = &villager_of(&full_villager(), "26.4.1").nbt;

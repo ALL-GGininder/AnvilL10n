@@ -165,7 +165,12 @@ def show(record: Record, content: dict) -> None:
 
 def revision(workspace: Path) -> int:
     path = workspace / REVISION
-    return int(read_shared(path)) if path.exists() else 0
+    if not path.exists():
+        return 0
+    try:
+        return int(read_shared(path))
+    except ValueError:  # 只是用來發現有沒有改變；損壞時換一個沒用過的數字，不必因此打不開地圖
+        return int(path.stat().st_mtime)
 
 
 def save_versioned(workspace: Path, name: str, data: bytes) -> None:
@@ -176,9 +181,14 @@ def save_versioned(workspace: Path, name: str, data: bytes) -> None:
         write_atomic(workspace / REVISION, str(revision(workspace) + 1).encode())
 
 
-def _dump(value: dict) -> str:
-    text = json.dumps(value, ensure_ascii=False)
+def _dump(value, indent: int | None = None) -> str:
+    """地圖裡可能有不成對的代理字元（半個表情符號），不能編碼成 UTF-8，所以寫成 \\uXXXX。"""
+    text = json.dumps(value, ensure_ascii=False, indent=indent)
     return re.sub(r"[\ud800-\udfff]", lambda match: f"\\u{ord(match[0]):04x}", text)
+
+
+def json_file(value) -> bytes:
+    return f"{_dump(value, 1)}\n".encode()
 
 
 def sha256(data: bytes) -> str:

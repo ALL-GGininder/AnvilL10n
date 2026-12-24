@@ -52,3 +52,8 @@ def test_page_lines():
     assert page_lines("字" * 13) == 2
     assert page_lines("a\n\nb") == 3
     assert page_lines("word " * 5) == 2  # 英文不會從單字中間斷開
+
+
+def test_a_broken_tag_left_by_the_agent_does_not_stop_the_check():
+    text = {"text": "", "extra": [{"text": "Harbor", "color": "gold"}, " Bell"]}
+    assert check(record(text, "item_name", status=records.GUARD_FAILED, translation="<1>港灣之鐘")) is None

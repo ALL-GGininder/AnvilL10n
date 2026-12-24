@@ -1,5 +1,7 @@
 import pytest
 
+from anvill10n.extract import syntax
+from anvill10n.textcomp import ComponentError
 from anvill10n.translate.guardrail import check, normalize
 
 # （原文, 譯文, 類型）；每條規則各有合格與不合格的例子
@@ -70,6 +72,16 @@ def test_bad_translations_are_refused(source, text, problem):
         assert problems == []
     else:
         assert problem in "\n".join(problems)
+
+
+def test_messages_must_not_swallow_the_next_command():
+    """遊戲看到行尾的反斜線，會把下一行接上來。"""
+    assert "反斜線" in "".join(check("Hello there", "你好\\", "say"))
+    assert "反斜線" in "".join(check("Hello there", "你好\\ ", "say"))
+    assert check("Hello there", "你好\\呀", "say") == []
+    assert check("Hello there", "你好\\", "tellraw") == []
+    with pytest.raises(ComponentError, match="反斜線"):
+        syntax.parse(syntax.CHAT, "Hello there", "snbt", None).rebuild(["你好\\"])
 
 
 def test_signs_have_at_most_four_lines():

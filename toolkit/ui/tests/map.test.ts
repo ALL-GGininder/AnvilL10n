@@ -1,13 +1,15 @@
 // 地圖翻譯畫面的行為。整條流程在 tests-pixel/map.test.ts，這裡測那邊不容易做出來的情況。
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import type { ComponentStatus } from "../src/api";
 import { tabs } from "../src/kit";
 import { setupFor } from "../src/tools/shared/agent";
+import { guardWindow } from "../src/tools/shared/unsaved";
 import { map } from "../src/tools/map";
 import type { Progress, TextItem, Workspace } from "../src/tools/map/component";
 
 beforeAll(() => { Element.prototype.scrollIntoView ??= () => {}; });
+guardWindow();
 
 const item = (n: number, more: Partial<TextItem> = {}): TextItem => ({
   id: `t${n}`, where: "告示牌", text: `Sign ${n}`, translation: null, status: "pending", reason: null, version: `v${n}`, ...more,
@@ -236,6 +238,171 @@ test("存檔時元件停止，打的字還在，可以再存一次", async () =>
   expect(called("edit_text").at(-1)!.args).toEqual({ id: "t1", translation: "辛苦打的字", base_version: "v1", workspace: "map-1" });
 });
 
+const editor = () => document.querySelector<HTMLTextAreaElement>(".kit-tr textarea");
+const press = (target: Element, key: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+const translations = () => [...document.querySelectorAll(".kit-list .kit-tr")].map((row) => row.lastElementChild!.textContent);
+/** 讓下一次的回答等到呼叫回傳的函式。 */
+const hold = (name: string) => {
+  const waiting: (() => void)[] = [];
+  world.answers[name] = (args) => new Promise((done, fail) => waiting.push(() => { try { done(tools[name](args)); } catch (error) { fail(error); } }));
+  return () => { delete world.answers[name]; waiting.splice(0).forEach((go) => go()); };
+};
+
+test("衝突和不合格的彈窗等使用者改完手上這一筆才出現，焦點也不在按鈕或欄位上", async () => {
+  await open();
+  world.answers.edit_text = ({ id, translation, base_version }) => {
+    if (base_version === "x1") return { item: item(1, { translation, version: "x2" }) };
+    if (id === "t1") return { conflict: true, mine: translation, theirs: "對方", item: item(1, { translation: "對方", version: "x1" }) };
+    throw { kind: "tool", message: "譯文沒有儲存：少了「%s」" };
+  };
+  edit(0, "我的");
+  edit(1, "打到一半", false);
+  await wait(3000);
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(editor()!.value).toBe("打到一半");
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("改完這一筆後會顯示");
+  press(editor()!, "Enter");
+  await wait(300);
+  expect(boxText()).toContain("這一筆剛才也被改過");
+  expect(document.activeElement).toBe(document.querySelector("dialog"));
+  // 一次只出現一個。
+  expect(document.querySelectorAll("dialog")).toHaveLength(1);
+  button("用我的").click();
+  await wait(300);
+  expect(boxText()).toContain("少了「%s」");
+  expect(document.activeElement).toBe(document.querySelector("dialog"));
+  expect(document.querySelector<HTMLTextAreaElement>("dialog textarea")!.value).toBe("打到一半");
+  button("放棄修改").click();
+  expect(document.querySelector("dialog")).toBeNull();
+});
+
+test("還沒輪到顯示的彈窗，換地圖時裡面的譯文也留給使用者", async () => {
+  await open();
+  world.answers.edit_text = ({ translation }) => ({ conflict: true, mine: translation, theirs: "對方", item: item(1, { translation: "對方" }) });
+  edit(0, "辛苦打的字");
+  edit(1, "另一筆", false);
+  await wait(500);
+  switched();
+  await wait(1100);
+  expect([...document.querySelectorAll<HTMLTextAreaElement>("dialog textarea")].map((box) => box.value).sort()).toEqual(["另一筆", "辛苦打的字"]);
+});
+
+test("換了篩選還在讀的時候開始打字，讀完不會關掉編輯框或跳到別筆", async () => {
+  await open();
+  const go = hold("list_texts");
+  button("待翻").click();
+  await wait(10);
+  edit(2, "打到一半", false);
+  go();
+  await wait(100);
+  expect(editor()!.value).toBe("打到一半");
+  expect(document.querySelector('.kit-tr[aria-selected="true"]')!.textContent).toContain("Sign 3");
+  expect(called("edit_text")).toHaveLength(0);
+});
+
+test("換篩選時元件停止：再試一次會重讀，讀好之前不能整份退回", async () => {
+  await open();
+  world.down = "地圖翻譯中途停止了。";
+  button("待你確認").click();
+  await wait(10);
+  const all = () => [...document.querySelectorAll("button")].find((b) => b.textContent === "全部退回重翻")!;
+  expect(text()).toContain("Sign 1");
+  expect(all().hidden).toBe(true);
+  world.down = null;
+  world.answers.list_texts = (args) => ({ total: 0, revision: 1, items: args.filter === "person" ? [] : world.items });
+  button("再試一次").click();
+  await wait(100);
+  expect(called("list_texts").at(-1)!.args.filter).toBe("person");
+  expect(text()).not.toContain("Sign 1");
+});
+
+test("換了篩選，上一個篩選就不再往下讀；還沒讀到東西時說讀取中，不說沒有文字", async () => {
+  world.answers.list_texts = (args) => (args.query === "沒有這個" ? { total: 0, revision: 1, items: [] } : tools.list_texts(args));
+  await open();
+  const search = [...document.querySelectorAll("input")].find((input) => input.ariaLabel === "搜尋")!;
+  const find = (words: string) => { search.value = words; search.dispatchEvent(new Event("input", { bubbles: true })); };
+  const empty = () => document.querySelector<HTMLElement>(".kit-empty")!;
+  find("沒有這個");
+  await wait(10);
+  expect([empty().hidden, empty().textContent]).toEqual([false, "這裡沒有文字。"]);
+  world.items = Array.from({ length: 1200 }, (_, n) => item(n));
+  const asked = called("list_texts").length;
+  const go = hold("list_texts");
+  find("甲");
+  find("");
+  await wait(10);
+  expect([empty().hidden, empty().textContent]).toEqual([false, "讀取中…"]);
+  go();
+  await wait(100);
+  expect(called("list_texts").slice(asked).map(({ args }) => [args.query, args.offset])).toEqual([["甲", 0], ["", 0], ["", 500], ["", 1000]]);
+  expect(empty().hidden).toBe(true);
+});
+
+test("全部退回重翻：等清單更新時換了篩選，就不會退回別的篩選", async () => {
+  world.answers.list_texts = (args) => tools.list_texts(args);
+  await open();
+  button("待你確認").click();
+  await wait(10);
+  world.revision++;
+  const go = hold("list_texts");
+  button("全部退回重翻").click();
+  await wait(10);
+  button("全部").click();
+  go();
+  await wait(100);
+  expect(document.querySelector("dialog")).toBeNull();
+  // 沒有換篩選時照常詢問。
+  button("待你確認").click();
+  await wait(10);
+  button("全部退回重翻").click();
+  await wait(10);
+  expect(boxText()).toContain("這 3 筆會回到待翻");
+});
+
+test("清單還沒重讀完就再改同一筆：看到的是剛存的字，也不會被當成別人改過", async () => {
+  await open();
+  world.answers.edit_text = ({ id, translation, base_version }) => {
+    const at = world.items.findIndex((i) => i.id === id);
+    if (world.items[at].version !== base_version) return { conflict: true, mine: translation, theirs: world.items[at].translation, item: world.items[at] };
+    world.items = world.items.map((i, n) => (n === at ? { ...i, translation, version: `v:${translation}`, status: "translated" } : i));
+    world.revision++;
+    return { item: world.items[at] };
+  };
+  const go = hold("list_texts");
+  edit(0, "第一次");
+  await wait(10);
+  expect(translations()[0]).toBe("第一次");
+  edit(0, "第二次");
+  await wait(10);
+  // 存檔的回答還沒回來，又改了一次。
+  edit(0, "第三次");
+  edit(0, "第四次");
+  await wait(10);
+  expect(translations()[0]).toBe("第四次");
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(called("edit_text").map(({ args }) => args.base_version)).toEqual(["v1", "v:第一次", "v:第二次", "v:第三次"]);
+  go();
+  await wait(1100);
+  expect(translations()[0]).toBe("第四次");
+});
+
+test("清單還在重讀時，接著按別筆的「不翻譯」也有作用", async () => {
+  await open();
+  world.answers.set_status = () => { world.revision++; return { changed: 1 }; };
+  const go = hold("list_texts");
+  for (const index of [0, 1, 2]) {
+    document.querySelectorAll<HTMLElement>(".kit-list .kit-tr")[index].dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true }));
+    // 篩選也有一顆「不翻譯」。
+    [...document.querySelectorAll("button")].filter((b) => b.textContent === "不翻譯").at(-1)!.click();
+    await wait(400);
+  }
+  expect(called("set_status").map(({ args }) => args.ids)).toEqual([["t1"], ["t2"], ["t3"]]);
+  expect(translations()[0]).toContain("正在更新清單");
+  go();
+  await wait(1100);
+  expect(translations()[0]).not.toContain("正在更新清單");
+});
+
 test("大地圖要讀好幾次時，先顯示進度和已經讀到的；之後的更新全部讀完才換", async () => {
   world.items = Array.from({ length: 1200 }, (_, n) => item(n));
   const waiting: (() => void)[] = [];
@@ -366,6 +533,23 @@ test("工作做很久時，畫面顯示做了幾秒，頁籤也看得到進度�
   expect(document.querySelector("#tab-map")!.textContent).toBe("地圖翻譯");
 });
 
+test("存放地圖的資料夾不見了：說明原因，可以當場換一個，不叫人重新安裝", async () => {
+  const gone = () => { throw { kind: "folder", message: "找不到存放地圖的資料夾：E:\\地圖。" }; };
+  world.answers = { list_workspaces: gone, get_settings: () => ({ workspaces: "E:\\地圖", game_folder: null, table_font: "system" }) };
+  await open();
+  expect(text()).toContain("找不到存放地圖的資料夾");
+  expect(text()).not.toContain("重新安裝");
+  button("設定").click();
+  await wait(10);
+  expect(document.querySelector("dialog")!.textContent).toContain("換地圖資料夾");
+  delete world.answers.list_workspaces;
+  world.answers.pick_path = () => "D:\\地圖";
+  world.answers.change_settings = () => ({ workspaces: "D:\\地圖" });
+  button("換地圖資料夾").click();
+  await wait(400);
+  expect(text()).toContain("海風小鎮");
+});
+
 test("元件啟動要幾秒時說明正在啟動；很快就好時不閃", async () => {
   let ready!: () => void;
   world.answers.list_workspaces = () => new Promise((done) => { ready = () => done({ workspaces: world.workspaces }); });
@@ -488,6 +672,15 @@ test("可以下載時顯示大小；安裝中頁籤顯示進度，裝好就進�
   expect(text()).toContain("海風小鎮");
 });
 
+test("裝過前一版時說是更新，並說明地圖和譯文都會留著", async () => {
+  world.status = { state: "missing", version: "1.0.2", previous: "1.0.1", size: 26_055_846, file: "", page: "", sources: ["download", "zip"] };
+  await open();
+  expect(text()).toContain("更新地圖翻譯");
+  expect(text()).toContain("目前裝的是 1.0.1");
+  expect(text()).toContain("譯文都會留著");
+  expect([button("更新"), button("從本機壓縮檔更新"), button("安裝")].map(Boolean)).toEqual([true, true, false]);
+});
+
 test("匯入的是資料夾就匯出資料夾，是 zip 就匯出 zip", async () => {
   for (const [form, name] of [["folder", "海風小鎮-中文"], ["zip", "海風小鎮-中文.zip"]] as const) {
     document.body.replaceChildren();
@@ -556,6 +749,8 @@ test("各家 Agent 的設定指向主程式，路徑裡的反斜線與中文不�
   expect(setupFor("claude", "map", exe).config).toBe(`claude mcp add --scope user anvilkit-map -- "${exe}" mcp map`);
   expect(JSON.parse(setupFor("desktop", "items", exe).config)).toEqual({ mcpServers: { "anvilkit-items": { command: exe, args: ["mcp", "items"] } } });
   const antigravity = JSON.parse(setupFor("antigravity", "map", exe).config).mcpServers["anvilkit-map"];
+  // 只列出這些工具的寫法，漏了的 Agent 就不能用。
+  expect(setupFor("codex", "items", exe).config).toContain('"build_villager","build_spawner"');
   expect(antigravity).toMatchObject({ command: exe, enabledTools: expect.arrayContaining(["next_batch", "submit_translations"]) });
   // TOML 的雙引號字串會處理反斜線，所以要跳脫，\n、\t 這種開頭的資料夾名稱才不會變掉；單引號不必處理。
   expect(setupFor("codex", "map", exe).config).toContain('command = "D:\\\\工具 箱\\\\new\\\\anvilkit.exe"');
@@ -959,6 +1154,64 @@ test("沒有存進去，或存檔後和原來相同時，表格換回實際的�
   edit(0, "多打了空白 ");
   await wait(10);
   expect(shown()).toBe(before);
+});
+
+test("存檔中先顯示剛打的字，不是上一份譯文的顏色；存好就換成新的顏色，不等清單重讀", async () => {
+  world.answers.list_names = () => ({ total: 1, items: [bell()] });
+  await open();
+  button("名稱").click();
+  await wait(10);
+  const saving = slowly();
+  edit(0, "<1>海</1>鐘");
+  await wait(10);
+  expect(cells()[2].textContent).toContain("<1>海</1>鐘");
+  hold("list_names");
+  saving.answer({ item: item(1, { id: bell().id, translation: "<1>海</1>鐘", translation_spans: [{ text: "海", color: "gold" }, { text: "鐘" }] }) });
+  await wait(10);
+  expect(colorsOf(cells()[2])).toEqual([["海", "#FFAA00"], ["鐘", ""]]);
+});
+
+test("彈窗正在存檔時關閉視窗：等到結果；又被退回就先不關", async () => {
+  const closes: boolean[] = [];
+  world.answers.answer_close = ({ close }) => { closes.push(close); };
+  await open();
+  world.answers.edit_text = reject("少了「%s」");
+  edit(0, "辛苦打的字");
+  await wait(10);
+  const saving = slowly();
+  button("存檔").click();
+  await wait(10);
+  dispatchEvent(new Event("appclosing"));
+  await wait(100);
+  expect(closes).toEqual([false]);
+  saving.refuse({ kind: "tool", message: "譯文沒有儲存：還是少了" });
+  await wait(10);
+  expect(closes).toEqual([false]);
+  expect(text()).toContain("還有譯文沒有存檔");
+  expect([...document.querySelectorAll("textarea")].map(({ value }) => value)).toContain("辛苦打的字");
+});
+
+test("彈窗正在存檔時關閉視窗：存好就直接關，不說還有沒存檔的", async () => {
+  // 瀏覽器在下一個畫格才送出 `close` 事件。
+  const close = vi.spyOn(HTMLDialogElement.prototype, "close").mockImplementation(function (this: HTMLDialogElement) {
+    this.removeAttribute("open");
+    setTimeout(() => this.dispatchEvent(new Event("close")), 16);
+  });
+  onTestFinished(() => close.mockRestore());
+  const closes: boolean[] = [];
+  world.answers.answer_close = ({ close }) => { closes.push(close); };
+  await open();
+  world.answers.edit_text = reject("少了「%s」");
+  edit(0, "一號");
+  await wait(10);
+  const saving = slowly();
+  button("存檔").click();
+  await wait(10);
+  dispatchEvent(new Event("appclosing"));
+  await wait(100);
+  saving.answer({ item: item(1, { translation: "一號" }) });
+  await wait(100);
+  expect(closes).toEqual([false, true]);
 });
 
 test("地圖裡的顏色名稱看不懂時，當成沒有顏色", async () => {

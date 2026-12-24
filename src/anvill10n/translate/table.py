@@ -8,6 +8,7 @@
 import hashlib
 import io
 import json
+import os
 import re
 import zipfile
 import zlib
@@ -23,9 +24,8 @@ from openpyxl.utils.exceptions import InvalidFileException
 
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.common.files import read_shared, write_atomic
-from anvill10n.textcomp.markup import visible_text
 from anvill10n.translate import guardrail
-from anvill10n.translate.names import Entry
+from anvill10n.translate.names import Entry, readable
 from anvill10n.translate.progress import Progress
 from anvill10n.translate.reading import DONE, TEXT
 from anvill10n.translate.styling import restyle
@@ -84,8 +84,17 @@ def export_table(progress: Progress, path: Path, *, everything: bool = False) ->
     try:
         write_atomic(path, data.getvalue())
     except PermissionError as error:
-        raise WorkspaceError(CLOSE_FIRST.format(path)) from error
+        raise WorkspaceError(_refused(path, error)) from error
     return {"rows": rows, "too_long": too_long, "names_only": names_only}
+
+
+def _refused(path: Path, error: PermissionError) -> str:
+    """不能寫入的原因；這幾種情況，Windows 都只說「存取被拒」。"""
+    if error.filename2 is None:  # 還沒換上去，連暫存檔都寫不了
+        return f"不能寫入這個資料夾，請換一個位置：{path.parent}"
+    if not os.access(path, os.W_OK):
+        return f"這個檔案是唯讀的，請換一個檔名，或先取消唯讀：{path}"
+    return CLOSE_FIRST.format(path)
 
 
 def is_old(workspace: Path) -> bool:
@@ -123,7 +132,7 @@ def _note(entry: Entry, view: dict) -> str:
     if entry.name:
         if entry.is_variant:
             notes.append("和同名的樣式不同，譯名要相同")
-        shown = {visible_text(r.translation).strip() for r in entry.name.records if r.translation}
+        shown = {readable(r.translation).strip() for r in entry.name.records if r.translation}
         if len(shown) > 1:
             notes.append(f"各處的譯名不同：{'、'.join(sorted(shown))}")
         if entry.name.separate:

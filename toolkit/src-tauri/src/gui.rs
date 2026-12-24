@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use anvilkit_component::{Home, LOCK, Mode, try_write};
 use anvilkit_mcp::link::Session;
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
+use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-use crate::{commands, mcasset, theme};
+use crate::{closing, commands, mcasset, theme};
 
 /// WebView2 平常會在背景連到 Microsoft（更新瀏覽器零件、實驗設定、使用統計）。介面用不到，全部關掉，
 /// 程式才像「關於」裡寫的那樣不連網路。設定這個會蓋掉 Tauri 的預設值，所以第一項照抄。
@@ -47,9 +47,18 @@ pub fn run() -> Result<(), String> {
         .manage(commands::items::Translations::default())
         .manage(Session::new(home.clone(), LOCK.clone(), Mode::Ui))
         .manage(commands::map::Installing::default())
+        .manage(closing::Closing::default())
         .manage(home)
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event
+                && closing::ask(window)
+            {
+                api.prevent_close();
+            }
+        })
         .register_asynchronous_uri_scheme_protocol(mcasset::SCHEME, mcasset::handle)
         .invoke_handler(tauri::generate_handler![
+            closing::answer_close,
             commands::app_info,
             commands::items::versions,
             commands::items::build_item,

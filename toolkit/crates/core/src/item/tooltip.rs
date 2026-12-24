@@ -14,7 +14,7 @@ use crate::data::{Operation, Rarity, Slot, Syntax, short_id};
 use crate::item::compile::{final_enchantments, final_modifiers, hidden_id};
 use crate::item::search::Names;
 use crate::item::{Item, Text};
-use crate::syntax::rules::{BASE_STATS, Kind, Modifier, Target};
+use crate::syntax::rules::{BASE_STATS, Kind, Modifier, SELF_HIDING, Target};
 use crate::syntax::snbt;
 
 /// 一段相同樣式的字。`color` 是遊戲的顏色名稱或 `#RRGGBB`。
@@ -140,7 +140,12 @@ impl Writer<'_> {
     }
 
     fn hides(&self, component: &str) -> bool {
-        self.item.hidden.iter().any(|id| hidden_id(id, self.book()) == component)
+        // 1.21.4 以前只有幾種可以單獨隱藏，而且要寫在欄位產生的元件裡；其他的指令會省略。
+        let written = || {
+            SELF_HIDING.contains(&component) && !self.item.extra.keys().any(|id| short_id(id) == component)
+        };
+        (self.target.modern() || written())
+            && self.item.hidden.iter().any(|id| hidden_id(id, self.book()) == component)
     }
 
     /// `extra` 有沒有這個元件。`Some(None)` 是被移除。這個版本的指令會省略的不算。

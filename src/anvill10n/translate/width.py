@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from anvill10n.textcomp.markup import visible_text
+from anvill10n.translate.names import readable
 from anvill10n.workspace.records import Record
 
 # 預設字型每個字元前進的像素（含 1 像素間距）；沒有列出的英數字與符號是 6
@@ -62,7 +63,7 @@ def check(record: Record) -> Overflow | None:
     """譯文可能放不下時，回傳說明。"""
     if not record.translation:
         return None
-    source, text = visible_text(record.markup), visible_text(record.translation)
+    source, text = visible_text(record.markup), readable(record.translation)
     reason = _reason(record, source, text)
     return reason and Overflow(record.place, record.kind, source, text, reason)
 

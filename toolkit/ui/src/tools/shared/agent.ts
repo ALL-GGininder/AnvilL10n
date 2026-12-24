@@ -8,7 +8,7 @@ type Agent = "claude" | "antigravity" | "codex" | "desktop";
 
 const SERVERS: Record<Server, { title: string; tools: string[] }> = {
   map: { title: "地圖翻譯", tools: ["component_info", "progress", "next_batch", "submit_translations", "lookup_names"] },
-  items: { title: "物品產生器", tools: ["search_items", "describe_item", "build_item", "parse_item"] },
+  items: { title: "物品產生器", tools: ["search_items", "describe_item", "build_item", "parse_item", "build_villager", "build_spawner"] },
 };
 const AGENTS: { value: Agent; label: string }[] = [
   { value: "claude", label: "Claude Code" }, { value: "antigravity", label: "Antigravity CLI" },
@@ -88,7 +88,8 @@ async function openAgent(first: Server): Promise<void> {
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(config.input.value);
-      await agentCopied();
+      // 記不下來只是以後不能提醒程式換了位置，不影響這次複製。
+      await agentCopied().catch(() => {});
       said.replaceChildren(kit.message("done", "已複製。主程式搬到別的資料夾後，要重新複製一次。"));
     } catch {
       config.input.focus();

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.common.files import read_shared
-from anvill10n.textcomp.markup import has_marks, visible_text
+from anvill10n.textcomp.markup import has_marks
 from anvill10n.translate import glossary, guardrail
 from anvill10n.translate.names import (
     FAILED,
@@ -22,6 +22,7 @@ from anvill10n.translate.names import (
     is_replaceable,
     is_translatable,
     names_in,
+    readable,
     reason_of,
     status_of,
     version_of,
@@ -235,4 +236,4 @@ def _matches(query: str, *texts: str | None) -> bool:
 
 
 def _searchable(record: Record) -> tuple[str, ...]:
-    return record.raw_text_joined, visible_text(record.translation or ""), record.context_hint
+    return record.raw_text_joined, readable(record.translation or ""), record.context_hint

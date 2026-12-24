@@ -34,6 +34,8 @@ impl Installing {
 pub struct ComponentStatus {
     state: &'static str,
     version: &'static str,
+    /// 已經裝過的前一版；有的話是更新，不是第一次安裝。
+    previous: Option<String>,
     size: u64,
     /// 發佈的檔名與網頁；測試版是空字串。
     file: &'static str,
@@ -57,6 +59,7 @@ pub fn component_status(home: State<'_, Home>, installing: State<'_, Installing>
     ComponentStatus {
         state,
         version: &LOCK.version,
+        previous: anvilkit_component::previous(&home, &LOCK),
         size: LOCK.size,
         file: LOCK.file_name(),
         page: LOCK.page(),

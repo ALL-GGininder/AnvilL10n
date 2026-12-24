@@ -67,7 +67,7 @@ impl ServerHandler for Map {
     ) -> Result<CallToolResponse, ErrorData> {
         let link = match self.0.link().await {
             Ok(link) => link,
-            Err(e) => return Ok(failure(e.to_string())),
+            Err(e) => return Ok(failure(e.without_path())),
         };
         let mut forwarded = CallToolRequestParams::new(request.name);
         forwarded.arguments = request.arguments;

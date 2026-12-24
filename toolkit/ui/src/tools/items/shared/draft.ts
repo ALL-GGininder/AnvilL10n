@@ -59,6 +59,12 @@ export function clean(item: Item): Item {
   return Object.fromEntries(entries) as unknown as Item;
 }
 
+/** 送出時會省略的空白內容；匯入時要告訴使用者。 */
+export const blanks = (item: Item): Note[] => [
+  ...(item.custom_name && plainText(item.custom_name) === "" ? [{ field: "custom_name", what: "空白的名稱", instead: "要讓名稱看起來是空的，請在「名稱」填一個空格。" }] : []),
+  ...((item.lore ?? []).length > 0 && plainText(item.lore!.at(-1)!) === "" ? [{ field: "lore", what: "敘述結尾的空白行", instead: "需要的話，請在那一行填一個空格。" }] : []),
+].map(({ field, what, instead }) => ({ kind: "warning", field, text: `${what}沒有保留。${instead}` }));
+
 /** 有沒有改過任何設定。 */
 export const isTouched = (item: Item): boolean => Object.keys(clean(item)).some((key) => key !== "id" && !(key === "count" && item.count === 1));
 

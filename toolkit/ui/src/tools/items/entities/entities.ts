@@ -239,12 +239,17 @@ export function extraEditor(read: () => Record<string, string>, change: (extra: 
       draw();
       (node.children[Math.max(0, Math.min(at, node.childElementCount - 1))] as HTMLElement).focus({ preventScroll: true });
     };
-    const check = () => { ok.disabled = key.trim() === "" || text.trim() === ""; };
+    const said = kit.el("div");
+    const check = () => {
+      const taken = key.trim() !== from && key.trim() in read();
+      said.replaceChildren(...(taken ? [kit.message("error", `已經有「${key.trim()}」了。請改原來那一項，或換別的名稱。`)] : []));
+      ok.disabled = taken || key.trim() === "" || text.trim() === "";
+    };
     const ok = kit.button("套用", () => finish(true), { tone: "primary" });
     const box: HTMLDialogElement = kit.dialog({
       title: from === "" ? "新增 NBT" : from,
       body: [
-        kit.field("名稱", kit.textField(key, (typed) => { key = typed; check(); }, { placeholder: example.split("=")[0] })),
+        kit.field("名稱", kit.textField(key, (typed) => { key = typed; check(); }, { placeholder: example.split("=")[0] })), said,
         kit.field("內容（SNBT）", kit.textArea(text, (typed) => { text = typed; check(); }, { rows: 3, placeholder: example.split("=")[1] })),
         kit.text("內容照原文輸出，不核對。", "muted", { wrap: true })],
       actions: [...(from === "" ? [] : [kit.button("移除", () => finish(false))]), kit.button("取消", () => box.close()), ok],

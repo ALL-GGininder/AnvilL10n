@@ -85,7 +85,8 @@ class Extractor:
         self.styles: dict[str, dict] = {}
         self.lang_keys = self._lang_keys()
         self.wholes: dict[str, str] = {}  # 有一部分用翻譯鍵寫成的文字：uid → 完整的內容
-        self.named_by_key: set[str] = set()  # 名稱是翻譯鍵，而且語言檔有這個鍵：由語言檔翻譯，地圖裡的不會改
+        # 名稱是翻譯鍵，而且地圖裡的不會改：語言檔有這個鍵（由語言檔翻譯），或看起來不是英文
+        self.named_by_key: set[str] = set()
         self._copied: set[str] = {"CustomName"}  # 內容是名稱的欄位；function … with entity 直接有 CustomName
         self._macros: list[tuple[str, str, frozenset[str]]] = []  # （位置, 整行, 用在文字以外的變數）
         self._displayed: set[str] = set()  # 顯示在側邊欄的記分項目

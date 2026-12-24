@@ -74,6 +74,20 @@ def test_missing_keys_and_wrong_arguments(workspace):
     assert found(workspace) == [("missing_key", file, 2), ("arguments", file, 3)]
 
 
+def test_copied_originals_are_not_new_problems(tmp_path):
+    """原文自己就混用 %s 和 %1$s：沒翻時照抄，不能擋住整張地圖。"""
+    files = {
+        "pack.mcmeta": META,
+        "assets/quest/lang/en_us.json": b'{"a": "Hello there traveler", "b": "%s of %1$s items"}',
+    }
+    path = translated_workspace("snbt_1_21_8", tmp_path, lambda world: edit_zip(world / "resources.zip", files))
+    rebuild(path, [1, 2])
+    target = next((path / "built").rglob("zh_tw.json"))
+    chinese = json.loads(target.read_text(encoding="utf-8"))
+    target.write_text(json.dumps({**chinese, "b": "%s of %1$s items"}), encoding="utf-8")
+    assert not [i for i in validate(path).new_issues if i.kind == "arguments"]
+
+
 def test_broken_new_language_file(workspace):
     built(workspace, LANG).write_bytes(b'\xef\xbb\xbf{\n"a": "b"\n"c": 1}')
     assert found(workspace) == [

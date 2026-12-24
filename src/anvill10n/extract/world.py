@@ -20,7 +20,7 @@ from anvill10n.extract.content import (
     unknown_texts,
 )
 from anvill10n.nbt import Tag, to_plain
-from anvill10n.nbt.tags import INT, LIST, outline
+from anvill10n.nbt.tags import COMPOUND, INT, LIST, STRING, outline
 from anvill10n.profiles import Profile
 from anvill10n.textcomp import ComponentError, json_codec
 from anvill10n.textcomp.model import Raw, TextFormat
@@ -202,7 +202,8 @@ def _parts(kind: str, root: Tag) -> Iterator[_Part]:
 
 
 def _list(tag: Tag | None, path: tuple, inner: str | None = None) -> Iterator[_Part]:
-    for index, item in enumerate(tag.value if tag else ()):
+    # 型別不對的內容遊戲也讀不到，只略過這一處
+    for index, item in enumerate(tag.value if tag and tag.kind == LIST else ()):
         target = item.get(inner) if inner else item
         if target is not None:
             value = to_plain(target)
@@ -214,7 +215,9 @@ def _describe(value) -> str:
     if not isinstance(value, dict):
         return ""
     name = value.get("id")
-    position = value.get("Pos") or [value.get(axis) for axis in "xyz"]
+    position = value.get("Pos")
+    if not isinstance(position, list):
+        position = [value.get(axis) for axis in "xyz"]
     numbers = [re.match(r"-?\d+", axis.text) for axis in position if isinstance(axis, Raw)]
     place = " ".join(match[0] for match in numbers if match)
     return (name.removeprefix("minecraft:") if isinstance(name, str) else "") + (f"（{place}）" if place else "")
@@ -290,10 +293,10 @@ def _level(root: Tag) -> Iterator[WorldText | Selector]:
     data = root.get("Data")
     if data is None:
         return
-    if name := data.get("LevelName"):
+    if (name := data.get("LevelName")) and name.kind == STRING:
         yield WorldText("level_name", PLAIN, (("Data", "LevelName"),), to_plain(name), "世界名稱")
     bars = data.get("CustomBossEvents")
-    for key, bar in to_plain(bars).items() if bars else ():
+    for key, bar in to_plain(bars).items() if bars and bars.kind == COMPOUND else ():
         if isinstance(bar, dict) and "Name" in bar:
             yield WorldText("bossbar", STORED, (("Data", "CustomBossEvents", key, "Name"),), bar["Name"], f"boss 血條 {key}")
             yield from _selectors(bar, "boss 血條")
@@ -310,7 +313,7 @@ _SIDEBAR = re.compile(r"sidebar.*|slot_(?:1|[3-9]|1[0-8])")  # 1.20.1 以前用�
 def _map_markers(root: Tag) -> Iterator[WorldText]:
     """地圖上的旗幟標記。名稱要和旗幟方塊相同，否則遊戲更新地圖時會移除標記，所以當成同一種名稱。"""
     banners = root.get("data") and root.get("data").get("banners")
-    for index, banner in enumerate(to_plain(banners) if banners else ()):
+    for index, banner in enumerate(to_plain(banners) if banners and banners.kind == LIST else ()):
         for field in ("name", "Name"):
             if isinstance(banner, dict) and field in banner:
                 yield WorldText("entity_name", STORED, (("data", "banners", index, field),), banner[field], "地圖上的旗幟標記")
@@ -323,12 +326,12 @@ def _scoreboard(root: Tag) -> Iterator[WorldText | PlayerName | Displayed | Scor
     """
     data = root.get("data")
     slots = data.get("DisplaySlots") if data else None
-    for slot, objective in to_plain(slots).items() if slots else ():
+    for slot, objective in to_plain(slots).items() if slots and slots.kind == COMPOUND else ():
         if _SIDEBAR.fullmatch(slot) and isinstance(objective, str):
             yield Displayed(objective)
     for name, (kind, fields, where) in _SCOREBOARD.items():
         entries = data.get(name) if data else None
-        for index, entry in enumerate(to_plain(entries) if entries else ()):
+        for index, entry in enumerate(to_plain(entries) if entries and entries.kind == LIST else ()):
             if not isinstance(entry, dict):
                 continue
             holders = [entry.get("Name")] if name == "PlayerScores" else entry.get("Players", [])
@@ -347,7 +350,7 @@ def _scoreboard(root: Tag) -> Iterator[WorldText | PlayerName | Displayed | Scor
 
 def _storage(root: Tag) -> Iterator[WorldText | Condition]:
     contents = root.get("data") and root.get("data").get("contents")
-    value = to_plain(contents) if contents else {}
+    value = to_plain(contents) if contents and contents.kind == COMPOUND else {}
     found = list(find_in_storage(value))
     for item in found:
         where = f"storage {item.path[0]}" if item.path else "storage"

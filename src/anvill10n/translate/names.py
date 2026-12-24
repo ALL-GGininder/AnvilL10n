@@ -5,7 +5,7 @@ import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 
-from anvill10n.textcomp.markup import visible_text
+from anvill10n.textcomp.markup import MarkupError, visible_text
 from anvill10n.translate.glossary import Term
 from anvill10n.workspace import records
 from anvill10n.workspace.records import NAME_KINDS, Record
@@ -135,7 +135,15 @@ def is_kept(record: Record) -> bool:
 
 
 def shown_text(record: Record) -> str:
-    return visible_text(record.translation or "").strip()
+    return readable(record.translation or "").strip()
+
+
+def readable(text: str) -> str:
+    """去掉標記後的文字；退回的譯文可能連標記都是壞的，那就照原樣。"""
+    try:
+        return visible_text(text)
+    except MarkupError:
+        return text
 
 
 def is_translatable(record: Record) -> bool:

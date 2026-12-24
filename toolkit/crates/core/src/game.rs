@@ -144,9 +144,9 @@ impl Game {
         found
     }
 
-    /// 介面材質用的版本：已安裝的最新正式版（計畫 3.5），和指令的目標版本無關。
+    /// 介面材質用的版本：已安裝的最新正式版（計畫 3.5），和指令的目標版本無關。jar 損壞的跳過，改用次新的。
     pub fn latest_release(&self) -> Option<Installed> {
-        self.versions().into_iter().find(|v| v.release)
+        self.versions().into_iter().find(|v| v.release && self.jar(&v.id).is_ok())
     }
 
     /// 開啟一個版本的 jar。要讀很多檔案時，留著它重複使用。
@@ -399,8 +399,11 @@ mod tests {
             let error = game.jar("98.2").err().unwrap();
             assert!(matches!(error, GameError::Unreadable { .. }), "{error:?}");
         }
-        // 壞掉的只有它，其他版本照常。
+        // 壞掉的只有它，其他版本照常，介面也改用次新的。
         assert!(game.jar("98.1").is_ok());
+        assert_eq!(game.latest_release().unwrap().id, "98.1");
+        fs::write(dir.path().join("versions/98.1/98.1.jar"), b"").unwrap();
+        assert!(game.latest_release().is_none());
     }
 
     #[test]

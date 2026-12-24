@@ -1,5 +1,7 @@
 """用真正的伺服器驗證世界存檔的讀寫：伺服器寫的我們能讀，我們寫的伺服器也能讀。"""
 
+import time
+
 import pytest
 from helpers import VERSION_OF, generate_world, use_real_server
 
@@ -43,6 +45,16 @@ TEXTS = {
 CASES = [(map_id, None) for map_id in VERSION_OF] + [("snbt_1_21_8", "lz4"), ("snbt_1_21_8", "none")]
 
 
+def entity_data(running: Server) -> str:
+    """1.17 起，實體比區塊晚載入；太早問會回答找不到，所以隔一下再問。"""
+    for _ in range(60):
+        reply = running.ask("data get entity @e[tag=seen,limit=1]", "has the following entity data|No entity was found", 60).text
+        if "No entity was found" not in reply:
+            return reply
+        time.sleep(1)
+    raise AssertionError("60 秒內沒有載入實體")
+
+
 @pytest.mark.server
 @pytest.mark.parametrize(("map_id", "compression"), CASES)
 def test_server_reads_what_we_write(map_id, compression, tmp_path, monkeypatch):
@@ -76,7 +88,7 @@ def test_server_reads_what_we_write(map_id, compression, tmp_path, monkeypatch):
     with Server(folder, VERSION_OF[map_id]) as running:
         running.ask("forceload add 0 0 15 15", "force loaded|No chunks were marked")
         replies = [running.ask(f"data get block {x} 100 1", "has the following block data", 60).text for x in (1, 2, 3)]
-        replies.append(running.ask("data get entity @e[tag=seen,limit=1]", "has the following entity data", 60).text)
+        replies.append(entity_data(running))
     for text, reply in zip(wanted, replies, strict=True):
         assert text in reply
 

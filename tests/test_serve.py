@@ -605,6 +605,24 @@ def test_rejected_items_come_back_with_the_reason(root):
     run(scenario, agent(root))
 
 
+def test_one_broken_tag_does_not_refuse_the_whole_batch(root):
+    """漏寫 </1> 的只退那一筆；次數用完後留下的壞標記，也不能讓清單和搜尋失敗。"""
+    broken = []
+
+    def careless(items):
+        if not broken and items[0]["kind"] not in NAME_KINDS:
+            broken.extend(item["id"] for item in items if "</1>" in item["text"])
+        return [{**(good := fake(item)), "text": good["text"].replace("</1>", "") if item["id"] in broken[:1] else good["text"]} for item in items]
+
+    both_stages(root, careless, max_items=100)
+    progress = Progress(root / "demo")
+    bad = progress.by_uid[broken[0]]
+    assert (bad.status, bad.reason) == (records.GUARD_FAILED, "標記 <1> 沒有結束")
+    others = [r for r in progress.found if r.uid != bad.uid and r.status == records.GUARD_FAILED and "標記" in r.reason]
+    assert others == []
+    assert progress.texts(query="不會出現的字")["total"] == 0
+
+
 def test_agent_that_always_misses_one(root):
     missed = {}
 
