@@ -4,7 +4,7 @@ Minecraft Java 版的工具包：物品產生器和地圖翻譯的圖形介面�
 
 這份文件給開發者；一般使用請看[使用說明](../docs/usage.md)。
 
-約定在 [介面規格](../docs/介面規格.md)，各里程碑的驗收結果在 [docs/acceptance/](../docs/acceptance/)。
+約定在 [介面規格](../docs/介面規格.md)，各里程碑的驗收結果在 [docs/acceptance/P3/](../docs/acceptance/P3/)。
 
 ## 需要的工具
 

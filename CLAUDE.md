@@ -5,10 +5,31 @@
 - [docs/開發.md](docs/開發.md)：整體結構、Python 元件（`src/`、`tests/`、`tools/`）
 - [toolkit/README.md](toolkit/README.md)：主程式 AnvilKit（Rust 與 TypeScript）的工具、指令、資料夾分工
 - [docs/介面規格.md](docs/介面規格.md)：主程式和元件的約定；要改就兩邊一起改
-- [更新計畫 v3.6](docs/AnvilL10n-更新計畫-v3.6.md) 第 0 節：目前的狀態與待辦
-- [更新計畫 v4.0](docs/AnvilL10n-更新計畫-v4.0.md)：接下來的三個新功能，還沒有開工
+- [docs/README.md](docs/README.md)：文件目錄；計畫的狀態、驗收紀錄放在哪裡
+- [更新計畫 v3.6](docs/plans/AnvilL10n-更新計畫-v3.6.md) 第 0 節：目前的狀態與待辦
+- [更新計畫 v4.0](docs/plans/AnvilL10n-更新計畫-v4.0.md)：接下來的四個新功能，還沒有開工
 
 說明、註解、畫面訊息和 commit 訊息都用台灣繁體中文，短而直接；識別字用英文。
+
+## 取名字之前，先讀命名規則
+
+要做下面任何一件事，**先打開 [docs/命名規則.md](docs/命名規則.md) 讀對應的一節**，不要照舊檔案或舊 commit 的寫法猜。以前的寫法和現在不同。
+
+| 要做的事 | 讀這一節 |
+| :-- | :-- |
+| 改版本號、準備發佈 | [版本號](docs/命名規則.md#版本號)；怕和另一位作者撞號時看[兩個人同時要發佈](docs/命名規則.md#兩個人同時要發佈) |
+| 修改或新增更新計畫 | [計畫的版本](docs/命名規則.md#計畫的版本) |
+| 新增里程碑，或提到 `P4-U1`、`T3` 這類代號 | [里程碑代號](docs/命名規則.md#里程碑代號) |
+| 看到沒有 `P` 的代號，例如 `M3`、`S1` | [以前的代號](docs/命名規則.md#以前的代號) |
+| 開分支、寫 commit、打 tag | [分支、commit 與 tag](docs/命名規則.md#分支commit-與-tag) |
+| 新增或搬動文件 | [文件](docs/命名規則.md#文件) |
+
+最容易寫錯的兩點：
+
+- 里程碑寫成 `P<計畫主版本>-<字母><編號>`。不同計畫會有相同的字母與編號，**離開計畫本文一定要寫 `P`**。
+- `P` 是計畫，單獨的 `v` 是主程式的發佈版。
+
+談進度時以程式的實際行為為準，不要只看 tag。
 
 ## 交接（2026-12-24，DreamOver9183 → elvischen0226-sudo）
 
@@ -26,6 +47,7 @@
 | `src/anvill10n/server.py`、`serve.py` | `server/process.py`；`serve/` 的 `service.py`、`agent_tools.py`、`ui_tools.py`、`stdio.py` |
 | `toolkit/crates/core/src/*.rs` | `item/`、`entity/`、`syntax/`；其他 crate 用的名稱不變 |
 | `toolkit/ui/src/`、`tools/`、`tools/items/` | `app/`、`tools/shared/`、`tools/items/` 的 `item`、`entities`、`shared` |
+| `docs/` 的更新計畫、`T4-…md`、`acceptance/<里程碑>.md` | `docs/plans/`、`docs/archive/`、`docs/acceptance/P3/`；代號改成 `P4-U1` 這種寫法，見[命名規則](docs/命名規則.md) |
 
 手上有還沒推送的修改時：
 
@@ -90,10 +112,6 @@ export PATH="$HOME/.cargo/bin:/d/anvilkit-tools/mingw64/bin:$PATH"
 
 `toolkit/component.lock.json` 跟著元件的版本，不用改。
 
-## 里程碑編號有三套
+## 整理文件時
 
-- `M0`～`M15` 和 tag `m0`～`m14`：最早的實作計畫
-- [計畫書 v2.0](docs/AnvilL10n-計畫書-v2.0.md) 的 `M<N>`：編號相同，內容不同
-- `A`、`T`、`S`、`J` 開頭：更新計畫 v3.x；`U` 開頭：更新計畫 v4.0。**目前用這一套**
-
-談進度時先說明是哪一套，並以程式的實際行為為準，不要只看 tag。
+`docs/usage.md`、`docs/acceptance/v<版本>.md`、`docs/介面規格.md`、`docs/spikes.md` **不能搬動或改名**：發佈頁、`讀我.txt` 或元件的原始碼連到它們。

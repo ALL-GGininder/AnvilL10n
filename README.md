@@ -19,7 +19,7 @@
 1. 到 [v2.1.3 發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v2.1.3)，在 Assets 下載檔名是 `AnvilKit` 開頭的壓縮檔。
 2. **先解壓縮**，不要直接在壓縮檔裡執行。放在哪個資料夾都可以，但裡面的檔案要放在一起。
 3. 開啟 `anvilkit.exe`。不需要安裝，也不需要系統管理員權限。
-4. 物品產生器馬上就能用。要翻譯地圖時，按上方的「地圖翻譯」，再按「安裝」。程式會從 GitHub 下載地圖翻譯元件，大約 25 MB，只要做一次。
+4. 物品產生器馬上就能用。要翻譯地圖時，按上方的「地圖翻譯」，再按「安裝」。程式會從 GitHub 下載地圖翻譯元件，大約 25 MB。換新版之後，可能要再按一次「安裝」；地圖和譯文都會留著。
 
 不能下載元件時，自己從[元件的發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.1.2)下載 `anvill10n-component-1.1.2.zip`，不用解壓縮，再按「從本機壓縮檔安裝」。
 
@@ -54,7 +54,7 @@
 - **生怪磚實際生成沒有測過**。伺服器確認了設定有正確存進去，但生成需要玩家在附近，要進遊戲才看得到。
 - **只在開發用的電腦測過**（共兩台），還沒有在乾淨的電腦試過。
 
-也不能保證整張地圖百分之百變成中文。程式拼接出來的文字、機關會比對的名稱、圖片裡的字等，可能會留下英文；程式會列出找得到的。測試結果在 [v2.0.0.md](docs/acceptance/v2.0.0.md)，元件的完整測試在 [E2E.md](docs/acceptance/E2E.md)。
+也不能保證整張地圖百分之百變成中文。程式拼接出來的文字、機關會比對的名稱、圖片裡的字等，可能會留下英文；程式會列出找得到的。測試結果在 [v2.0.0.md](docs/acceptance/v2.0.0.md)，元件的完整測試在 [E2E.md](docs/acceptance/P3/E2E.md)。
 
 ## 發佈翻譯過的地圖之前
 
@@ -97,5 +97,5 @@ NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR 
 - [使用說明](docs/usage.md)
 - [命令列用法](docs/命令列.md)：想用指令操作的人
 - [開發](docs/開發.md)：想改程式的人
-- [更新計畫 v3.6](docs/AnvilL10n-更新計畫-v3.6.md)：目前做到哪裡、接下來要做什麼
-- [更新計畫 v4.0](docs/AnvilL10n-更新計畫-v4.0.md)：接下來的三個新功能（還沒有開工）
+- [文件目錄](docs/README.md)：計畫、驗收紀錄和其他文件
+- [更新計畫 v4.0](docs/plans/AnvilL10n-更新計畫-v4.0.md)：接下來要做的新功能
