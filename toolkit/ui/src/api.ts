@@ -264,6 +264,8 @@ export interface ComponentStatus {
   state: "missing" | "installing" | "ready" | "broken";
   /** 主程式固定要用的版本，以及下載大小（位元組）。 */
   version: string;
+  /** 已經裝過的前一版；有的話是更新，不是第一次安裝。 */
+  previous?: string | null;
   size: number;
   /** 發佈的檔名與網頁；測試版是空字串。 */
   file: string;

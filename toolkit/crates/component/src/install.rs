@@ -255,9 +255,7 @@ pub fn clean(home: &Home, lock_file: &Lock) {
     let components = home.components();
     // 沒有元件，或另一個視窗正在安裝。
     let Some(_lock) = components.is_dir().then(|| lock(&components)).flatten() else { return };
-    let mut others: Vec<_> =
-        folders(&components.join(&lock_file.name)).filter(|(name, _)| *name != lock_file.version).collect();
-    others.sort_by_cached_key(|(name, _)| version_key(name));
+    let mut others = other_versions(home, lock_file);
     others.pop();
     for (_, path) in others {
         // 直接刪除會刪到一半才發現正在使用，所以先改名；改不動就是有人在用。
@@ -268,6 +266,19 @@ pub fn clean(home: &Home, lock_file: &Lock) {
             let _ = fs::remove_dir_all(path);
         }
     }
+}
+
+/// 已經裝過的前一版；有的話，這次是更新，不是第一次安裝。
+pub fn previous(home: &Home, lock_file: &Lock) -> Option<String> {
+    other_versions(home, lock_file).pop().map(|(version, _)| version)
+}
+
+/// 目前版本以外的，由舊到新。
+fn other_versions(home: &Home, lock_file: &Lock) -> Vec<(String, PathBuf)> {
+    let all = folders(&home.components().join(&lock_file.name));
+    let mut others: Vec<_> = all.filter(|(name, _)| *name != lock_file.version).collect();
+    others.sort_by_cached_key(|(name, _)| version_key(name));
+    others
 }
 
 /// `1.10.0` 要排在 `1.9.0` 後面。

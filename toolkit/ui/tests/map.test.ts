@@ -625,6 +625,15 @@ test("可以下載時顯示大小；安裝中頁籤顯示進度，裝好就進�
   expect(text()).toContain("海風小鎮");
 });
 
+test("裝過前一版時說是更新，並說明地圖和譯文都會留著", async () => {
+  world.status = { state: "missing", version: "1.0.2", previous: "1.0.1", size: 26_055_846, file: "", page: "", sources: ["download", "zip"] };
+  await open();
+  expect(text()).toContain("更新地圖翻譯");
+  expect(text()).toContain("目前裝的是 1.0.1");
+  expect(text()).toContain("譯文都會留著");
+  expect([button("更新"), button("從本機壓縮檔更新"), button("安裝")].map(Boolean)).toEqual([true, true, false]);
+});
+
 test("匯入的是資料夾就匯出資料夾，是 zip 就匯出 zip", async () => {
   for (const [form, name] of [["folder", "海風小鎮-中文"], ["zip", "海風小鎮-中文.zip"]] as const) {
     document.body.replaceChildren();

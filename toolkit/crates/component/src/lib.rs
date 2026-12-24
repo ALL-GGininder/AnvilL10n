@@ -21,7 +21,7 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
-pub use install::{InstallError, Installer, Source, clean};
+pub use install::{InstallError, Installer, Source, clean, previous};
 pub use settings::{Scale, Settings, TableFont, check_writable, try_write};
 
 /// 測試與開發用：換掉 `%LOCALAPPDATA%\AnvilKit`。

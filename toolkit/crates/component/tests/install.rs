@@ -9,7 +9,7 @@ use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use std::thread;
 
-use anvilkit_component::{ComponentError, Home, InstallError, Installed, Installer, Lock, Mode, Source, clean};
+use anvilkit_component::{ComponentError, Home, InstallError, Installed, Installer, Lock, Mode, Source, clean, previous};
 use anvilkit_core::{BuildOptions, Item, build_item};
 use fake_component::{Package, sha256, write_zip};
 use tempfile::TempDir;
@@ -404,6 +404,11 @@ fn start_up_removes_leftovers_and_old_versions() {
     let half = place.home.path().join("components/.new-1-0/ready");
     fs::create_dir_all(&half).unwrap();
     fs::write(half.join("anvill10n-component.exe"), b"half").unwrap();
+
+    // 沒有目前這一版時，才需要說是從哪一版更新的。
+    assert_eq!(previous(&place.home, &lock("1.12.0")).as_deref(), Some("1.11.0"));
+    assert_eq!(previous(&place.home, &lock("1.11.0")).as_deref(), Some("1.10.0"));
+    assert_eq!(previous(&Place::new().home, &lock("1.11.0")), None);
 
     let mut agent = running(&place.home, &lock("1.2.0"));
     let before = files(&place.home.component(&lock("1.2.0")));

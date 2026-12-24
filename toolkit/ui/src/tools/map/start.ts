@@ -82,7 +82,8 @@ export const installPage = (status: ComponentStatus, onReady: () => void, proble
       own = false;
     }
   };
-  const verb = again ? "重新安裝" : "安裝";
+  const update = !again && status.previous;
+  const verb = again ? "重新安裝" : update ? "更新" : "安裝";
   const label: Record<Source, string> = { download: verb, zip: `從本機壓縮檔${verb}`, folder: `從本機資料夾${verb}` };
   const buttons = status.sources.map((source) => kit.button(label[source], () => install(source), { tone: source === status.sources[0] ? "primary" : "normal" }));
   if (again) buttons.push(kit.button("再試一次", onReady));
@@ -91,9 +92,10 @@ export const installPage = (status: ComponentStatus, onReady: () => void, proble
   else if (problem ?? status.message) say("error", problem ?? status.message);
   const size = status.size > 0 ? `，要下載 ${megabytes(status.size)}` : "";
   panel.replaceChildren(kit.page(
-    kit.text(again ? "地圖翻譯需要重新安裝" : "安裝地圖翻譯"),
-    kit.text(`把英文地圖翻成繁體中文，可以自己翻，也可以交給你的 Agent。這個功能要另外安裝${size}。`, "soft", { wrap: true }),
-    kit.text("安裝時可以先用物品產生器，它不受影響。", "muted", { wrap: true }),
+    kit.text(again ? "地圖翻譯需要重新安裝" : `${verb}地圖翻譯`),
+    kit.text(update ? `這一版要用新的翻譯元件 ${status.version}，目前裝的是 ${status.previous}${size}。已經匯入的地圖和譯文都會留著。`
+      : `把英文地圖翻成繁體中文，可以自己翻，也可以交給你的 Agent。這個功能要另外安裝${size}。`, "soft", { wrap: true }),
+    kit.text(`${verb}時可以先用物品產生器，它不受影響。`, "muted", { wrap: true }),
     ...(status.file ? [kit.text(`不能下載時，也可以從 ${status.page} 下載「${status.file}」，再從本機壓縮檔安裝。`, "muted", { wrap: true })] : []),
     said, bar, ...buttons, kit.button("連接 Agent", () => agentDialog("map"))));
   return () => {
