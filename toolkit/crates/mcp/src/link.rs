@@ -26,6 +26,8 @@ const START_LIMIT: Duration = Duration::from_secs(30);
 const PROBE_LIMIT: Duration = Duration::from_secs(45);
 /// 介面的一次呼叫最多等多久。元件自己會在 45 秒內回答（計畫 4.2），超過就是卡住了。
 const CALL_LIMIT: Duration = Duration::from_secs(90);
+/// 告訴元件遊戲資料夾在哪裡（介面規格第 2 節）；沒有設定時元件自己找。
+const GAME_ENV: &str = "ANVILL10N_MINECRAFT";
 /// 關閉 stdin 後多久沒結束就強制停止（計畫 3.2）。
 const EXIT_LIMIT: Duration = Duration::from_secs(10);
 
@@ -37,7 +39,12 @@ pub struct Link {
 impl Link {
     /// 找到已安裝的元件並啟動，確認協定版本。
     pub async fn open(home: &Home, lock: &Lock, mode: Mode, workspaces: &Path) -> Result<Self, ComponentError> {
-        let command = Installed::find(home, lock)?.command(mode, workspaces);
+        let mut command = Installed::find(home, lock)?.command(mode, workspaces);
+        // 官方譯名要從使用者選的遊戲資料夾讀。
+        if let Some(folder) = home.settings().game_folder {
+            command.env(GAME_ENV, folder);
+        }
+        std::fs::create_dir_all(workspaces).map_err(|e| ComponentError::Folder(workspaces.into(), e.to_string()))?;
         let deadline = Instant::now() + START_LIMIT;
         let link = Self::spawn(command.into(), home.open_log(mode)).await.map_err(ComponentError::Broken)?;
         let reason = match timeout_at(deadline, link.call(CallToolRequestParams::new("component_info"))).await {
@@ -137,6 +144,8 @@ pub enum CallError {
     },
     /// 元件沒有安裝、當掉或啟動失敗。
     Component { message: String },
+    /// 存放地圖的資料夾不能用。
+    Folder { message: String },
 }
 
 impl CallError {
@@ -152,17 +161,24 @@ impl CallError {
 
 impl fmt::Display for CallError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (Self::Tool { message, .. } | Self::Component { message }) = self;
+        let (Self::Tool { message, .. } | Self::Component { message } | Self::Folder { message }) = self;
         f.write_str(message)
     }
 }
 
-/// 一個模式的元件：用到才啟動，中斷或換了工作區資料夾時重新啟動。
+/// 啟動元件時用的資料夾；換了就要重新啟動。
+#[derive(PartialEq)]
+struct Folders {
+    workspaces: PathBuf,
+    game: Option<PathBuf>,
+}
+
+/// 一個模式的元件：用到才啟動，中斷、換了工作區或遊戲資料夾時重新啟動。
 pub struct Session {
     home: Home,
     lock: Lock,
     mode: Mode,
-    open: Mutex<Option<(PathBuf, Arc<Link>)>>,
+    open: Mutex<Option<(Folders, Arc<Link>)>>,
     /// 每次關閉加一。還在啟動的看到就放棄，關閉不必等它啟動完。
     closed: watch::Sender<u64>,
 }
@@ -174,9 +190,13 @@ impl Session {
 
     pub async fn link(&self) -> Result<Arc<Link>, ComponentError> {
         let mut closed = self.closed.subscribe();
-        let workspaces = self.home.workspaces();
+        let now = Folders { workspaces: self.home.workspaces(), game: self.home.settings().game_folder };
         let mut open = self.open.lock().await;
-        if let Some((_, link)) = open.as_ref().filter(|(folder, link)| *folder == workspaces && !link.is_closed()) {
+        if let Some((_, link)) = open.as_ref().filter(|(folders, link)| *folders == now && !link.is_closed()) {
+            // 元件看到空的資料夾只會說沒有地圖，使用者會以為地圖不見了。
+            if !now.workspaces.is_dir() {
+                return Err(ComponentError::Folder(now.workspaces, "資料夾不見了".into()));
+            }
             return Ok(link.clone());
         }
         if let Some((_, old)) = open.take() {
@@ -186,15 +206,18 @@ impl Session {
             biased;
             // 放棄時子程序會跟著停止；它還沒開始做事，不用等它收尾。
             _ = closed.changed() => return Err(ComponentError::Broken("啟動時被關閉".into())),
-            link = Link::open(&self.home, &self.lock, self.mode, &workspaces) => Arc::new(link?),
+            link = Link::open(&self.home, &self.lock, self.mode, &now.workspaces) => Arc::new(link?),
         };
-        *open = Some((workspaces, link.clone()));
+        *open = Some((now, link.clone()));
         Ok(link)
     }
 
     /// 呼叫工具，成功時是它回傳的 JSON 物件。
     pub async fn call(&self, tool: String, arguments: JsonObject) -> Result<Value, CallError> {
-        let link = self.link().await.map_err(|e| CallError::component(e.to_string()))?;
+        let link = self.link().await.map_err(|e| match e {
+            ComponentError::Folder(..) => CallError::Folder { message: e.to_string() },
+            _ => CallError::component(e.to_string()),
+        })?;
         let mut request = CallToolRequestParams::new(tool);
         request.arguments = Some(arguments);
         let Ok(answer) = timeout(CALL_LIMIT, link.call(request)).await else {

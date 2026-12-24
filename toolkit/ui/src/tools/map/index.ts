@@ -11,7 +11,7 @@ import { type Tab, button, message, page } from "../../kit";
 import { type Workspace, call, isDown, plainName, reason } from "./component";
 import { mapPage } from "./screen";
 import { watchJobs } from "./dialogs";
-import { loadFont } from "./settings";
+import { loadFont, settingsDialog } from "./settings";
 import { type Page, choosePage, installPage } from "./start";
 
 /** 等多久才說「正在啟動」；元件已經在執行時很快就好，不必閃一下。 */
@@ -60,7 +60,8 @@ export const map: Tab = {
       }
     };
     const stuck = (error: unknown) => go(() => {
-      panel.replaceChildren(page(message("error", reason(error)), button("再試一次", () => void start())));
+      // 常見的是存放地圖的資料夾不見了，要能在這裡換一個。
+      panel.replaceChildren(page(message("error", reason(error)), button("再試一次", () => void start()), button("設定", () => settingsDialog(() => void start()))));
       return () => {};
     });
     panel.replaceChildren(page(message("info", "正在開啟地圖翻譯…")));

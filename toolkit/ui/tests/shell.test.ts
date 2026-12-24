@@ -64,6 +64,36 @@ test("找不到遊戲時齒輪有驚嘆號，設定裡有原因，介面照常�
   expect([gear().title, gear().classList.contains("shell-attention")]).toEqual(["設定", false]);
 });
 
+test("設定檔有讀不懂的地方時，一開啟就說明；改了設定、存好之後就不再提", async () => {
+  let problem: string | null = "設定檔讀不懂，現在用的是預設值。";
+  let broken = true;
+  mockIPC((command) => {
+    if (command === "app_info") return { version: "1.0.0", home: "H", game: { found: { version: "98.2" } }, settings_problem: problem } satisfies AppInfo;
+    if (command === "get_settings") return { scale: null };
+    if (command !== "change_settings") throw new Error(`沒有預期的呼叫：${command}`);
+    if (broken) throw "設定沒有存檔";
+    problem = null;
+    return {};
+  });
+  await start(root());
+  expect(root().querySelector(".kit-toast")?.textContent).toContain("讀不懂");
+  expect(gear().classList.contains("shell-attention")).toBe(true);
+  gear().click();
+  const choose = async (label: string) => {
+    [...box().querySelectorAll("button")].find((b) => b.textContent!.startsWith("介面大小"))!.click();
+    [...document.querySelectorAll<HTMLElement>("[role=option]")].find((o) => o.textContent === label)!.click();
+    await new Promise((done) => setTimeout(done, 0));
+  };
+  await choose("2 倍（小）");
+  expect(box().textContent).toContain("設定沒有存檔");
+  // 下一次存好了，上次的錯誤要拿掉。
+  broken = false;
+  await choose("自動");
+  expect(box().textContent).not.toContain("設定沒有存檔");
+  expect(box().textContent).not.toContain("讀不懂");
+  expect(gear().classList.contains("shell-attention")).toBe(false);
+});
+
 test("「關於」有非官方聲明、隱私說明和資料的位置；介面大小照設定檔", async () => {
   mockIPC((command) => {
     if (command === "app_info") return { version: "1.0.0", home: "D:\\資料", game: { found: { version: "98.2" } } } satisfies AppInfo;

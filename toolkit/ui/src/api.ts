@@ -77,6 +77,8 @@ export interface AppInfo {
   version: string;
   home: string;
   game: { found: { version: string } } | { missing: { reason: string } };
+  /** 設定檔有讀不懂的地方時的說明。 */
+  settings_problem?: string | null;
 }
 
 export const appInfo = () => invoke<AppInfo>("app_info");

@@ -84,7 +84,7 @@ export const installPage = (status: ComponentStatus, onReady: () => void, proble
   };
   const verb = again ? "重新安裝" : "安裝";
   const label: Record<Source, string> = { download: verb, zip: `從本機壓縮檔${verb}`, folder: `從本機資料夾${verb}` };
-  const buttons = status.sources.map((source) => kit.button(label[source], () => void install(source), { tone: source === status.sources[0] ? "primary" : "normal" }));
+  const buttons = status.sources.map((source) => kit.button(label[source], () => install(source), { tone: source === status.sources[0] ? "primary" : "normal" }));
   if (again) buttons.push(kit.button("再試一次", onReady));
 
   if (status.state === "installing") working(true);

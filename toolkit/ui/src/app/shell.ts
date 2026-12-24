@@ -17,7 +17,7 @@ export async function start(root: HTMLElement): Promise<void> {
   // 工具換了遊戲資料夾之後送出這個事件。
   addEventListener("gamechange", () => void settings.refresh());
   const problem = await settings.refresh();
-  if (problem) toast("讀不到程式狀態", problem, 15);
+  if (problem) toast("請留意", problem, 15);
   // 使用規範要求看得到聲明（計畫附錄 A.10）：第一次啟動顯示一次，之後在「設定」裡。
   if (!localStorage.getItem(NOTICED)) {
     toast("這不是 Minecraft 的官方產品", DISCLAIMER, 10);

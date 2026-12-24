@@ -18,6 +18,8 @@ pub struct AppInfo {
     /// 設定與元件的資料夾。
     home: String,
     game: GameInfo,
+    /// 設定檔有讀不懂的地方時，給人看的說明。
+    settings_problem: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -34,11 +36,15 @@ pub fn app_info(home: State<'_, Home>) -> AppInfo {
     let game = match theme::game() {
         Ok(game) => match game.latest_release() {
             Some(latest) => GameInfo::Found { version: latest.id },
+            None if game.versions().iter().any(|version| version.release) => GameInfo::Missing {
+                reason: "已安裝的遊戲檔案都打不開，可能損壞了。請在啟動器重新安裝，並啟動一次。".into(),
+            },
             None => GameInfo::Missing {
                 reason: "遊戲資料夾裡沒有正式版。請在啟動器安裝並啟動一次。".into()
             },
         },
         Err(e) => GameInfo::Missing { reason: e.to_string() },
     };
-    AppInfo { version: env!("CARGO_PKG_VERSION"), home: home.path().display().to_string(), game }
+    let settings_problem = home.checked_settings().1;
+    AppInfo { version: env!("CARGO_PKG_VERSION"), home: home.path().display().to_string(), game, settings_problem }
 }

@@ -364,6 +364,23 @@ test("工作做很久時，畫面顯示做了幾秒，頁籤也看得到進度�
   expect(document.querySelector("#tab-map")!.textContent).toBe("地圖翻譯");
 });
 
+test("存放地圖的資料夾不見了：說明原因，可以當場換一個，不叫人重新安裝", async () => {
+  const gone = () => { throw { kind: "folder", message: "找不到存放地圖的資料夾：E:\\地圖。" }; };
+  world.answers = { list_workspaces: gone, get_settings: () => ({ workspaces: "E:\\地圖", game_folder: null, table_font: "system" }) };
+  await open();
+  expect(text()).toContain("找不到存放地圖的資料夾");
+  expect(text()).not.toContain("重新安裝");
+  button("設定").click();
+  await wait(10);
+  expect(document.querySelector("dialog")!.textContent).toContain("換地圖資料夾");
+  delete world.answers.list_workspaces;
+  world.answers.pick_path = () => "D:\\地圖";
+  world.answers.change_settings = () => ({ workspaces: "D:\\地圖" });
+  button("換地圖資料夾").click();
+  await wait(400);
+  expect(text()).toContain("海風小鎮");
+});
+
 test("元件啟動要幾秒時說明正在啟動；很快就好時不閃", async () => {
   let ready!: () => void;
   world.answers.list_workspaces = () => new Promise((done) => { ready = () => done({ workspaces: world.workspaces }); });
@@ -554,6 +571,8 @@ test("各家 Agent 的設定指向主程式，路徑裡的反斜線與中文不�
   expect(setupFor("claude", "map", exe).config).toBe(`claude mcp add --scope user anvilkit-map -- "${exe}" mcp map`);
   expect(JSON.parse(setupFor("desktop", "items", exe).config)).toEqual({ mcpServers: { "anvilkit-items": { command: exe, args: ["mcp", "items"] } } });
   const antigravity = JSON.parse(setupFor("antigravity", "map", exe).config).mcpServers["anvilkit-map"];
+  // 只列出這些工具的寫法，漏了的 Agent 就不能用。
+  expect(setupFor("codex", "items", exe).config).toContain('"build_villager","build_spawner"');
   expect(antigravity).toMatchObject({ command: exe, enabledTools: expect.arrayContaining(["next_batch", "submit_translations"]) });
   // TOML 的雙引號字串會處理反斜線，所以要跳脫，\n、\t 這種開頭的資料夾名稱才不會變掉；單引號不必處理。
   expect(setupFor("codex", "map", exe).config).toContain('command = "D:\\\\工具 箱\\\\new\\\\anvilkit.exe"');

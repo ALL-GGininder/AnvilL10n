@@ -24,6 +24,13 @@ fn main() -> ExitCode {
         }
         ["mcp", "items"] => anvilkit_mcp::run_items(),
         ["mcp", "map"] => anvilkit_mcp::run_map(),
+        // 把檔案拖到圖示上，或用「開啟檔案」選了這個程式。
+        [path, ..] if path != "mcp" => {
+            gui::alert(&format!(
+                "AnvilKit 不能這樣開啟檔案：\n{path}\n\n請直接開啟 anvilkit.exe。要翻譯地圖時，按「地圖翻譯」，再選壓縮檔或世界資料夾。"
+            ));
+            return ExitCode::from(2);
+        }
         _ => {
             eprintln!("用法：anvilkit.exe [mcp items | mcp map]。沒有參數時開啟介面。");
             return ExitCode::from(2);

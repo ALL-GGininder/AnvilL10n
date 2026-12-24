@@ -175,6 +175,7 @@ impl Service {
         }
         match name {
             "component_info" => Ok(json!({
+                "game": env::var("ANVILL10N_MINECRAFT").ok(),
                 "name": "anvill10n", "version": self.options["version"], "protocol": self.options["protocol"],
                 "mode": if self.ui { "ui" } else { "agent" }, "pid": std::process::id(),
             })),
