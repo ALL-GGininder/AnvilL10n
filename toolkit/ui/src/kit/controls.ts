@@ -375,6 +375,7 @@ export function dropdown<T extends string>(
   let list = options;
   let current = value;
   let at = 0;
+  /** 選項；外面還有一層畫框，捲動時框才不會跟著跑。 */
   let menu: HTMLElement | null = null;
   let close = () => {};
   let typed = "";
@@ -399,16 +400,17 @@ export function dropdown<T extends string>(
     onChange(next);
   };
   const open = () => {
-    menu = el("div", { className: "kit-menu skin", role: "listbox", id: newId("menu") }, ...list.map((option, index) => {
+    menu = el("div", { role: "listbox", id: newId("menu") }, ...list.map((option, index) => {
       const row = el("div", { className: "kit-option", role: "option", id: newId("option") },
         text(option.label), ...(option.note ? [text(option.note, option.noteTone ?? "muted")] : []));
       row.addEventListener("pointermove", () => { if (at !== index) mark(index); });
       row.addEventListener("click", () => pick(index));
       return row;
     }));
+    const frame = el("div", { className: "kit-menu skin" }, menu);
     // 焦點留在按鈕上，否則按下選項時會先失去焦點。
-    menu.addEventListener("pointerdown", (event) => event.preventDefault());
-    close = popup(node, menu, () => {
+    frame.addEventListener("pointerdown", (event) => event.preventDefault());
+    close = popup(node, frame, () => {
       menu = null;
       node.ariaExpanded = "false";
       node.removeAttribute("aria-activedescendant");

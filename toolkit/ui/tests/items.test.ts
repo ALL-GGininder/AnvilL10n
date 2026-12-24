@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { Built, Catalog, Enchantment, FieldError, Item, Notice, Preview } from "../src/api";
 import { type Draft, clean, isTouched, notes, previewer } from "../src/tools/items/shared/draft";
 import { enchantmentPanel } from "../src/tools/items/item/enchantments";
+import { joinWords, splitWords } from "../src/tools/items/item/form";
 import { items } from "../src/tools/items";
 import { extrude, turning } from "../src/tools/items/item/model";
 import { CRUISE, Spin } from "../src/tools/items/item/spin";
@@ -559,6 +560,42 @@ test("屬性彈窗：不是數字時停用「套用」並說明，做完後焦�
   type(input(document.querySelector("dialog")!, "數值"), "8");
   button("套用").click();
   expect(document.activeElement!.textContent).toContain("+8");
+});
+
+test("自訂模型的文字：有逗號或引號的一項不會被拆開", () => {
+  for (const words of [["a", "b"], ["a,b", "c"], ['說"好"', " 前後 "], ["，"], [""], []]) expect(splitWords(joinWords(words))).toEqual(words);
+  expect(joinWords(["a", "b"])).toBe("a, b");
+  expect(splitWords("甲，乙 , , \"沒有關")).toEqual(["甲", "乙", '"沒有關']);
+});
+
+test("匯入時空白的名稱和敘述結尾的空白行不會保留，要說出來", async () => {
+  const imported = { id: "stone", custom_name: { text: "" }, lore: [{ text: "甲" }, { text: "" }] };
+  mount({ parse_item: () => ({ item: imported, selector: "@p", warnings: [] }) });
+  await vi.waitFor(() => expect(button("匯入指令")).toBeDefined());
+  button("匯入指令").click();
+  type(document.querySelector<HTMLInputElement>("dialog textarea")!, "/give …");
+  button("匯入").click();
+  await vi.waitFor(() => expect(document.querySelector("dialog")?.textContent).toContain("空白的名稱沒有保留"));
+  expect(document.querySelector("dialog")!.textContent).toContain("敘述結尾的空白行沒有保留");
+});
+
+test("屬性由別處決定時，滑桿和清單不顯示會誤導的原版數值", async () => {
+  let next: Partial<Item> = { extra: { attribute_modifiers: null } };
+  const { body } = mount({ parse_item: () => ({ item: { id: "iron_sword", ...next }, selector: "@p", warnings: [] }) });
+  await vi.waitFor(() => expect(input(body, "攻擊傷害")).toBeDefined());
+  const load = async () => {
+    button("匯入指令").click();
+    type(document.querySelector<HTMLInputElement>("dialog textarea")!, "/give …");
+    button("匯入").click();
+    await vi.waitFor(() => expect(document.querySelector("dialog")).toBeNull());
+  };
+  await load();
+  await vi.waitFor(() => expect(body.textContent).toContain("屬性由「其他元件」的 attribute_modifiers 決定"));
+  expect([input(body, "攻擊傷害"), body.textContent!.includes("（原版）")]).toEqual([undefined, false]);
+  next = { attributes: [{ attribute: "attack_damage", id: "base_attack_damage", amount: 19, operation: "add_value", slot: "any" }] };
+  await load();
+  await vi.waitFor(() => expect(body.textContent).toContain("攻擊傷害：在下面的「屬性加成」設定"));
+  expect([input(body, "攻擊傷害"), input(body, "攻擊速度") !== undefined]).toEqual([undefined, true]);
 });
 
 test("新增同一個元件時先說，不會蓋掉原來的；帶不帶 minecraft: 都算同一個", async () => {

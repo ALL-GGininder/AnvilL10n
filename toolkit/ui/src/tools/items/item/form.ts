@@ -25,6 +25,13 @@ const short = (id: string) => id.replace(/^minecraft:/, "");
 const MOST = 2_147_483_647;
 const NOT_NUMBER = "這裡只能填數字。請改成數字，或清空改回原版。";
 const list = (typed: string) => typed.split(/[,，]/).map((part) => part.trim()).filter((part) => part !== "");
+/** 內容有逗號、引號或前後空白的文字用引號包起來，才分得出是一項還是兩項。 */
+export const joinWords = (words: string[]) => words.map((word) => (word === "" || /[,，"]|^\s|\s$/.test(word) ? JSON.stringify(word) : word)).join(", ");
+export const splitWords = (typed: string): string[] =>
+  [...typed.matchAll(/\s*("(?:[^"\\]|\\.)*"(?=\s*(?:[,，]|$))|[^,，]*)\s*(?:[,，]|$)/g)].flatMap(([, word]) => {
+    if (!word.startsWith('"')) return word.trim() === "" ? [] : [word.trim()];
+    try { return [JSON.parse(word) as string]; } catch { return [word]; }
+  });
 
 export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => void, set: (changes: Partial<Draft>) => void): ItemForm {
   const item = () => read().item;
@@ -58,14 +65,17 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
   const holder = () => kit.stack();
   /** 滑桿的範圍和原版數值跟著物品變，所以換物品時重做。 */
   const sliders = holder();
+  /** 整組屬性寫在「其他元件」裡（匯入的原文，或整組移除），這裡的欄位都沒有作用。 */
+  const overridden = () => Object.keys(item().extra ?? {}).some((id) => short(id) === "attribute_modifiers");
   const drawSliders = () => {
     const base = native()?.base_stats;
     const stat = (label: string, key: "attack_damage" | "attack_speed", max: number, step: number) =>
-      kit.slider(label, item().base_stats?.[key], (value) => change({ base_stats: { ...item().base_stats, [key]: value } }),
+      // 同一條屬性已經在下面改過時，滑桿顯示的會是錯的數字，再拉也會衝突。
+      (item().attributes ?? []).some((a) => short(a.id ?? "") === `base_${key}`) ? kit.text(`${label}：在下面的「屬性加成」設定`, "muted", { wrap: true }) : kit.slider(label, item().base_stats?.[key], (value) => change({ base_stats: { ...item().base_stats, [key]: value } }),
         { min: 0, max, step, fallback: base?.[key] });
     const durability = native()?.max_damage;
     sliders.replaceChildren(
-      stat("攻擊傷害", "attack_damage", 20, 0.5), stat("攻擊速度", "attack_speed", 4, 0.1),
+      ...(overridden() ? [] : [stat("攻擊傷害", "attack_damage", 20, 0.5), stat("攻擊速度", "attack_speed", 4, 0.1)]),
       kit.slider("耐久上限", item().max_damage, whole("max_damage", 1, (max_damage) => change({ max_damage })),
         { min: 1, max: Math.max(1000, (durability ?? 0) * 2), fallback: durability }));
   };
@@ -100,6 +110,7 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
   const attributeName = (id: string) => read().catalog.attributes.find((a) => a.id === short(id))?.name ?? short(id);
   const slotName = (slot = "any") => SLOTS.find((s) => s.value === slot)?.label ?? slot;
   const drawAttributes = () => {
+    if (overridden()) return attributes.replaceChildren(kit.text("屬性由「其他元件」的 attribute_modifiers 決定。", "muted", { wrap: true }));
     const own = item().attributes ?? [];
     const same = (a: AttributeModifier, b: AttributeModifier) => short(a.attribute) === short(b.attribute) && a.id !== undefined && short(a.id) === short(b.id ?? "");
     const untouched = (native()?.attributes ?? []).filter((n) => !n.hidden && !own.some((a) => same(n, a)));
@@ -132,6 +143,7 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
       box.close();
       change({ attributes: next });
       redraw(attributes, opened, drawAttributes);
+      drawSliders();
     };
     const save = () => {
       if (shown === undefined || Number.isNaN(shown)) return;
@@ -177,7 +189,7 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
     floats.setInvalid(reason);
     if (accept("custom_model_data.floats", reason)) model({ floats: numbers });
   }, { label: "自訂模型資料的數字", placeholder: "例如 1001" });
-  const strings = kit.textField("", (typed) => model({ strings: list(typed) }), { label: "自訂模型資料的文字", placeholder: "文字，用逗號分開" });
+  const strings = kit.textField("", (typed) => model({ strings: splitWords(typed) }), { label: "自訂模型資料的文字", placeholder: "文字，用逗號分開" });
 
   const extra = holder();
   const drawExtra = () => {
@@ -196,6 +208,8 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
       box.close();
       change({ extra: next });
       redraw(extra, opened, drawExtra);
+      drawSliders();
+      drawAttributes();
     };
     const said = kit.el("div");
     const check = () => {
@@ -253,7 +267,7 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
       glint.setValue(now.glint === undefined ? "" : (String(now.glint) as "true" | "false"));
       HIDABLE.forEach(([id], i) => hides[i].setChecked(id === null ? now.hide_tooltip ?? false : (now.hidden ?? []).some((other) => short(other) === id)));
       floats.setValue((now.custom_model_data?.floats ?? []).join(", "));
-      strings.setValue((now.custom_model_data?.strings ?? []).join(", "));
+      strings.setValue(joinWords(now.custom_model_data?.strings ?? []));
       drawAttributes();
       drawExtra();
       selector.setValue(read().selector);

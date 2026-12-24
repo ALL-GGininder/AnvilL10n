@@ -6,7 +6,7 @@ import { type Item, type Preview, type Span, describeItem, itemCatalog, parseIte
 import * as kit from "../../../kit";
 import { pickGame } from "../../shared/game";
 import { confirmDialog, importDialog, notesDialog } from "../shared/dialogs";
-import { type Draft, clean, isTouched, notes, previewer, written } from "../shared/draft";
+import { type Draft, blanks, clean, isTouched, notes, previewer, written } from "../shared/draft";
 import { enchantmentPanel } from "./enchantments";
 import { itemForm } from "./form";
 import { itemModel } from "./model";
@@ -142,7 +142,8 @@ export async function itemPage(shell: Shell): Promise<ItemPage> {
   };
   const menu = pageMenu(shell, () => importDialog(draft.version, "貼上 /give 指令、物品參數，或 {id:…,count:…}", parseItem, async ({ item, selector, warnings }) => {
     await restore(item, selector);
-    if (warnings.length > 0) notesDialog("已匯入，請留意", notes({ built: { warnings } as Preview["built"], errors: [], tooltip: { lines: [], glint: false } }, draft.catalog));
+    const said = [...blanks(item), ...notes({ built: { warnings } as Preview["built"], errors: [], tooltip: { lines: [], glint: false } }, draft.catalog)];
+    if (said.length > 0) notesDialog("已匯入，請留意", said);
     else kit.toast("已匯入", itemName());
   }));
   const clear = kit.button("重置", () => {

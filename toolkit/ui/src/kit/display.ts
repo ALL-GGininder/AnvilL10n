@@ -265,7 +265,7 @@ export function colorButton(
       draw();
       onChange(color);
     });
-    const box = el("div", { className: "kit-menu skin", role: "dialog", ariaLabel: label }, picker, ...more());
+    const box = el("div", { className: "kit-menu skin", role: "dialog", ariaLabel: label }, el("div", { className: "kit-menu-body" }, picker, ...more()));
     close = popup(node, box, () => {
       close = null;
       node.ariaExpanded = "false";

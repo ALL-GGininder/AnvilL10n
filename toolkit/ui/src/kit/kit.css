@@ -183,11 +183,16 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 /* ---------- 彈出選單、選色器 ---------- */
 .kit-popup { position: fixed; z-index: 10; overflow: auto; }
 .kit-menu { --s: var(--s-popup); --w: var(--w-popup); padding: 7g; display: flex; flex-direction: column; }
+/* 太長時只捲動裡面：外框的材質不會跟著捲，字會疊在後面的畫面上。 */
+.kit-popup.kit-menu { overflow: hidden; }
+.kit-menu > [role="listbox"], .kit-menu-body { min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; }
+/* 往外多留 3g，焦點框才不會被切掉。 */
+.kit-menu-body { margin: -3g; padding: 3g; }
 .kit-option { flex: none; display: flex; justify-content: space-between; gap: 12g; padding: 3g 4g; }
 .kit-option.kit-on { background: #000; box-shadow: inset 0 0 0 1g var(--accent, #fff); }
 .kit-results { max-width: 260g; }
 /* 只捲動結果，下面的說明一直看得到。 */
-.kit-results > [role="listbox"] { max-height: 184g; min-height: 0; overflow: hidden auto; }
+.kit-results > [role="listbox"] { max-height: 184g; }
 .kit-results .kit-option { align-items: center; gap: 6g; padding: 1g 4g; }
 .kit-results .kit-option > .t + .t { margin-left: auto; }
 .kit-results-note:not(:empty) { padding: 3g 4g 1g; }

@@ -294,3 +294,23 @@ fn the_catalog_lists_curses_last() {
     assert_eq!(Words(Some(&Names::from_lang("26.4.1", lang))).attribute(id), "名牌多遠");
     assert!(super::catalog("1.12.2", None).is_none());
 }
+
+/// 指令會省略的隱藏，預覽也不能藏；兩邊不同時，使用者會以為有效。
+#[test]
+fn hiding_follows_the_command() {
+    let shown = |json: &str, version: &str| {
+        let item: Item = serde_json::from_str(json).unwrap();
+        let tip = tooltip(&item, version, None).unwrap();
+        tip.lines.iter().flatten().map(|span| span.text.clone()).collect::<Vec<_>>().join("|")
+    };
+    let lore = r#"{"id":"stone","lore":[{"text":"甲"}],"hidden":["lore"]}"#;
+    assert!(!shown(lore, "26.4.1").contains('甲'));
+    assert!(shown(lore, "1.21.4").contains('甲'));
+
+    // 效率帶來的屬性：物品自己沒有屬性時，也要寫進指令才藏得起來。
+    let shears: Item =
+        serde_json::from_str(r#"{"id":"shears","enchantments":{"efficiency":5},"hidden":["attribute_modifiers"]}"#).unwrap();
+    let built = |version| crate::build_item(&shears, version, &Default::default()).unwrap().argument;
+    assert!(built("1.21.4").contains("attribute_modifiers={modifiers:[],show_in_tooltip:false}"), "{}", built("1.21.4"));
+    assert!(built("26.4.1").contains("hidden_components"), "{}", built("26.4.1"));
+}

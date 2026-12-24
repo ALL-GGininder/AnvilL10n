@@ -264,6 +264,25 @@ describe("只用鍵盤操作", () => {
     expect(page.errors).toEqual([]);
   });
 
+  test("選項很多的選單只捲動裡面，字都在畫框裡，也不超出視窗", async () => {
+    await open("text");
+    const many = `Array.from({ length: 60 }, (_, i) => ({ value: String(i), label: "選項 " + i, note: "option_" + i }))`;
+    await page.eval(`(() => { const box = kit.dialog({ title: "很多選項", body: [kit.field("選一個", kit.dropdown(${many}, "0", () => {}))], actions: [kit.button("取消", () => box.close())] }); })()`);
+    await settle();
+    await page.eval(`document.querySelector("dialog .kit-dropdown").click()`);
+    for (const key of ["End", "PageUp", "Home"]) {
+      await page.key(key);
+      await settle();
+      expect(await page.eval(`(() => {
+        const [frame, on] = [".kit-popup", ".kit-popup .kit-on"].map((s) => document.querySelector(s).getBoundingClientRect());
+        const outer = document.querySelector(".kit-popup");
+        return [outer.scrollTop, outer.scrollHeight <= outer.clientHeight + 1, frame.top >= 0 && frame.bottom <= innerHeight, on.top >= frame.top && on.bottom <= frame.bottom];
+      })()`), key).toEqual([0, true, true, true]);
+    }
+    await page.key("Escape");
+    await page.key("Escape");
+  });
+
   test("彈窗的內容很長時只捲動中間，字和按鈕都在框裡", async () => {
     await open("text");
     await page.eval(`(() => { const box = kit.dialog({ title: "很長", body: [kit.message("error", "很長的說明，有很多行。\\n".repeat(80)), kit.textField("", () => {}, { label: "欄位" })], actions: [kit.button("取消", () => {}), kit.button("關閉", () => box.close())] }); })()`);

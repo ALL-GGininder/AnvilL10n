@@ -259,7 +259,11 @@ impl Compiler {
     fn modifiers(&mut self, item: &Item, base: Option<&ItemData>) {
         let natives = base.map(|base| self.target.natives(base)).unwrap_or_default();
         let list = self.merge_modifiers(item, &natives);
-        let hide = self.hides("attribute_modifiers") && !list.is_empty();
+        // 效率這類附魔也會帶來屬性，就算物品自己沒有，也要寫一份空的才藏得起來。
+        let enchanted = |(id, _): (&String, &u32)| {
+            self.target.data.enchantment(short_id(id)).is_some_and(|enchantment| !enchantment.attributes.is_empty())
+        };
+        let hide = self.hides("attribute_modifiers") && (!list.is_empty() || item.enchantments.iter().any(enchanted));
         if list == natives && !hide {
             return;
         }
@@ -324,7 +328,8 @@ impl Compiler {
                 continue;
             }
             if let Some(stat) = set_by_stats.iter().find(|s| s.attribute == attribute && s.id == id) {
-                let message = format!("和 base_stats.{} 是同一條屬性，請只填一個。", stat.field);
+                let label = if stat.field == "attack_damage" { "攻擊傷害" } else { "攻擊速度" };
+                let message = format!("和「{label}」（base_stats.{}）是同一條屬性，請只填一個。", stat.field);
                 self.error(format!("{field}.id"), message);
                 continue;
             }
