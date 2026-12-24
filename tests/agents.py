@@ -8,8 +8,8 @@ from pathlib import Path
 
 from mcp import Client, StdioServerParameters
 
-from anvill10n.engines import FakeEngine
 from anvill10n.serve import Service, create_server
+from anvill10n.translate.engines import FakeEngine
 
 REPO = Path(__file__).resolve().parent.parent
 

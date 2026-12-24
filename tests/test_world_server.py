@@ -3,16 +3,15 @@
 import pytest
 from helpers import VERSION_OF, generate_world, use_real_server
 
-from anvill10n import records
 from anvill10n.build import build as rebuild
-from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
 from anvill10n.nbt import parse, write
 from anvill10n.nbt.region import Region
-from anvill10n.server import Server
-from anvill10n.servercheck import check_server
+from anvill10n.server import check_server
+from anvill10n.server.process import Server
 from anvill10n.translate import translate
-from anvill10n.workspace import export_world, scan
+from anvill10n.translate.engines import FakeEngine
+from anvill10n.workspace import export_world, records, scan
 
 COMMANDS = {
     "legacy_1_19_3": [

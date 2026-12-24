@@ -5,10 +5,10 @@ import pytest
 from build_maps import IDS
 from helpers import built, edit_zip, translated_workspace
 
-from anvill10n import records
+from anvill10n.build import REPORT, validate
 from anvill10n.build import build as rebuild
 from anvill10n.cli import main
-from anvill10n.validate import REPORT, validate
+from anvill10n.workspace import records
 
 QUEST = "map/datapacks/quest.zip/data/quest"
 LANG = "map/resources.zip/assets/quest/lang/zh_tw.json"

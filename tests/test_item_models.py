@@ -6,12 +6,11 @@ import zipfile
 import pytest
 from helpers import built, edit_zip, translated_workspace
 
-from anvill10n import records
+from anvill10n.build import validate
 from anvill10n.build import build as rebuild
 from anvill10n.extract import extract, itemmodel
 from anvill10n.extract.jsonfile import parse
-from anvill10n.validate import validate
-from anvill10n.workspace import export
+from anvill10n.workspace import export, records
 
 META = b'{"pack":{"pack_format":64,"description":"Pack"}}'
 SWORD = "map/resources.zip/assets/quest/items/sword.json"

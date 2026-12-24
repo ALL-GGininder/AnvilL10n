@@ -15,15 +15,15 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from anvill10n import glossary, records
 from anvill10n.common.errors import WorkspaceError, explained
 from anvill10n.common.files import read_shared, remove, write_atomic
 from anvill10n.extract import GRAPH
-from anvill10n.glossary import GLOSSARY
 from anvill10n.media import pictures
-from anvill10n.progress import State, load_state, save_state
-from anvill10n.records import STRINGS, sha256
-from anvill10n.workspace import RESTORED, RESTORING
+from anvill10n.translate import glossary
+from anvill10n.translate.glossary import GLOSSARY
+from anvill10n.translate.progress import State, load_state, save_state
+from anvill10n.workspace import RESTORED, RESTORING, records
+from anvill10n.workspace.records import STRINGS, sha256
 
 FOLDER = "snapshots"
 MAX_SNAPSHOTS = 20

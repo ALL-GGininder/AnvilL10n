@@ -12,11 +12,11 @@ import pytest
 
 from gapmap import Run, command_value, dump, pack_nbt, same_in_game, values
 
-from anvill10n import guardrail, records
 from anvill10n.cli import main
-from anvill10n.engines import FakeEngine, Replies, Reply
 from anvill10n.textcomp.markup import visible_text
-from anvill10n.translate import translate
+from anvill10n.translate import guardrail, translate
+from anvill10n.translate.engines import FakeEngine, Replies, Reply
+from anvill10n.workspace import records
 
 FN = "data/q/function"
 

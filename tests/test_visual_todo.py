@@ -9,14 +9,13 @@ from build_maps import build, nbt_bytes
 from helpers import edit_zip
 from PIL import Image, ImageDraw, ImageFont
 
-from anvill10n import fonts, records, visual
 from anvill10n.cli import main
-from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
-from anvill10n.media import mapart
+from anvill10n.media import fonts, mapart, visual
 from anvill10n.media.ocr import OcrUnavailable, WindowsOcr, Word, english_lines
 from anvill10n.translate import translate
-from anvill10n.workspace import scan
+from anvill10n.translate.engines import FakeEngine
+from anvill10n.workspace import records, scan
 
 FONT = {"providers": [{"type": "bitmap", "file": "x.png", "ascent": 7, "chars": ["ABC", "abc"]}]}
 

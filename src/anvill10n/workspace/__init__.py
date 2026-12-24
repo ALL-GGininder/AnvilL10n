@@ -753,7 +753,7 @@ def lock(
                 time.sleep(0.05)
         try:
             if finish and name == LOCK and (workspace / RESTORING).exists():
-                from anvill10n.snapshots import finish_restore
+                from anvill10n.build.snapshots import finish_restore
 
                 finish_restore(workspace)
             yield

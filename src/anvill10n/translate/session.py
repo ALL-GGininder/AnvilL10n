@@ -9,14 +9,15 @@ from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from anvill10n import glossary, guardrail, records
-from anvill10n.chunking import Chunk, Task, chunk, load_calls, shared_kind
 from anvill10n.common.files import write_atomic
-from anvill10n.engines import Batch, Engine
-from anvill10n.glossary import OfficialTerms, occurs
-from anvill10n.progress import Progress
-from anvill10n.records import NAME_KINDS, SHARED_KINDS, Record
 from anvill10n.textcomp.markup import visible_text
+from anvill10n.translate import glossary, guardrail
+from anvill10n.translate.chunking import Chunk, Task, chunk, load_calls, shared_kind
+from anvill10n.translate.engines import Batch, Engine
+from anvill10n.translate.glossary import OfficialTerms, occurs
+from anvill10n.translate.progress import Progress
+from anvill10n.workspace import records
+from anvill10n.workspace.records import NAME_KINDS, SHARED_KINDS, Record
 
 MAX_ATTEMPTS = 3
 MAX_REFERENCES = 60  # 一批最多附上的官方譯名

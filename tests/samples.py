@@ -2,9 +2,9 @@
 
 import hashlib
 
-from anvill10n.records import Record
 from anvill10n.textcomp import Message
 from anvill10n.textcomp.markup import PLACEHOLDER
+from anvill10n.workspace.records import Record
 
 
 def record(text: str, kind: str = "tellraw", file: str = "a.mcfunction", line: int = 1, **fields) -> Record:

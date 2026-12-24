@@ -7,15 +7,14 @@ import pytest
 from build_maps import nbt_bytes, region_bytes
 from helpers import built, edit, product, translated_workspace
 
-from anvill10n import records
+from anvill10n.build import validate
 from anvill10n.build import build as rebuild
+from anvill10n.build.patch import NAME_IS_MIXED
 from anvill10n.cli import main
-from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
-from anvill10n.patch import NAME_IS_MIXED
 from anvill10n.translate import translate
-from anvill10n.validate import validate
-from anvill10n.workspace import build_lock, lock
+from anvill10n.translate.engines import FakeEngine
+from anvill10n.workspace import build_lock, lock, records
 
 FUNCTIONS = "map/datapacks/quest.zip/data/quest/function"
 TALK = f"{FUNCTIONS}/talk/1.mcfunction"

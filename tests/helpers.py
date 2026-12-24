@@ -13,13 +13,13 @@ from pathlib import Path
 import pytest
 from build_maps import build
 
-from anvill10n import records, server
 from anvill10n.common.files import long_path
 from anvill10n.common.game import MinecraftNotFound
-from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
+from anvill10n.server import process as server
 from anvill10n.translate import translate
-from anvill10n.workspace import BUILD, BUILT, locate, read_build, scan
+from anvill10n.translate.engines import FakeEngine
+from anvill10n.workspace import BUILD, BUILT, locate, read_build, records, scan
 
 
 def contents(source: Path | bytes) -> list[tuple]:

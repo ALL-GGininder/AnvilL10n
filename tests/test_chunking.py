@@ -6,10 +6,10 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from samples import record
 
-from anvill10n import chunking, records
-from anvill10n.chunking import MAX_CHARS, chunk, load_calls
 from anvill10n.extract import extract
-from anvill10n.workspace import scan
+from anvill10n.translate import chunking
+from anvill10n.translate.chunking import MAX_CHARS, chunk, load_calls
+from anvill10n.workspace import records, scan
 
 
 def texts(chunks) -> list[list[str]]:

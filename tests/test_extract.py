@@ -9,13 +9,12 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from mecha import Mecha
 
-from anvill10n import records
 from anvill10n.cli import main
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.extract import extract, jsonfile, mcfunction, skip_reason, syntax
 from anvill10n.profiles import RELEASES, release_for
 from anvill10n.textcomp import ComponentError, json_codec
-from anvill10n.workspace import export, map_files, read_original, scan
+from anvill10n.workspace import export, map_files, read_original, records, scan
 
 NEW, OLD = release_for(4440), release_for(3218)  # 1.21.8、1.19.3
 

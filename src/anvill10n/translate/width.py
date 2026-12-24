@@ -3,8 +3,8 @@
 import re
 from dataclasses import dataclass
 
-from anvill10n.records import Record
 from anvill10n.textcomp.markup import visible_text
+from anvill10n.workspace.records import Record
 
 # 預設字型每個字元前進的像素（含 1 像素間距）；沒有列出的英數字與符號是 6
 _NARROW = {

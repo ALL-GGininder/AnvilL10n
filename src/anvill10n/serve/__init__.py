@@ -21,17 +21,18 @@ from mcp.server import MCPServer
 from mcp_types import CallToolResult, TextContent
 from pydantic import Field
 
-from anvill10n import __version__, glossary, patch, records, snapshots, table
-from anvill10n import progress as flow
+from anvill10n import __version__
 from anvill10n import workspace as workspaces
-from anvill10n.build import BuildResult, build, not_built, restore
+from anvill10n.build import REPORT, BuildResult, Report, build, not_built, patch, restore, snapshots, validate
 from anvill10n.common.errors import Busy, WorkspaceError, describe
 from anvill10n.common.files import read_shared, write_atomic
 from anvill10n.common.game import MinecraftNotFound
 from anvill10n.extract import extract, players
 from anvill10n.profiles import UnsupportedVersion, release_for
-from anvill10n.progress import Progress
-from anvill10n.validate import REPORT, Report, validate
+from anvill10n.translate import glossary, table
+from anvill10n.translate import progress as flow
+from anvill10n.translate.progress import Progress
+from anvill10n.workspace import records
 
 NAME = "anvill10n"
 PROTOCOL = 1

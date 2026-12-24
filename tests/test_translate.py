@@ -5,13 +5,13 @@ import pytest
 from build_maps import IDS, build
 from samples import record
 
-from anvill10n import glossary, records
 from anvill10n.cli import main
-from anvill10n.engines import Batch, FakeEngine, Replies, Reply
 from anvill10n.extract import extract
-from anvill10n.glossary import OfficialTerms, Term
-from anvill10n.translate import REPORT, suggest_terms, translate
-from anvill10n.workspace import scan
+from anvill10n.translate import glossary, suggest_terms, translate
+from anvill10n.translate.engines import Batch, FakeEngine, Replies, Reply
+from anvill10n.translate.glossary import OfficialTerms, Term
+from anvill10n.translate.session import REPORT
+from anvill10n.workspace import records, scan
 
 
 class Script(FakeEngine):
@@ -115,7 +115,7 @@ def test_unknown_ids_are_ignored(workspace):
 
 
 def test_quota_stops_and_the_next_run_continues(workspace, monkeypatch):
-    monkeypatch.setattr("anvill10n.chunking.TARGET_CHARS", 1)
+    monkeypatch.setattr("anvill10n.translate.chunking.TARGET_CHARS", 1)
     path = workspace(*(record(f"Text {letter}", file=letter) for letter in "abcd"))
     engine = Script(lambda item, attempt: "好", quota_after=2)
     report = translate(path, engine, None)

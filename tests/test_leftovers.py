@@ -8,11 +8,11 @@ import pytest
 from gapmap import Run, command_value, dump, values
 from test_gaps import ALL, FN, chest, everything, left_in  # noqa: F401  everything 是 fixture
 
-from anvill10n import records
 from anvill10n.extract import content
 from anvill10n.extract.mcfunction import CommandParser
 from anvill10n.profiles import release_for
 from anvill10n.textcomp import snbt_codec
+from anvill10n.workspace import records
 
 NEW, OLD = CommandParser(release_for(4440)), CommandParser(release_for(3700))
 

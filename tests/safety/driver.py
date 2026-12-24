@@ -25,8 +25,11 @@ from pathlib import Path
 @contextmanager
 def installed(stage: str, reached):
     """在 stage 呼叫 reached()；測試也直接用它來丟例外。"""
-    from anvill10n import build, records, snapshots, workspace
-    from anvill10n.engines import FakeEngine
+    from anvill10n import workspace
+    from anvill10n.build import snapshots
+    from anvill10n.build import rebuild as build
+    from anvill10n.workspace import records
+    from anvill10n.translate.engines import FakeEngine
 
     name, _, number = stage.partition(":")
     originals, counts = [], {}

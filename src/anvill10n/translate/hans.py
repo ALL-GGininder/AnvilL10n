@@ -12,7 +12,7 @@
 import re
 from collections.abc import Iterable
 
-from anvill10n.hans_data import PAIRS
+from anvill10n.translate.hans_data import PAIRS
 
 # 台灣也常這樣寫，不算簡體字
 _ACCEPTED = set("峰床灶秘粽群雇霉痴恒晒栖肴昵炖虱虮沄苧蒏蔂糍咤叁")

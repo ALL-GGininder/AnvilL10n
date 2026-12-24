@@ -7,10 +7,11 @@
 import re
 from collections.abc import Iterable
 
-from anvill10n import fonts, records
-from anvill10n.progress import reason_of
-from anvill10n.records import Record
+from anvill10n.media import fonts
 from anvill10n.textcomp.markup import PLACEHOLDER
+from anvill10n.translate.progress import reason_of
+from anvill10n.workspace import records
+from anvill10n.workspace.records import Record
 
 _LEFT = {records.MANUAL, records.UNPARSED, records.LOGIC_BOUND, records.GUARD_FAILED}
 _CONTENT = re.compile(r"\{\w+\}")  # 不能翻譯的內容，例如 {selector}

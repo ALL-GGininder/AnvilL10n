@@ -6,12 +6,11 @@ import pytest
 from build_maps import build
 from samples import record
 
-from anvill10n import records
 from anvill10n.extract import GRAPH, extract
 from anvill10n.extract.mcfunction import CommandParser
+from anvill10n.extract.refgraph import ReferenceGraph
 from anvill10n.profiles import release_for
-from anvill10n.refgraph import ReferenceGraph
-from anvill10n.workspace import scan
+from anvill10n.workspace import records, scan
 
 NEW, MIDDLE, OLD = (CommandParser(release_for(version)) for version in (4440, 4189, 3218))
 

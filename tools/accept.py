@@ -30,19 +30,19 @@ import package as packaging  # noqa: E402
 from agents import fake, run, select, separate, work  # noqa: E402
 from build_maps import IDS, build  # noqa: E402
 
-from anvill10n import records, snapshots  # noqa: E402
 from anvill10n import workspace as workspaces  # noqa: E402
-from anvill10n.build import restore  # noqa: E402
+from anvill10n.build import restore, snapshots  # noqa: E402
 from anvill10n.build import build as rebuild  # noqa: E402
 from anvill10n.common.errors import WorkspaceError  # noqa: E402
 from anvill10n.common.files import remove_tree  # noqa: E402
-from anvill10n.engines import FakeEngine  # noqa: E402
 from anvill10n.extract import GRAPH, extract  # noqa: E402
-from anvill10n.guardrail import normalize  # noqa: E402
-from anvill10n.progress import Progress, dumps  # noqa: E402
-from anvill10n.records import NAME_KINDS  # noqa: E402
-from anvill10n.table import export_table, import_table  # noqa: E402
 from anvill10n.translate import translate  # noqa: E402
+from anvill10n.translate.engines import FakeEngine  # noqa: E402
+from anvill10n.translate.guardrail import normalize  # noqa: E402
+from anvill10n.translate.progress import Progress, dumps  # noqa: E402
+from anvill10n.translate.table import export_table, import_table  # noqa: E402
+from anvill10n.workspace import records  # noqa: E402
+from anvill10n.workspace.records import NAME_KINDS  # noqa: E402
 
 MAX_SECONDS = 3  # 每次提交的上限
 MAX_ANSWER = 45  # 任何工具的回應時間上限

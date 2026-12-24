@@ -1,16 +1,16 @@
-"""由 OpenCC 的字典產生 src/anvill10n/hans_data.py（簡體字 → 正體字）。
+"""由 OpenCC 的字典產生 src/anvill10n/translate/hans_data.py（簡體字 → 正體字）。
 
     python tools/make_hans.py <opencc 的 dictionary 資料夾>
 
 字典取自 PyPI 的 opencc-python-reimplemented 0.1.7（Apache License 2.0），用到
 STCharacters.txt 與 TWVariants.txt。只收錄「一定要換成別的字」的字；繁簡共用、要看詞的字不在
-這裡，規則寫在 src/anvill10n/hans.py。
+這裡，規則寫在 src/anvill10n/translate/hans.py。
 """
 
 import sys
 from pathlib import Path
 
-OUTPUT = Path(__file__).resolve().parent.parent / "src/anvill10n/hans_data.py"
+OUTPUT = Path(__file__).resolve().parent.parent / "src/anvill10n/translate/hans_data.py"
 WIDTH = 50  # 一行放幾組
 
 HEADER = '''\

@@ -26,21 +26,19 @@ from agents import agent, fake, run, select, ui
 from build_maps import build, nbt_bytes, region_bytes, save_level, zip_folder
 from helpers import built, contents, edit, product, put_product, translated_workspace
 
-from anvill10n import glossary, patch, records, snapshots
 from anvill10n import workspace as ws
-from anvill10n.build import not_built, restore
+from anvill10n.build import not_built, patch, restore, snapshots, validate
 from anvill10n.build import build as rebuild
 from anvill10n.cli import main
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.common.files import long_path, remove_tree
-from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
-from anvill10n.glossary import Term
 from anvill10n.nbt.region import Region
-from anvill10n.records import NAME_KINDS
-from anvill10n.translate import translate
-from anvill10n.validate import validate
-from anvill10n.workspace import export, scan
+from anvill10n.translate import glossary, translate
+from anvill10n.translate.engines import FakeEngine
+from anvill10n.translate.glossary import Term
+from anvill10n.workspace import export, records, scan
+from anvill10n.workspace.records import NAME_KINDS
 
 HERE = Path(__file__).resolve().parent
 MAP = "snbt_1_21_8"

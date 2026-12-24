@@ -12,8 +12,8 @@ import time
 from collections.abc import Sequence
 from pathlib import Path
 
-from anvill10n.engines import Batch, EngineError, Replies, Reply
-from anvill10n.settings import CONFIG, load_settings
+from anvill10n.common.settings import CONFIG, load_settings
+from anvill10n.translate.engines import Batch, EngineError, Replies, Reply
 
 EXIT_QUOTA = 3  # batch.py：額度用完
 EXIT_MISSING = 5  # batch.py：有些項目沒有結果

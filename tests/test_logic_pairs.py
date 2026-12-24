@@ -9,16 +9,15 @@ from build_maps import build
 from helpers import built, generate_world, translated_workspace, use_real_server
 from test_world import block, read, translations
 
-from anvill10n import pairs, records
+from anvill10n.build import validate
 from anvill10n.build import build as rebuild
-from anvill10n.engines import FakeEngine
-from anvill10n.extract import GRAPH, extract
-from anvill10n.patch import MAX_COMMAND, NAME_DOES_NOT_FIT, NAME_HAS_BACKSLASH
-from anvill10n.server import Server
+from anvill10n.build.patch import MAX_COMMAND, NAME_DOES_NOT_FIT, NAME_HAS_BACKSLASH
+from anvill10n.extract import GRAPH, extract, pairs
+from anvill10n.server.process import Server
 from anvill10n.textcomp import ComponentError
 from anvill10n.translate import translate
-from anvill10n.validate import validate
-from anvill10n.workspace import export_world, scan
+from anvill10n.translate.engines import FakeEngine
+from anvill10n.workspace import export_world, records, scan
 
 SHOP = "map/datapacks/quest.zip/data/quest/function/shop.mcfunction"
 

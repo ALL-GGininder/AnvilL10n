@@ -21,13 +21,14 @@ from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from anvill10n import glossary, guardrail, records
-from anvill10n.chunking import Task, chunk, load_calls
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.common.files import read_shared, write_atomic
-from anvill10n.glossary import OfficialTerms, Term, mentioned
-from anvill10n.records import AGENT, NAME_KINDS, PERSON, SHARED_KINDS, Record
 from anvill10n.textcomp.markup import visible_text
+from anvill10n.translate import glossary, guardrail
+from anvill10n.translate.chunking import Task, chunk, load_calls
+from anvill10n.translate.glossary import OfficialTerms, Term, mentioned
+from anvill10n.workspace import records
+from anvill10n.workspace.records import AGENT, NAME_KINDS, PERSON, SHARED_KINDS, Record
 
 STATE = "l10n/progress.json"
 MAX_REJECTED = 3

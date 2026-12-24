@@ -16,9 +16,9 @@ import nbtlib
 from build_maps import nbt_bytes, region_bytes, save_level
 from nbtlib import Compound, Int, List, String
 
-from anvill10n import records
+from anvill10n.build import REPORT
 from anvill10n.cli import main
-from anvill10n.validate import REPORT
+from anvill10n.workspace import records
 
 DATA_VERSION, VERSION = 4440, "1.21.8"
 PACK_META = {4440: ("1.21.8", 81, 64), 3218: ("1.19.3", 10, 12), 3700: ("1.20.4", 26, 22), 4189: ("1.21.4", 61, 46)}

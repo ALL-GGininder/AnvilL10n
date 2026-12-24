@@ -1,8 +1,8 @@
 import pytest
 from samples import record
 
-from anvill10n import records
-from anvill10n.width import check, page_lines, width
+from anvill10n.translate.width import check, page_lines, width
+from anvill10n.workspace import records
 
 
 def translated(source: str, translation: str, kind: str, at: str = "") -> records.Record:

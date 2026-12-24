@@ -1,6 +1,6 @@
 import pytest
 
-from anvill10n.guardrail import check, normalize
+from anvill10n.translate.guardrail import check, normalize
 
 # （原文, 譯文, 類型）；每條規則各有合格與不合格的例子
 GOOD = [

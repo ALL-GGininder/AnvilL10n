@@ -20,19 +20,18 @@ from helpers import built, contents, edit, product, translated_workspace
 import driver
 import gapmap
 
-from anvill10n import records, snapshots
 from anvill10n import workspace as ws
-from anvill10n.build import CheckFailed, not_built, restore
+from anvill10n.build import CheckFailed, not_built, restore, snapshots
 from anvill10n.build import build as rebuild
+from anvill10n.build.patch import MAX_COMMAND, NAME_DOES_NOT_FIT, NAME_IS_INCOMPLETE, NAME_IS_LOCKED
 from anvill10n.cli import main
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.common.files import remove, write_atomic
-from anvill10n.engines import FakeEngine
 from anvill10n.extract import GRAPH, extract
-from anvill10n.patch import MAX_COMMAND, NAME_DOES_NOT_FIT, NAME_IS_INCOMPLETE, NAME_IS_LOCKED
-from anvill10n.progress import Progress, version_of
 from anvill10n.translate import translate
-from anvill10n.workspace import export, scan
+from anvill10n.translate.engines import FakeEngine
+from anvill10n.translate.progress import Progress, version_of
+from anvill10n.workspace import export, records, scan
 
 FUNCTION = "map/datapacks/gap/data/q/function/talk.mcfunction"
 

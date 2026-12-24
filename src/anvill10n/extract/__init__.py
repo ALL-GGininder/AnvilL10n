@@ -7,23 +7,23 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from anvill10n import nbtlib_light, records  # nbtlib_light 要在 mecha 之前  # noqa: F401
+from anvill10n import nbtlib_light  # nbtlib_light 要在 mecha 之前  # noqa: F401
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.common.files import write_atomic
 from anvill10n.extract import content, itemmodel, mcfunction, players, syntax, world
 from anvill10n.extract.jsonfile import JsonError, LineIndex, Node, parse
 from anvill10n.extract.packs import Pack, find_packs
 from anvill10n.extract.players import Players
+from anvill10n.extract.refgraph import COMPARABLE, PAIR_KINDS, ReferenceGraph, swap_site
 from anvill10n.nbt import NbtError
 from anvill10n.nbt import parse as parse_nbt
 from anvill10n.nbt.container import NbtFile, RegionFile, open_container
 from anvill10n.profiles import PROFILES, Profile, Release, release_for
-from anvill10n.records import NAME_KINDS, Record
-from anvill10n.refgraph import COMPARABLE, PAIR_KINDS, ReferenceGraph, swap_site
 from anvill10n.textcomp import ComponentError
 from anvill10n.textcomp.markup import PLACEHOLDER, TRANSLATE_KEY
 from anvill10n.textcomp.model import TextFormat
-from anvill10n.workspace import locate, map_files, read_manifest, verify_original
+from anvill10n.workspace import locate, map_files, read_manifest, records, verify_original
+from anvill10n.workspace.records import NAME_KINDS, Record
 
 _CHINESE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]")
 _LETTERS = re.compile(r"[A-Za-z\u00c0-\u024f]+")

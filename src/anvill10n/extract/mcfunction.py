@@ -16,9 +16,9 @@ from mecha.ast import AstCommand, AstMessage, AstObjective, AstPlayerName, AstRe
 
 from anvill10n.extract import content, players, syntax
 from anvill10n.extract.commands import ArgumentReader, Condition, selector_conditions, selector_names, walk
-from anvill10n.pairs import SELECTOR
+from anvill10n.extract.pairs import SELECTOR
+from anvill10n.extract.refgraph import ReferenceGraph
 from anvill10n.profiles import RELEASES, Release, detect
-from anvill10n.refgraph import ReferenceGraph
 from anvill10n.textcomp import ComponentError, Unit, json_codec, snbt_codec
 from anvill10n.textcomp.model import Node, TextFormat
 

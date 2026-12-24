@@ -14,18 +14,19 @@ from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from anvill10n import __version__, records, snapshots
+from anvill10n import __version__
 from anvill10n import workspace as workspaces
+from anvill10n.build import snapshots
+from anvill10n.build.checking import REPORT, Report, save_report, validate
+from anvill10n.build.patch import BATCHES, Patcher, parse_pairs
+from anvill10n.build.snapshots import Snapshot
 from anvill10n.common.errors import WorkspaceError, explained
 from anvill10n.common.files import remove, remove_tree, rename, temporary_folder
 from anvill10n.extract import GRAPH
 from anvill10n.media import pictures
-from anvill10n.patch import BATCHES, Patcher, parse_pairs
-from anvill10n.progress import Progress
-from anvill10n.records import STRINGS
-from anvill10n.snapshots import Snapshot
-from anvill10n.validate import REPORT, Report, save_report, validate
-from anvill10n.workspace import BUILD, NEW, RESTORED, RESTORING, build_lock, lock, read_build
+from anvill10n.translate.progress import Progress
+from anvill10n.workspace import BUILD, NEW, RESTORED, RESTORING, build_lock, lock, read_build, records
+from anvill10n.workspace.records import STRINGS
 
 Notify = Callable[[str, int], None]  # 說明、百分比
 UNCHANGED = "舊的成品沒有變動"

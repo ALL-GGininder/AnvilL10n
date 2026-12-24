@@ -15,16 +15,28 @@ from agents import REPO, agent, fake, run, select, separate, ui, work
 from build_maps import build, nbt_bytes, zip_folder
 from helpers import contents, product, translated_workspace
 
-from anvill10n import records, serve, snapshots, table
+from anvill10n import serve
 from anvill10n import workspace as workspaces
+from anvill10n.build import snapshots
+from anvill10n.build.patch import NAME_IS_LOCKED
 from anvill10n.cli import main
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.extract import extract, players
-from anvill10n.patch import NAME_IS_LOCKED
-from anvill10n.progress import MAX_CHARS, MAX_ISSUED, MAX_REJECTED, STATE, Progress, dumps, load_state, save_state, version_of
-from anvill10n.records import AGENT, NAME_KINDS, PERSON
 from anvill10n.textcomp.markup import visible_text
-from anvill10n.workspace import read_build
+from anvill10n.translate import table
+from anvill10n.translate.progress import (
+    MAX_CHARS,
+    MAX_ISSUED,
+    MAX_REJECTED,
+    STATE,
+    Progress,
+    dumps,
+    load_state,
+    save_state,
+    version_of,
+)
+from anvill10n.workspace import read_build, records
+from anvill10n.workspace.records import AGENT, NAME_KINDS, PERSON
 
 MAP = "snbt_1_21_8"
 AGENT_TOOLS = {"component_info", "progress", "next_batch", "submit_translations", "lookup_names"}

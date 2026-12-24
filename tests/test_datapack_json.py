@@ -7,13 +7,13 @@ from helpers import built, translated_workspace
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from anvill10n import records
+from anvill10n.build import validate
 from anvill10n.build import build as rebuild
 from anvill10n.extract import content, syntax
 from anvill10n.extract.mcfunction import CommandParser
 from anvill10n.profiles import release_for
 from anvill10n.textcomp import ComponentError, snbt_codec
-from anvill10n.validate import validate
+from anvill10n.workspace import records
 
 NEW, MIDDLE, OLD = (CommandParser(release_for(version)) for version in (4440, 4189, 3218))
 

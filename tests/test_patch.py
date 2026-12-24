@@ -6,14 +6,13 @@ import pytest
 from build_maps import IDS
 from helpers import built, contents, edit_zip, product, translated_workspace
 
-from anvill10n import records
 from anvill10n.build import build as rebuild
+from anvill10n.build.patch import DOES_NOT_FIT
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.common.files import remove_tree
-from anvill10n.engines import FakeEngine
-from anvill10n.patch import DOES_NOT_FIT
 from anvill10n.translate import translate
-from anvill10n.workspace import export, map_files, read_original
+from anvill10n.translate.engines import FakeEngine
+from anvill10n.workspace import export, map_files, read_original, records
 
 META = b'{"pack":{"pack_format":64,"description":"Pack"}}'
 LANG = "map/resources.zip/assets/quest/lang/zh_tw.json"

@@ -11,9 +11,9 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from anvill10n import records
 from anvill10n.extract import GRAPH
-from anvill10n.records import NAME_KINDS, SHARED_KINDS, Record
+from anvill10n.workspace import records
+from anvill10n.workspace.records import NAME_KINDS, SHARED_KINDS, Record
 
 MAX_CHARS = 20_000  # 一批序列化後的上限；batch.py 整個 prompt 的上限是 30,000
 TARGET_CHARS = 6_000  # 小檔案合併到大約這個大小，減少呼叫次數

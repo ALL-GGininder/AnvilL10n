@@ -14,12 +14,13 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 
-from anvill10n import pairs, records
+from anvill10n.extract import pairs
 from anvill10n.extract.content import find_texts
 from anvill10n.extract.syntax import open_value
-from anvill10n.records import Record
 from anvill10n.textcomp import ComponentError, snbt_codec
 from anvill10n.textcomp.model import TextFormat
+from anvill10n.workspace import records
+from anvill10n.workspace.records import Record
 
 # 遊戲能夠比對的文字；聊天訊息、標題等只會顯示，沒有指令能比對它們
 COMPARABLE = {

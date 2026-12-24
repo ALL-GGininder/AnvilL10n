@@ -9,15 +9,16 @@ from helpers import VERSION_OF, built, contents, generate_world, product, transl
 from samples import record
 from test_translate import Script
 
-from anvill10n import records, server, servercheck
 from anvill10n.build import build as rebuild
 from anvill10n.cli import main
-from anvill10n.engines import FakeEngine
 from anvill10n.extract import extract
-from anvill10n.server import EulaNotAccepted, LogEntry, Server, ServerError, require_eula
-from anvill10n.servercheck import ServerIssue, check_server, heal
+from anvill10n.server import check_server, heal, servercheck
+from anvill10n.server import process as server
+from anvill10n.server.process import EulaNotAccepted, LogEntry, Server, ServerError, require_eula
+from anvill10n.server.servercheck import ServerIssue
 from anvill10n.translate import translate
-from anvill10n.workspace import export_world, scan
+from anvill10n.translate.engines import FakeEngine
+from anvill10n.workspace import export_world, records, scan
 
 FAKE = Path(__file__).with_name("fake_server.py")
 QUEST = "datapacks/quest.zip/data/quest/function"

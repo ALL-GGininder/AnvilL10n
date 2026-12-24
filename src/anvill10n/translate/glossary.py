@@ -13,12 +13,12 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-from anvill10n import records
 from anvill10n.common.files import read_shared
 from anvill10n.common.game import MinecraftNotFound, minecraft_dir
 from anvill10n.profiles import RELEASES, Release
-from anvill10n.records import NAME_KINDS, Record
 from anvill10n.textcomp.markup import PLACEHOLDER
+from anvill10n.workspace import records
+from anvill10n.workspace.records import NAME_KINDS, Record
 
 GLOSSARY = "l10n/glossary.json"
 

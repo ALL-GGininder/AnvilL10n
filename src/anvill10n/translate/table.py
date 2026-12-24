@@ -21,12 +21,12 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils.exceptions import InvalidFileException
 
-from anvill10n import guardrail, records
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.common.files import read_shared, write_atomic
-from anvill10n.progress import DONE, TEXT, Entry, Progress
 from anvill10n.textcomp.markup import visible_text
-from anvill10n.workspace import FORMAT, MANIFEST
+from anvill10n.translate import guardrail
+from anvill10n.translate.progress import DONE, TEXT, Entry, Progress
+from anvill10n.workspace import FORMAT, MANIFEST, records
 
 NAMES, TEXTS = "名稱", "其他文字"  # 工作表
 ID, WHERE, SOURCE, TARGET, NOTE = COLUMNS = ("編號", "位置", "原文", "譯文", "備註")

@@ -6,10 +6,10 @@ from collections.abc import Mapping
 
 import mutf8
 
-from anvill10n import hans
-from anvill10n.glossary import mentioned
-from anvill10n.records import NAME_KINDS
 from anvill10n.textcomp.markup import MarkupError, split_markup, tags_of, visible_text
+from anvill10n.translate import hans
+from anvill10n.translate.glossary import mentioned
+from anvill10n.workspace.records import NAME_KINDS
 
 SIGN_LINES = 4
 MAX_STRING_BYTES = 65_535  # NBT 字串的上限（Modified UTF-8）

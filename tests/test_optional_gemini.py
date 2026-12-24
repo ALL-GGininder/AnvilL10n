@@ -14,15 +14,14 @@ import pytest
 from build_maps import build
 from samples import record
 
-from anvill10n import engines, records
 from anvill10n.cli import main
 from anvill10n.common.errors import WorkspaceError
-from anvill10n.engines import EngineError
+from anvill10n.common.settings import load_settings
 from anvill10n.optional import gemini
 from anvill10n.optional.gemini import GeminiEngine, read_doctor
-from anvill10n.settings import load_settings
-from anvill10n.translate import translate
-from anvill10n.workspace import scan
+from anvill10n.translate import engines, translate
+from anvill10n.translate.engines import EngineError
+from anvill10n.workspace import records, scan
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -99,7 +98,7 @@ def agy(tmp_path, monkeypatch):
 
 
 def test_batch_tool_resumes_after_quota(workspace, agy, monkeypatch, tmp_path):
-    monkeypatch.setattr("anvill10n.chunking.TARGET_CHARS", 1)
+    monkeypatch.setattr("anvill10n.translate.chunking.TARGET_CHARS", 1)
     path = workspace(*(record(f"Text {letter}\u2028", file=letter) for letter in "abcd"))
 
     def run(limit: int):
@@ -188,7 +187,7 @@ def test_reading_the_environment_check(output, problem):
 
 def test_prompt_and_payload_fit_the_limit():
     """說明加上最大的一批，不能超過批次工具的 30,000 字元。"""
-    from anvill10n.chunking import MAX_CHARS
+    from anvill10n.translate.chunking import MAX_CHARS
 
     assert len(gemini.PROMPT) + MAX_CHARS < 25_000
     assert re.search(r"must_use", gemini.PROMPT)
@@ -229,8 +228,8 @@ class Refuse(importlib.abc.MetaPathFinder):
 sys.meta_path.insert(0, Refuse())
 import tables
 from anvill10n import cli
-from anvill10n.engines import FakeEngine
-from anvill10n.progress import Progress
+from anvill10n.translate.engines import FakeEngine
+from anvill10n.translate.progress import Progress
 import anvill10n.serve
 
 def run(*arguments):
