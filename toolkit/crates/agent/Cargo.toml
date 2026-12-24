@@ -1,0 +1,28 @@
+[package]
+name = "anvilkit-agent"
+description = "在 AnvilKit 裡啟動使用者自己的 Claude Code 翻譯：背景執行與終端機"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anvilkit-component.workspace = true
+portable-pty.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+anvilkit-mcp.workspace = true
+fake-component.workspace = true
+rmcp = { workspace = true, features = ["client", "transport-io"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "io-util", "process", "time"] }
