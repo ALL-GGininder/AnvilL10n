@@ -345,13 +345,15 @@ export const componentStatus = () => invoke<ComponentStatus>("component_status")
 /** `path` 是本機的元件 zip 或資料夾，`null` 是下載。裝好才回來，失敗時丟出原因；進度用 `componentStatus` 查。 */
 export const installComponent = (path: string | null) => invoke<void>("component_install", { path });
 /** 呼叫元件的工具（介面規格第 3 節），需要時會先啟動元件。失敗時丟出 `ComponentError`。 */
-export const callComponent = <T>(tool: string, args: object = {}) => invoke<T>("component_call", { kind: "map", tool, args });
+export const callComponent = <T>(tool: string, args: object = {}, kind: Kind = "map") => invoke<T>("component_call", { kind, tool, args });
 
 export const getSettings = () => invoke<Settings>("get_settings");
 /** 只改有給的欄位。不能用時丟出原因，設定不變。 */
 export const changeSettings = (changes: Partial<Settings>) => invoke<Settings>("change_settings", { changes });
 /** 開啟 Windows 的選擇視窗；取消時是 `null`。 */
 export const pickPath = (options: PickOptions) => invoke<string | null>("pick_path", { options });
+/** 一次選好幾個檔案；取消時是空的。 */
+export const pickFiles = (title: string, extensions: string[]) => invoke<string[]>("pick_files", { title, extensions });
 /** 在檔案總管裡顯示。 */
 export const showInFolder = (path: string) => invoke<void>("show_in_folder", { path });
 
@@ -361,6 +363,8 @@ export const agentSetup = () => invoke<{ exe: string; moved: boolean }>("agent_s
 export const agentCopied = () => invoke<void>("agent_copied");
 // ---------- 在這裡叫 Claude Code 翻譯（P4-U3） ----------
 
+/** 哪一種專案：地圖或模組。兩種各有自己的元件程序。 */
+export type Kind = "map" | "mods";
 /** 翻譯的一個階段。 */
 export type AgentTask = "names" | "text";
 /** `billing`：用訂閱的額度，或依用量另外收費；`null` 是沒有登入，或看 `problem`。 */
@@ -371,27 +375,27 @@ export type AgentOutcome =
   | { kind: "done" | "stopped" | "back" | "no_progress" }
   | { kind: "failed"; reason: "login" | "limit" | "offline" | "unsupported" | "model" | "crashed" | "silent" | "other"; message: string };
 export interface AgentState {
-  active: { workspace: string; task: AgentTask; accepted: number; retrying: boolean } | null;
-  last: { serial: number; workspace: string; task: AgentTask; accepted: number; outcome: AgentOutcome } | null;
-  /** 終端機開著時，是不是在登入。 */
-  terminal: boolean | null;
+  active: { kind: Kind; workspace: string; task: AgentTask; accepted: number; retrying: boolean } | null;
+  last: { serial: number; kind: Kind; workspace: string; task: AgentTask; accepted: number; outcome: AgentOutcome } | null;
+  /** 終端機開著時：在登入，或和 Claude 對話。 */
+  terminal: { login: boolean; kind: Kind | null } | null;
 }
 export type TerminalScreen = { kind: "text"; text: string } | { kind: "ended" };
 
-export const agentCheck = () => invoke<AgentCheck>("agent_check", { kind: "map" });
+export const agentCheck = (kind: Kind) => invoke<AgentCheck>("agent_check", { kind });
 /** 開始翻一個階段，馬上回來。不能開始時丟出 `AgentRefusal`。 */
-export const startAgent = (task: AgentTask, model: string | null, allowApiKey: boolean) => invoke<void>("agent_start", { kind: "map", task, model, allowApiKey });
+export const startAgent = (kind: Kind, task: AgentTask, model: string | null, allowApiKey: boolean) => invoke<void>("agent_start", { kind, task, model, allowApiKey });
 export const agentState = () => invoke<AgentState>("agent_state");
 /** 等到程序都結束才回來。 */
 export const stopAgent = () => invoke<void>("agent_stop");
-/** 不能開始時丟出 `AgentRefusal`。 */
-export const openTerminal = (options: { login: boolean; columns: number; rows: number; model: string | null; allowApiKey: boolean; screen: Channel<TerminalScreen> }) => invoke<void>("terminal_open", { kind: "map", ...options });
+/** `login` 時和哪一種專案無關。不能開始時丟出 `AgentRefusal`。 */
+export const openTerminal = (options: { kind: Kind; login: boolean; columns: number; rows: number; model: string | null; allowApiKey: boolean; screen: Channel<TerminalScreen> }) => invoke<void>("terminal_open", { ...options });
 export const writeTerminal = (text: string) => invoke<void>("terminal_write", { text });
 export const resizeTerminal = (columns: number, rows: number) => invoke<void>("terminal_resize", { columns, rows });
 export const closeTerminal = () => invoke<void>("terminal_close");
 
 /** 主程式照 Agent 的方式啟動自己並呼叫一次工具。 */
-export const testConnection = (server: "map" | "items") => invoke<{ ok: boolean; message: string }>("test_connection", { server });
+export const testConnection = (server: "map" | "mods" | "items") => invoke<{ ok: boolean; message: string }>("test_connection", { server });
 
 /** 遊戲 jar 裡的檔案，例如 `assetUrl("assets/minecraft/textures/item/apple.png")`。沒有時是 404。 */
 export const assetUrl = (path: string, version = "latest") => `http://mcasset.localhost/${version}/${path}`;

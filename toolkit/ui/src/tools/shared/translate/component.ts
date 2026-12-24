@@ -1,5 +1,5 @@
 // 元件工具的型別與呼叫（docs/介面規格.md 第 3 節）。畫面不直接呼叫 invoke。
-import { type ComponentError, type ErrorCode, callComponent } from "../../../api";
+import { type ComponentError, type ErrorCode, type Kind, callComponent } from "../../../api";
 import type { TipText } from "../../../kit";
 
 export type Stage = "names" | "waiting_for_person" | "text" | "done";
@@ -18,8 +18,10 @@ export interface Progress {
    * 還原的工作正在執行時也會有。
    */
   unfinished_restore: { batches: number[] | null } | null;
-  /** `missing`：舊的工作區還沒有顏色資料，用 `add_styles` 補上。 */
-  styles: "ready" | "missing";
+  /** 只有地圖。`missing`：舊的工作區還沒有顏色資料，用 `add_styles` 補上。 */
+  styles?: "ready" | "missing";
+  /** 只有模組：還要幾批。 */
+  estimate?: number;
 }
 
 /** 有顏色的原文與譯文；沒有樣式、譯文的標記不合格，或還沒有顏色資料時是 `null`。 */
@@ -28,6 +30,8 @@ interface Spans { text_spans: TipText[] | null; translation_spans: TipText[] | n
 export interface TextItem extends Spans {
   id: string;
   kind: "name" | "text";
+  /** 細分的類型；`mod_name` 是模組裡物品、方塊等的名稱，英文相同的共用譯文。 */
+  type?: string;
   where: string;
   text: string;
   translation: string | null;
@@ -62,8 +66,8 @@ export interface Workspace {
   translated: number;
   total: number;
   selected: boolean;
-  /** 原圖的形式，匯出時相同。 */
-  form: "zip" | "folder";
+  /** 原圖的形式，匯出時相同；模組翻譯的專案是 `mods`。 */
+  form: "zip" | "folder" | "mods";
   /** 紀錄損壞、現在打不開的原因和下一步；還原之前的紀錄就能再用。正常時是 `null`。 */
   problem: string | null;
 }
@@ -86,6 +90,19 @@ export interface TableImport {
   notices?: { id: string; reason: string }[];
   applied: boolean;
 }
+export interface Inspected { version: string | null; name: string; jars: number; mods: number; missing: number; /** 可以選的遊戲版本，新的在前。 */ versions: string[] }
+/** `outdated`：模組改變了，還沒有重新讀取。 */
+export interface ModsSource { paths: string[]; version: string; versions: string[]; outdated: boolean }
+export interface ImportedMods { workspace: string; map_name: string; version: string; mods: number; missing: number; warnings: string[] }
+export interface Reloaded { added: number; changed: number; removed: number; restored: number; provided: number; new_terms: number; warnings: string[] }
+/** `chosen` 是勾選的模組的 `id`；`missing` 是還要翻幾筆，`batches` 是 AI 大約要幾批。 */
+export interface Chosen { chosen: string[]; missing: number; new_terms: number; batches: number }
+export interface Packed { path: string; mods: number; entries: number; untranslated: number }
+/** 一個模組（命名空間）。`same` 是附了繁中、內容卻還是英文的。 */
+export interface ModItem {
+  id: string; name: string; version: string; jar: string; inside: string[];
+  keys: number; own: number; community: number; same: number; missing: number; translated: number; chosen: boolean;
+}
 export interface JobView { state: "running" | "done" | "failed"; message: string; percent: number; result?: unknown; error?: string; code?: ErrorCode; workspace?: string }
 
 /** 寫入的工具都有這個參數：目前選的不是這張地圖時拒絕，不寫入。畫面用的 `here` 會填，見 `screen.ts`。 */
@@ -97,7 +114,7 @@ interface Tools {
   list_workspaces: [{}, { workspaces: Workspace[] }];
   select_workspace: [{ name: string }, { workspace: string }];
   import_map: [{ path: string; name?: string; resource_pack?: string }, Job<Imported>];
-  list_texts: [{ filter?: Filter; kind?: "name" | "text"; query?: string; offset?: number; limit?: number }, { total: number; revision: number; items: TextItem[] }];
+  list_texts: [{ filter?: Filter; kind?: "name" | "text"; query?: string; offset?: number; limit?: number; /** 只有模組：只列這個模組的。 */ mod?: string }, { total: number; revision: number; items: TextItem[] }];
   list_names: [{ offset?: number; limit?: number; query?: string }, { total: number; items: NameItem[] }];
   edit_text: [{ id: string; translation: string; base_version: string; keep_simplified?: boolean } & Target, Edited];
   /** 補上顏色資料，不會改變譯文。 */
@@ -115,16 +132,31 @@ interface Tools {
   /** `keep_simplified` 是確認要保留簡體字寫法的 `id`。 */
   import_table: [{ path: string; apply: boolean; keep_simplified?: string[] } & Target, TableImport];
   job_status: [{ job: string }, JobView];
+
+  // 以下只有模組翻譯才有
+  /** 看看選的模組，不建立專案。`version` 是整合包寫的遊戲版本，讀不到時是 `null`。 */
+  inspect_mods: [{ paths: string[] }, Job<Inspected>];
+  import_mods: [{ paths: string[]; version: string; name?: string; community_pack?: string }, Job<ImportedMods>];
+  reload_mods: [{ paths?: string[]; version?: string; community_pack?: string } & Target, Job<Reloaded>];
+  mods_source: [{}, ModsSource];
+  list_mods: [{ query?: string; offset?: number; limit?: number }, { total: number; items: ModItem[]; include_same: boolean }];
+  /** 換成勾選這些；`ids` 是完整的清單。`preview` 只看會有幾筆、大約幾批，不改變任何東西。 */
+  choose_mods: [{ ids?: string[]; top?: number; all?: boolean; include_same?: boolean; preview?: boolean } & Target, Chosen];
+  skip_terms: [Target, { skipped: number; stage: Stage }];
+  build_pack: [{ path: string; replace?: boolean } & Target, Job<Packed>];
 }
 
-const WRITES: ReadonlySet<keyof Tools> = new Set(["edit_text", "add_styles", "set_status", "confirm_names", "build", "export", "restore", "export_table", "import_table"]);
+const WRITES: ReadonlySet<keyof Tools> = new Set(["edit_text", "add_styles", "set_status", "confirm_names", "build", "export", "restore", "export_table", "import_table",
+  "reload_mods", "choose_mods", "skip_terms", "build_pack"]);
 /** 有 `workspace` 參數，由元件核對是哪一張地圖。 */
 export const isWrite = (tool: keyof Tools): boolean => WRITES.has(tool);
 
 /** 背景工作的代號；`result` 只用來記住完成後的型別，實際上沒有這一欄。 */
 export interface Job<Result> { job: string; result?: Result }
 
-export const call = <T extends keyof Tools>(tool: T, args: Tools[T][0]) => callComponent<Tools[T][1]>(tool, args);
+export type Call = <T extends keyof Tools>(tool: T, args: Tools[T][0]) => Promise<Tools[T][1]>;
+/** 地圖與模組各有自己的元件程序，互不影響。 */
+export const caller = (kind: Kind): Call => (tool, args) => callComponent(tool, args, kind);
 
 /**
  * 拿掉地圖名稱裡的顏色代碼（例如 `§6`）。和遊戲一樣，`§` 連同後面的一個字都不顯示；拿掉後什麼都不剩時保留原樣。
@@ -157,7 +189,7 @@ const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 export class Interrupted extends Error {}
 
 /** 等背景工作做完，回傳結果；失敗時丟出原因。 */
-export async function finish<Result>({ job }: Job<Result>, onProgress: (message: string, percent: number) => void): Promise<Result> {
+export async function finish<Result>(call: Call, { job }: Job<Result>, onProgress: (message: string, percent: number) => void): Promise<Result> {
   for (;;) {
     const now = await call("job_status", { job }).catch((error) => { throw new Interrupted(reason(error)); });
     if (now.state === "done") return now.result as Result;

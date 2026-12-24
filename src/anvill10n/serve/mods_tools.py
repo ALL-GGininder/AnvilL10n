@@ -12,7 +12,7 @@ from anvill10n.build import snapshots
 from anvill10n.build.pack import build_pack as make_pack
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.extract.mods import community_texts, read_mods
-from anvill10n.profiles import release_for
+from anvill10n.profiles import RELEASES, release_for
 from anvill10n.serve.agent_tools import official_for
 from anvill10n.serve.service import Job, Service
 from anvill10n.serve.ui_tools import absolute, limited, listed
@@ -24,6 +24,11 @@ from anvill10n.translate.reading import Reading
 from anvill10n.workspace import read_manifest
 
 Expected = Annotated[str | None, Field(description="要寫入的專案名稱；目前選的不是它時拒絕，不寫入。省略時不核對")]
+
+
+def versions() -> list[str]:
+    """可以選的遊戲版本，新的在前。"""
+    return [release.name for release in reversed(RELEASES)]
 
 
 def add_mods_tools(tool, service: Service) -> None:
@@ -53,7 +58,7 @@ def add_mods_tools(tool, service: Service) -> None:
             texts, _ = projects.survey(found.mods)
             return {
                 "version": found.version, "name": found.name, "jars": found.jars, "mods": len(found.mods),
-                "missing": sum(text.state == projects.MISSING for text in texts),
+                "missing": sum(text.state == projects.MISSING for text in texts), "versions": versions(),
             }  # fmt: skip
 
         return {"job": service.start(work).name}
@@ -106,31 +111,42 @@ def add_mods_tools(tool, service: Service) -> None:
         return {"job": service.start(work).name}
 
     @tool
+    def mods_source() -> dict[str, Any]:
+        """模組的位置、遊戲版本和可以換的版本。outdated 是模組改變了，還沒有重新讀取。"""
+        path = service.selected()
+        manifest = read_manifest(path)
+        return {
+            "paths": manifest["source"]["paths"], "version": manifest["version"], "versions": versions(),
+            "outdated": projects.outdated(path),
+        }  # fmt: skip
+
+    @tool
     def list_mods(query: str = "", offset: int = 0, limit: int = 100) -> dict[str, Any]:
-        """每個模組缺多少、有沒有勾選。outdated 是模組改變了，還沒有重新讀取。"""
+        """每個模組缺多少、有沒有勾選。"""
         current = service.read()
         found = projects.list_mods(current.workspace, current.found, query)
         start = max(0, offset)
         return {
             "total": len(found), "items": found[start : start + limited(limit)],
             "include_same": projects.load_mods(current.workspace)["include_same"],
-            "outdated": projects.outdated(current.workspace),
         }  # fmt: skip
 
     @tool
     def choose_mods(
         ids: list[str] | None = None, top: int | None = None, all: bool = False, include_same: bool | None = None,
-        workspace: Expected = None,
+        preview: bool = False, workspace: Expected = None,
     ) -> dict[str, Any]:  # fmt: skip
         """換成勾選這些模組：ids 是完整的清單；top 是缺最多的幾個；all 是全部。已經翻好的都留著。
 
         include_same 是連附了繁中、內容卻還是英文的也要翻；省略時照原來的。
+        preview 是只看會有幾筆、大約幾批，不改變任何東西。
         """
         path = service.selected(workspace)
         with service.locked(path):
             service.selected(path.name)
-            answer = ModProject(path).choose(official_for(path), ids, top, all, include_same)
-            return answer | {"batches": service.estimator.batches(Reading(path), official_for(path))}
+            project = ModProject(path)
+            answer = project.choose(official_for(path), ids, top, all, include_same, preview)
+            return answer | {"batches": service.estimator.batches(project, official_for(path))}
 
     @tool
     def skip_terms(workspace: Expected = None) -> dict[str, Any]:

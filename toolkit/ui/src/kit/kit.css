@@ -374,6 +374,14 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .claude-terminal-box .kit-dialog-body { flex: 1 1 auto; }
 .claude-terminal { flex: 1 1 0 !important; min-height: 0; background: #0c0c0c; padding: 4px; overflow: hidden; }
 
+/* ---------- 模組清單 ---------- */
+/* 長清單自己算每一列的位置，不能用彈性排列。 */
+.kit-dialog-body > .kit-list { display: block; }
+.mods-row { display: flex; align-items: center; gap: 6g; padding: 3g 2g 4g; border-bottom: 1g solid var(--line, #555); }
+.mods-row > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2g; }
+.mods-row > .kit-button { flex: none; }
+.mods-row > [hidden] { display: none; }
+
 /* ---------- 譯文表格 ---------- */
 /* 一段字可能跨好幾行，所以底線與刪除線用瀏覽器畫的。 */
 .kit-styled .t::before, .kit-styled .t::after { content: none; }

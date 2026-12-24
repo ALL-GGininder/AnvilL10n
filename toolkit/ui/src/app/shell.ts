@@ -6,6 +6,7 @@ import { settingsButton } from "./settings";
 import { remindMoved } from "../tools/shared/agent";
 import { items } from "../tools/items";
 import { map } from "../tools/map";
+import { mods } from "../tools/mods";
 import { guardWindow } from "../tools/shared/unsaved";
 
 const NOTICED = "shell-noticed";
@@ -15,7 +16,7 @@ export async function start(root: HTMLElement): Promise<void> {
   await getSettings().then(({ scale }) => setScale(scale)).catch(() => {});
   guardWindow();
   const settings = settingsButton();
-  root.replaceChildren(tabs([items, map], settings));
+  root.replaceChildren(tabs([items, map, mods], settings));
   // 工具換了遊戲資料夾之後送出這個事件。
   addEventListener("gamechange", () => void settings.refresh());
   const problem = await settings.refresh();

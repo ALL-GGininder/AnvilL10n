@@ -1358,7 +1358,7 @@ test("匯入完成的通知也不顯示顏色代碼", async () => {
 test("Claude 正在翻時換地圖要先問；取消就繼續，確定才停止並離開", async () => {
   world.answers = {
     agent_check: () => ({ claude: true, install_page: "", billing: "subscription", problem: null, prompt: "" }),
-    agent_state: () => ({ active: { workspace: "map-1", task: "text", accepted: 2, retrying: false }, last: null, terminal: null }),
+    agent_state: () => ({ active: { kind: "map", workspace: "map-1", task: "text", accepted: 2, retrying: false }, last: null, terminal: null }),
     agent_stop: () => null,
   };
   await open();

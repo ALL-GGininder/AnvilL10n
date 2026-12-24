@@ -33,6 +33,24 @@ test("有打到一半的字：先說等一下，存好就關閉", async () => {
   stop();
 });
 
+test("兩個分頁都有打到一半的字：都存好才關閉；沒有的不必存", async () => {
+  const left = { map: true, mods: true };
+  const saved: string[] = [];
+  const stops = [
+    ...(["map", "mods"] as const).map((name) => keep({ unsaved: () => left[name], save: async () => { saved.push(name); left[name] = false; } })),
+    keep({ unsaved: () => false, save: async () => { saved.push("沒有要存的"); } }),
+  ];
+  expect(await ask()).toEqual([false, true]);
+  expect(saved).toEqual(["map", "mods"]);
+  // 其中一個存不了，就先不關。
+  left.map = true;
+  stops.push(keep({ unsaved: () => true, save: async () => {} }));
+  expect(await ask()).toEqual([false]);
+  expect(left.map).toBe(false);
+  document.querySelector("dialog")!.close();
+  for (const stop of stops) stop();
+});
+
 test("存不了的要使用者決定；說明還開著時再關一次，就是放棄", async () => {
   const stop = keep({ unsaved: () => true, save: async () => {} });
   expect(await ask()).toEqual([false]);

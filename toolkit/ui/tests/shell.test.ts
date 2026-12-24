@@ -24,11 +24,11 @@ beforeEach(() => {
 });
 afterEach(clearMocks);
 
-test("齒輪在兩個工具的頁籤左邊；程式狀態、非官方聲明都在設定裡", async () => {
+test("齒輪在三個工具的頁籤左邊；程式狀態、非官方聲明都在設定裡", async () => {
   answer({ found: { version: "98.2" } });
   await start(root());
   const titles = [...root().querySelectorAll("[role=tab]")].map((tab) => tab.textContent);
-  expect(titles).toEqual(["物品產生器", "地圖翻譯"]);
+  expect(titles).toEqual(["物品產生器", "地圖翻譯", "模組翻譯"]);
   expect(root().querySelector(".kit-top")!.firstElementChild).toBe(gear());
   expect([gear().ariaLabel, gear().classList.contains("shell-attention")]).toEqual(["設定", false]);
   expect(root().querySelector("footer")).toBeNull();
@@ -55,7 +55,7 @@ test("找不到遊戲時齒輪有驚嘆號，設定裡有原因，介面照常�
   gear().click();
   expect(box().querySelector(".kit-warning")?.textContent).toContain("找不到遊戲，請手動指定。");
   button("關閉").click();
-  expect(root().querySelectorAll("[role=tab]")).toHaveLength(2);
+  expect(root().querySelectorAll("[role=tab]")).toHaveLength(3);
 
   // 換了遊戲資料夾之後重新讀取。
   answer({ found: { version: "98.3" } });

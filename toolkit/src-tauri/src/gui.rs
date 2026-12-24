@@ -99,6 +99,7 @@ pub fn run() -> Result<(), String> {
             commands::map::get_settings,
             commands::map::change_settings,
             commands::map::pick_path,
+            commands::map::pick_files,
             commands::map::show_in_folder,
             commands::map::agent_setup,
             commands::map::agent_copied,

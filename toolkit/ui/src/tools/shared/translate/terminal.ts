@@ -1,13 +1,14 @@
 // 終端機：在 AnvilKit 裡和 Claude Code 對話，或登入。裡面只跑這兩種程式，不是一般的命令列。
 import { Channel } from "@tauri-apps/api/core";
 import "@xterm/xterm/css/xterm.css";
-import { type TerminalScreen, closeTerminal, openTerminal, resizeTerminal, writeTerminal } from "../../../api";
+import { type Kind, type TerminalScreen, closeTerminal, openTerminal, resizeTerminal, writeTerminal } from "../../../api";
 import * as kit from "../../../kit";
 
 export interface TerminalOptions {
   title: string;
   /** 放在終端機上方的說明。 */
   hint: string;
+  kind: Kind;
   login: boolean;
   model: string | null;
   allowApiKey: boolean;
@@ -114,7 +115,7 @@ export async function terminalDialog(options: TerminalOptions): Promise<void> {
     if (login) box.close();
   };
   try {
-    await openTerminal({ login: options.login, columns: terminal.cols, rows: terminal.rows, model: options.model, allowApiKey: options.allowApiKey, screen });
+    await openTerminal({ kind: options.kind, login: options.login, columns: terminal.cols, rows: terminal.rows, model: options.model, allowApiKey: options.allowApiKey, screen });
     ready = true;
     if (waiting) send("");
     // 等的時候視窗可能改過大小。

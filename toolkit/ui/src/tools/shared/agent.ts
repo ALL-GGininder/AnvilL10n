@@ -3,11 +3,12 @@ import { agentCopied, agentSetup, changeSettings, getSettings, testConnection } 
 import * as kit from "../../kit";
 import { PRIVACY } from "./privacy";
 
-export type Server = "map" | "items";
+export type Server = "map" | "mods" | "items";
 type Agent = "claude" | "antigravity" | "codex" | "desktop";
 
 const SERVERS: Record<Server, { title: string; tools: string[] }> = {
   map: { title: "地圖翻譯", tools: ["component_info", "progress", "next_batch", "submit_translations", "lookup_names"] },
+  mods: { title: "模組翻譯", tools: ["component_info", "progress", "next_batch", "submit_translations", "lookup_names"] },
   items: { title: "物品產生器", tools: ["search_items", "describe_item", "build_item", "parse_item", "build_villager", "build_spawner"] },
 };
 const AGENTS: { value: Agent; label: string }[] = [
@@ -15,6 +16,8 @@ const AGENTS: { value: Agent; label: string }[] = [
   { value: "codex", label: "Codex" }, { value: "desktop", label: "Claude Desktop" },
 ];
 const AGENT_KEY = "agent";
+/** 以前的說明只提到地圖，所以第一次連接模組翻譯時再說一次。 */
+const MODS_TOLD = "agent-mods-told";
 
 /** 要複製的設定和使用說明。寫法照各家的說明文件。 */
 export function setupFor(agent: Agent, server: Server, exe: string): { config: string; how: string; limit: string } {
@@ -50,14 +53,16 @@ export function setupFor(agent: Agent, server: Server, exe: string): { config: s
 
 /** 第一次連接前先說明文字會送到哪裡；看過就不再問。讀不到設定時當成沒看過。 */
 export async function agentDialog(first: Server): Promise<void> {
-  if ((await getSettings().catch(() => null))?.privacy_read) return openAgent(first);
+  const told = first !== "mods" || localStorage.getItem(MODS_TOLD) !== null;
+  if (told && (await getSettings().catch(() => null))?.privacy_read) return openAgent(first);
   const box: HTMLDialogElement = kit.dialog({
     title: "連接之前",
-    body: [kit.message("info", "接上 Agent 之後，地圖的文字會離開這台電腦。"), ...PRIVACY.map((line) => kit.text(line, "soft", { wrap: true }))],
+    body: [kit.message("info", `接上 Agent 之後，${first === "mods" ? "模組" : "地圖"}的文字會離開這台電腦。`), ...PRIVACY.map((line) => kit.text(line, "soft", { wrap: true }))],
     actions: [kit.button("取消", () => box.close()), kit.button("知道了，繼續", () => {
       box.close();
       // 存不了就下次再問一次。
       void changeSettings({ privacy_read: true }).catch(() => {});
+      localStorage.setItem(MODS_TOLD, "1");
       void openAgent(first);
     }, { tone: "primary" })],
   });
@@ -113,7 +118,7 @@ async function openAgent(first: Server): Promise<void> {
     body: [
       kit.row(
         kit.dropdown(AGENTS, agent, (next) => { agent = next; localStorage.setItem(AGENT_KEY, next); draw(); }, "Agent："),
-        kit.dropdown((["map", "items"] as const).map((value) => ({ value, label: SERVERS[value].title })), server, (next) => { server = next; draw(); }, "工具：")),
+        kit.dropdown((["map", "mods", "items"] as const).map((value) => ({ value, label: SERVERS[value].title })), server, (next) => { server = next; draw(); }, "工具：")),
       how, kit.scrollArea("設定", config), limit,
       kit.text("一次只接一個 Agent。同時接兩個不會弄壞譯文，但會重複翻譯，浪費額度。", "muted", { wrap: true }), said,
     ],

@@ -238,6 +238,13 @@ pub fn pick_path(window: WebviewWindow, options: PickOptions) -> Option<PathBuf>
     }
 }
 
+/// 一次選好幾個檔案；取消時是空的。
+#[tauri::command(async)]
+pub fn pick_files(window: WebviewWindow, title: String, extensions: Vec<String>) -> Vec<PathBuf> {
+    let dialog = rfd::FileDialog::new().set_parent(&window).set_title(title);
+    dialog.add_filter(extensions.join("、"), &extensions).pick_files().unwrap_or_default()
+}
+
 #[tauri::command(async)]
 pub fn show_in_folder(path: PathBuf) -> Result<(), String> {
     if !path.is_absolute() || !path.exists() {

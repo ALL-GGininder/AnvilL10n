@@ -2,7 +2,7 @@
 //
 // 能不能開始由 Rust 決定（src-tauri/src/commands/agent.rs），這裡只照它說的原因帶使用者做下一步。
 import {
-  type AgentCheck, type AgentRefusal, type AgentState, type AgentTask, agentCheck, agentState, changeSettings, startAgent, stopAgent,
+  type AgentCheck, type AgentRefusal, type AgentState, type AgentTask, type Kind, agentCheck, agentState, changeSettings, startAgent, stopAgent,
 } from "../../../api";
 import * as kit from "../../../kit";
 import { HERE } from "../privacy";
@@ -14,7 +14,8 @@ const MODELS: { value: string; label: string }[] = [
   { value: "", label: "帳號預設" }, { value: "sonnet", label: "Sonnet" }, { value: "haiku", label: "Haiku（最省額度）" }, { value: "opus", label: "Opus（最耗額度）" },
 ];
 const MODEL_KEY = "claude-model";
-const WORDS: Record<AgentTask, string> = { names: "名稱", text: "其他文字" };
+const WORDS_OF: Record<Kind, string> = { map: "地圖", mods: "模組" };
+const WORDS: Record<Kind, Record<AgentTask, string>> = { map: { names: "名稱", text: "其他文字" }, mods: { names: "常用詞", text: "其他文字" } };
 
 export type Stage = "names" | "waiting_for_person" | "text" | "done";
 
@@ -28,6 +29,7 @@ export interface ClaudeControl extends HTMLDivElement {
 }
 
 export interface ClaudeOptions {
+  kind: Kind;
   /** 專案資料夾的名稱；不是這一個的結果不在這裡說。 */
   workspace: string;
   /** 交回了譯文或停下來了，畫面可以馬上更新。 */
@@ -35,10 +37,10 @@ export interface ClaudeOptions {
 }
 
 /** 看過的結果；換了畫面再回來時，不必再說一次。 */
-let told = 0;
+const told: Record<Kind, number> = { map: 0, mods: 0 };
 
 const isRefusal = (error: unknown): error is AgentRefusal => typeof error === "object" && error !== null && "kind" in error;
-const words = (error: unknown): string => (isRefusal(error) && error.kind === "other" ? error.message : String(error));
+const said = (error: unknown): string => (isRefusal(error) && error.kind === "other" ? error.message : String(error));
 
 function say(title: string, ...body: kit.Child[]): void {
   // 不是使用者剛按出來的，正在打的字和 Enter 不能進到彈窗裡。
@@ -47,6 +49,8 @@ function say(title: string, ...body: kit.Child[]): void {
 
 export function claudeRow(options: ClaudeOptions): ClaudeControl {
   const node = kit.el("div", { className: "claude-row" }) as HTMLDivElement;
+  const { kind } = options;
+  const words = WORDS[kind];
   let stage: Stage | undefined;
   let check: AgentCheck | null = null;
   let now: AgentState | null = null;
@@ -75,7 +79,7 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
     }, { tone: "primary" });
     const box: HTMLDialogElement = kit.dialog({
       title: "在這裡翻譯之前",
-      body: [kit.message("info", "地圖的文字會離開這台電腦。"), ...HERE.map((line) => kit.text(line, "soft", { wrap: true })), said],
+      body: [kit.message("info", `${WORDS_OF[kind]}的文字會離開這台電腦。`), ...HERE.map((line) => kit.text(line, "soft", { wrap: true })), said],
       actions: [kit.button("取消", () => box.close()), go],
     });
   };
@@ -83,7 +87,7 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
     const box: HTMLDialogElement = kit.dialog({
       title: "這會另外收費",
       body: [kit.message("warning", "你的 Claude Code 用的是 API key 或其他雲端服務，會依用量另外收費，不算在訂閱裡。"),
-        kit.text("大地圖可能要翻好幾百批。可以隨時停止，已經交回的譯文都會留著。", "soft", { wrap: true })],
+        kit.text("文字很多時可能要翻好幾百批。可以隨時停止，已經交回的譯文都會留著。", "soft", { wrap: true })],
       actions: [kit.button("取消", () => box.close()), kit.button("我知道，繼續", () => { box.close(); then(); }, { tone: "primary" })],
     });
   };
@@ -105,7 +109,7 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
   const login = async () => {
     try {
       await terminalDialog({
-        title: "登入 Claude", login: true, model: null, allowApiKey: false,
+        title: "登入 Claude", kind, login: true, model: null, allowApiKey: false,
         hint: "登入由 Claude Code 處理，AnvilKit 看不到你的帳號和密碼。瀏覽器沒有自動開啟時，選取下面的網址，按 Ctrl+C 複製。",
         onEnd: () => { void look(); void poll(); },
       });
@@ -124,7 +128,7 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
         case "logged_out": check = check && { ...check, billing: null }; draw(); return void login();
       }
     }
-    say(title, kit.message("error", words(error)));
+    say(title, kit.message("error", said(error)));
   };
 
   // ---------- 開始與停止 ----------
@@ -134,7 +138,7 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
     starting = true;
     draw();
     try {
-      await startAgent(task, model || null, allowApiKey);
+      await startAgent(kind, task, model || null, allowApiKey);
       starting = false;
       await poll();
     } catch (error) {
@@ -149,7 +153,7 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
     draw();
     try {
       await terminalDialog({
-        title: "和 Claude 對話", login: false, model: model || null, allowApiKey, prompt: check?.prompt ?? "",
+        title: "和 Claude 對話", kind, login: false, model: model || null, allowApiKey, prompt: check?.prompt ?? "",
         hint: "Claude 只能用翻譯的工具，不能改你的檔案。第一次會問要不要信任資料夾：按 ↓ 選「Yes」，再按 Enter。之後按「送出翻譯指示」就開始翻。",
         onEnd: () => { void poll(); options.onChange(); },
       });
@@ -172,21 +176,22 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
   // ---------- 狀態 ----------
 
   const look = async () => {
-    check = await agentCheck().catch(() => null);
+    check = await agentCheck(kind).catch(() => null);
     if (!gone) draw();
   };
   const report = ({ last }: AgentState) => {
-    if (!last || last.serial <= told) return;
-    told = last.serial;
+    // 兩個分頁共用同一個執行，各說各的。
+    if (!last || last.kind !== kind || last.serial <= told[kind]) return;
+    told[kind] = last.serial;
     if (last.workspace !== options.workspace) return;
     const kept = last.accepted > 0 ? `這次交回 ${last.accepted} 筆，都存好了。` : "";
     const { outcome } = last;
     switch (outcome.kind) {
       case "done":
-        kit.toast(last.task === "names" ? "名稱都翻好了" : "Claude 翻完了", last.task === "names" ? "看過之後按「全部確認」，就可以翻其他文字。" : kept, 10);
+        kit.toast(last.task === "names" ? `${words.names}都翻好了` : "Claude 翻完了", last.task === "names" ? "看過之後按「全部確認」，就可以翻其他文字。" : kept, 10);
         break;
       case "stopped": kit.toast("已停止翻譯", kept); break;
-      case "back": say("要先處理名稱", kit.message("warning", `有名稱要先翻好、確認，才能繼續翻其他文字。${kept}`)); break;
+      case "back": say(`要先處理${words.names}`, kit.message("warning", `有${words.names}要先翻好、確認，才能繼續翻其他文字。${kept}`)); break;
       case "no_progress":
         say("沒有翻成", kit.message("warning", "Claude 這一輪沒有交回合格的譯文，已經停止，才不會一直用掉額度。"),
           kit.text(`可以換一個模型再試，或在「不合格」看原因、自己翻。${kept}`, "soft", { wrap: true }));
@@ -207,19 +212,22 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
       const before = now?.active;
       now = next;
       report(next);
-      if (next.active?.accepted !== before?.accepted) options.onChange();
+      if (next.active?.kind === kind && next.active.accepted !== before?.accepted) options.onChange();
       draw();
     }
-    if (busy()) timer = setTimeout(() => void poll(), POLL_MS);
+    if (taken()) timer = setTimeout(() => void poll(), POLL_MS);
   };
-  const busy = () => Boolean(now?.active) || (now?.terminal ?? null) !== null;
+  /** 正在翻這個分頁的。 */
+  const busy = () => now?.active?.kind === kind || now?.terminal?.kind === kind;
+  /** 任何一個分頁在用；同時只能有一個。 */
+  const taken = () => Boolean(now?.active) || (now?.terminal ?? null) !== null;
 
   // ---------- 畫面 ----------
 
   let drawn = "";
   const draw = () => {
-    const active = now?.active;
-    const shown = JSON.stringify([stage, check, active, now?.terminal, starting, stopping]);
+    const active = now?.active?.kind === kind ? now.active : null;
+    const shown = JSON.stringify([stage, check, now?.active, now?.terminal, starting, stopping]);
     // 內容沒變就不重畫，焦點才會留在按鈕上。
     if (shown === drawn) return;
     drawn = shown;
@@ -227,7 +235,7 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
     node.hidden = !active && (task === null || check === null);
     if (node.hidden) return;
     if (active) {
-      const what = `Claude 正在翻${WORDS[active.task]}，已交回 ${active.accepted} 筆`;
+      const what = `Claude 正在翻${words[active.task]}，已交回 ${active.accepted} 筆`;
       node.replaceChildren(kit.row(
         kit.message("info", active.retrying ? `${what}。服務忙碌，正在等待重試…` : `${what}。`), kit.spacer(),
         kit.button(stopping ? "停止中…" : "停止", stop, { disabled: stopping })));
@@ -241,10 +249,11 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
       return node.replaceChildren(kit.row(why ? kit.message("warning", why) : kit.text("想直接在這裡翻譯，要先登入 Claude。", "soft"), kit.spacer(),
         ...(why ? [kit.button("再檢查一次", look)] : []), kit.button("登入 Claude", login, { tone: "primary", disabled: starting })));
     }
-    const off = { disabled: starting || busy() };
+    const off = { disabled: starting || taken() };
+    const other = now?.active ? [kit.text("Claude 正在翻另一個分頁的，翻完或停止之後才能開始。", "soft")] : [];
     node.replaceChildren(kit.row(
-      kit.button(starting ? "正在準備…" : `翻譯${WORDS[task!]}`, () => start(task!), { tone: "primary", ...off }),
-      kit.dropdown(MODELS, model, (next) => { model = next; localStorage.setItem(MODEL_KEY, next); }, "模型："), kit.spacer(),
+      kit.button(starting ? "正在準備…" : `翻譯${words[task!]}`, () => start(task!), { tone: "primary", ...off }),
+      kit.dropdown(MODELS, model, (next) => { model = next; localStorage.setItem(MODEL_KEY, next); }, "模型："), ...other, kit.spacer(),
       kit.button("和 Claude 對話", () => talk(), off)));
   };
 
@@ -260,7 +269,7 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
       if (gone) return;
       gone = true;
       clearTimeout(timer);
-      if (now?.active || starting) void stopAgent().catch(() => {});
+      if (now?.active?.kind === kind || starting) void stopAgent().catch(() => {});
       for (const box of document.querySelectorAll<HTMLDialogElement>(".claude-terminal-box")) box.close();
     },
   }) as ClaudeControl;

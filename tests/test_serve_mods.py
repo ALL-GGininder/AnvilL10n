@@ -57,13 +57,18 @@ def test_the_whole_way_from_folder_to_pack(tmp_path):
     async def scenario(user, helper):
         assert (await helper.error("progress")).startswith("請先在工具包的「模組翻譯」選一個專案")
         seen = await user.result("inspect_mods", paths=[str(folder)])
+        versions = seen.pop("versions")
+        assert (versions[0], versions[-1], len(versions)) == ("26.4.1", "1.17", 36)
         assert seen == {"version": None, "name": "My Pack", "jars": 2, "mods": 2, "missing": 29}
         name = await bring(user, folder)
         assert (await user("progress"))["counts"]["total"] == 0
         assert (await helper("next_batch"))["items"] == []
 
+        # 先看會有幾筆、幾批，不改變任何東西；真的勾選之後，數字相同。
+        seen = await user("choose_mods", ids=["alpha"], preview=True)
+        assert (await user("progress"))["counts"]["total"] == 0
         chosen = await user("choose_mods", ids=["alpha"])
-        assert chosen == {"chosen": 1, "missing": 25, "new_terms": 2, "batches": 2}
+        assert chosen == seen == {"chosen": ["alpha"], "missing": 25, "new_terms": 2, "batches": 2}
         now = await user("progress")
         assert (now["stage"], now["names"], now["counts"]["total"], now["estimate"]) == ("names", {"total": 2, "confirmed": 0}, 25, 2)
         # 常用詞沒確認之前，不會發出其他文字。
@@ -110,7 +115,8 @@ def test_only_what_is_new_is_sent_after_adding_a_mod(tmp_path):
         assert len(first) == 25
         issued = (tmp_path / "mods" / name / "l10n/progress.json").read_bytes()
         (folder / "mods/beta.jar").write_bytes(beta)
-        assert (await user("list_mods"))["outdated"] is True
+        source = await user("mods_source")
+        assert (source["paths"], source["version"], source["outdated"]) == ([str(folder)], "1.20.1", True)
         result = await user.result("reload_mods")
         assert (result["added"], result["changed"], result["removed"]) == (4, 0, 0)
         # 重新讀取、建立資源包、匯出表格都不算「已發出」。

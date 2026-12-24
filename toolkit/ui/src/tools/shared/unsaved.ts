@@ -10,22 +10,24 @@ export interface Keeper {
   /** 能存的都存好；要使用者決定的會留著。 */
   save(): Promise<void>;
 }
-let keeper: Keeper | null = null;
+/** 每個分頁各登記自己的，藏起來的分頁也可能有打到一半的字。 */
+const keepers = new Set<Keeper>();
+const unsaved = () => [...keepers].some((keeper) => keeper.unsaved());
 
-/** 登記目前的畫面，回傳取消登記的函式。 */
+/** 登記一個畫面，回傳取消登記的函式。 */
 export function keep(next: Keeper): () => void {
-  keeper = next;
-  return () => { if (keeper === next) keeper = null; };
+  keepers.add(next);
+  return () => keepers.delete(next);
 }
 
 export function guardWindow(): void {
   /** 已經說明過，還開著；這時再按一次關閉，就是真的不要了。 */
   let warned: HTMLDialogElement | null = null;
   const closing = async () => {
-    if (warned || !keeper?.unsaved()) return answerClose(true);
+    if (warned || !unsaved()) return answerClose(true);
     await answerClose(false);
-    await keeper.save();
-    if (!keeper?.unsaved()) return answerClose(true);
+    await Promise.all([...keepers].filter((keeper) => keeper.unsaved()).map((keeper) => keeper.save()));
+    if (!unsaved()) return answerClose(true);
     warned = dialog({
       title: "還有譯文沒有存檔", calm: true,
       body: [message("warning", "請先決定要不要保留，再關閉視窗。直接關閉的話，沒存檔的字會不見。")],
@@ -38,5 +40,5 @@ export function guardWindow(): void {
   addEventListener("keydown", (event) => {
     if (event.key === "F5" || (event.ctrlKey && event.code === "KeyR")) event.preventDefault();
   }, true);
-  addEventListener("beforeunload", (event) => { if (keeper?.unsaved()) event.preventDefault(); });
+  addEventListener("beforeunload", (event) => { if (unsaved()) event.preventDefault(); });
 }

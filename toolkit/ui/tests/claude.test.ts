@@ -26,7 +26,7 @@ vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
 const IDLE: AgentState = { active: null, last: null, terminal: null };
 const running = shared.running as AgentState;
 const report = (serial: number, outcome: object, more: object = {}): AgentState =>
-  ({ ...IDLE, last: { ...(shared.done as AgentState).last!, serial, workspace: "first", outcome, ...more } as AgentState["last"] });
+  ({ ...IDLE, last: { ...(shared.done as AgentState).last!, serial, kind: "map", workspace: "first", outcome, ...more } as AgentState["last"] });
 
 let calls: { command: string; args: any }[];
 let check: AgentCheck;
@@ -61,7 +61,7 @@ afterEach(() => {
 const wait = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 const changed = vi.fn();
 const show = async (stage: Parameters<ClaudeControl["setStage"]>[0] = "names") => {
-  row = claudeRow({ workspace: "first", onChange: changed });
+  row = claudeRow({ kind: "map", workspace: "first", onChange: changed });
   document.body.append(row);
   row.setStage(stage);
   await wait(5);
@@ -98,7 +98,7 @@ test("第一次先說明文字送到哪裡：記下來才開始，記不下來�
   button("知道了，繼續").click();
   await wait();
   expect(box()).toBeUndefined();
-  expect(called("agent_start").at(-1)!.args).toEqual({ task: "names", model: null, allowApiKey: false });
+  expect(called("agent_start").at(-1)!.args).toEqual({ kind: "map", task: "names", model: null, allowApiKey: false });
 });
 
 test("另外收費時要先同意；取消就不開始", async () => {
@@ -115,7 +115,7 @@ test("另外收費時要先同意；取消就不開始", async () => {
   await wait();
   button("我知道，繼續").click();
   await wait();
-  expect(called("agent_start").at(-1)!.args).toEqual({ task: "text", model: null, allowApiKey: true });
+  expect(called("agent_start").at(-1)!.args).toEqual({ kind: "map", task: "text", model: null, allowApiKey: true });
 });
 
 test("沒有安裝：說明去哪裡裝，再檢查一次就好；不能開始的其他原因照樣說明", async () => {

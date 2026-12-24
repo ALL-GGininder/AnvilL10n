@@ -3,16 +3,11 @@ import { type Settings, changeSettings, getSettings, pickPath } from "../../api"
 import * as kit from "../../kit";
 import { pickGame, useGame } from "../shared/game";
 import { reason } from "../shared/translate/component";
-import { failed, runningJob } from "../shared/translate/dialogs";
-
-type Font = Settings["table_font"];
-let font: Font = "system";
-export const tableFont = (): Font => font;
-/** 進入表格前先讀好；讀不到就用系統字型。 */
-export const loadFont = async (): Promise<void> => { font = (await getSettings().catch(() => null))?.table_font ?? font; };
+import type { Desk } from "../shared/translate/dialogs";
+import { type Font, rememberFont } from "../shared/translate/font";
 
 /** `onMove` 在換了地圖資料夾後呼叫。 */
-export async function settingsDialog(onMove: () => void, onFont: (font: Font) => void = () => {}): Promise<void> {
+export async function settingsDialog(desk: Desk, onMove: () => void, onFont: (font: Font) => void = () => {}): Promise<void> {
   try {
     const now = await getSettings();
     const place = kit.text(now.workspaces, "soft", { wrap: true });
@@ -47,7 +42,7 @@ export async function settingsDialog(onMove: () => void, onFont: (font: Font) =>
         kit.text("地圖存放在", "muted"), place,
         kit.button("換地圖資料夾", () => attempt(async () => {
           // 換資料夾要重新啟動元件，做到一半的工作會中斷。
-          const job = runningJob();
+          const job = desk.runningJob();
           if (job) throw new Error(`「${job}」還在進行，現在換資料夾會讓它中斷。請等它完成再換。`);
           const folder = await pickPath({ kind: "folder", title: "選擇存放地圖的資料夾" });
           if (folder === null) return null;
@@ -62,7 +57,7 @@ export async function settingsDialog(onMove: () => void, onFont: (font: Font) =>
           return "已更換，圖示與譯名改從這裡讀取。";
         })), automatic, said,
         kit.dropdown([{ value: "system", label: "系統字型" }, { value: "game", label: "遊戲字型" }], now.table_font, (next) => {
-          font = next;
+          rememberFont(next);
           save({ table_font: next });
           onFont(next);
         }, "譯文表格："),
@@ -70,6 +65,6 @@ export async function settingsDialog(onMove: () => void, onFont: (font: Font) =>
       actions: [kit.button("關閉", () => box.close())],
     });
   } catch (error) {
-    failed("不能開啟設定", error);
+    desk.failed("不能開啟設定", error);
   }
 }

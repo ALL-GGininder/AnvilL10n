@@ -184,13 +184,18 @@ def test_choosing(tmp_path):
     def pending():
         return {space for r in records.load(path) if r.status == records.PENDING for space in projects.spaces(r)}
 
-    assert ModProject(path).choose(None, top=1) == {"chosen": 1, "missing": 5, "new_terms": 0}
+    before = {file: file.read_bytes() for file in (path / "l10n").iterdir()}
+    seen = ModProject(path).choose(None, top=1, preview=True)
+    assert {file: file.read_bytes() for file in (path / "l10n").iterdir()} == before
+    assert ModProject(path).choose(None, top=1) == seen
+    assert (len(seen["chosen"]), seen["missing"], seen["new_terms"]) == (1, 5, 0)
     assert pending() == {"gearbox"}
     ModProject(path).choose(None, ["bolts", "lampworks"])
     assert pending() == {"bolts", "lampworks"}
     # 還是英文的，勾選之後才列入。
-    assert ModProject(path).choose(None, every=True)["chosen"] == 3
-    assert ModProject(path).choose(None, every=True, include_same=True) == {"chosen": 4, "missing": 12, "new_terms": 0}
+    assert len(ModProject(path).choose(None, every=True)["chosen"]) == 3
+    seen = ModProject(path).choose(None, every=True, include_same=True)
+    assert (len(seen["chosen"]), seen["missing"], seen["new_terms"]) == (4, 12, 0)
     assert "copied" in pending()
     ModProject(path).choose(None, [], include_same=False)
     assert pending() == set()

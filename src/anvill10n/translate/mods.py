@@ -278,9 +278,9 @@ class ModProject(Progress):
 
     def choose(
         self, official: OfficialTerms | None, ids: Collection[str] | None = None, top: int | None = None,
-        every: bool = False, include_same: bool | None = None,
+        every: bool = False, include_same: bool | None = None, preview: bool = False,
     ) -> dict:  # fmt: skip
-        """換成勾選這些模組。已經翻好的都留著，取消勾選也一樣。"""
+        """換成勾選這些模組。已經翻好的都留著，取消勾選也一樣。preview 是只算結果，不存檔。"""
         if include_same is not None:
             self.include_same = include_same
         if every:
@@ -297,8 +297,10 @@ class ModProject(Progress):
         self.mods = [mod | {"chosen": mod["id"] in wanted} for mod in self.mods]
         self._apply_choice()
         added = self._find_terms(official)
-        self._store()
-        return {"chosen": len(wanted), "missing": self.pending_texts, "new_terms": added}
+        self.apply_names()
+        if not preview:
+            self._store()
+        return {"chosen": sorted(wanted), "missing": self.pending_texts, "new_terms": added}
 
     def _wanting(self, mod: dict) -> int:
         return mod["missing"] + (mod["same"] if self.include_same else 0)
