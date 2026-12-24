@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
 
-use anvilkit_component::{HOME_ENV, Home};
+use anvilkit_component::{HOME_ENV, Home, LOCK};
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
 use rmcp::service::{RoleClient, RunningService};
@@ -273,7 +273,7 @@ fn forward(exe: &Path) -> Outcome {
         ensure!(names == ["component_info", "echo"], "工具清單不是子程序的：{names:?}");
 
         let info = call(&client, "component_info", json!({})).await?.structured_content.unwrap_or_default();
-        ensure!(info["version"] == "1.0.0+forward" && info["mode"] == "agent", "回覆不對：{info}");
+        ensure!(info["version"] == format!("{}+forward", LOCK.version) && info["mode"] == "agent", "回覆不對：{info}");
         let pid = info["pid"].as_u64().ok_or("沒有 pid")? as u32;
 
         let echoed = call(&client, "echo", json!({"text": SAMPLE})).await?;
@@ -302,7 +302,7 @@ fn not_installed(exe: &Path) -> Outcome {
         // 使用者這時安裝好元件，不必重新連線就能用。
         fake::install(&sandbox.home(), "later")?;
         let info = call(&client, "component_info", json!({})).await?.structured_content.unwrap_or_default();
-        ensure!(info["version"] == "1.0.0+later", "安裝後仍不能用：{info}");
+        ensure!(info["version"] == format!("{}+later", LOCK.version), "安裝後仍不能用：{info}");
         client.cancel().await?;
         Ok(format!("「{}」；安裝後同一個連線就能用", text_of(&reply)))
     })
