@@ -17,7 +17,7 @@ use crate::syntax::snbt::{Node, Reader, SnbtError, Value};
 use crate::syntax::text::{self, Read};
 
 /// 遊戲執行時才有意義的資料。複製 `data get` 的結果時會一起出現，寫回指令沒有用，有的還會出錯。
-const RUNTIME: [&str; 48] = [
+const RUNTIME: [&str; 40] = [
     "Pos",
     "Motion",
     "UUID",
@@ -31,7 +31,6 @@ const RUNTIME: [&str; 48] = [
     "HurtByTimestamp",
     "DeathTime",
     "FallFlying",
-    "AbsorptionAmount",
     "Brain",
     "Gossips",
     "FoodLevel",
@@ -41,18 +40,11 @@ const RUNTIME: [&str; 48] = [
     "LastGossipDecay",
     "AssignProfessionWhenSpawned",
     "VillagerDataFinalized",
-    "ForcedAge",
-    "AgeLocked",
-    "LeftHanded",
-    "CanPickUpLoot",
-    "DespawnDelay",
     "Leash",
     "leash",
-    "HasVisualFire",
     "DrownedConversionTime",
     "InWaterTime",
     "StrayConversionTime",
-    "CanBreakDoors",
     "WorldUUIDLeast",
     "WorldUUIDMost",
     "SleepingX",
@@ -67,6 +59,20 @@ const RUNTIME: [&str; 48] = [
     "home_radius",
     "home_pos",
 ];
+
+/// 每個生物都有，平常是 0；不是 0 時多半是刻意設定的，要留著。
+const USUALLY_ZERO: [&str; 8] = [
+    "AbsorptionAmount",
+    "ForcedAge",
+    "AgeLocked",
+    "LeftHanded",
+    "CanPickUpLoot",
+    "DespawnDelay",
+    "HasVisualFire",
+    "CanBreakDoors",
+];
+/// 村民的等級；更高的和 5 相同，不會再升級。
+const MAX_LEVEL: u32 = 5;
 
 pub(crate) fn villager(command: &str, version: &str) -> Result<ParsedEntity<Villager>, ParseError> {
     let mut parser = Parser::new(command, version)?;
@@ -250,6 +256,18 @@ impl<'a> Parser<'a> {
         for key in item.extra.keys().filter(|key| *key != component) {
             self.note("", "ignored", format!("物品上的「{key}」和這裡無關，已略過。"));
         }
+        let own = [
+            (item.count != 1, "數量"),
+            (item.custom_name.is_some(), "名稱"),
+            (!item.lore.is_empty(), "敘述"),
+            (!item.enchantments.is_empty(), "附魔"),
+            (item.glint.is_some(), "光澤"),
+        ];
+        let own: Vec<&str> = own.into_iter().filter(|(set, _)| *set).map(|(_, label)| label).collect();
+        if !own.is_empty() {
+            let message = format!("物品本身的{}已略過，這裡只讀它裡面的設定。", own.join("、"));
+            self.note("", "ignored", message);
+        }
         let nbt = match item.extra.get(component).and_then(Option::as_ref) {
             Some(raw) => {
                 // 元件的內容是原文的一段，找得到才能指出錯誤的位置。
@@ -368,7 +386,7 @@ impl<'a> Parser<'a> {
     }
 
     fn keep(&mut self, key: &str, node: &Node, extra: &mut Extra) {
-        if RUNTIME.contains(&key) {
+        if RUNTIME.contains(&key) || (USUALLY_ZERO.contains(&key) && node.number() == Some(0.0)) {
             self.skipped = true;
         } else {
             extra.insert(key.into(), self.raw(node));
@@ -407,7 +425,14 @@ impl<'a> Parser<'a> {
                                 out.profession = self.known(Kind::Profession, value).filter(|id| id != "none");
                             }
                             "type" => out.biome = self.known(Kind::Biome, value),
-                            "level" => out.level = self.whole(value, 1).unwrap_or(1),
+                            "level" => {
+                                let level = self.whole(value, 1).unwrap_or(1);
+                                out.level = level.min(MAX_LEVEL);
+                                if level > MAX_LEVEL {
+                                    let message = format!("村民最高 {MAX_LEVEL} 級，已經把 {level} 改成 {MAX_LEVEL}。");
+                                    self.note("level", "ignored", message);
+                                }
+                            }
                             _ => self.note("profession", "ignored", format!("VillagerData 的「{key}」已略過。")),
                         }
                     }
@@ -501,6 +526,19 @@ impl<'a> Parser<'a> {
                     out.mobs.extend(mob);
                 }
                 None => self.issue(entry.start, format!("第 {} 種生物少了 data。", at + 1)),
+            }
+        }
+        if let (Some(data), false) = (first, potentials.is_empty()) {
+            // 平常是清單裡的一種；自己寫的指令才會另外指定第一次生成什麼。只比對，不重複記下問題。
+            let (issues, notes) = (self.issues.len(), self.notes.len());
+            let next = self.data(data, 1, 0, &mut Vec::new());
+            self.issues.truncate(issues);
+            self.notes.truncate(notes);
+            if let Some(next) = next
+                && !out.mobs.iter().any(|mob| Mob { weight: 1, ..mob.clone() } == next)
+            {
+                let message = format!("第一次會生成的「{}」不在清單裡，已略過；之後只會生成清單裡的生物。", next.id);
+                self.note("mobs", "ignored", message);
             }
         }
         if let [only] = out.mobs.as_mut_slice() {

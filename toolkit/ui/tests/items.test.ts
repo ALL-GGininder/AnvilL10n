@@ -561,6 +561,28 @@ test("屬性彈窗：不是數字時停用「套用」並說明，做完後焦�
   expect(document.activeElement!.textContent).toContain("+8");
 });
 
+test("新增同一個元件時先說，不會蓋掉原來的；帶不帶 minecraft: 都算同一個", async () => {
+  const { body } = mount();
+  await vi.waitFor(() => expect(button("新增元件")).toBeDefined());
+  const fields = () => [...document.querySelectorAll<HTMLInputElement>("dialog input:not([type=checkbox]), dialog textarea")];
+  const add = (id: string, content: string) => {
+    [...body.querySelectorAll("button")].find((b) => b.textContent === "新增元件")!.click();
+    type(fields()[0], id);
+    type(fields()[1], content);
+  };
+  add("custom_data", "{a:1}");
+  button("套用").click();
+  for (const same of ["custom_data", "minecraft:custom_data"]) {
+    add(same, "{b:2}");
+    expect([same, button("套用").disabled]).toEqual([same, true]);
+    button("取消").click();
+  }
+  // 改原來那一項仍然可以。
+  [...body.querySelectorAll<HTMLElement>(".kit-entry")].find((b) => b.textContent!.startsWith("custom_data"))!.click();
+  type(fields()[1], "{c:3}");
+  expect(button("套用").disabled).toBe(false);
+});
+
 test("附魔的訊息用譯名；有設定被省略的提醒排在前面", () => {
   const warnings = [
     { field: "enchantments.sharpness", code: "over_native_max", message: "太高" },

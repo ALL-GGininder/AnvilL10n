@@ -197,8 +197,12 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
       change({ extra: next });
       redraw(extra, opened, drawExtra);
     };
+    const said = kit.el("div");
     const check = () => {
-      ok.disabled = key.trim() === "" || (!removed && raw.trim() === "");
+      const name = short(key.trim());
+      const taken = name !== short(id) && Object.keys(item().extra ?? {}).some((other) => short(other) === name);
+      said.replaceChildren(...(taken ? [kit.message("error", `已經有「${name}」了。請改原來那一項，或換別的元件。`)] : []));
+      ok.disabled = taken || key.trim() === "" || (!removed && raw.trim() === "");
       content.hidden = removed;
     };
     const ok = kit.button("套用", () => finish(true), { tone: "primary" });
@@ -206,7 +210,7 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
     const box: HTMLDialogElement = kit.dialog({
       title: id === "" ? "新增元件" : short(id),
       body: [
-        kit.field("元件 ID", kit.textField(key, (typed) => { key = typed; check(); }, { placeholder: "例如 potion_contents" })), content,
+        kit.field("元件 ID", kit.textField(key, (typed) => { key = typed; check(); }, { placeholder: "例如 potion_contents" })), said, content,
         kit.checkbox("移除物品原本的這個元件", removed, (on) => { removed = on; check(); }),
         kit.text("內容照原文輸出，不核對欄位。", "muted", { wrap: true })],
       actions: [...(id === "" ? [] : [kit.button("移除", () => finish(false))]), kit.button("取消", () => box.close()), ok],

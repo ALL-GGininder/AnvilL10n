@@ -7,6 +7,8 @@ import { spawnerPage } from "./entities/spawner";
 import { villagerPage } from "./entities/villager";
 
 const VERSION_KEY = "items-version";
+/** Windows 預設的連點間隔。 */
+const DOUBLE_CLICK_MS = 500;
 
 export const items: kit.Tab = {
   id: "items",
@@ -24,6 +26,19 @@ async function start(panel: HTMLElement): Promise<void> {
   const pages = new Map<Kind, Page>();
   let now: Kind = "item";
 
+  // 連點兩下換畫面時，第二下會落在新畫面同一個位置的按鈕上，要擋下。
+  let [switched, x, y, blocked] = [-Infinity, NaN, NaN, false];
+  panel.addEventListener("pointerdown", (event) => {
+    blocked = event.timeStamp - switched < DOUBLE_CLICK_MS && Math.hypot(event.clientX - x, event.clientY - y) < 4;
+    [x, y] = [event.clientX, event.clientY];
+    if (blocked) event.stopPropagation();
+  }, true);
+  panel.addEventListener("click", (event) => {
+    // `detail` 是 0 的是用鍵盤按的。
+    if (blocked && event.detail > 0) event.stopPropagation();
+    blocked = false;
+  }, true);
+
   const reload = () => pages.forEach((page) => page.reload());
   const show = (kind: Kind) => {
     // 第一次切過去才準備。
@@ -33,6 +48,7 @@ async function start(panel: HTMLElement): Promise<void> {
       panel.append(page.node);
     }
     now = kind;
+    switched = performance.now();
     pages.forEach((page, other) => { page.node.hidden = other !== kind; });
     // 原來的按鈕已經看不到了，焦點要跟過去，才能繼續用鍵盤操作。
     pages.get(kind)!.focus();

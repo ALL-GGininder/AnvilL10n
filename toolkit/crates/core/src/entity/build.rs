@@ -616,8 +616,12 @@ impl Builder {
         if effect.level == 0 || effect.level > MAX_EFFECT_LEVEL {
             self.error(format!("{path}.level"), format!("等級要在 1～{MAX_EFFECT_LEVEL} 之間。"));
         }
-        if effect.duration.is_some_and(|ticks| ticks == 0 || ticks > UNLIMITED) {
-            self.error(format!("{path}.duration"), "時間要大於 0；不填是永久。");
+        match effect.duration {
+            Some(0) => self.error(format!("{path}.duration"), "時間要大於 0；不填是永久。"),
+            Some(ticks) if ticks > UNLIMITED => {
+                self.error(format!("{path}.duration"), format!("時間太長，最多 {} 秒；不填是永久。", UNLIMITED / 20));
+            }
+            _ => {}
         }
         if !self.known_or_skipped(Kind::Effect, id, &format!("{path}.id")) {
             return None;

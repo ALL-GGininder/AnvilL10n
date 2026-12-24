@@ -13,6 +13,8 @@ const TICKS = 20;
 const NATIVE = { delay: 20, min_delay: 200, max_delay: 800, count: 4, range: 4, max_nearby: 6, player_range: 16 };
 /** 原版掉落裝備的機率（%）。 */
 const DROP = 8.5;
+/** 狀態效果最長幾秒。 */
+const LONGEST = Math.floor(2_147_483_647 / TICKS);
 const MAX_LIGHT = 15;
 
 const first = (): Spawner => ({ mobs: [{ id: "zombie" }] });
@@ -74,6 +76,8 @@ function view(editor: Editor<Spawner>): View {
     kit.field("天空的光（最低～最高）", kit.columns(limits.sky_min, limits.sky_max)));
   const lightNote = kit.el("div");
   const drawLight = () => {
+    // 欄位藏起來之後，打錯的內容不能繼續擋住指令。
+    fields.clear("light.");
     const { light } = read();
     const now: Lighting = !light ? "native" : Object.values(light).some((v) => v !== undefined) ? "own" : "any";
     lighting.setValue(now);
@@ -178,9 +182,10 @@ function view(editor: Editor<Spawner>): View {
     const weapon = things.mob(now().id).weapon;
     const bare = weapon !== undefined && !now().equipment?.mainhand && Object.keys(cleanMob(now())).some((key) => key !== "id" && key !== "weight");
     hand.hidden = !bare;
-    if (bare) hand.replaceChildren(kit.button(`主手拿${things.item(weapon).name}`, () => { wear("mainhand", { id: weapon }); }));
+    if (bare) hand.replaceChildren(kit.button(`主手拿${things.item(weapon).name}`, () => wear("mainhand", { id: weapon }, now().drop_chances?.mainhand)));
   };
-  const wear = (slot: EquipSlot, item: Item | null, chance = now().drop_chances?.[slot]) => {
+  /** `chance` 沒有時照原版的機率。 */
+  const wear = (slot: EquipSlot, item: Item | null, chance: number | undefined) => {
     const { [slot]: _, ...worn } = now().equipment ?? {};
     const { [slot]: __, ...chances } = now().drop_chances ?? {};
     set({ equipment: item ? { ...worn, [slot]: item } : worn, drop_chances: item && chance !== undefined ? { ...chances, [slot]: chance } : chances });
@@ -216,7 +221,8 @@ function view(editor: Editor<Spawner>): View {
     };
     const ok = kit.button("套用", () => finish(item!), { tone: "primary" });
     const more = kit.button("名稱、附魔等設定", () => {
-      box.close();
+      // 先套用選好的物品和機率；在那邊按取消，只是不要那邊的設定。
+      finish(item!);
       editor.edit(item!, `「${things.mob(now().id).name}」的${label}`, (done) => wear(slot, done, chance));
     });
     const box: HTMLDialogElement = kit.dialog({
@@ -261,7 +267,7 @@ function view(editor: Editor<Spawner>): View {
       next = { ...next, level: value };
     }, { label: "等級", min: 1, max: 256, placeholder: "1", buttons: true, onBroken: () => check("level", true, level, "只能填數字。") });
     const time = kit.numberField(next.duration === undefined ? undefined : round(next.duration / TICKS), (value) => {
-      check("time", value !== undefined && value <= 0, time, "要大於 0；清空是永久。");
+      check("time", value !== undefined && (value <= 0 || value > LONGEST), time, value! > 0 ? `最多 ${LONGEST} 秒；清空是永久。` : "要大於 0；清空是永久。");
       next = { ...next, duration: value === undefined ? undefined : Math.max(1, Math.round(value * TICKS)) };
     }, { label: "持續幾秒", min: 1, placeholder: "永久", onBroken: () => check("time", true, time, "只能填數字。") });
     const box: HTMLDialogElement = kit.dialog({
