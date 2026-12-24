@@ -39,7 +39,7 @@
 
 **結果**：client jar 內含 `net.minecraft.server.Main`，搭配版本描述檔列出的函式庫與啟動器附的 Java，可以啟動。1.17.1、1.19.3、1.21.4、1.21.8 都執行到 EULA 提示後正常結束（exit 0），遊戲資料夾沒有被修改。不需要另外下載 `server.jar`。
 
-指令由 `src/anvill10n/server.py` 的 `server_command()` 組出。
+指令由 `src/anvill10n/server/process.py` 的 `server_command()` 組出。
 
 **限制**：
 

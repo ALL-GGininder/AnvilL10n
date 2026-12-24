@@ -20,7 +20,7 @@
 ## 先問過使用者
 
 - 推送、開 PR、合併、發佈。
-- 更換或刪除已經發佈的檔案。已發佈的主程式會從固定的網址下載元件，並核對 SHA-256，換掉或刪掉就裝不起來。**主程式 v1.0.0、v1.2.0、v2.0.0 都從 `v1.0.0` 的發佈頁下載元件，那一頁不能刪。**v2.0.1 從 `component-v1.0.1` 下載。
+- 更換或刪除已經發佈的檔案。已發佈的主程式會從固定的網址下載元件，並核對 SHA-256，換掉或刪掉就裝不起來。**主程式 v1.0.0、v1.2.0、v2.0.0 都從 `v1.0.0` 的發佈頁下載元件，那一頁不能刪。**v2.0.1 從 `component-v1.0.1` 下載，v2.1.0 從 `component-v1.1.0` 下載。
 - Minecraft EULA 只能由使用者自己閱讀並同意。不要代為建立或修改 `eula.txt`，沒有同意就不要啟動伺服器。
 - 把地圖文字送到任何外部的模型或服務。
 
@@ -40,6 +40,9 @@ export PATH="$HOME/.cargo/bin:/d/anvilkit-tools/mingw64/bin:$PATH"
 | `component.lock.json` | `npm run check:lock` 和 `cargo test --locked -p anvilkit-component` |
 
 - **不要直接跑 `cargo fmt --all`**：`main` 上有一批還沒排版的程式，會混進無關的修改。只檢查自己改的檔案：`rustfmt --edition 2024 --check --config-path . <檔案>`。
+- Python 元件的資料夾有固定的先後順序，只能用前面的（[docs/開發.md](docs/開發.md#資料夾)）。`tests/test_structure.py` 會檢查，不要為了通過而增加例外。
+- `monkeypatch` 要改**讀取那個名稱的模組**。改錯地方不會有錯誤，測試卻什麼都沒有驗證到。
+- 只整理 Python 元件的程式時，用 `tools/bench.py` 的 `fingerprint` 和 `compare` 確認輸出完全相同。
 - `toolkit/ui/src/api.ts` 的型別要和 Rust 一致，跟著一起改。
 - 不要為了通過測試而放寬斷言或跳過。沒有驗證的項目要照實寫進說明文件，例如「推定」「還沒有進遊戲驗收」。
 
