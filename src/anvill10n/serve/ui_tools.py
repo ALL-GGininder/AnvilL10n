@@ -187,7 +187,8 @@ def add_ui_tools(tool, service: Service) -> None:
         """
         target = _absolute(path)
         if not apply:
-            return table.import_table(service.read(workspace), target, False, keep_simplified or ())
+            current = Progress(service.selected(workspace))  # 預覽也會改動內容，只是不存檔，所以不能用 read
+            return table.import_table(current, target, False, keep_simplified or ())
         return service.change(lambda current: table.import_table(current, target, True, keep_simplified or ()), workspace)
 
     @tool

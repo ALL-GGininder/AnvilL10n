@@ -15,6 +15,7 @@ from anvill10n.common.game import MinecraftNotFound
 from anvill10n.extract import players
 from anvill10n.profiles import UnsupportedVersion
 from anvill10n.translate.progress import Progress
+from anvill10n.translate.reading import Reading, contents_key
 
 NAME = "anvill10n"
 PROTOCOL = 1
@@ -66,6 +67,8 @@ class Service:
     jobs: dict[str, Job] = field(default_factory=dict)
     starting: threading.Lock = field(default_factory=threading.Lock)
     closing: threading.Event = field(default_factory=threading.Event)
+    reading: threading.Lock = field(default_factory=threading.Lock)
+    latest: tuple[tuple, Reading] | None = None  # 上次查詢讀到的內容，以及當時檔案的樣子
 
     def __post_init__(self) -> None:
         self.root = self.root.resolve()
@@ -115,9 +118,23 @@ class Service:
         """讀取成品時使用。"""
         return workspaces.build_lock(path, WAIT, self.closing.is_set)
 
-    def read(self, expected: str | None = None) -> Progress:
-        """只查詢時不用等別人；檔案都是整份替換，讀到的一定完整。"""
-        return Progress(self.selected(expected))
+    def read(self, expected: str | None = None) -> Reading:
+        """只查詢時不用等別人；檔案都是整份替換，讀到的一定完整。
+
+        大地圖重讀一次要 0.3 秒，而介面每秒都會查詢，所以檔案沒有改變時用上次讀好的。同一份會給
+        好幾個呼叫使用，不能修改；要修改時用 change，或自己建立 Progress。
+        """
+        path = self.selected(expected)
+        with self.reading:
+            key = contents_key(path)
+            if key is not None and self.latest and self.latest[0] == key:
+                return self.latest[1]
+            self.latest = None
+            current = Reading(path)
+            current.names  # 先整理好，之後就不會再改變
+            if key is not None and contents_key(path) == key:  # 讀的時候有人寫入，就不留下
+                self.latest = key, current
+            return current
 
     def change(self, action: Callable[[Progress], dict], expected: str | None = None) -> dict:
         path = self.selected(expected)

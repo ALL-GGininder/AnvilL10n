@@ -28,7 +28,7 @@ from anvill10n.textcomp.markup import visible_text
 from anvill10n.translate import table
 from anvill10n.translate.names import dumps, version_of
 from anvill10n.translate.progress import MAX_ISSUED, MAX_REJECTED, Progress
-from anvill10n.translate.reading import MAX_CHARS
+from anvill10n.translate.reading import MAX_CHARS, Reading
 from anvill10n.translate.state import STATE, load_state, save_state
 from anvill10n.workspace import read_build, records
 from anvill10n.workspace.records import AGENT, NAME_KINDS, PERSON
@@ -1176,7 +1176,7 @@ def test_messages_do_not_reveal_local_paths(error, expected, root, monkeypatch):
     def broken(self):
         raise error(f"cannot open {root / 'demo'}")
 
-    monkeypatch.setattr(Progress, "summary", broken)
+    monkeypatch.setattr(Reading, "summary", broken)
 
     async def scenario(call):
         message = await call.error("progress")

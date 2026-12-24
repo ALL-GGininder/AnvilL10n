@@ -2,9 +2,11 @@
 
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
+from functools import cached_property
 from pathlib import Path
 
 from anvill10n.common.errors import WorkspaceError
+from anvill10n.common.files import read_shared
 from anvill10n.textcomp.markup import visible_text
 from anvill10n.translate import glossary, guardrail
 from anvill10n.translate.names import (
@@ -24,7 +26,7 @@ from anvill10n.translate.names import (
     status_of,
     version_of,
 )
-from anvill10n.translate.state import load_state
+from anvill10n.translate.state import STATE, load_state
 from anvill10n.workspace import records
 from anvill10n.workspace.records import NAME_KINDS, SHARED_KINDS, Record
 
@@ -45,7 +47,7 @@ class Reading:
         self.terms = {term.source: term for term in glossary.load(workspace)}
         self.state = load_state(workspace)
 
-    @property
+    @cached_property
     def names(self) -> dict[str, Name]:
         return names_in(self.found, self.terms)
 
@@ -176,6 +178,33 @@ class Reading:
                 known[name.source] = {"source": name.source, "target": name.target, "confirmed": name.confirmed}
         found = [item for item in known.values() if _matches(query, item["source"], item["target"])]
         return {"names": list(_within(found[: max(1, limit)], MAX_CHARS - 20))}
+
+
+def contents_key(workspace: Path) -> tuple | None:
+    """Reading 會讀的檔案目前的樣子；和上次相同時，讀出來的內容也相同。無法確定時是 None。
+
+    存檔時 strings.jsonl 或名稱表有改變，版本編號就會加 1；直接修改檔案時看得出時間或大小不同。
+    progress.json 改變時版本編號不變，所以比對內容，它很小。
+    """
+
+    def content(name: str) -> bytes | None:
+        path = workspace / name
+        return read_shared(path) if path.exists() else None
+
+    def appearance(name: str) -> tuple[int, int] | None:
+        try:
+            found = (workspace / name).stat()
+        except FileNotFoundError:
+            return None
+        return found.st_mtime_ns, found.st_size
+
+    try:
+        return (
+            workspace, content(records.REVISION), appearance(records.STRINGS), appearance(glossary.GLOSSARY),
+            records.sha256(content(STATE) or b""),
+        )  # fmt: skip
+    except OSError:
+        return None
 
 
 def _within(items: Iterable[dict], room: int) -> Iterator[dict]:

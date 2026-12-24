@@ -5,7 +5,17 @@ from dataclasses import replace
 from anvill10n.textcomp.markup import visible_text
 from anvill10n.translate import glossary, guardrail
 from anvill10n.translate.glossary import Term, mentioned
-from anvill10n.translate.names import UNUSABLE, is_kept, is_replaceable, is_translatable, shown_text, source_of, uses_old_name
+from anvill10n.translate.names import (
+    UNUSABLE,
+    Name,
+    is_kept,
+    is_replaceable,
+    is_translatable,
+    names_in,
+    shown_text,
+    source_of,
+    uses_old_name,
+)
 from anvill10n.translate.reading import Reading
 from anvill10n.translate.state import STATE, save_state
 from anvill10n.workspace import records
@@ -14,6 +24,10 @@ from anvill10n.workspace.records import AGENT, NAME_KINDS, PERSON, SHARED_KINDS,
 
 class Writing(Reading):
     """決定一筆譯文，並讓同名的、用到這個名稱的跟著改。"""
+
+    @property
+    def names(self) -> dict[str, Name]:
+        return names_in(self.found, self.terms)  # 修改後會不同，所以每次重新整理
 
     def _save(self, *, texts: bool = True, terms: bool = False) -> None:
         if terms:
