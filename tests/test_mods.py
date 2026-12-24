@@ -332,7 +332,7 @@ def test_removing_a_mod_and_putting_it_back(tmp_path):
     data = (folder / "mods/gearbox.jar").read_bytes()
     (folder / "mods/gearbox.jar").unlink()
     result = reload(path, folder)
-    assert (result["removed"], result["restored"]) == (5, 0)  # bolts 包在裡面，還沒翻
+    assert (result["removed"], result["restored"], result["dropped"]) == (5, 0, 2)  # bolts 包在裡面，還沒翻
     assert not any("gearbox" in key for key in by_key(path))
     (folder / "mods/gearbox.jar").write_bytes(data)
     result = reload(path, folder)

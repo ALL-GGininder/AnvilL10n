@@ -94,7 +94,8 @@ export interface Inspected { version: string | null; name: string; jars: number;
 /** `outdated`：模組改變了，還沒有重新讀取。 */
 export interface ModsSource { paths: string[]; version: string; versions: string[]; outdated: boolean }
 export interface ImportedMods { workspace: string; map_name: string; version: string; mods: number; missing: number; warnings: string[] }
-export interface Reloaded { added: number; changed: number; removed: number; restored: number; provided: number; new_terms: number; warnings: string[] }
+/** `dropped` 是還沒翻、但已經不必翻的：不在模組裡了，或模組自己附了繁中。 */
+export interface Reloaded { added: number; changed: number; removed: number; dropped: number; restored: number; provided: number; new_terms: number; warnings: string[] }
 /** `chosen` 是勾選的模組的 `id`；`missing` 是還要翻幾筆，`batches` 是 AI 大約要幾批。 */
 export interface Chosen { chosen: string[]; missing: number; new_terms: number; batches: number }
 export interface Packed { path: string; mods: number; entries: number; untranslated: number }

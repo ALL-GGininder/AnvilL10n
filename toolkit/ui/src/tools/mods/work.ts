@@ -11,12 +11,21 @@ import { fresh } from "./start";
 /** 目前只看哪個模組的文字。 */
 const only = new WeakMap<Work, { mod: ModItem | null; draw: () => void }>();
 
-const choose = (work: Work) => work.act("不能選擇模組", () => modsDialog(work, (mod) => {
+const showOnly = (work: Work, mod: ModItem | null) => {
   const filter = only.get(work)!;
+  if (mod === null && filter.mod === null) return;
   filter.mod = mod;
   filter.draw();
-  work.show("all", mod.id);
-}));
+  work.show("all", mod?.id ?? null);
+};
+/** 只看的那個模組移除了，或不再勾選：換回全部，不然清單會是空的。 */
+export async function dropFilter(work: Work): Promise<void> {
+  const mod = only.get(work)?.mod;
+  if (!mod) return;
+  const { items } = await work.here("list_mods", { query: mod.id, limit: 500 });
+  if (!items.some(({ id, chosen }) => id === mod.id && chosen)) showOnly(work, null);
+}
+const choose = (work: Work) => work.act("不能選擇模組", () => modsDialog(work, (mod) => showOnly(work, mod), () => dropFilter(work)));
 const reload = (work: Work) => work.act("不能重新讀取", () => reloadDialog(work));
 const skipTerms = (work: Work) => work.desk.ask("略過常用詞？", "沒確認的常用詞都不用，直接翻其他文字。同一個英文字在不同地方，可能會翻得不一樣。", "略過",
   () => void work.act("沒有略過", () => work.here("skip_terms", {})));
@@ -74,9 +83,7 @@ export const modsFlavor: Flavor = {
       mod: null as ModItem | null,
       draw() {
         filtered.replaceChildren(...(filter.mod === null ? [] : [kit.row(kit.message("info", `只看「${filter.mod.name}」的文字。`), kit.spacer(), kit.button("看全部", () => {
-          filter.mod = null;
-          filter.draw();
-          work.show("all", null);
+          showOnly(work, null);
         }))]));
       },
     };
@@ -117,7 +124,10 @@ const restore = (work: Work) => work.act("不能還原", async () => {
     try {
       await desk.runJob("還原", () => here("restore", { id }), "目前的譯文沒有改變。");
       if (work.isLeft()) kit.toast("已還原", `「${project.map_name}」換回之前的狀態了。`, 10);
-      else kit.toast("已還原", "要用這些譯文，請再建立一次資源包。", 10);
+      else {
+        await dropFilter(work);
+        kit.toast("已還原", "要用這些譯文，請再建立一次資源包。", 10);
+      }
     } catch (error) {
       desk.failed(work.isLeft() ? `「${project.map_name}」沒有還原` : "沒有還原", error);
     }

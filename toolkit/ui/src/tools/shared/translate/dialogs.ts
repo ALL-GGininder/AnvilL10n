@@ -233,6 +233,10 @@ export function createDesk(kind: Kind, panel: HTMLElement, showJob: (label: stri
 
   function snapshotsDialog(snapshots: Snapshot[], onRestore: (snapshot: Snapshot) => void, ...before: HTMLElement[]): void {
     if (snapshots.length === 0) return notice("還原", kit.text(`還沒有可以還原的紀錄。${words.saved}`, "soft", { wrap: true }));
+    // 清單讀好時，使用者可能已經切到別的分頁。
+    later("還原", () => showSnapshots(snapshots, onRestore, before), { map: true });
+  }
+  function showSnapshots(snapshots: Snapshot[], onRestore: (snapshot: Snapshot) => void, before: HTMLElement[]): void {
     const box: HTMLDialogElement = boundDialog({
       title: "還原到之前的狀態", wide: true,
       body: [

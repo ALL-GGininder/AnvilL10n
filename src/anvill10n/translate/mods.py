@@ -413,7 +413,7 @@ class ModProject(Progress):
         gone = {record.uid: record for record in _removed(self.workspace)}
         chosen = {mod["id"] for mod in self.mods if mod["chosen"]}
         states = {text.uid: text.state for text in texts}
-        result = dict.fromkeys(("added", "changed", "removed", "restored", "provided"), 0)
+        result = dict.fromkeys(("added", "changed", "removed", "restored", "provided", "dropped"), 0)
         is_stale = False
 
         kept = []
@@ -437,6 +437,7 @@ class ModProject(Progress):
                 continue
             self.state.forget(uid)
             if record.status != records.TRANSLATED:
+                result["dropped"] += 1
                 continue
             gone[uid] = record
             result["provided" if states.get(uid) in (OWN, COMMUNITY) else "removed"] += 1

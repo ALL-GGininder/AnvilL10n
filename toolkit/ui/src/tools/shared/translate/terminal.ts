@@ -70,12 +70,16 @@ export async function terminalDialog(options: TerminalOptions): Promise<void> {
     terminal.focus();
   }, { tone: "primary" });
   const quit = kit.button("關閉", () => box.close());
+  let closed = false;
   const box: HTMLDialogElement = kit.dialog({
     title: options.title, wide: true,
     body: [kit.text(options.hint, "soft", { wrap: true }), place, said],
     actions: [...(go ? [go] : []), quit],
     onClose() {
       watcher.disconnect();
+      closed = true;
+      // 還沒開好就關掉：現在沒有東西可以關，開好之後再關（見最下面）。
+      if (!ready && !ended) return terminal.dispose();
       // 程式還在執行時才要關；已經結束的不必再問一次。
       const closing = ended ? Promise.resolve() : closeTerminal().catch((error) => kit.toast("終端機沒有關閉", String(error), 10));
       ended = true;
@@ -117,10 +121,17 @@ export async function terminalDialog(options: TerminalOptions): Promise<void> {
   try {
     await openTerminal({ kind: options.kind, login: options.login, columns: terminal.cols, rows: terminal.rows, model: options.model, allowApiKey: options.allowApiKey, screen });
     ready = true;
+    if (closed) {
+      ended = true;
+      await closeTerminal().catch((error) => kit.toast("終端機沒有關閉", String(error), 10));
+      return options.onEnd();
+    }
     if (waiting) send("");
     // 等的時候視窗可能改過大小。
     void resizeTerminal(terminal.cols, terminal.rows).catch(() => {});
   } catch (error) {
+    // 使用者已經不要了，不必再說為什麼開不起來。
+    if (closed) return options.onEnd();
     ended = true;
     box.close();
     throw error;

@@ -126,7 +126,7 @@ impl World {
         }
         self.revision += 1;
         let added = if is_new { LATER.2.len() } else { 0 };
-        json!({"added": added, "changed": 0, "removed": 0, "restored": 0, "provided": 0, "new_terms": 0, "warnings": []})
+        json!({"added": added, "changed": 0, "removed": 0, "restored": 0, "provided": 0, "dropped": 0, "new_terms": 0, "warnings": []})
     }
 
     /// 資源包裡的檔案，每個模組一個。還沒翻的不放進去。

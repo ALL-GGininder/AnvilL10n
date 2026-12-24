@@ -118,9 +118,12 @@ export function virtualList(options: ListOptions): ListControl {
       const [last, lastTop] = find(node.scrollTop + node.clientHeight + MARGIN, first, top);
       for (const [index, row] of rows) {
         if (index >= first && index <= last) continue;
+        // 焦點在捲走的列裡面時留給清單，才能繼續用鍵盤捲動。
+        const focused = row.contains(document.activeElement);
         row.dispatchEvent(new Event("kit-remove"));
         row.remove();
         rows.delete(index);
+        if (focused) node.focus({ preventScroll: true });
       }
       const added: number[] = [];
       let next: Element = after;

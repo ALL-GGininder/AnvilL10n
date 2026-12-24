@@ -208,6 +208,67 @@ test("慢的計算結果回來時已經改選別的，不會蓋掉", async () =>
   expect(text(box())).toContain("還沒有選模組");
 });
 
+test("「全部」還沒算好時不能按確定；等的時候點的照樣算數，不會只剩那一個", async () => {
+  await open();
+  await choose();
+  let answer = () => {};
+  const args: any[] = [];
+  world.answers.choose_mods = (choice) => {
+    args.push(choice);
+    return choice.all ? new Promise((done) => { answer = () => done(chosen(choice)); }) : chosen(choice);
+  };
+  button("全部").click();
+  await wait(20);
+  expect(button("確定").disabled).toBe(true);
+  rows().find((r) => r.textContent!.startsWith("Tiny Bits"))!.querySelector("input")!.click();
+  rows().find((r) => r.textContent!.startsWith("Tiny Bits"))!.querySelector("input")!.click();
+  await wait(600);
+  expect(button("確定").disabled).toBe(true);
+  answer();
+  await wait(600);
+  expect(button("確定").disabled).toBe(false);
+  expect(checked()).toEqual(["Lampworks", "Gearbox"]);
+  button("確定").click();
+  await wait(20);
+  expect(args.at(-1)).toEqual({ ids: ["gear", "lamp"], include_same: false, workspace: "pack" });
+});
+
+test("清單讀好時已經切到別的分頁：不蓋在那上面，切回來才顯示", async () => {
+  await open();
+  let ready = () => {};
+  world.answers.list_mods = () => new Promise((done) => { ready = () => done({ total: world.mods.length, items: world.mods, include_same: false }); });
+  button("選擇模組", document).click();
+  await wait(20);
+  bar.select("map");
+  await wait(20);
+  ready();
+  await wait(500);
+  expect(boxes()).toHaveLength(0);
+  bar.select("mods");
+  await wait(500);
+  expect(text(box())).toContain("選擇要翻譯的模組");
+});
+
+test("只看的那個模組不見了：重新讀取之後換回全部；沒翻過的少了也會說", async () => {
+  await open();
+  await choose();
+  button("看文字", rows()[0]).click();
+  await wait(20);
+  expect(text(panel("mods"))).toContain("只看「Lampworks」的文字");
+  world.answers.reload_mods = () => {
+    world.mods = world.mods.filter(({ id }) => id !== "lamp");
+    return job({ added: 0, changed: 0, removed: 0, restored: 0, provided: 0, dropped: 40, new_terms: 0, warnings: [] })();
+  };
+  button("重新讀取", document).click();
+  await wait(20);
+  button("重新讀取").click();
+  await wait(600);
+  expect(text(box())).toContain("40 筆還沒翻的不必翻了");
+  expect(text(box())).not.toContain("模組沒有改變");
+  expect(text(panel("mods"))).not.toContain("只看「Lampworks」");
+  expect(called("list_texts").at(-1)!.args.mod).toBeUndefined();
+});
+
 test("只看一個模組的文字，也可以換回全部", async () => {
   world.sides.mods.items = [item("a", { where: "gui.lamp.a" }), item("b", { where: "gui.gear.b" })];
   await open();
@@ -311,7 +372,7 @@ test("模組有變動時提醒；重新讀取只送出改變的部分，結果�
   expect(text(box())).toContain("D:\\包\\mods");
   world.answers.reload_mods = (args) => {
     world.outdated = false;
-    return job({ added: 5, changed: 2, removed: 0, restored: 0, provided: 1, new_terms: 0, warnings: [], args })();
+    return job({ added: 5, changed: 2, removed: 0, restored: 0, provided: 1, dropped: 0, new_terms: 0, warnings: [], args })();
   };
   button("重新讀取").click();
   await wait(600);

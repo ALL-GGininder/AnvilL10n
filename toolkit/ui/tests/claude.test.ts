@@ -265,6 +265,70 @@ test("離開專案時停止翻譯，之後不再問", async () => {
   expect(called("agent_state")).toHaveLength(asked);
 });
 
+test("終端機還沒開好就按關閉：開好之後馬上關掉，按鈕恢復可用", async () => {
+  await show();
+  let opened = () => {};
+  answers.terminal_open = () => new Promise<void>((done) => { opened = () => { state = { ...IDLE, terminal: { login: false, kind: "map" } }; done(); }; });
+  answers.terminal_close = () => { state = IDLE; };
+  button("和 Claude 對話").click();
+  await wait(30);
+  button("關閉").click();
+  await wait(30);
+  expect(box()).toBeUndefined();
+  opened();
+  await wait(50);
+  expect(called("terminal_close")).toHaveLength(1);
+  await wait(3000);
+  expect([button("翻譯名稱").disabled, button("和 Claude 對話").disabled]).toEqual([false, false]);
+});
+
+test("終端機開不起來時，已經按了關閉就不再跳出說明", async () => {
+  await show();
+  let fail = (_: unknown) => {};
+  answers.terminal_open = () => new Promise((_, refused) => { fail = refused; });
+  button("和 Claude 對話").click();
+  await wait(30);
+  button("關閉").click();
+  fail(shared.refusals.find((one) => one.kind === "failed"));
+  await wait(50);
+  expect(box()).toBeUndefined();
+  expect(button("翻譯名稱").disabled).toBe(false);
+});
+
+test("還在準備時就換了地圖：開始之後馬上停下來；換之前會先問", async () => {
+  const row = await show();
+  let started = () => {};
+  answers.agent_start = () => new Promise<void>((done) => { started = done; });
+  button("翻譯名稱").click();
+  await wait(10);
+  expect(row.busy).toBe(true);
+  row.leave();
+  await wait(10);
+  const before = called("agent_stop").length;
+  started();
+  await wait(10);
+  expect(called("agent_stop").length).toBe(before + 1);
+});
+
+test("另一個分頁開始翻：這邊的按鈕停用並說明原因，翻完就恢復", async () => {
+  await show();
+  expect(button("翻譯名稱").disabled).toBe(false);
+  state = { ...running, active: { ...running.active!, kind: "mods" } } as AgentState;
+  await wait(2500);
+  expect(button("翻譯名稱").disabled).toBe(true);
+  expect(document.body.textContent).toContain("Claude 正在翻另一個分頁的");
+  state = IDLE;
+  await wait(2500);
+  expect(button("翻譯名稱").disabled).toBe(false);
+  // 藏起來的分頁不必一直問。
+  document.body.hidden = true;
+  await wait(100);
+  const asked = called("agent_state").length;
+  await wait(5000);
+  expect(called("agent_state").length - asked).toBeLessThanOrEqual(1);
+  document.body.hidden = false;
+});
+
 test("模型選了就記住", async () => {
   await show();
   button("模型：帳號預設").click();

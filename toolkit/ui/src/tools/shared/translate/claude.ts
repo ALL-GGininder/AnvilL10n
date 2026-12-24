@@ -10,6 +10,9 @@ import { terminalDialog } from "./terminal";
 
 /** 每隔多久看一次。 */
 const POLL_MS = 1000;
+/** 沒有人在翻時多久看一次，和藏起來的分頁多久看一次自己顯示了沒有。 */
+const IDLE_MS = 2000;
+const HIDDEN_MS = 500;
 const MODELS: { value: string; label: string }[] = [
   { value: "", label: "帳號預設" }, { value: "sonnet", label: "Sonnet" }, { value: "haiku", label: "Haiku（最省額度）" }, { value: "opus", label: "Opus（最耗額度）" },
 ];
@@ -140,11 +143,15 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
     try {
       await startAgent(kind, task, model || null, allowApiKey);
       starting = false;
+      // 準備的時候已經換了地圖：`leave` 那時還沒有東西可以停。
+      if (gone) return void stopAgent().catch(() => {});
       await poll();
     } catch (error) {
       starting = false;
       draw();
       refused(error, (allow) => void start(task, allow), "沒有開始翻譯");
+      // 可能是另一個分頁正在翻，要看得出來。
+      void poll();
     }
   };
   const talk = async (allowApiKey = false): Promise<void> => {
@@ -206,6 +213,12 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
   /** 只更新這一排；問不到時留著原來的，下次再問，不能重建整個畫面。 */
   const poll = async (): Promise<void> => {
     clearTimeout(timer);
+    if (gone) return;
+    // 沒有在翻，又切到別的分頁時不必問；切回來馬上就會再問。
+    if (!taken() && node.closest("[hidden]:not(.claude-row)") !== null) {
+      timer = setTimeout(() => void poll(), HIDDEN_MS);
+      return;
+    }
     const next = await agentState().catch(() => null);
     if (gone) return;
     if (next) {
@@ -215,10 +228,12 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
       if (next.active?.kind === kind && next.active.accepted !== before?.accepted) options.onChange();
       draw();
     }
-    if (taken()) timer = setTimeout(() => void poll(), POLL_MS);
+    clearTimeout(timer);
+    // 另一個分頁也可能開始翻，所以沒有人在翻時也要看。
+    timer = setTimeout(() => void poll(), taken() ? POLL_MS : IDLE_MS);
   };
   /** 正在翻這個分頁的。 */
-  const busy = () => now?.active?.kind === kind || now?.terminal?.kind === kind;
+  const busy = () => starting || now?.active?.kind === kind || now?.terminal?.kind === kind;
   /** 任何一個分頁在用；同時只能有一個。 */
   const taken = () => Boolean(now?.active) || (now?.terminal ?? null) !== null;
 

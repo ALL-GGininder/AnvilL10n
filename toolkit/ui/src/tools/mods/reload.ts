@@ -2,6 +2,7 @@
 import * as kit from "../../kit";
 import type { ModsSource, Reloaded } from "../shared/translate/component";
 import type { Work } from "../shared/translate/screen";
+import { dropFilter } from "./work";
 import { communityPack, pickMods, versionPicker, warned } from "./start";
 
 export async function reloadDialog(work: Work): Promise<void> {
@@ -18,7 +19,9 @@ export async function reloadDialog(work: Work): Promise<void> {
     }
   };
   const pack = communityPack();
-  const box: HTMLDialogElement = work.desk.boundDialog({
+  let box: HTMLDialogElement;
+  // 讀好時使用者可能已經切到別的分頁。
+  work.desk.later("重新讀取模組", () => { box = work.desk.boundDialog({
     title: "重新讀取模組",
     body: [
       kit.text("模組增加、更新或移除之後再讀一次。英文沒有改變的譯文都會留著，這一步不用 AI。", "soft", { wrap: true }),
@@ -29,7 +32,7 @@ export async function reloadDialog(work: Work): Promise<void> {
       box.close();
       void reload(work, { ...(paths === source.paths ? {} : { paths }), ...(version === source.version ? {} : { version }), ...(pack.path() ? { community_pack: pack.path()! } : {}) });
     }, { tone: "primary" })],
-  });
+  }); }, { map: true });
 }
 
 const where = (paths: string[]) => (paths.length === 1 ? paths[0] : `${paths.length} 個模組檔案，例如 ${paths[0]}`);
@@ -40,7 +43,10 @@ async function reload(work: Work, changes: Partial<Pick<ModsSource, "paths" | "v
   try {
     const done = await desk.runJob("重新讀取模組", () => here("reload_mods", changes), "原來的譯文都還在。");
     if (work.isLeft()) kit.toast("模組讀好了", `「${project.map_name}」已經更新。`, 10);
-    else desk.later("模組讀好了", () => showReloaded(done));
+    else {
+      await dropFilter(work);
+      desk.later("模組讀好了", () => showReloaded(done));
+    }
   } catch (error) {
     desk.failed(work.isLeft() ? `「${project.map_name}」沒有重新讀取` : "模組沒有重新讀取", error);
   }
@@ -51,6 +57,7 @@ function showReloaded(done: Reloaded): void {
   const lines = ([
     [done.added, "筆是新的。新加入的模組不會自動勾選，要翻請按「選擇模組」"], [done.changed, "筆的英文改過了，要重翻；看得到之前的譯文"],
     [done.provided, "筆改用模組或社群新附的繁中"], [done.removed, "筆已經不在模組裡，譯文先留著，裝回來就會恢復"], [done.restored, "筆恢復了之前的譯文"],
+    [done.dropped, "筆還沒翻的不必翻了：已經不在模組裡，或模組自己附了繁中"],
     [done.new_terms, "個新的常用詞要確認"],
   ] as const).flatMap(([count, what]) => (count > 0 ? [kit.message("info", `${count} ${what}。`)] : []));
   const box: HTMLDialogElement = kit.dialog({

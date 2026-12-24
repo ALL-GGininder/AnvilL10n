@@ -21,10 +21,16 @@ const loadMods = async ({ here }: Work): Promise<{ items: ModItem[]; include_sam
 /** 名稱一樣的模組，或看名稱認不出來時，用檔名分辨。 */
 const matches = (mod: ModItem, query: string) => [mod.name, mod.id, mod.jar].some((text) => text.toLowerCase().includes(query));
 
-export async function modsDialog(work: Work, onOnly: (mod: ModItem) => void): Promise<void> {
-  const { desk, here } = work;
+/** `onOnly` 是要只看這個模組的文字；`onChosen` 在換好勾選之後呼叫。 */
+export async function modsDialog(work: Work, onOnly: (mod: ModItem) => void, onChosen: () => Promise<void>): Promise<void> {
   const { items, include_same } = await loadMods(work);
   if (work.isLeft()) return;
+  // 大整合包要讀一下，這時使用者可能已經切到別的分頁。
+  work.desk.later("選擇模組", () => show(work, items, include_same, onOnly, onChosen), { map: true });
+}
+
+function show(work: Work, items: ModItem[], include_same: boolean, onOnly: (mod: ModItem) => void, onChosen: () => Promise<void>): void {
+  const { desk, here } = work;
   let same = include_same;
   /** 要翻幾筆；0 是不必翻。 */
   const wanting = (mod: ModItem) => mod.missing + (same ? mod.same : 0);
@@ -44,7 +50,8 @@ export async function modsDialog(work: Work, onOnly: (mod: ModItem) => void): Pr
     const box = kit.checkbox(mod.name, chosen.has(mod.id), (on) => {
       if (on) chosen.add(mod.id);
       else chosen.delete(mod.id);
-      count();
+      if (picking) later.set(mod.id, on);
+      else count();
     });
     // 已經勾選的才能取消；沒有缺的不必勾。
     box.input.disabled = wanted === 0 && !chosen.has(mod.id);
@@ -91,15 +98,36 @@ export async function modsDialog(work: Work, onOnly: (mod: ModItem) => void): Pr
     clearTimeout(timer);
     timer = setTimeout(() => void ask({ ids: [...chosen] }), PAUSE_MS);
   };
+  /** 正在等元件算「全部」這類的結果。這時不能按「確定」，否則存到的是按之前的勾選。 */
+  let picking = 0;
+  let turn = 0;
+  /** 等的時候使用者又點了哪幾個，算好之後照樣套用。 */
+  const later = new Map<string, boolean>();
+  const waitFor = (mine: number) => {
+    picking = mine;
+    ok.disabled = mine > 0;
+  };
   /** 要選哪幾個由元件決定，和實際翻的才會一致。 */
   const pick = async (choice: { top?: number; all?: boolean }) => {
+    const mine = ++turn;
+    waitFor(mine);
+    later.clear();
     const result = await ask(choice);
+    if (mine !== turn) return;
+    waitFor(0);
     if (!result) return;
     chosen.clear();
     for (const id of result.chosen) chosen.add(id);
+    for (const [id, on] of later) {
+      if (on) chosen.add(id);
+      else chosen.delete(id);
+    }
     list.refresh();
+    if (later.size > 0) count();
   };
   const none = () => {
+    turn++;
+    waitFor(0);
     chosen.clear();
     list.refresh();
     void ask({ ids: [] });
@@ -109,12 +137,14 @@ export async function modsDialog(work: Work, onOnly: (mod: ModItem) => void): Pr
   const again = kit.checkbox(`附了繁中、內容卻還是英文的也要翻（共 ${spare} 筆）`, same, (on) => {
     same = on;
     list.refresh();
-    count();
+    if (!picking) count();
   });
+  const ok = kit.button("確定", () => save(), { tone: "primary" });
   const save = async () => {
     try {
       await here("choose_mods", { ids: [...chosen], include_same: same });
       dialog.close();
+      await onChosen();
       await work.refresh();
     } catch (error) {
       said.replaceChildren(kit.message("error", reason(error)));
@@ -126,7 +156,7 @@ export async function modsDialog(work: Work, onOnly: (mod: ModItem) => void): Pr
       kit.row(search, kit.button(`缺最多的 ${TOP} 個`, () => pick({ top: TOP })), kit.button("全部", () => pick({ all: true })), kit.button("都不選", none)),
       list, empty, ...(spare > 0 ? [again] : []), said,
     ],
-    actions: [kit.button("取消", () => dialog.close()), kit.button("確定", save, { tone: "primary" })],
+    actions: [kit.button("取消", () => dialog.close()), ok],
   });
   dialog.addEventListener("close", () => clearTimeout(timer));
   list.refresh();
