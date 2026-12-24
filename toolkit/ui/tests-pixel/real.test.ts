@@ -233,8 +233,8 @@ describe("發佈版與真的元件", () => {
     await screen.shows("安裝地圖翻譯");
     await screen.shows("要下載 25 MB");
     await screen.shows(component.url.slice(0, component.url.lastIndexOf("/")).replace("/download/", "/tag/"));
-    await screen.shows("anvill10n-component-1.0.0.zip");
-    expect(await invoke(app.page, "component_status", {})).toMatchObject({ state: "missing", version: "1.0.0", size: component.size, sources: ["download", "zip"] });
+    await screen.shows(component.url.slice(component.url.lastIndexOf("/") + 1));
+    expect(await invoke(app.page, "component_status", {})).toMatchObject({ state: "missing", version: component.version, size: component.size, sources: ["download", "zip"] });
     await screen.shot("install");
     agent = await Agent.connect(home);
     expect((await agent.call("next_batch")).error).toContain("請先在工具包裡安裝地圖翻譯");
@@ -261,7 +261,7 @@ describe("發佈版與真的元件", () => {
     expect(longest).toBeLessThan(FROZEN_MS);
 
     // Agent 不必重新連線。
-    expect(await agent.call("component_info")).toEqual({ name: "anvill10n", version: "1.0.0", protocol: 1, mode: "agent" });
+    expect(await agent.call("component_info")).toEqual({ name: "anvill10n", version: component.version, protocol: 1, mode: "agent" });
     expect(await agent.tools()).toEqual(["component_info", "lookup_names", "next_batch", "progress", "submit_translations"]);
     expect((await agent.call("next_batch")).error).toContain("請先在工具包裡選一張地圖");
   });
@@ -489,7 +489,7 @@ describe("下載安裝", () => {
     try {
       const screen = await Screen.open(app);
       await screen.click("安裝");
-      await screen.shows("發佈頁上找不到「anvill10n-component-1.0.0.zip」（伺服器回應 404）");
+      await screen.shows(`發佈頁上找不到「anvill10n-component-${component.version}.zip」（伺服器回應 404）`);
       await screen.shows("可以從本機壓縮檔安裝");
       await screen.shot("not-published");
       mode = "cut";
@@ -519,9 +519,9 @@ describe("下載安裝", () => {
       expect(asked.at(-1)).toBe("/assets/1");
 
       // 裝好的內容和 zip 逐檔相同，也真的能用。
-      const files = tree(join(home, "components/anvill10n/1.0.0"));
+      const files = tree(join(home, "components/anvill10n", component.version));
       expect(files).toEqual(tree(unzip(cpZip("下載的元件.zip"))));
-      expect(await invoke(app.page, "component_call", { tool: "component_info", args: {} })).toMatchObject({ version: "1.0.0", mode: "ui" });
+      expect(await invoke(app.page, "component_call", { tool: "component_info", args: {} })).toMatchObject({ version: component.version, mode: "ui" });
       expect(app.page.errors).toEqual([]);
       console.log(`關閉後 ${await closing(app, child(app))} 毫秒，元件結束`);
     } finally {
@@ -539,7 +539,7 @@ function cpZip(name: string): string {
 
 test("大地圖：匯入、建立時一直有進度、畫面不停住；做到一半關閉，元件 10 秒內結束，也不留下半張地圖", async () => {
   const home = join(base, "home 大地圖");
-  const installed = join(home, "components/anvill10n/1.0.0");
+  const installed = join(home, "components/anvill10n", component.version);
   mkdirSync(installed, { recursive: true });
   execFileSync(TAR, ["-xf", component.zip, "-C", installed]);
   const map = process.env.ANVILKIT_BIG_MAP ?? large;
