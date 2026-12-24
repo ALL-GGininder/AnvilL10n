@@ -367,9 +367,10 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     kit.toast("選要單獨翻譯的那一處", "這個名稱用在好幾個地方。選好之後再按一次「單獨翻譯」。", 10);
   };
   const releaseAll = async () => {
-    // 清單可能還是改變之前的；退回重翻會清掉譯文，所以先更新到最新。
+    // 清單可能還是改變之前的；退回重翻會清掉譯文，所以先更新到最新。等的時候換了篩選或搜尋就不做。
+    const asked = [view, query].join();
     await refresh();
-    if (left || !ready || stale || rows.length === 0) return;
+    if (left || !ready || stale || rows.length === 0 || [view, query].join() !== asked) return;
     const ids = rows.map((row) => row.id);
     ask("全部交還給 Agent？", `這 ${ids.length} 筆會回到待翻，重新計算次數。目前的譯文會清掉。`, "退回重翻",
       () => void act("沒有退回", () => here("set_status", { ids, action: "release" })));

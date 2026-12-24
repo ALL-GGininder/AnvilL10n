@@ -312,6 +312,27 @@ test("換篩選時元件停止：再試一次會重讀，讀好之前不能整�
   expect(text()).not.toContain("Sign 1");
 });
 
+test("全部退回重翻：等清單更新時換了篩選，就不會退回別的篩選", async () => {
+  world.answers.list_texts = (args) => tools.list_texts(args);
+  await open();
+  button("待你確認").click();
+  await wait(10);
+  world.revision++;
+  const go = hold("list_texts");
+  button("全部退回重翻").click();
+  await wait(10);
+  button("全部").click();
+  go();
+  await wait(100);
+  expect(document.querySelector("dialog")).toBeNull();
+  // 沒有換篩選時照常詢問。
+  button("待你確認").click();
+  await wait(10);
+  button("全部退回重翻").click();
+  await wait(10);
+  expect(boxText()).toContain("這 3 筆會回到待翻");
+});
+
 test("清單還沒重讀完就再改同一筆：看到的是剛存的字，也不會被當成別人改過", async () => {
   await open();
   world.answers.edit_text = ({ id, translation, base_version }) => {
