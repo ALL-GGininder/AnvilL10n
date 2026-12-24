@@ -20,6 +20,7 @@ from anvill10n.extract.content import (
     unknown_texts,
 )
 from anvill10n.nbt import Tag, to_plain
+from anvill10n.nbt.tags import INT, LIST, outline
 from anvill10n.profiles import Profile
 from anvill10n.textcomp import ComponentError, json_codec
 from anvill10n.textcomp.model import Raw, TextFormat
@@ -32,6 +33,10 @@ _MAP = re.compile(r"data/(?:map_\d+|[^/]+/maps/\d+)\.dat")
 _STORAGE = re.compile(r"data/(?:command_storage_[^/]+|[^/]+/command_storage)\.dat")
 _COMMAND_BLOCKS = {"command_block", "chain_command_block", "repeating_command_block", "command_block_minecart"}
 _SIGN_KEYS = ("Text1", "Text2", "Text3", "Text4")
+
+# 區塊裡會有文字的只有方塊實體與實體；1.17 以前的區塊多包一層 Level
+_CONTENTS = ("block_entities", "TileEntities", "entities", "Entities")
+_LEVEL = "Level"
 
 # 內容裡沒有這些字樣的區塊不可能有文字、比對條件或玩家名稱
 _HINTS = (
@@ -127,7 +132,20 @@ def source_type(file: str, profile: Profile) -> str | None:
 
 
 def may_have_text(data: bytes) -> bool:
-    return any(hint in data for hint in _HINTS)
+    return any(hint in data for hint in _HINTS) and not is_empty(data)
+
+
+def is_empty(data: bytes) -> bool:
+    """確定這個區塊完好，而且沒有方塊實體與實體。
+
+    方塊清單裡一定有 Name，所以只看字樣的話，每個區塊都要完整解析。不能確定時回傳假，由完整解析
+    決定；損壞的區塊才會照樣列出來。
+    """
+    found = outline(data, _LEVEL.encode())
+    if found is None or found.get((b"DataVersion",), (0, 0))[0] != INT:
+        return False
+    places = [(*inside, name.encode()) for inside in ((), (_LEVEL.encode(),)) for name in _CONTENTS]
+    return all(found.get(place, (LIST, 0)) == (LIST, 0) for place in places)
 
 
 def text_format(root: Tag, default: TextFormat) -> TextFormat:
@@ -170,9 +188,9 @@ def _selectors(value, where: str) -> Iterator[Selector]:
 
 def _parts(kind: str, root: Tag) -> Iterator[_Part]:
     if kind in ("region", "entities"):
-        level = root.get("Level")  # 1.17 以前的區塊多包一層
-        base, prefix = (level, ("Level",)) if level else (root, ())
-        for name in ("block_entities", "TileEntities", "entities", "Entities"):
+        level = root.get(_LEVEL)
+        base, prefix = (level, (_LEVEL,)) if level else (root, ())
+        for name in _CONTENTS:
             yield from _list(base.get(name), (*prefix, name))
     elif kind == "structure":
         for name in ("blocks", "entities"):

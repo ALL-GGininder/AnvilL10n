@@ -70,6 +70,76 @@ def parse(data: bytes) -> tuple[bytes, Tag]:
     return name, root
 
 
+def outline(data: bytes, nested: bytes) -> dict[tuple[bytes, ...], tuple[int, int]] | None:
+    """最外層與 nested 那個 compound 底下，每個標籤的位置 → (類型, 清單的長度)。
+
+    只走過結構、不建立物件，比 parse 快得多。回傳 None 代表 parse 會失敗或無法確定，這時要改用
+    parse，才會得到正確的錯誤訊息；有回傳結果時，parse 一定成功。
+    """
+    found: dict[tuple[bytes, ...], tuple[int, int]] = {}
+    if data[:1] != b"\x0a":
+        return None
+    try:
+        start = 3 + int.from_bytes(data[1:3], "big")
+        end = _skip(data, start, COMPOUND, 0, found, (), nested)
+    except (NbtError, IndexError):
+        return None
+    return found if end == len(data) else None
+
+
+def _skip(
+    data: bytes, position: int, kind: int, depth: int,
+    found: dict | None = None, path: tuple[bytes, ...] = (), nested: bytes = b"",
+) -> int:  # fmt: skip
+    """走過一個標籤，回傳結束的位置。
+
+    不逐項檢查有沒有超出範圍：位置只會增加，而最外層的 compound 一定要讀到結尾的 0，所以超出時
+    會是 IndexError。清單的長度例外，否則錯誤的長度會讓迴圈空轉很久。
+    """
+    if depth > MAX_DEPTH:
+        raise NbtError("太深")
+    if kind == COMPOUND:
+        names = []
+        while child := data[position]:
+            start = position + 3
+            position = start + (data[position + 1] << 8 | data[position + 2])
+            names.append(name := data[start:position])
+            if found is not None:
+                length = int.from_bytes(data[position + 1 : position + 5], "big", signed=True) if child == LIST else 0
+                found[*path, name] = child, length
+            if size := _SIZES.get(child):
+                position += size
+            elif child == STRING:
+                position += 2 + (data[position] << 8 | data[position + 1])
+            elif found is not None and not path and name == nested:
+                position = _skip(data, position, child, depth + 1, found, (name,))
+            else:
+                position = _skip(data, position, child, depth + 1)
+        if len(set(names)) != len(names):
+            raise NbtError("名稱重複")
+        return position + 1
+    if kind == LIST:
+        item = data[position]
+        length = int.from_bytes(data[position + 1 : position + 5], "big", signed=True)
+        position += 5
+        if not 0 <= length <= len(data) - position or item > LONGS or (length and not item):
+            raise NbtError("清單的長度或類型無效")
+        if size := _SIZES.get(item):
+            return position + length * size
+        for _ in range(length):
+            if item == STRING:
+                position += 2 + (data[position] << 8 | data[position + 1])
+            else:
+                position = _skip(data, position, item, depth + 1)
+        return position
+    if kind in _ITEMS:
+        length = int.from_bytes(data[position : position + 4], "big", signed=True)
+        if length < 0:
+            raise NbtError("陣列的長度無效")
+        return position + 4 + length * _ITEMS[kind][0]
+    raise NbtError("未知的標籤類型")
+
+
 def write(name: bytes, root: Tag) -> bytes:
     parts = [b"\x0a", len(name).to_bytes(2, "big"), name]
     _write(root, parts)
