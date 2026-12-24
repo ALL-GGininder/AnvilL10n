@@ -3,7 +3,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { ComponentStatus } from "../src/api";
 import { tabs } from "../src/kit";
-import { setupFor } from "../src/tools/agent";
+import { setupFor } from "../src/tools/shared/agent";
 import { map } from "../src/tools/map";
 import type { Progress, TextItem, Workspace } from "../src/tools/map/component";
 

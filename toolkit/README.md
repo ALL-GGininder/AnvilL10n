@@ -99,7 +99,7 @@ claude mcp add --scope user anvilkit-items -- "<放主程式的資料夾>/anvilk
 | `build_villager` | `villager, version, position?, selector?` | 村民商人的召喚指令、生怪蛋與 NBT。可以用的職業寫在 schema |
 | `build_spawner` | `spawner, version, position?, selector?` | 生怪磚的放置指令、物品與 NBT。可以用的生物和效果寫在 schema |
 
-`version` 都是必填，只接受支援的 21 個版本。`item` 的欄位就是 `crates/core/src/item.rs` 的 `Item`，`villager`、`spawner` 是 `entity.rs` 的 `Villager`、`Spawner`；給 Agent 的補充說明在 `crates/mcp/src/items.rs` 的 `DETAILS`，新增欄位時要一起寫，測試會檢查。
+`version` 都是必填，只接受支援的 21 個版本。`item` 的欄位就是 `crates/core/src/item/mod.rs` 的 `Item`，`villager`、`spawner` 是 `entity/mod.rs` 的 `Villager`、`Spawner`；給 Agent 的補充說明在 `crates/mcp/src/items.rs` 的 `DETAILS`，新增欄位時要一起寫，測試會檢查。
 
 讀不懂的訊息（例如被切成一半的表情符號）會回覆 JSON-RPC 錯誤 `-32700`，讀得到 `id` 時一起附上。屬性最多 625 條，附魔、`extra`、`hidden` 最多 250 項，避免一個異常的請求卡住整條連線。
 
@@ -150,7 +150,7 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 
 | 位置 | 內容 | 負責 |
 |---|---|---|
-| `crates/core/` | 中介格式、版本資料、編譯器、讀取遊戲檔案（各檔案的分工寫在 `src/lib.rs`） | T1；`parse.rs`、`search.rs`、`describe.rs` 是 T3；`tooltip.rs`、`look.rs` 是 T2；`entity*.rs`、`mobs.rs` 是 T4 |
+| `crates/core/` | 中介格式、版本資料、編譯器、讀取遊戲檔案；依功能分成 `item/`（物品）、`entity/`（村民商人與生怪磚）、`syntax/`（共用的語法），各檔案的分工寫在 `src/lib.rs` | T1；`item/` 的 `parse.rs`、`search.rs`、`describe.rs` 是 T3，`tooltip.rs`、`look.rs` 是 T2；`entity/` 是 T4 |
 | `crates/theme/` | 介面的材質與字型：讀遊戲的，缺少的用自製的補上；內建字型在 `font/` | S1 |
 | `crates/mcp/` | `items.rs`、`arguments.rs`、`input.rs`、`map.rs`、`link.rs` | T3；後兩個是 J1 |
 | `crates/component/` | 元件的位置、核對、啟動 | J1 |
@@ -160,7 +160,9 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `src-tauri/src/mcasset.rs`、`theme.rs` | 提供遊戲 jar 裡的圖片，以及介面的材質與字型 | S1 |
 | `ui/src/kit/` | 介面元件，工具只從這裡取用 | S1 |
 | `ui/gallery/`、`ui/tests-pixel/` | 元件總表；像素、鍵盤、對比與捲動測試 | S1 |
-| `ui/src/tools/items/`、`map/` | 各工具的畫面 | T2、J1 |
+| `ui/src/app/` | 視窗的外框：分頁、「設定」與「關於」 | S1 |
+| `ui/src/tools/items/`、`map/` | 各工具的畫面；`items/` 再分成 `item/`、`entities/` 與兩者共用的 `shared/` | T2、T4、J1 |
+| `ui/src/tools/shared/` | 各工具共用：連接 AI 助理、選遊戲資料夾、隱私說明 | J1 |
 | `ui/src/api.ts` | 呼叫 Rust 的唯一通道，型別要和 `crates/core` 一致 | 跟著 Rust 一起改 |
 
 ## 介面元件
@@ -176,7 +178,7 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 ### 物品產生器
 
 - 指令語法、說明框的行序與文字都由 Rust 決定，畫面只顯示。`preview_item` 一次算好指令和說明框，兩邊才不會是不同時候的內容。
-- 三個畫面在 `ui/src/tools/items/`：`item.ts` 是物品，`villager.ts`、`spawner.ts` 是村民商人與生怪磚，共用的骨架在 `entities.ts`、`shared.ts`。後兩個用 `Shell.edit` 借用物品畫面設定交易的物品和裝備，不另外做一份。
+- 三個畫面在 `ui/src/tools/items/`：`item/item.ts` 是物品，`entities/villager.ts`、`entities/spawner.ts` 是村民商人與生怪磚，共用的骨架在 `entities/entities.ts`、`shared/shell.ts`。後兩個用 `Shell.edit` 借用物品畫面設定交易的物品和裝備，不另外做一份。
 - 說明框的字從使用者的語言檔讀；沒有遊戲時用 `tooltip.rs` 自己的字。工具畫不出來的元件（例如藥水的效果）會在說明框下面列出來。
 - `ui/tests-pixel/fake-game.ts` 產生自編的假遊戲，測試不需要安裝 Minecraft。
 

@@ -3,7 +3,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { Catalog, EntityOptions, FieldError, Item, Notice, Spawner, Villager } from "../src/api";
 import { items } from "../src/tools/items";
-import { summary, tidy } from "../src/tools/items/entities";
+import { summary, tidy } from "../src/tools/items/entities/entities";
 
 beforeAll(() => {
   Element.prototype.scrollIntoView ??= () => {};

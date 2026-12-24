@@ -2,12 +2,12 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { Built, Catalog, Enchantment, FieldError, Item, Notice, Preview } from "../src/api";
-import { type Draft, clean, isTouched, notes, previewer } from "../src/tools/items/draft";
-import { enchantmentPanel } from "../src/tools/items/enchantments";
+import { type Draft, clean, isTouched, notes, previewer } from "../src/tools/items/shared/draft";
+import { enchantmentPanel } from "../src/tools/items/item/enchantments";
 import { items } from "../src/tools/items";
-import { extrude, turning } from "../src/tools/items/model";
-import { CRUISE, Spin } from "../src/tools/items/spin";
-import { loreEditor } from "../src/tools/items/texts";
+import { extrude, turning } from "../src/tools/items/item/model";
+import { CRUISE, Spin } from "../src/tools/items/item/spin";
+import { loreEditor } from "../src/tools/items/shared/texts";
 
 beforeAll(() => {
   Element.prototype.scrollIntoView ??= () => {};

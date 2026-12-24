@@ -1,10 +1,10 @@
 // 物品產生器：物品、村民商人、生怪磚三個畫面，共用同一個版本。
 import { versions } from "../../api";
 import * as kit from "../../kit";
-import { itemPage } from "./item";
-import { type Kind, type Page, type Shell, reasonOf } from "./shared";
-import { spawnerPage } from "./spawner";
-import { villagerPage } from "./villager";
+import { itemPage } from "./item/item";
+import { type Kind, type Page, type Shell, reasonOf } from "./shared/shell";
+import { spawnerPage } from "./entities/spawner";
+import { villagerPage } from "./entities/villager";
 
 const VERSION_KEY = "items-version";
 

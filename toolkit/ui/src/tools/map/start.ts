@@ -1,7 +1,7 @@
 // 還沒進入表格之前的兩頁：安裝元件、選地圖。
 import { type ComponentStatus, componentStatus, installComponent, pickPath } from "../../api";
 import * as kit from "../../kit";
-import { agentDialog } from "../agent";
+import { agentDialog } from "../shared/agent";
 import { type Imported, type Stage, type Workspace, call, codeOf, plainName, reason } from "./component";
 import { failed, notice, runJob, snapshotsDialog } from "./dialogs";
 import { settingsDialog } from "./settings";

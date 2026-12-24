@@ -1,4 +1,4 @@
-// 和 Rust 之間的唯一通道。型別照 crates/core/src/item.rs 與 data.rs，兩邊一起改。
+// 和 Rust 之間的唯一通道。型別照 crates/core/src/item/mod.rs 與 data.rs，兩邊一起改。
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
@@ -160,7 +160,7 @@ export async function describeItem(id: string, version: string): Promise<Descrip
 
 // ---------- 村民商人與生怪磚（T4） ----------
 //
-// 型別照 crates/core/src/entity.rs。沒有填的欄位代表「照原版」。
+// 型別照 crates/core/src/entity/mod.rs。沒有填的欄位代表「照原版」。
 
 export interface Trade {
   buy: Item;

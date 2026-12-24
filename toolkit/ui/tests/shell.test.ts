@@ -1,8 +1,8 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { AppInfo } from "../src/api";
-import { DISCLAIMER } from "../src/about";
-import { start } from "../src/shell";
+import { DISCLAIMER } from "../src/app/about";
+import { start } from "../src/app/shell";
 
 const root = () => document.querySelector<HTMLElement>("#app")!;
 

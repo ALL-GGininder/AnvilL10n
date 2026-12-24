@@ -1,7 +1,7 @@
 // 主要畫面：進度、譯文表格、確認名稱、建立與匯出。每秒檢查一次，Agent 交回的譯文會自己出現。
 import { pickPath, testConnection } from "../../api";
 import * as kit from "../../kit";
-import { agentDialog } from "../agent";
+import { agentDialog } from "../shared/agent";
 import {
   type Action, type Filter, type Leftover, type NameItem, type Progress, type TextItem, type Workspace, call, codeOf, isDown, isWrite, reason, worded,
 } from "./component";
