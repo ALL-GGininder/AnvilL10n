@@ -6,7 +6,7 @@ import { tabs } from "../src/kit";
 import { setupFor } from "../src/tools/shared/agent";
 import { guardWindow } from "../src/tools/shared/unsaved";
 import { map } from "../src/tools/map";
-import type { Progress, TextItem, Workspace } from "../src/tools/map/component";
+import type { Progress, TextItem, Workspace } from "../src/tools/shared/translate/component";
 
 beforeAll(() => { Element.prototype.scrollIntoView ??= () => {}; });
 guardWindow();

@@ -1,6 +1,6 @@
 // 元件工具的型別與呼叫（docs/介面規格.md 第 3 節）。畫面不直接呼叫 invoke。
-import { type ComponentError, type ErrorCode, callComponent } from "../../api";
-import type { TipText } from "../../kit";
+import { type ComponentError, type ErrorCode, callComponent } from "../../../api";
+import type { TipText } from "../../../kit";
 
 export type Stage = "names" | "waiting_for_person" | "text" | "done";
 export type Filter = "all" | "pending" | "person" | "failed" | "translated" | "skipped";

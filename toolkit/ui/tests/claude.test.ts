@@ -2,7 +2,7 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { AgentCheck, AgentRefusal, AgentState } from "../src/api";
-import { type ClaudeControl, claudeRow } from "../src/tools/shared/claude";
+import { type ClaudeControl, claudeRow } from "../src/tools/shared/translate/claude";
 import shared from "./agent.json";
 
 /** 只記下寫了什麼的終端機；真的 xterm 要有畫布，在 tests-pixel 測。 */

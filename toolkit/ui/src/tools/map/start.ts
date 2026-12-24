@@ -2,8 +2,8 @@
 import { type ComponentStatus, componentStatus, installComponent, pickPath } from "../../api";
 import * as kit from "../../kit";
 import { agentDialog } from "../shared/agent";
-import { type Imported, type Stage, type Workspace, call, codeOf, plainName, reason } from "./component";
-import { failed, notice, runJob, snapshotsDialog } from "./dialogs";
+import { type Imported, type Stage, type Workspace, call, codeOf, plainName, reason } from "../shared/translate/component";
+import { failed, notice, runJob, snapshotsDialog } from "../shared/translate/dialogs";
 import { settingsDialog } from "./settings";
 
 /** 一頁畫面。回傳離開時要做的事。 */

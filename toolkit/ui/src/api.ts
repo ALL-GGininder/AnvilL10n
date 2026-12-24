@@ -345,7 +345,7 @@ export const componentStatus = () => invoke<ComponentStatus>("component_status")
 /** `path` 是本機的元件 zip 或資料夾，`null` 是下載。裝好才回來，失敗時丟出原因；進度用 `componentStatus` 查。 */
 export const installComponent = (path: string | null) => invoke<void>("component_install", { path });
 /** 呼叫元件的工具（介面規格第 3 節），需要時會先啟動元件。失敗時丟出 `ComponentError`。 */
-export const callComponent = <T>(tool: string, args: object = {}) => invoke<T>("component_call", { tool, args });
+export const callComponent = <T>(tool: string, args: object = {}) => invoke<T>("component_call", { kind: "map", tool, args });
 
 export const getSettings = () => invoke<Settings>("get_settings");
 /** 只改有給的欄位。不能用時丟出原因，設定不變。 */
@@ -378,14 +378,14 @@ export interface AgentState {
 }
 export type TerminalScreen = { kind: "text"; text: string } | { kind: "ended" };
 
-export const agentCheck = () => invoke<AgentCheck>("agent_check");
+export const agentCheck = () => invoke<AgentCheck>("agent_check", { kind: "map" });
 /** 開始翻一個階段，馬上回來。不能開始時丟出 `AgentRefusal`。 */
-export const startAgent = (task: AgentTask, model: string | null, allowApiKey: boolean) => invoke<void>("agent_start", { task, model, allowApiKey });
+export const startAgent = (task: AgentTask, model: string | null, allowApiKey: boolean) => invoke<void>("agent_start", { kind: "map", task, model, allowApiKey });
 export const agentState = () => invoke<AgentState>("agent_state");
 /** 等到程序都結束才回來。 */
 export const stopAgent = () => invoke<void>("agent_stop");
 /** 不能開始時丟出 `AgentRefusal`。 */
-export const openTerminal = (options: { login: boolean; columns: number; rows: number; model: string | null; allowApiKey: boolean; screen: Channel<TerminalScreen> }) => invoke<void>("terminal_open", { ...options });
+export const openTerminal = (options: { login: boolean; columns: number; rows: number; model: string | null; allowApiKey: boolean; screen: Channel<TerminalScreen> }) => invoke<void>("terminal_open", { kind: "map", ...options });
 export const writeTerminal = (text: string) => invoke<void>("terminal_write", { text });
 export const resizeTerminal = (columns: number, rows: number) => invoke<void>("terminal_resize", { columns, rows });
 export const closeTerminal = () => invoke<void>("terminal_close");

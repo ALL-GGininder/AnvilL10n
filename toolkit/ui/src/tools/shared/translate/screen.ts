@@ -1,9 +1,9 @@
 // 主要畫面：進度、譯文表格、確認名稱、建立與匯出。每秒檢查一次，Agent 交回的譯文會自己出現。
-import { pickPath, testConnection } from "../../api";
-import * as kit from "../../kit";
-import { agentDialog } from "../shared/agent";
-import { claudeRow } from "../shared/claude";
-import { keep as keepUnsaved } from "../shared/unsaved";
+import { pickPath, testConnection } from "../../../api";
+import * as kit from "../../../kit";
+import { agentDialog } from "../agent";
+import { claudeRow } from "./claude";
+import { keep as keepUnsaved } from "../unsaved";
 import {
   type Action, type Edited, type Filter, type Leftover, type NameItem, type Progress, type TextItem, type Workspace, call, codeOf, isDown, isWrite, reason, worded,
 } from "./component";
@@ -12,8 +12,8 @@ import {
   rejectedDialog, runJob, runningJob, snapshotsDialog,
 } from "./dialogs";
 import type { Unsaved } from "./later";
-import { settingsDialog, tableFont } from "./settings";
-import type { Page } from "./start";
+import { settingsDialog, tableFont } from "../../map/settings";
+import type { Page } from "../../map/start";
 
 /** 每隔多久看一次有沒有變（計畫 4.2）。 */
 const POLL_MS = 1000;

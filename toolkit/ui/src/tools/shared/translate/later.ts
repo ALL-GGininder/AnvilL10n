@@ -2,7 +2,7 @@
 //
 // 使用者正在打字時跳出來，會把打到一半的字截斷，後面的按鍵也會跑進彈窗。所以等手上這一筆改完才顯示，
 // 而且這些彈窗的焦點都不放在按鈕上（`calm`），照平常的節奏按 Enter 才不會選到東西。
-import { toast } from "../../kit";
+import { toast } from "../../../kit";
 
 /** 還沒存檔的譯文。帶入原文後又改過時，`more` 是另外那一份。 */
 export interface Unsaved { source: string; text: string; more?: string }

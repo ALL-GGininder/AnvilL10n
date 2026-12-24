@@ -3,9 +3,9 @@
 // 能不能開始由 Rust 決定（src-tauri/src/commands/agent.rs），這裡只照它說的原因帶使用者做下一步。
 import {
   type AgentCheck, type AgentRefusal, type AgentState, type AgentTask, agentCheck, agentState, changeSettings, startAgent, stopAgent,
-} from "../../api";
-import * as kit from "../../kit";
-import { HERE } from "./privacy";
+} from "../../../api";
+import * as kit from "../../../kit";
+import { HERE } from "../privacy";
 import { terminalDialog } from "./terminal";
 
 /** 每隔多久看一次。 */

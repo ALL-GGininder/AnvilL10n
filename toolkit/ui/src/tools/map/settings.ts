@@ -2,8 +2,8 @@
 import { type Settings, changeSettings, getSettings, pickPath } from "../../api";
 import * as kit from "../../kit";
 import { pickGame, useGame } from "../shared/game";
-import { reason } from "./component";
-import { failed, runningJob } from "./dialogs";
+import { reason } from "../shared/translate/component";
+import { failed, runningJob } from "../shared/translate/dialogs";
 
 type Font = Settings["table_font"];
 let font: Font = "system";

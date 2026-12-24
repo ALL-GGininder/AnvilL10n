@@ -1,8 +1,8 @@
 // 終端機：在 AnvilKit 裡和 Claude Code 對話，或登入。裡面只跑這兩種程式，不是一般的命令列。
 import { Channel } from "@tauri-apps/api/core";
 import "@xterm/xterm/css/xterm.css";
-import { type TerminalScreen, closeTerminal, openTerminal, resizeTerminal, writeTerminal } from "../../api";
-import * as kit from "../../kit";
+import { type TerminalScreen, closeTerminal, openTerminal, resizeTerminal, writeTerminal } from "../../../api";
+import * as kit from "../../../kit";
 
 export interface TerminalOptions {
   title: string;

@@ -8,9 +8,9 @@
 // | `dialogs.ts`、`settings.ts` | 彈窗 |
 import { componentStatus } from "../../api";
 import { type Tab, button, message, page } from "../../kit";
-import { type Workspace, call, isDown, plainName, reason } from "./component";
-import { mapPage } from "./screen";
-import { watchJobs } from "./dialogs";
+import { type Workspace, call, isDown, plainName, reason } from "../shared/translate/component";
+import { mapPage } from "../shared/translate/screen";
+import { watchJobs } from "../shared/translate/dialogs";
 import { loadFont, settingsDialog } from "./settings";
 import { type Page, choosePage, installPage } from "./start";
 

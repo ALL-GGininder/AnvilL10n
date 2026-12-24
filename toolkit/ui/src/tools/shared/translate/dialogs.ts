@@ -1,6 +1,6 @@
 // 地圖翻譯的彈窗。
-import { pickPath, showInFolder } from "../../api";
-import * as kit from "../../kit";
+import { pickPath, showInFolder } from "../../../api";
+import * as kit from "../../../kit";
 import {
   Interrupted, type Built, type Checked, type Exported, type Job, type Leftover, type Problems, type Snapshot, type TextItem,
   call, finish, hasMarks, isSimplified, reason, worded,
