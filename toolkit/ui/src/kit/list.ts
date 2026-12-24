@@ -232,8 +232,8 @@ export interface TableOptions {
    */
   onEdit(id: string, translation: string, version?: number | string): void;
   onSelect?(index: number): void;
-  /** 沒有任何資料時顯示的說明。 */
-  empty?: string;
+  /** 沒有任何資料時顯示的說明；每次重新整理都會再問一次。 */
+  empty?: () => string;
   font?: "system" | "game";
 }
 
@@ -319,6 +319,7 @@ export function translationTable(options: TableOptions): TableControl {
     if (selected >= 0) list.setAttribute("aria-activedescendant", id(selected));
     else list.removeAttribute("aria-activedescendant");
     empty.hidden = count > 0;
+    setText(nothing, options.empty?.() ?? "沒有符合的文字。");
   };
   const select = (index: number) => {
     if (index < 0 || index >= count) return;
@@ -459,7 +460,8 @@ export function translationTable(options: TableOptions): TableControl {
   });
 
   const head = el("div", { className: "kit-tr kit-th", ariaHidden: "true" }, text("位置", "muted"), text("原文", "muted"), text("譯文", "muted"));
-  const empty = el("div", { className: "kit-empty" }, text(options.empty ?? "沒有符合的文字。", "muted", { wrap: true }));
+  const nothing = text("", "muted", { wrap: true });
+  const empty = el("div", { className: "kit-empty" }, nothing);
   const node = el("div", { className: "kit-table" }, head, empty, list);
   const setFont = (font: "system" | "game") => {
     finish(true);

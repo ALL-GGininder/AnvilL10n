@@ -312,6 +312,28 @@ test("換篩選時元件停止：再試一次會重讀，讀好之前不能整�
   expect(text()).not.toContain("Sign 1");
 });
 
+test("換了篩選，上一個篩選就不再往下讀；還沒讀到東西時說讀取中，不說沒有文字", async () => {
+  world.answers.list_texts = (args) => (args.query === "沒有這個" ? { total: 0, revision: 1, items: [] } : tools.list_texts(args));
+  await open();
+  const search = [...document.querySelectorAll("input")].find((input) => input.ariaLabel === "搜尋")!;
+  const find = (words: string) => { search.value = words; search.dispatchEvent(new Event("input", { bubbles: true })); };
+  const empty = () => document.querySelector<HTMLElement>(".kit-empty")!;
+  find("沒有這個");
+  await wait(10);
+  expect([empty().hidden, empty().textContent]).toEqual([false, "這裡沒有文字。"]);
+  world.items = Array.from({ length: 1200 }, (_, n) => item(n));
+  const asked = called("list_texts").length;
+  const go = hold("list_texts");
+  find("甲");
+  find("");
+  await wait(10);
+  expect([empty().hidden, empty().textContent]).toEqual([false, "讀取中…"]);
+  go();
+  await wait(100);
+  expect(called("list_texts").slice(asked).map(({ args }) => [args.query, args.offset])).toEqual([["甲", 0], ["", 0], ["", 500], ["", 1000]]);
+  expect(empty().hidden).toBe(true);
+});
+
 test("全部退回重翻：等清單更新時換了篩選，就不會退回別的篩選", async () => {
   world.answers.list_texts = (args) => tools.list_texts(args);
   await open();

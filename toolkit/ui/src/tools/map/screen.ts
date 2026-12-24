@@ -45,9 +45,10 @@ const textRow = (item: TextItem): Row => ({
 
 /**
  * 讀到一半有人改了就重讀一次；大地圖讀一次要好幾秒，Agent 一直交回時不能沒完沒了，第二次就接著讀完，
- * 下一秒會再更新（`progress` 的版本已經不同）。`onPart`：每多讀到一段就通知一次。
+ * 下一秒會再更新（`progress` 的版本已經不同）。`onPart`：每多讀到一段就通知一次；回傳 `false` 就不再讀，
+ * 結果是 `null`：元件一次只回答一個，不停下來的話，新的篩選要等舊的整份讀完。
  */
-async function loadRows(view: View, query: string, onPart: (rows: Row[]) => void): Promise<Row[]> {
+async function loadRows(view: View, query: string, onPart: (rows: Row[]) => boolean): Promise<Row[] | null> {
   for (let again = true; ; again = false) {
     const rows: Row[] = [];
     const seen = new Set<string>();
@@ -64,7 +65,7 @@ async function loadRows(view: View, query: string, onPart: (rows: Row[]) => void
       // 接著讀時，前面的列可能往後移，同一筆會再出現一次。
       rows.push(...items.filter(({ id }) => !seen.has(id) && seen.add(id)));
       if (offset >= total || items.length === 0) return rows;
-      onPart(rows);
+      if (!onPart(rows)) return null;
     }
   }
 }
@@ -123,7 +124,7 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
   const saved = new Map<string, { from: string; item: TextItem }>();
   // 第一次讀完之前只有一列「讀取中」。
   const table = kit.translationTable({
-    label: "譯文對照", count: 1, font: tableFont(), empty: "這裡沒有文字。",
+    label: "譯文對照", count: 1, font: tableFont(), empty: () => (ready ? "這裡沒有文字。" : "讀取中…"),
     row: (index) => {
       const row = rows[index];
       const typed = row && saving.get(row.id);
@@ -181,15 +182,17 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     // 平常全部讀完才換掉畫面，捲動時才不會看到空白；還沒有東西可看時，大地圖要讀好幾秒，讀到多少先顯示多少。
     const blank = rows.length === 0;
     const next = await loadRows(wanted, words, (part) => {
-      if (!blank || mine !== turn || left) return;
+      if (mine !== turn || left) return false;
+      if (!blank) return true;
       rows = [...part];
       listed = wanted;
       table.refresh(rows.length);
+      return true;
     }).catch((error) => {
       if (mine === turn) stale = true;
       throw error;
     });
-    if (mine !== turn || left) return;
+    if (next === null || mine !== turn || left) return;
     [listed, ready, stale] = [wanted, true, false];
     rows = next.map((row) => {
       const own = saved.get(row.id);
@@ -301,6 +304,7 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
   const reload = () => {
     jump = selected() ?? "";
     ready = false;
+    if (rows.length === 0) table.refresh();
     drawButtons();
     void load().catch(report);
   };
@@ -441,7 +445,7 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     snapshotsDialog(snapshots, ({ id }) => void built("還原", () => here("restore", { id })));
   });
 
-  const sources = async () => new Map((await loadRows("all", "", () => {})).map(({ id, text }) => [id, text]));
+  const sources = async () => new Map((await loadRows("all", "", () => true))!.map(({ id, text }) => [id, text]));
 
   // ---------- 版面 ----------
 
