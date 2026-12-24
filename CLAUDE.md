@@ -15,6 +15,8 @@
 
 **2.1.0 依功能重新分了資料夾，很多檔案換了位置。**功能、MCP 工具和工作區格式都沒有改變。[v2.1.0](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v2.1.0) 和[元件 1.1.0](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.1.0) 都已經發佈，不用再打包。
 
+**專案改用 AGPL v3 授權**（`AGPL-3.0-only`）。[v2.1.1](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v2.1.1) 和[元件 1.1.1](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.1.1) 只加上授權，也已經發佈。新增套件前先確認授權相容（[docs/開發.md](docs/開發.md#第三方元件)）。
+
 | 原本 | 現在 |
 | :-- | :-- |
 | `src/anvill10n/workspace.py`、`records.py` | `workspace/`；檔案讀寫在 `common/files.py`，錯誤在 `common/errors.py` |
