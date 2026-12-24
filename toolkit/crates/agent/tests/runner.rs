@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 use anvilkit_agent::events::Reason;
-use anvilkit_agent::{Auth, BUSY, Billing, Order, Outcome, Report, Runner, Screen, Terminal, claude};
+use anvilkit_agent::{Auth, BUSY, Billing, Opened, Order, Outcome, Report, Runner, Screen, Terminal, claude};
 use anvilkit_component::{Home, Installer, Kind, LOCK_ENV, Lock, Source, Task};
 use fake_component::Package;
 use serde_json::{Value, json};
@@ -363,7 +363,7 @@ fn the_terminal_talks_both_ways() {
     let (send, screen) = channel();
     let talk = Order { task: None, model: Some("haiku".into()), ..world.order(Task::Names) };
     terminal.open(&world.claude, Some(talk), 100, 30, move |part| send.send(part).unwrap()).unwrap();
-    assert_eq!(terminal.state(), Some(false));
+    assert_eq!(terminal.state(), Some(Opened { login: false, kind: Some(Kind::Map) }));
     let mut seen = String::new();
     let mut wait = |wanted: &str| {
         let begin = Instant::now();
@@ -413,7 +413,7 @@ fn logging_in_happens_in_the_terminal() {
     let terminal = Terminal::new(world.home.clone(), example("mcp_server"));
     let (send, screen) = channel();
     terminal.open(&world.claude, None, 80, 24, move |part| drop(send.send(part))).unwrap();
-    assert_eq!(terminal.state(), Some(true));
+    assert_eq!(terminal.state(), Some(Opened { login: true, kind: None }));
     let mut seen = String::new();
     while !seen.contains("按 Enter") {
         let Screen::Text { text } = screen.recv_timeout(Duration::from_secs(10)).unwrap() else { panic!("{seen}") };

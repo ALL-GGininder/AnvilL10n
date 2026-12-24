@@ -1,8 +1,8 @@
 {
   "check": { "claude": true, "install_page": "https://example.com/", "billing": "subscription", "problem": null, "prompt": "請翻譯" },
-  "running": { "active": { "workspace": "first", "task": "names", "accepted": 3, "retrying": false }, "last": null, "terminal": null },
-  "done": { "active": null, "last": { "serial": 1, "workspace": "first", "task": "text", "accepted": 3, "outcome": { "kind": "done" } }, "terminal": true },
-  "failed": { "active": null, "last": { "serial": 1, "workspace": "first", "task": "text", "accepted": 3, "outcome": { "kind": "failed", "reason": "limit", "message": "額度用完了" } }, "terminal": null },
+  "running": { "active": { "kind": "map", "workspace": "first", "task": "names", "accepted": 3, "retrying": false }, "last": null, "terminal": null },
+  "done": { "active": null, "last": { "serial": 1, "kind": "mods", "workspace": "first", "task": "text", "accepted": 3, "outcome": { "kind": "done" } }, "terminal": { "login": true, "kind": null } },
+  "failed": { "active": null, "last": { "serial": 1, "kind": "mods", "workspace": "first", "task": "text", "accepted": 3, "outcome": { "kind": "failed", "reason": "limit", "message": "額度用完了" } }, "terminal": null },
   "outcomes": ["done", "stopped", "back", "no_progress"],
   "refusals": [{ "kind": "unread" }, { "kind": "no_claude" }, { "kind": "logged_out" }, { "kind": "metered" }, { "kind": "other", "message": "原因" }],
   "screen": [{ "kind": "text", "text": "海風" }, { "kind": "ended" }]

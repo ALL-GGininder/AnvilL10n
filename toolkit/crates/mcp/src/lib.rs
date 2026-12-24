@@ -1,4 +1,4 @@
-//! `anvilkit.exe mcp items`、`anvilkit.exe mcp map`：stdio 上的 MCP 伺服器。
+//! `anvilkit.exe mcp items`、`mcp map`、`mcp mods`：stdio 上的 MCP 伺服器。
 //!
 //! stdout 只能有協定訊息，記錄一律寫到 stderr。
 //!
@@ -18,7 +18,7 @@ pub mod map;
 
 use std::error::Error;
 
-use anvilkit_component::{Home, LOCK};
+use anvilkit_component::{Home, Kind, LOCK};
 use anvilkit_core::game::GAME_DIR_ENV;
 use rmcp::{ServerHandler, ServiceExt, transport::stdio};
 
@@ -29,11 +29,11 @@ pub fn run_items() -> Result<(), Box<dyn Error>> {
     block_on(serve(chosen.map(items::Items::with_game).unwrap_or_default()))
 }
 
-/// 執行到 Agent 關閉 stdin 為止，並讓元件跟著結束。`args` 是 `mcp map` 後面的參數。
-pub fn run_map(args: &[&str]) -> Result<(), Box<dyn Error>> {
+/// `mcp map`、`mcp mods`：執行到 Agent 關閉 stdin 為止，並讓元件跟著結束。`args` 是後面的參數。
+pub fn run_translator(kind: Kind, args: &[&str]) -> Result<(), Box<dyn Error>> {
     let options = map::Options::parse(args)?;
     block_on(async {
-        let map = std::sync::Arc::new(map::Map::new(Home::locate(), LOCK.clone(), options));
+        let map = std::sync::Arc::new(map::Map::new(Home::locate(), LOCK.clone(), kind, options));
         let result = serve(map.clone()).await;
         map.close().await;
         result

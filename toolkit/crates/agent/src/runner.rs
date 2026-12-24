@@ -10,7 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use anvilkit_component::{Home, Task};
+use anvilkit_component::{Home, Kind, Task};
 use serde::Serialize;
 
 use crate::claude::{self, BACKGROUND, NO_MEMORY, limits, write_config};
@@ -29,6 +29,7 @@ const KEEP: usize = 8 << 10;
 /// 正在翻譯的情形。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Active {
+    pub kind: Kind,
     /// 專案資料夾的名稱。
     pub workspace: String,
     pub task: Task,
@@ -42,6 +43,7 @@ pub struct Active {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Report {
     pub serial: u64,
+    pub kind: Kind,
     pub workspace: String,
     pub task: Task,
     pub accepted: usize,
@@ -115,7 +117,7 @@ impl Runner {
         let turn = Turn::take(&self.home)?;
         write_config(&self.home, &self.server, &order)?;
         let workspace = order.at.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        now.active = Some(Active { workspace, task, accepted: 0, retrying: false });
+        now.active = Some(Active { kind: order.kind, workspace, task, accepted: 0, retrying: false });
         now.stop = false;
         drop(now);
         let work = Work {
@@ -178,8 +180,8 @@ impl Work {
         let mut now = self.shared.lock();
         now.serial += 1;
         now.job = None;
-        if let Some(Active { workspace, task, accepted, .. }) = now.active.take() {
-            now.last = Some(Report { serial: now.serial, workspace, task, accepted, outcome });
+        if let Some(Active { kind, workspace, task, accepted, .. }) = now.active.take() {
+            now.last = Some(Report { serial: now.serial, kind, workspace, task, accepted, outcome });
         }
         self.shared.changed.notify_all();
     }

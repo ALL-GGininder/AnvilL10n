@@ -53,7 +53,7 @@ async fn ui(session: &Session, tool: &str, arguments: Value) -> Value {
 
 /// 用真的 MCP 連線呼叫 `mcp map` 的工具。
 async fn agent(home: &Home, options: Options, run: impl AsyncFnOnce(&dyn Fn(&str, Value) -> Call)) {
-    let map = Arc::new(Map::new(home.clone(), lock(), options));
+    let map = Arc::new(Map::new(home.clone(), lock(), Kind::Map, options));
     let (server_end, client_end) = tokio::io::duplex(1 << 16);
     let served = map.clone();
     let server = tokio::spawn(async move { served.serve(server_end).await.unwrap().waiting().await });

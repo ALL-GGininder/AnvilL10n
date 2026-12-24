@@ -26,7 +26,7 @@ use anvilkit_component::{Home, Kind, Task};
 
 pub use claude::{Auth, Billing};
 pub use runner::{Active, Outcome, Report, Runner};
-pub use terminal::{Screen, Terminal};
+pub use terminal::{Opened, Screen, Terminal};
 
 /// 要翻哪一個專案、哪一個階段。
 #[derive(Debug, Clone)]

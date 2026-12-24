@@ -9,7 +9,7 @@ use std::process::{Child, Stdio};
 use std::sync::Mutex;
 use std::thread;
 
-use anvilkit_component::{ComponentError, Home, InstallError, Installed, Installer, Lock, Mode, Source, clean, previous};
+use anvilkit_component::{ComponentError, Home, InstallError, Installed, Installer, Kind, Lock, Mode, Source, clean, previous};
 use anvilkit_core::{BuildOptions, Item, build_item};
 use fake_component::{Package, sha256, write_zip};
 use tempfile::TempDir;
@@ -357,7 +357,7 @@ fn reinstalls_when_a_file_is_gone() {
 fn running(home: &Home, lock: &Lock) -> Child {
     let installed = Installed::find(home, lock).unwrap();
     let mut child = installed
-        .command(Mode::Agent, &home.workspaces(), None)
+        .command(Kind::Map, Mode::Agent, &home.workspaces(), None)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

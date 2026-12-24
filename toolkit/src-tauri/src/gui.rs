@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use anvilkit_agent::{Runner, Terminal};
-use anvilkit_component::{Home, Kind, LOCK, Mode, try_write};
-use anvilkit_mcp::link::Session;
+use anvilkit_component::{Home, LOCK, try_write};
+use anvilkit_mcp::link::Sessions;
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::{closing, commands, mcasset, theme};
@@ -47,7 +47,7 @@ pub fn run() -> Result<(), String> {
         .manage(mcasset::Assets::default())
         .manage(theme::Themes::default())
         .manage(commands::items::Translations::default())
-        .manage(Session::new(home.clone(), LOCK.clone(), Kind::Map, Mode::Ui))
+        .manage(Sessions::new(&home, &LOCK))
         .manage(Runner::new(home.clone(), exe.clone()))
         .manage(Terminal::new(home.clone(), exe))
         .manage(commands::map::Installing::default())
@@ -133,7 +133,7 @@ pub fn run() -> Result<(), String> {
                 if let Err(e) = commands::agent::end_all(app) {
                     eprintln!("{e}");
                 }
-                tauri::async_runtime::block_on(app.state::<Session>().close());
+                tauri::async_runtime::block_on(app.state::<Sessions>().close());
             }
         });
     Ok(())

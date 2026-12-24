@@ -141,6 +141,8 @@ impl Home {
     pub fn projects(&self, kind: Kind) -> PathBuf {
         match kind {
             Kind::Map => self.workspaces(),
+            // 舊版不認得這個資料夾，所以不會把模組當成地圖。
+            Kind::Mods => self.path().join("mods"),
         }
     }
 
@@ -211,10 +213,12 @@ impl fmt::Display for ComponentError {
 impl std::error::Error for ComponentError {}
 
 /// 元件處理哪一種專案。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
+    #[default]
     Map,
+    Mods,
 }
 
 impl Kind {
@@ -222,6 +226,15 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Map => "map",
+            Self::Mods => "mods",
+        }
+    }
+
+    /// 給人看的名稱。
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Map => "地圖翻譯",
+            Self::Mods => "模組翻譯",
         }
     }
 }
@@ -290,9 +303,12 @@ impl Installed {
     /// 啟動指令（介面規格第 2 節）。stdio 由呼叫的一方設定。
     ///
     /// `fixed` 是固定的工作區；沒有時每次呼叫都看目前選的是哪一個。
-    pub fn command(&self, mode: Mode, workspaces: &Path, fixed: Option<&str>) -> Command {
+    pub fn command(&self, kind: Kind, mode: Mode, workspaces: &Path, fixed: Option<&str>) -> Command {
         let mut command = Command::new(self.dir.join(&self.manifest.entry));
         command.args(["serve", "--mode", mode.name(), "--workspaces"]).arg(workspaces).current_dir(&self.dir);
+        if kind != Kind::Map {
+            command.args(["--kind", kind.name()]);
+        }
         if let Some(name) = fixed {
             command.args(["--workspace", name]);
         }
@@ -364,12 +380,13 @@ mod tests {
         let home = Home::at(dir.path());
         install(&home, manifest("2.0.0", 1, "demo.exe"), Some("demo.exe"));
         let found = Installed::find(&home, &lock()).unwrap();
-        let args = |fixed| {
-            let command = found.command(Mode::Agent, Path::new("W:/maps"), fixed);
+        let args = |kind, fixed| {
+            let command = found.command(kind, Mode::Agent, Path::new("W:/maps"), fixed);
             command.get_args().map(|a| a.to_str().unwrap().to_owned()).collect::<Vec<_>>()
         };
-        assert_eq!(args(None), ["serve", "--mode", "agent", "--workspaces", "W:/maps"]);
-        assert_eq!(args(Some("a-b"))[5..], ["--workspace", "a-b"]);
+        assert_eq!(args(Kind::Map, None), ["serve", "--mode", "agent", "--workspaces", "W:/maps"]);
+        assert_eq!(args(Kind::Map, Some("a-b"))[5..], ["--workspace", "a-b"]);
+        assert_eq!(args(Kind::Mods, Some("a-b"))[5..], ["--kind", "mods", "--workspace", "a-b"]);
     }
 
     #[test]

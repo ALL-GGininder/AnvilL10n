@@ -39,7 +39,7 @@ pub struct Link {
 impl Link {
     /// 找到已安裝的元件並啟動，確認協定版本。
     async fn open(home: &Home, lock: &Lock, wanted: &Wanted, workspaces: &Path) -> Result<Self, ComponentError> {
-        let mut command = Installed::find(home, lock)?.command(wanted.mode, workspaces, wanted.fixed_name());
+        let mut command = Installed::find(home, lock)?.command(wanted.kind, wanted.mode, workspaces, wanted.fixed_name());
         // 官方譯名要從使用者選的遊戲資料夾讀。
         if let Some(folder) = home.settings().game_folder {
             command.env(GAME_ENV, folder);
@@ -251,7 +251,8 @@ impl Session {
         let Ok(answer) = timeout(CALL_LIMIT, link.call(request)).await else {
             link.close().await;
             return Err(CallError::component(format!(
-                "地圖翻譯 {} 秒沒有回應，已經停止它。請再試一次。",
+                "{} {} 秒沒有回應，已經停止它。請再試一次。",
+                self.wanted.kind.title(),
                 CALL_LIMIT.as_secs()
             )));
         };
@@ -260,8 +261,8 @@ impl Session {
                 CallError::Tool { message: e.message.into_owned(), code: None, workspace: None }
             }
             e => {
-                eprintln!("呼叫地圖翻譯失敗：{e}");
-                CallError::component(STOPPED)
+                eprintln!("呼叫{}失敗：{e}", self.wanted.kind.title());
+                CallError::component(stopped(self.wanted.kind))
             }
         })?;
         if result.is_error == Some(true) {
@@ -279,7 +280,35 @@ impl Session {
     }
 }
 
-pub const STOPPED: &str = "地圖翻譯中途停止了。請再試一次；一直失敗時，請在工具包裡重新安裝。";
+/// 介面的兩個元件：地圖翻譯與模組翻譯。用到才啟動，各自只看得到自己的專案。
+pub struct Sessions {
+    map: Session,
+    mods: Session,
+}
+
+impl Sessions {
+    pub fn new(home: &Home, lock: &Lock) -> Self {
+        let open = |kind| Session::new(home.clone(), lock.clone(), kind, Mode::Ui);
+        Self { map: open(Kind::Map), mods: open(Kind::Mods) }
+    }
+
+    pub fn get(&self, kind: Kind) -> &Session {
+        match kind {
+            Kind::Map => &self.map,
+            Kind::Mods => &self.mods,
+        }
+    }
+
+    /// 同時結束兩個，不必一個等完再等另一個。
+    pub async fn close(&self) {
+        tokio::join!(self.map.close(), self.mods.close());
+    }
+}
+
+/// 元件當掉，或連線中斷。
+pub fn stopped(kind: Kind) -> String {
+    format!("{}中途停止了。請再試一次；一直失敗時，請在工具包裡重新安裝。", kind.title())
+}
 
 /// 結果裡的文字。
 pub fn text_of(result: &CallToolResult) -> String {
@@ -289,7 +318,7 @@ pub fn text_of(result: &CallToolResult) -> String {
 /// 「測試連線」：照 Agent 的方式啟動主程式，呼叫一次工具。成功時是一句說明，失敗時是原因和下一步。
 pub async fn probe(exe: &Path, server: &str) -> Result<String, String> {
     let (tool, arguments) = match server {
-        "map" => ("component_info", serde_json::json!({})),
+        "map" | "mods" => ("component_info", serde_json::json!({})),
         "items" => ("build_item", serde_json::json!({"item": {"id": "minecraft:iron_sword"}, "version": "26.4.1"})),
         _ => return Err(format!("沒有這個工具：{server}")),
     };

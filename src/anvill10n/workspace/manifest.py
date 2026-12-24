@@ -12,8 +12,10 @@ KIND_MODS = "mods"  # 清單的 kind；地圖沒有這一欄
 
 
 def is_mods(workspace: Path) -> bool:
-    """這是模組翻譯的專案，不是地圖。"""
-    return read_manifest(workspace).get("kind") == KIND_MODS
+    """這是模組翻譯的專案，不是地圖。舊版建立的工作區雖然不能用，仍然可以把譯文匯出，所以不檢查格式。"""
+    path = workspace / MANIFEST
+    info = path.stat()
+    return _parse_manifest(path, info.st_mtime_ns, info.st_size).get("kind") == KIND_MODS
 
 
 def original_hashes(workspace: Path) -> dict[str, str]:

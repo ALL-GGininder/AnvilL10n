@@ -6,7 +6,7 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use anvilkit_component::Home;
+use anvilkit_component::{Home, Kind};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::Serialize;
 
@@ -27,12 +27,20 @@ pub enum Screen {
     Ended,
 }
 
+/// 開著的終端機在做什麼。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Opened {
+    /// 在登入；否則是和 Claude 對話。
+    pub login: bool,
+    /// 對話時，是哪一種專案。
+    pub kind: Option<Kind>,
+}
+
 struct Open {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     job: Arc<Job>,
-    /// 登入時是 `true`。
-    login: bool,
+    opened: Opened,
 }
 
 #[derive(Default)]
@@ -53,9 +61,8 @@ impl Terminal {
         Self { home, server, shared: Arc::default() }
     }
 
-    /// 開著時是「是不是在登入」。
-    pub fn state(&self) -> Option<bool> {
-        self.shared.open.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|open| open.login)
+    pub fn state(&self) -> Option<Opened> {
+        self.shared.open.lock().unwrap_or_else(PoisonError::into_inner).as_ref().map(|open| open.opened)
     }
 
     /// `order` 是要翻的專案；沒有時是登入。`show` 會在別的執行緒呼叫，最後一定是 `Ended`。
@@ -71,6 +78,7 @@ impl Terminal {
         if open.is_some() {
             return Err("終端機已經開著了。".into());
         }
+        let opened = Opened { login: order.is_none(), kind: order.as_ref().map(|order| order.kind) };
         let folder = folder(&self.home);
         std::fs::create_dir_all(&folder).map_err(|e| format!("不能建立 {}（{e}）。", folder.display()))?;
         // 登入不會用到專案，不必等別人翻完。
@@ -102,7 +110,7 @@ impl Terminal {
                 return Err(reason);
             }
         };
-        *open = Some(Open { master: pair.master, writer, job: job.clone(), login: order.is_none() });
+        *open = Some(Open { master: pair.master, writer, job: job.clone(), opened });
         drop(open);
 
         let show = Arc::new(show);

@@ -4,9 +4,9 @@
 
 use std::path::PathBuf;
 
-use anvilkit_agent::{Active, Auth, Billing, Order, Report, Runner, Screen, Terminal, claude, prompts};
+use anvilkit_agent::{Active, Auth, Billing, Opened, Order, Report, Runner, Screen, Terminal, claude, prompts};
 use anvilkit_component::{Home, Installed, Kind, LOCK, Task};
-use anvilkit_mcp::link::Session;
+use anvilkit_mcp::link::Sessions;
 use serde::Serialize;
 use serde_json::Map;
 use tauri::ipc::Channel;
@@ -50,12 +50,12 @@ fn allowed(read: bool, auth: Auth, allow_api_key: bool, stage: &str, task: Optio
 /// 檢查條件，回傳 `claude` 的位置與要翻的專案。
 async fn ready(
     app: &AppHandle,
+    kind: Kind,
     task: Option<Task>,
     model: Option<String>,
     allow_api_key: bool,
 ) -> Result<(PathBuf, Order), Refusal> {
     let home = app.state::<Home>();
-    let kind = Kind::Map;
     // 先看不用啟動程式的條件，沒看過說明的人不必等。
     let read = home.settings().agent_read;
     if !read {
@@ -63,8 +63,8 @@ async fn ready(
     }
     Installed::find(&home, &LOCK).map_err(|e| e.to_string())?;
     let program = claude::find().ok_or(Refusal::NoClaude)?;
-    let progress = app.state::<Session>().call("progress".into(), Map::new()).await.map_err(|e| e.to_string())?;
-    let name = progress["workspace"].as_str().ok_or("看不懂目前選的地圖。".to_owned())?;
+    let progress = app.state::<Sessions>().get(kind).call("progress".into(), Map::new()).await.map_err(|e| e.to_string())?;
+    let name = progress["workspace"].as_str().ok_or("看不懂目前選的是哪一個。".to_owned())?;
     let at = home.projects(kind).join(name);
     let asked = program.clone();
     let auth = tauri::async_runtime::spawn_blocking(move || claude::auth(&asked)).await;
@@ -87,7 +87,7 @@ pub struct Check {
 
 /// 能不能在這裡翻譯。只回傳登入與計費方式，不含信箱。
 #[tauri::command(async)]
-pub fn agent_check() -> Check {
+pub fn agent_check(kind: Kind) -> Check {
     let found = claude::find();
     let auth = found.as_deref().map(claude::auth);
     let (billing, problem) = match auth {
@@ -96,17 +96,18 @@ pub fn agent_check() -> Check {
         Some(Err(problem)) => (None, Some(problem)),
     };
     let install_page = claude::INSTALL_PAGE;
-    Check { claude: found.is_some(), install_page, billing, problem, prompt: prompts::line(Kind::Map) }
+    Check { claude: found.is_some(), install_page, billing, problem, prompt: prompts::line(kind) }
 }
 
 #[tauri::command]
 pub async fn agent_start(
     app: AppHandle,
+    kind: Kind,
     task: Task,
     model: Option<String>,
     allow_api_key: bool,
 ) -> Result<(), Refusal> {
-    let (program, order) = ready(&app, Some(task), model, allow_api_key).await?;
+    let (program, order) = ready(&app, kind, Some(task), model, allow_api_key).await?;
     Ok(app.state::<Runner>().start(program, order)?)
 }
 
@@ -114,8 +115,7 @@ pub async fn agent_start(
 pub struct AgentState {
     active: Option<Active>,
     last: Option<Report>,
-    /// 終端機開著時，是不是在登入。
-    terminal: Option<bool>,
+    terminal: Option<Opened>,
 }
 
 #[tauri::command(async)]
@@ -133,6 +133,7 @@ pub fn agent_stop(runner: State<'_, Runner>) -> Result<(), String> {
 #[tauri::command]
 pub async fn terminal_open(
     app: AppHandle,
+    kind: Kind,
     login: bool,
     columns: u16,
     rows: u16,
@@ -143,7 +144,7 @@ pub async fn terminal_open(
     let (program, order) = if login {
         (claude::find().ok_or(Refusal::NoClaude)?, None)
     } else {
-        let (program, order) = ready(&app, None, model, allow_api_key).await?;
+        let (program, order) = ready(&app, kind, None, model, allow_api_key).await?;
         (program, Some(order))
     };
     // 視窗關了就收不到，不影響程序結束。
@@ -212,10 +213,10 @@ mod tests {
             prompt: "請翻譯".into(),
         };
         same("check", json!(check));
-        let active = Active { workspace: "first".into(), task: Task::Names, accepted: 3, retrying: false };
-        let report = |outcome| Report { serial: 1, workspace: "first".into(), task: Task::Text, accepted: 3, outcome };
+        let active = Active { kind: Kind::Map, workspace: "first".into(), task: Task::Names, accepted: 3, retrying: false };
+        let report = |outcome| Report { serial: 1, kind: Kind::Mods, workspace: "first".into(), task: Task::Text, accepted: 3, outcome };
         same("running", json!(AgentState { active: Some(active), last: None, terminal: None }));
-        same("done", json!(AgentState { active: None, last: Some(report(Outcome::Done)), terminal: Some(true) }));
+        same("done", json!(AgentState { active: None, last: Some(report(Outcome::Done)), terminal: Some(Opened { login: true, kind: None }) }));
         let failed = Outcome::Failed { reason: Reason::Limit, message: "額度用完了".into() };
         same("failed", json!(AgentState { active: None, last: Some(report(failed)), terminal: None }));
         let kinds = [Outcome::Done, Outcome::Stopped, Outcome::Back, Outcome::NoProgress].map(|o| json!(o)["kind"].clone());

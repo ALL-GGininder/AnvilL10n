@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
-use anvilkit_component::{ComponentError, Home, Installed, Installer, LOCK, Scale, Source, TableFont, check_writable};
+use anvilkit_component::{ComponentError, Home, Installed, Installer, Kind, LOCK, Scale, Source, TableFont, check_writable};
 use anvilkit_core::game::Game;
-use anvilkit_mcp::link::{self, CallError, Session};
+use anvilkit_mcp::link::{self, CallError, Sessions};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 use tauri::{AppHandle, Manager, State, WebviewWindow};
@@ -89,7 +89,7 @@ pub async fn component_install(app: AppHandle, path: Option<PathBuf>) -> Result<
         installing.change(|now| *now = Progress { running: None, failure: Some(reason.clone()) });
         return Err(reason);
     }
-    app.state::<Session>().close().await;
+    app.state::<Sessions>().close().await;
     let worker = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let installing = worker.state::<Installing>();
@@ -105,11 +105,12 @@ pub async fn component_install(app: AppHandle, path: Option<PathBuf>) -> Result<
 
 #[tauri::command]
 pub async fn component_call(
-    session: State<'_, Session>,
+    sessions: State<'_, Sessions>,
+    kind: Kind,
     tool: String,
     args: Map<String, Value>,
 ) -> Result<Value, CallError> {
-    session.call(tool, args).await
+    sessions.get(kind).call(tool, args).await
 }
 
 #[derive(Serialize)]

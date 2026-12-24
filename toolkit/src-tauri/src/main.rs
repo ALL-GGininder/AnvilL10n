@@ -1,4 +1,4 @@
-//! 主程式。沒有參數時開啟介面；`mcp items`、`mcp map` 是給 Agent 用的 stdio 伺服器（介面規格第 5 節）。
+//! 主程式。沒有參數時開啟介面；`mcp items`、`mcp map`、`mcp mods` 是給 Agent 用的 stdio 伺服器（介面規格第 5 節）。
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -9,6 +9,8 @@ mod mcasset;
 mod theme;
 
 use std::process::ExitCode;
+
+use anvilkit_component::Kind;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -24,7 +26,8 @@ fn main() -> ExitCode {
             };
         }
         ["mcp", "items"] => anvilkit_mcp::run_items(),
-        ["mcp", "map", ref options @ ..] => anvilkit_mcp::run_map(options),
+        ["mcp", "map", ref options @ ..] => anvilkit_mcp::run_translator(Kind::Map, options),
+        ["mcp", "mods", ref options @ ..] => anvilkit_mcp::run_translator(Kind::Mods, options),
         // 把檔案拖到圖示上，或用「開啟檔案」選了這個程式。
         [path, ..] if path != "mcp" => {
             gui::alert(&format!(
@@ -33,7 +36,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
         _ => {
-            eprintln!("用法：anvilkit.exe [mcp items | mcp map]。沒有參數時開啟介面。");
+            eprintln!("用法：anvilkit.exe [mcp items | mcp map | mcp mods]。沒有參數時開啟介面。");
             return ExitCode::from(2);
         }
     };

@@ -100,7 +100,8 @@ fn main() -> ExitCode {
         _ => {}
     }
     let status = if mode == "offline" { "failed" } else { "connected" };
-    say(json!({"type": "system", "subtype": "init", "mcp_servers": [{"name": "anvilkit-map", "status": status}], "tools": []}));
+    let (server, _) = connection(&args);
+    say(json!({"type": "system", "subtype": "init", "mcp_servers": [{"name": server, "status": status}], "tools": []}));
     match mode.as_str() {
         "expired" => return failed("Failed to authenticate: OAuth session expired and could not be refreshed", Value::Null),
         "limit" => return failed("You've hit your session limit · resets 3:45pm", Value::Null),
@@ -135,11 +136,17 @@ fn talk() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// 回傳是不是用完了回合。
-async fn work(args: &[String], mode: &str) -> bool {
+/// `mcp.json` 裡唯一的伺服器：名稱與設定。
+fn connection(args: &[String]) -> (String, Value) {
     let at = args.iter().position(|arg| arg == "--mcp-config").unwrap();
     let config: Value = serde_json::from_slice(&std::fs::read(&args[at + 1]).unwrap()).unwrap();
-    let server = &config["mcpServers"]["anvilkit-map"];
+    let mut servers = config["mcpServers"].as_object().unwrap().clone().into_iter();
+    servers.next().unwrap()
+}
+
+/// 回傳是不是用完了回合。
+async fn work(args: &[String], mode: &str) -> bool {
+    let (name, server) = connection(args);
     let mut command = Command::new(server["command"].as_str().unwrap());
     command.args(server["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap()));
     for (name, value) in server["env"].as_object().unwrap() {
@@ -153,7 +160,7 @@ async fn work(args: &[String], mode: &str) -> bool {
     let mut call = async |tool: &str, arguments: Value| -> Value {
         turn += 1;
         let id = format!("toolu_{turn}");
-        say(json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": format!("mcp__anvilkit-map__{tool}"), "input": arguments}]}}));
+        say(json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": id, "name": format!("mcp__{name}__{tool}"), "input": arguments}]}}));
         let mut request = CallToolRequestParams::new(tool.to_owned());
         request.arguments = arguments.as_object().cloned();
         let result = client.call_tool(request).await.unwrap();
