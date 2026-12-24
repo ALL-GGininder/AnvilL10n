@@ -683,6 +683,36 @@ def test_removing_a_file_that_is_being_read(tmp_path):
     reader.join()
 
 
+def test_two_programs_writing_the_same_file(tmp_path, monkeypatch):
+    """兩邊同時換地圖：都要成功，而且不會換上對方寫到一半的內容。"""
+    path = tmp_path / "selected.json"
+    replace, other = records.os.replace, iter([b"theirs"])
+
+    def meanwhile(source, target):
+        for data in other:
+            records.write_atomic(path, data)  # 自己換上去之前，另一邊從頭寫完了
+            assert path.read_bytes() == b"theirs"
+        replace(source, target)
+
+    monkeypatch.setattr(records.os, "replace", meanwhile)
+    records.write_atomic(path, b"mine")
+    assert path.read_bytes() == b"mine"
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_a_failed_write_leaves_the_old_file_only(tmp_path, monkeypatch):
+    path = tmp_path / "selected.json"
+    records.write_atomic(path, b"old")
+
+    def full(source, target):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(records.os, "replace", full)
+    with pytest.raises(OSError):
+        records.write_atomic(path, b"new")
+    assert path.read_bytes() == b"old" and list(tmp_path.iterdir()) == [path]
+
+
 # ---------------------------------------------------------------- 紀錄損壞
 
 

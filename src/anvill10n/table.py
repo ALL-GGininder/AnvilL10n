@@ -80,7 +80,6 @@ def export_table(progress: Progress, path: Path, *, everything: bool = False) ->
     try:
         write_atomic(path, data.getvalue())
     except PermissionError as error:
-        path.with_name(path.name + ".tmp").unlink(missing_ok=True)
         raise WorkspaceError(CLOSE_FIRST.format(path)) from error
     return {"rows": rows, "too_long": too_long, "names_only": names_only}
 

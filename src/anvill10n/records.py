@@ -6,10 +6,12 @@
 file、line、span 都以原圖為準，不隨翻譯改變。譯文有沒有寫進成品記在成品的 build.json。
 """
 
+import contextlib
 import hashlib
 import json
 import os
 import re
+import secrets
 import time
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
@@ -162,11 +164,19 @@ def sha256(data: bytes) -> str:
 
 
 def write_atomic(path: Path, data: bytes) -> None:
-    """先寫到暫存檔再換上去，中途中斷也不會留下寫到一半的檔案。"""
+    """先寫到暫存檔再換上去，中途中斷也不會留下寫到一半的檔案。
+
+    暫存檔每次用不同的名稱：兩邊同時寫同一個檔案時，才不會換上對方寫到一半的內容。
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_bytes(data)
-    _retry(lambda: os.replace(temporary, path))
+    temporary = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
+    try:
+        temporary.write_bytes(data)
+        _retry(lambda: os.replace(temporary, path))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
 
 
 def read_shared(path: Path) -> bytes:
