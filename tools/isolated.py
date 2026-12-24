@@ -22,6 +22,9 @@ from pathlib import Path
 import package
 from agents import Session, fake, run, separate, work
 from build_maps import IDS, build
+from build_mods import fake as fake_mod
+from build_mods import jar
+from build_mods import pack as build_modpack
 from mcp import StdioServerParameters
 from openpyxl import load_workbook
 from test_media import picture, png
@@ -125,7 +128,8 @@ def flows(out: Path, real: Path | None) -> bool:
 
     with ThreadPoolExecutor(4) as pool:
         same = list(pool.map(compare, range(len(maps))))
-    return all(same) and _served(program, environment, maps[pictured], out)
+    # 兩個都要做完，才看得到全部的結果
+    return all([*same, _served(program, environment, maps[pictured], out), _mods_served(program, environment, out)])
 
 
 def _commands(command: list, environment: dict | None, source: Path, root: Path, pictured: bool) -> None:
@@ -261,6 +265,67 @@ async def _use(ui: Session, agent: Session, source: Path, root: Path, look: Call
     await done("export", path=str(root / "restored"))
     await ask(agent, "progress")
     look()
+    return seen
+
+
+def _mods_served(program: Path, environment: dict[str, str], out: Path) -> bool:
+    """模組翻譯：同樣的模組，原始碼和元件各做一次，回答、專案與資源包都要相同。"""
+    answers, roots = [], []
+    for label, packaged in (("原始碼", False), ("元件", True)):
+        root = out / "隔離 環境" / f"模組 {label}"
+        (root / "專案").mkdir(parents=True)
+        roots.append(root)
+        # 專案會記下模組的位置，所以兩邊要用同一個位置
+        source = out / "隔離 環境" / "模組 來源"
+        shutil.rmtree(source, ignore_errors=True)
+        build_modpack(source)
+
+        def server(mode: str) -> StdioServerParameters:
+            if not packaged:
+                return separate(mode, root / "專案", "--kind", "mods")
+            arguments = ["serve", "--mode", mode, "--workspaces", str(root / "專案"), "--kind", "mods"]
+            return StdioServerParameters(command=str(program), args=arguments, env=environment, cwd=str(root))
+
+        async def scenario(ui: Session, agent: Session) -> list:
+            return await _use_mods(ui, agent, source, root)
+
+        answers.append(run(scenario, server("ui"), server("agent")))
+    different = [name for name in differences(*roots) if not name.endswith("l10n/map.json")]  # 記了每個 jar 的修改時間
+    same = answers[0] == answers[1]
+    print(f"模組：{len(answers[1])} 個回答{'都' if same else '沒有都'}和原始碼執行相同；{len(tree(roots[1]))} 個檔案，{f'有 {len(different)} 個不同' if different else '逐檔相同'}")
+    print("".join(f"  不同：{name}\n" for name in different[:10]), end="")
+    return same and not different
+
+
+async def _use_mods(ui: Session, agent: Session, source: Path, root: Path) -> list:
+    seen: list = []
+
+    def keep(answer: dict) -> dict:
+        seen.append(answer | {"path": "", "batch": ""})
+        return answer
+
+    async def translate() -> None:
+        while (batch := keep(await agent("next_batch", max_items=100)))["items"]:
+            translations = [{"id": item["id"], "text": fake_mod(item["text"])} for item in batch["items"]]
+            keep(await agent("submit_translations", batch=batch["batch"], translations=translations))
+
+    paths = [str(source)]
+    version = keep(await ui.result("inspect_mods", paths=paths))["versions"][0]
+    name = keep(await ui.result("import_mods", paths=paths, version=version))["workspace"]
+    await ui("select_workspace", name=name)
+    keep(await ui("choose_mods", all=True))
+    await translate()
+    keep(await ui("confirm_names", all=True))
+    await translate()
+    keep(await ui("list_mods"))
+    keep(await ui.result("build_pack", path=str(root / "第一次.zip")))
+    (source / "mods/extra.jar").write_bytes(jar("extra", {"item.extra.rope": "Extra Rope"}))
+    keep(await ui.result("reload_mods"))
+    keep(await ui("choose_mods", all=True, include_same=True))
+    keep(await ui("skip_terms"))
+    await translate()
+    keep(await ui.result("build_pack", path=str(root / "第二次.zip")))
+    keep(await ui("progress"))
     return seen
 
 

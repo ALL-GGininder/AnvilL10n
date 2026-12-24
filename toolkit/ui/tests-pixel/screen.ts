@@ -15,10 +15,10 @@ export class Screen {
   static shots = "";
   #shots = 0;
 
-  constructor(readonly page: Page) {}
+  constructor(readonly page: Page, readonly tab: "map" | "mods" = "map") {}
 
-  static async open(app: Browser): Promise<Screen> {
-    const screen = new Screen(app.page);
+  static async open(app: Browser, tab: "map" | "mods" = "map"): Promise<Screen> {
+    const screen = new Screen(app.page, tab);
     await screen.wait("視窗開啟", `document.querySelector("[role=tab]") !== null`);
     await app.page.answerIpc("pick_path", ({ options }) => {
       screen.asked.push(options);
@@ -26,7 +26,7 @@ export class Screen {
     });
     // 不動使用者的剪貼簿。
     await app.page.eval(`navigator.clipboard.writeText = async (text) => { window.copied = text; }`);
-    await app.page.eval(`document.querySelector("#tab-map").click()`);
+    await app.page.eval(`document.querySelector("#tab-${tab}").click()`);
     return screen;
   }
 
@@ -43,7 +43,7 @@ export class Screen {
     return performance.now() - from;
   }
 
-  text = () => this.page.eval<string>(`(document.querySelector("dialog") ?? document.querySelector("#panel-map")).innerText`);
+  text = () => this.page.eval<string>(`(document.querySelector("dialog") ?? document.querySelector("#panel-${this.tab}")).innerText`);
   shows = (text: string, limit?: number) => this.wait(`「${text}」`, `document.body.textContent.includes(${JSON.stringify(text)})`, limit);
   gone = (text: string) => this.wait(`「${text}」消失`, `!document.body.textContent.includes(${JSON.stringify(text)})`);
 
@@ -56,13 +56,13 @@ export class Screen {
     await this.page.settle();
   }
 
-  rows = () => this.page.eval<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll("#panel-map .kit-list .kit-tr")]
+  rows = () => this.page.eval<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll("#panel-${this.tab} .kit-list .kit-tr")]
     .map((row) => [row.children[1]?.textContent, row.children[2]?.querySelector("textarea")?.value ?? row.children[2]?.querySelector(".t")?.textContent]))`);
 
   /** 用滑鼠點這一筆的譯文，開始編輯。 */
   async edit(source: string): Promise<void> {
     // 表格重新載入時，列已經在了，內容還沒到。
-    const find = `[...document.querySelectorAll("#panel-map .kit-list .kit-tr")].find((row) => row.children[1]?.textContent === ${JSON.stringify(source)})`;
+    const find = `[...document.querySelectorAll("#panel-${this.tab} .kit-list .kit-tr")].find((row) => row.children[1]?.textContent === ${JSON.stringify(source)})`;
     await this.wait(`「${source}」這一列`, `${find} !== undefined`);
     const at = await this.page.eval<{ x: number; y: number }>(`(() => {
       const row = ${find};

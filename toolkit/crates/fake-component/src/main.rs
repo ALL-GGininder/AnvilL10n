@@ -2,6 +2,7 @@
 //!
 //! 只為了測試工具包，譯文檢查只有「代碼要保留」和「確認過的譯名要照用」兩條。
 
+mod mods;
 mod world;
 
 use std::collections::BTreeMap;
@@ -39,7 +40,11 @@ const UI: [&str; 17] = [
 ];
 
 /// 寫入的工具，都可以指定 `workspace`。
-const WRITES: [&str; 9] = [
+const WRITES: [&str; 13] = [
+    "reload_mods",
+    "choose_mods",
+    "skip_terms",
+    "build_pack",
     "edit_text",
     "set_status",
     "confirm_names",
@@ -50,6 +55,19 @@ const WRITES: [&str; 9] = [
     "restore",
     "export",
 ];
+
+/// 模組翻譯多出來的，和沒有的。
+const MODS: [&str; 8] = [
+    "inspect_mods",
+    "import_mods",
+    "reload_mods",
+    "mods_source",
+    "list_mods",
+    "choose_mods",
+    "skip_terms",
+    "build_pack",
+];
+const MAP_ONLY: [&str; 5] = ["import_map", "add_styles", "build", "check", "export"];
 
 type Reply = Result<Value, Refusal>;
 
@@ -69,6 +87,8 @@ type Report<'a> = &'a dyn Fn(&str, u8);
 
 struct Service {
     ui: bool,
+    /// `--kind mods`：模組翻譯。
+    mods: bool,
     root: PathBuf,
     /// `--workspace`：固定的工作區。
     fixed: Option<String>,
@@ -92,6 +112,9 @@ fn main() -> ExitCode {
         eprintln!("{message}");
         return ExitCode::from(3);
     }
+    // `--kind mods` 在 `--workspaces` 之後、`--workspace` 之前；地圖沒有這個參數。
+    let mods = args.get(5..7).is_some_and(|kind| kind == ["--kind", "mods"]);
+    let args: Vec<String> = if mods { [&args[..5], &args[7..]].concat() } else { args };
     let ([serve, mode_flag, mode, root_flag, root, fixed @ ..], true) =
         (args.as_slice(), args.len() == 5 || (args.len() == 7 && args[5] == "--workspace"))
     else {
@@ -105,7 +128,7 @@ fn main() -> ExitCode {
     }
     fs::create_dir_all(root).expect("建立工作區資料夾");
     let fixed = fixed.last().cloned();
-    let service = Service { ui: mode == "ui", root: root.into(), fixed, options, jobs: Arc::default() };
+    let service = Service { ui: mode == "ui", mods, root: root.into(), fixed, options, jobs: Arc::default() };
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         if service.options["silent"].as_bool() == Some(true) {
             continue;
@@ -135,7 +158,7 @@ impl Service {
             }),
             "ping" => json!({}),
             "tools/list" => {
-                let names = COMMON.iter().chain(UI.iter().filter(|_| self.ui));
+                let names = COMMON.iter().chain(&UI).chain(&MODS).filter(|name| self.has(name));
                 let tools: Vec<_> = names
                     .map(|name| json!({"name": name, "description": "假元件的工具", "inputSchema": {"type": "object"}}))
                     .collect();
@@ -147,8 +170,7 @@ impl Service {
                     eprintln!("測試用的當機");
                     std::process::exit(3);
                 }
-                let known = COMMON.contains(&name) || (self.ui && UI.contains(&name));
-                let reply = if known {
+                let reply = if self.has(name) {
                     self.call(name, &params["arguments"])
                 } else {
                     Err(format!("沒有這個工具：{name}").into())
@@ -173,6 +195,11 @@ impl Service {
             }
         };
         Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
+    }
+
+    fn has(&self, name: &str) -> bool {
+        let is_ui = UI.contains(&name) && !(self.mods && MAP_ONLY.contains(&name));
+        COMMON.contains(&name) || (self.ui && (is_ui || (self.mods && MODS.contains(&name))))
     }
 
     fn call(&self, name: &str, args: &Value) -> Reply {
@@ -286,7 +313,8 @@ impl Service {
                     .iter()
                     .filter(|e| args["kind"].as_str().is_none_or(|kind| kind == e.kind))
                     .filter(|e| filter == "all" || filter == e.status)
-                    .filter(|e| e.contains(query))
+                    .filter(|e| e.contains(query) && !e.is_hidden())
+                    .filter(|e| args["mod"].as_str().is_none_or(|id| e.place.split('.').nth(1) == Some(id)))
                     .collect();
                 let page: Vec<_> = found
                     .iter()
@@ -345,12 +373,86 @@ impl Service {
                     Ok(answer)
                 })
             }
+            "inspect_mods" => {
+                let paths = words("paths");
+                if let Some(lost) = paths.iter().find(|path| !PathBuf::from(path).exists()) {
+                    return Err(format!("找不到模組：{lost}；請重新選擇").into());
+                }
+                let version = self.options["mods_version"].clone();
+                self.start(move |report| {
+                    report("讀取模組", 50);
+                    let name = PathBuf::from(&paths[0]).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    let world = World::with_mods(&name);
+                    Ok(json!({
+                        "version": version, "name": name, "jars": world.mods.len(), "mods": world.mods.len(),
+                        "missing": world.entries.len(), "versions": mods::VERSIONS,
+                    }))
+                })
+            }
+            "import_mods" => {
+                let (paths, version) = (words("paths"), word("version")?.to_owned());
+                let (root, wanted) = (self.root.clone(), args["name"].as_str().map(str::to_owned));
+                self.start(move |report| {
+                    report("讀取模組", 30);
+                    let name = PathBuf::from(&paths[0]).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                    report("整理文字", 75);
+                    let world = World::with_mods(&name);
+                    let workspace = wanted.unwrap_or_else(|| "mods-1".into());
+                    if root.join(&workspace).exists() {
+                        let message = "這個名稱已經有人用了".into();
+                        return Err(Refusal { message, code: Some(("workspace_exists", workspace)) });
+                    }
+                    world.save(&root.join(&workspace));
+                    Ok(json!({
+                        "workspace": workspace, "map_name": name, "version": version, "mods": world.mods.len(),
+                        "missing": world.entries.len(), "warnings": [],
+                    }))
+                })
+            }
+            "mods_source" => {
+                let is_new = self.world()?.mods.len() > 3;
+                let outdated = self.options["outdated"].as_bool() == Some(true) && !is_new;
+                Ok(json!({"paths": ["D:\\遊戲\\mods"], "version": "1.21.1", "versions": mods::VERSIONS, "outdated": outdated}))
+            }
+            "list_mods" => {
+                let found = self.world()?.list_mods(args["query"].as_str().unwrap_or(""));
+                let page: Vec<_> = found.iter().skip(number("offset", 0)).take(number("limit", 100)).collect();
+                Ok(json!({"total": found.len(), "items": page, "include_same": false}))
+            }
+            "choose_mods" => self.change(|world| world.choose(args)),
+            "skip_terms" => self.change(|world| Ok(world.skip_terms())),
+            "reload_mods" => {
+                let folder = self.folder()?;
+                self.start(move |report| {
+                    report("讀取模組", 40);
+                    Ok(World::change(&folder, |world| Ok(world.reload()))?)
+                })
+            }
+            "build_pack" => {
+                let (folder, target) = (self.folder()?, PathBuf::from(word("path")?));
+                self.start(move |report| {
+                    report("整理譯文", 20);
+                    let world = World::load(&folder)?;
+                    let files = world.packed();
+                    if files.is_empty() {
+                        return Err("還沒有翻好的文字，所以沒有建立資源包。請先翻譯幾筆。".into());
+                    }
+                    report("寫入資源包", 60);
+                    let entries: usize = world.list_mods("").iter().filter_map(|m| m["translated"].as_u64()).sum::<u64>() as usize;
+                    fake_component::write_zip(&target, files.iter().map(|(name, text)| (name.clone(), text.as_slice())));
+                    Ok(json!({"path": target, "mods": files.len(), "entries": entries, "untranslated": world.left()}))
+                })
+            }
             "restore" => {
                 let (folder, id) = (self.folder()?, word("id")?.to_owned());
+                let is_mods = self.mods;
                 let blocked = self.options["block_restore"].as_bool() == Some(true);
                 self.start(move |report| {
                     report("換回當時的譯文", 20);
                     World::change(&folder, |world| world.restore(&id).map(|()| Value::Null))?;
+                    if is_mods {
+                        return Ok(json!({"translated": 0}));
+                    }
                     if blocked {
                         return Err(
                             "新的成品已經做好並保留，但舊的成品正被遊戲使用，還沒有換上。請關閉遊戲，再按一次產生"

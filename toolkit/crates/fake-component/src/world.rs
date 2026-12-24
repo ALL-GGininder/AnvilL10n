@@ -10,6 +10,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::mods::Mod;
+
 const MAX_REJECTED: u32 = 3;
 const ALL: [u64; 4] = [1, 2, 3, 4];
 const NAMES: [&str; 2] = ["Old Harbor Key", "Lantern Keeper"];
@@ -45,7 +47,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn new(id: String, kind: &str, place: &str, source: String) -> Self {
+    pub fn new(id: String, kind: &str, place: &str, source: String) -> Self {
         let (kind, place, status) = (kind.into(), place.into(), "pending".into());
         Self {
             id,
@@ -117,7 +119,7 @@ impl Entry {
         self.version += 1;
     }
 
-    fn reopen(&mut self) {
+    pub fn reopen(&mut self) {
         let (version, markup) = (self.version + 1, self.markup.take());
         *self = Self { version, markup, ..Self::new(self.id.clone(), &self.kind, &self.place, self.source.clone()) };
     }
@@ -168,6 +170,9 @@ pub struct World {
     /// 有沒有顏色資料；舊版建立的工作區沒有。
     #[serde(default)]
     pub colored: bool,
+    /// 只有模組翻譯才有。
+    #[serde(default)]
+    pub mods: Vec<Mod>,
     token: String,
     restores: u32,
 }
@@ -199,6 +204,7 @@ impl World {
             batches: ALL.to_vec(),
             restored: None,
             colored: styles != Some("missing"),
+            mods: Vec::new(),
             token: format!("{:08x}", map_name.bytes().fold(7u32, |n, b| n.wrapping_mul(31).wrapping_add(b.into()))),
             restores: 0,
         }
@@ -255,6 +261,7 @@ impl World {
     pub fn progress(&self, workspace: &str, ui: bool) -> Value {
         let [pending, translated, person, failed, skipped] =
             ["pending", "translated", "person", "failed", "skip"].map(|status| self.count(status));
+        let skipped = skipped - self.entries.iter().filter(|e| e.is_hidden()).count();
         let names = self.entries.iter().filter(|e| e.is_name());
         let mut answer = json!({
             "workspace": workspace, "stage": self.stage(), "revision": self.revision,
@@ -468,7 +475,7 @@ impl World {
         self.entries.iter().filter_map(|e| Some((e.source.clone(), e.translation.clone()?))).collect()
     }
 
-    fn snapshot(&mut self, note: &str) {
+    pub fn snapshot(&mut self, note: &str) {
         let number = self.snapshots.len() + 1;
         self.snapshots.push(Snapshot {
             id: format!("s{number}"),

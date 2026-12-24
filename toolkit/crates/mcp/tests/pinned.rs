@@ -53,7 +53,11 @@ async fn ui(session: &Session, tool: &str, arguments: Value) -> Value {
 
 /// 用真的 MCP 連線呼叫 `mcp map` 的工具。
 async fn agent(home: &Home, options: Options, run: impl AsyncFnOnce(&dyn Fn(&str, Value) -> Call)) {
-    let map = Arc::new(Map::new(home.clone(), lock(), Kind::Map, options));
+    agent_of(Kind::Map, home, options, run).await;
+}
+
+async fn agent_of(kind: Kind, home: &Home, options: Options, run: impl AsyncFnOnce(&dyn Fn(&str, Value) -> Call)) {
+    let map = Arc::new(Map::new(home.clone(), lock(), kind, options));
     let (server_end, client_end) = tokio::io::duplex(1 << 16);
     let served = map.clone();
     let server = tokio::spawn(async move { served.serve(server_end).await.unwrap().waiting().await });
@@ -144,4 +148,46 @@ async fn text_taken_just_after_the_stage_changed_is_held_back() {
     assert_eq!(issued(&home, "first"), ["text"], "這個測試要真的遇到兩次呼叫之間的改變");
     session.close().await;
     assert!(Path::new(dir.path()).exists());
+}
+
+/// 地圖和模組各有自己的專案與元件程序，兩個 Agent 同時連線也不會拿到對方的文字。
+#[tokio::test]
+async fn maps_and_mods_do_not_see_each_other() {
+    let (dir, home, session) = start(Package::new("1.0.0", 1)).await;
+    let mods = Session::new(home.clone(), lock(), Kind::Mods, Mode::Ui);
+    let folder = dir.path().join("mods");
+    std::fs::create_dir(&folder).unwrap();
+    ui(&mods, "import_mods", json!({"paths": [folder], "version": "1.21.1"})).await;
+    let begin = Instant::now();
+    while !home.projects(Kind::Mods).join("mods-1/state.json").exists() {
+        assert!(begin.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    ui(&mods, "select_workspace", json!({"name": "mods-1"})).await;
+    ui(&mods, "choose_mods", json!({"ids": ["moss"]})).await;
+    let names = async |session: &Session| {
+        let answer = ui(session, "list_workspaces", json!({})).await;
+        let mut found: Vec<_> =
+            answer["workspaces"].as_array().unwrap().iter().map(|w| w["name"].as_str().unwrap().to_owned()).collect();
+        found.sort();
+        found
+    };
+    assert_eq!((names(&session).await, names(&mods).await), (vec!["first".into(), "second".into()], vec!["mods-1".into()]));
+
+    agent(&home, Options::default(), async |map_call| {
+        agent_of(Kind::Mods, &home, Options::default(), async |mods_call| {
+            let (map, mods) = (map_call("next_batch", json!({})).await, mods_call("next_batch", json!({})).await);
+            assert_eq!((&map["stage"], &mods["stage"]), (&json!("names"), &json!("text")));
+            assert_eq!(mods["items"].as_array().unwrap().len(), 1);
+            assert_eq!(mods["items"][0]["text"], "Mossy Path");
+            assert!(!map["items"].to_string().contains("Mossy"));
+            let done = json!({"batch": mods["batch"], "translations": [{"id": "moss0", "text": "苔蘚小徑"}]});
+            assert_eq!(mods_call("submit_translations", done).await["accepted"], json!(["moss0"]));
+        })
+        .await;
+    })
+    .await;
+    let translated = async |session: &Session| ui(session, "progress", json!({})).await["counts"]["translated"].clone();
+    assert_eq!((translated(&session).await, translated(&mods).await), (json!(0), json!(1)));
+    tokio::join!(session.close(), mods.close());
 }

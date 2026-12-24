@@ -49,7 +49,9 @@ function packedDialog(desk: Desk, { path, mods, entries, untranslated }: Packed)
 }
 
 export const modsFlavor: Flavor = {
-  tools: (work, { onChoose }) => [kit.button("換專案", () => work.leaving(onChoose)), kit.button("重新讀取", () => reload(work))],
+  tools: (work, { onChoose }) => [
+    kit.button("換專案", () => work.leaving(onChoose)), kit.button("選擇模組", () => choose(work)), kit.button("重新讀取", () => reload(work)),
+  ],
 
   step(work, { stage, counts, person, names, estimate = 0 }) {
     if (counts.total === 0) {
@@ -102,7 +104,7 @@ export const modsFlavor: Flavor = {
     };
   },
 
-  side: (work) => [kit.button("選擇模組", () => choose(work)), kit.button("還原", () => restore(work))],
+  side: (work) => [kit.button("還原", () => restore(work))],
 
   main: (work) => kit.button("建立資源包", () => build(work), { tone: "primary" }),
 };

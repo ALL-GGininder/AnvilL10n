@@ -30,6 +30,8 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO / "tests"))
 
 from build_maps import IDS, build, nbt_bytes, region_bytes, zip_folder  # noqa: E402
+from build_mods import fake as fake_mod  # noqa: E402
+from build_mods import many, write  # noqa: E402
 
 TIMES = 5
 PAGE = 500  # 介面一次讀的筆數
@@ -164,10 +166,10 @@ class Target:
 class Server:
     """最小的 MCP 用戶端：一次一個請求，只計算來回的時間。"""
 
-    def __init__(self, target: Target, mode: str, root: Path) -> None:
+    def __init__(self, target: Target, mode: str, root: Path, *extra: str) -> None:
         root.mkdir(parents=True, exist_ok=True)
         self.process = subprocess.Popen(
-            [*target.command, "serve", "--mode", mode, "--workspaces", str(root)],
+            [*target.command, "serve", "--mode", mode, "--workspaces", str(root), *extra],
             cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         )  # fmt: skip
         self.number = 0
@@ -382,6 +384,9 @@ def speed(target: Target, out: Path, only: str | None) -> dict:
     for root, source in rounds("區塊多", many_chunks):
         with Server(target, "ui", root / "work") as ui:
             imported(ui, "區塊多", source)
+    for root, source in rounds("模組", lambda folder: write(folder / "mods", **many(185, 135))):
+        with Server(target, "ui", root / "work", "--kind", "mods") as ui, Server(target, "agent", root / "work", "--kind", "mods") as agent:
+            _mods(ui, agent, source, root, add, timed)
     result = {name: round(statistics.median(values), 4) for name, values in taken.items()}
     for name, seconds in result.items():
         print(f"{name:<24}{seconds * 1000:>10,.0f} ms（{min(taken[name]) * 1000:,.0f}～{max(taken[name]) * 1000:,.0f}）")
@@ -389,6 +394,32 @@ def speed(target: Target, out: Path, only: str | None) -> dict:
         print(f"文字多：閒置記憶體 {memory:.0f} MB")
         result["文字多：閒置記憶體 MB"] = memory
     return result
+
+
+def _mods(ui: "Server", agent: "Server", source: Path, root: Path, add, timed) -> None:
+    """25,000 筆模組文字（計畫 P4-U5 的 7.7）。"""
+
+    def job(name: str, tool: str, **options) -> dict:
+        result, steps = ui.job(tool, **options)
+        add(f"模組：{name}", sum(steps.values()))
+        return result
+
+    (source / "mod000.jar").write_bytes(many(1, 135)["mod000"])  # 上一輪改過
+    name = job("讀取並建立專案", "import_mods", paths=[str(source)], version="1.21.1")["workspace"]
+    ui("select_workspace", name=name)
+    timed("模組：看會有幾批", lambda: ui("choose_mods", all=True, preview=True))
+    timed("模組：全部勾選", lambda: ui("choose_mods", all=True))
+    ui("skip_terms")
+    timed("模組：讀完清單", lambda: ui.pages("list_texts"))
+    for _ in range(3):
+        batch = {}
+        timed("模組：取一批", lambda: batch.update(agent("next_batch", max_items=100)))
+        answers = [{"id": item["id"], "text": fake_mod(item["text"])} for item in batch["items"]]
+        timed("模組：交回一批", lambda: agent("submit_translations", batch=batch["batch"], translations=answers))
+        timed("模組：progress", lambda: ui("progress"))
+    (source / "mod000.jar").write_bytes(many(1, 136)["mod000"])
+    job("重新讀取", "reload_mods")
+    job("建立資源包", "build_pack", path=str(root / "out.zip"))
 
 
 def _private(pid: int) -> float:
@@ -418,7 +449,7 @@ def main() -> int:
         command.add_argument("--python", type=Path, help="另一份原始碼的 .venv/Scripts/python.exe")
         command.add_argument("--exe", type=Path, help="打包好的元件")
         if name == "speed":
-            command.add_argument("--only", choices=["小", "文字多", "區塊多"])
+            command.add_argument("--only", choices=["小", "文字多", "區塊多", "模組"])
     command = commands.add_parser("compare")
     command.add_argument("before", type=Path)
     command.add_argument("after", type=Path)

@@ -1,4 +1,4 @@
-// 打包好的主程式＋打包好的地圖翻譯元件，從安裝做到還原。要先有 repo 的 dist/（tools/package.py --release）和 `npm run pack`。
+// 打包好的主程式＋打包好的地圖翻譯元件，從安裝做到還原，再翻一次模組。要先有 repo 的 dist/（tools/package.py --release）和 `npm run pack`。
 //
 // 地圖是 repo 的 tests/fixtures 裡自編的那一張。Agent 用官方的 MCP 用戶端連到 `anvilkit.exe mcp map`，
 // 譯文是固定規則換成的中文字，不呼叫任何模型。
@@ -30,6 +30,8 @@ let exe = "";
 let component: ReturnType<typeof checkLock>;
 let world = "";
 let large = "";
+/** 自編的整合包資料夾。 */
+let modpack = "";
 /** 沒有遊戲的資料夾：用內建風格，不靠這台電腦裝了什麼。 */
 let minecraft = "";
 
@@ -45,6 +47,7 @@ beforeAll(() => {
   // 只有做地圖用到 Python；元件是打包好的執行檔。
   world = join(base, "Lost Lantern.zip");
   large = join(base, "Large Lantern.zip");
+  modpack = join(base, "燈塔 整合包");
   execFileSync(join(repo, ".venv/Scripts/python.exe"), ["-X", "utf8", "-c", `
 import sys
 from pathlib import Path
@@ -56,7 +59,9 @@ for part in range(200):
     lines = [f'tellraw @a {{"text":"Traveler {part} reads page {line} of the old journal."}}' for line in range(100)]
     (world / f"datapacks/extras/data/extras/function/page_{part}.mcfunction").write_text("\\n".join(lines))
 zip_folder(world, Path(sys.argv[4]))
-`, join(repo, "tests"), join(base, "地圖"), world, large]);
+from build_mods import pack
+pack(Path(sys.argv[5]))
+`, join(repo, "tests"), join(base, "地圖"), world, large, modpack]);
 });
 afterAll(async () => {
   for (let left = 40; left > 0; left--, await sleep(250)) {
@@ -71,10 +76,10 @@ interface Batch { stage: string; batch: string; items: Item[] }
 class Agent {
   readonly #client = new Client({ name: "test-agent", version: "1.0.0" });
 
-  static async connect(home: string): Promise<Agent> {
+  static async connect(home: string, kind: "map" | "mods" = "map"): Promise<Agent> {
     const agent = new Agent();
     const env = { ...process.env, ANVILKIT_HOME: home, ANVILKIT_MINECRAFT: minecraft } as Record<string, string>;
-    await agent.#client.connect(new StdioClientTransport({ command: exe, args: ["mcp", "map"], env, stderr: "ignore" }));
+    await agent.#client.connect(new StdioClientTransport({ command: exe, args: ["mcp", kind], env, stderr: "ignore" }));
     return agent;
   }
 
@@ -186,7 +191,7 @@ describe("發佈版與真的元件", () => {
     app = await openApp(exe, { ANVILKIT_HOME: home, ANVILKIT_MINECRAFT: minecraft }, home);
     screen = await Screen.open(app);
   };
-  const tool = (name: string, args: object = {}) => invoke(app.page, "component_call", { tool: name, args });
+  const tool = (name: string, args: object = {}) => invoke(app.page, "component_call", { kind: "map", tool: name, args });
   /** 用搜尋欄只留下這一筆，再開始編輯。 */
   const edit = async (source: string, text: string) => {
     await search(source);
@@ -340,7 +345,7 @@ describe("發佈版與真的元件", () => {
     await expect.poll(async () => (await find("Follow the smoke to"))[0].translation).toBe("跟著煙往北走。");
 
     const [item] = await find("Follow the smoke to");
-    const refused = await app.page.eval<any>(`window.__TAURI_INTERNALS__.invoke("component_call", { tool: "edit_text", args: ${JSON.stringify({ id: item.id, translation: "寫錯張", base_version: item.version, workspace: "other" })} }).catch((error) => error)`);
+    const refused = await app.page.eval<any>(`window.__TAURI_INTERNALS__.invoke("component_call", { kind: "map", tool: "edit_text", args: ${JSON.stringify({ id: item.id, translation: "寫錯張", base_version: item.version, workspace: "other" })} }).catch((error) => error)`);
     expect(refused).toMatchObject({ kind: "tool", code: "workspace_changed", workspace: "lost-lantern" });
     expect((await find("Follow the smoke to"))[0].translation).toBe("跟著煙往北走。");
     await search("");
@@ -425,9 +430,50 @@ describe("發佈版與真的元件", () => {
     expect(await invoke(app.page, "test_connection", { server: "map" })).toEqual({ ok: true, message: "連線正常，工具有正確回答。" });
   });
 
+  test("模組翻譯：選整合包、勾選、Agent 翻完、建立資源包；地圖的專案不受影響", async () => {
+    const mods = new Screen(app.page, "mods");
+    const before = await tool("progress");
+    const sources = tree(modpack);
+    await app.page.eval(`document.querySelector("#tab-mods").click()`);
+    screen.picks = [modpack];
+    await mods.click("選擇 mods 或整合包資料夾");
+    await mods.shows("看不出是哪個遊戲版本", 30_000);
+    await app.page.eval(`document.querySelector("dialog [role=combobox]").click()`);
+    await app.page.eval(`[...document.querySelectorAll(".kit-popup [role=option]")].find((o) => o.textContent === "1.21.1").click()`);
+    await mods.click("讀取");
+    await mods.shows("選擇要翻譯的模組", 30_000);
+    await mods.click("全部");
+    await mods.shows("選了 3 個模組");
+    await mods.shot("mods-real-list");
+    await mods.click("確定");
+    await mods.shows("正在翻其他文字");
+    const helper = await Agent.connect(home, "mods");
+    for (let batch = await helper.next(100); batch.items.length > 0; batch = await helper.next(100)) {
+      const { rejected } = await helper.submit(batch, batch.items.map(({ id, text }) => ({ id, text: translate({ text, names: [] }) })));
+      expect(rejected).toEqual([]);
+    }
+    await helper.stop();
+    await mods.shows("都翻好了，可以建立資源包", 10_000);
+    const target = join(base, "模組.zip");
+    screen.picks = [target];
+    await mods.click("建立資源包");
+    await mods.shows("資源包做好了", 30_000);
+    await mods.shot("mods-real-packed");
+    await mods.click("關閉");
+    const made = unzip(target);
+    const lang = (space: string) => JSON.parse(readFileSync(join(made, `assets/${space}/lang/zh_tw.json`), "utf8"));
+    expect(readdirSync(join(made, "assets")).sort()).toEqual(["bolts", "gearbox", "lampworks"]);
+    // 模組自己附的繁中不放進來。
+    expect(Object.keys(lang("lampworks"))).not.toContain("item.lampworks.brass_lamp");
+    expect(lang("gearbox")["gui.gearbox.speed"]).toMatch(/^[^A-Za-z]+: %d%%$/);
+    expect(tree(modpack)).toEqual(sources);
+    await app.page.eval(`document.querySelector("#tab-map").click()`);
+    expect(await tool("progress")).toEqual(before);
+  });
+
   test("畫面和元件的記錄檔裡都沒有沒預期的錯誤", () => {
     expect(app.page.errors).toEqual([]);
-    for (const name of ["map-ui.log", "map-agent.log"]) expect(readFileSync(join(home, "logs", name), "utf8")).not.toMatch(/Traceback|沒有預期/);
+    for (const name of ["map-ui.log", "map-agent.log", "mods-ui.log", "mods-agent.log"]) expect(readFileSync(join(home, "logs", name), "utf8")).not.toMatch(/Traceback|沒有預期/);
   });
 });
 
@@ -521,7 +567,7 @@ describe("下載安裝", () => {
       // 裝好的內容和 zip 逐檔相同，也真的能用。
       const files = tree(join(home, "components/anvill10n", component.version));
       expect(files).toEqual(tree(unzip(cpZip("下載的元件.zip"))));
-      expect(await invoke(app.page, "component_call", { tool: "component_info", args: {} })).toMatchObject({ version: component.version, mode: "ui" });
+      expect(await invoke(app.page, "component_call", { kind: "map", tool: "component_info", args: {} })).toMatchObject({ version: component.version, mode: "ui" });
       expect(app.page.errors).toEqual([]);
       console.log(`關閉後 ${await closing(app, child(app))} 毫秒，元件結束`);
     } finally {
@@ -546,7 +592,7 @@ test("大地圖：匯入、建立時一直有進度、畫面不停住；做到�
   const open = () => openApp(exe, { ANVILKIT_HOME: home, ANVILKIT_MINECRAFT: minecraft }, home);
   let app = await open();
   let screen = await Screen.open(app);
-  const tool = (name: string, args: object = {}) => invoke(app.page, "component_call", { tool: name, args });
+  const tool = (name: string, args: object = {}) => invoke(app.page, "component_call", { kind: "map", tool: name, args });
   const measure = async (what: string, act: () => Promise<unknown>) => {
     await watch(app);
     const from = performance.now();
