@@ -413,6 +413,21 @@ test("有錯誤時不顯示指令，也不能複製", async () => {
   expect(button("複製指令").disabled).toBe(true);
 });
 
+test("只和其他輸出方式有關的提醒，選了那一種才出現", async () => {
+  const warnings = [{ field: "count", code: "no_stack_form", message: "沒有實體寫法" }, { field: "", code: "use_command_block", message: "太長" }];
+  const { body } = mount({ preview_item: () => ({ ...preview([], warnings), built: { ...built("指令"), warnings } }) });
+  const said = () => [...body.querySelectorAll(".kit-at-footer .kit-message")].map((m) => m.textContent);
+  await vi.waitFor(() => expect(said()).toEqual(["太長"]));
+  const form = async (label: string) => {
+    [...body.querySelectorAll("button")].find((b) => b.textContent!.startsWith("輸出："))!.click();
+    [...document.querySelectorAll<HTMLElement>(".kit-popup [role=option]")].find((o) => o.textContent === label)!.click();
+  };
+  await form("實體寫法");
+  await vi.waitFor(() => expect(said()).toEqual(["數量：沒有實體寫法"]));
+  await form("物品參數");
+  await vi.waitFor(() => expect(said()).toEqual([]));
+});
+
 test("複製失敗時選取指令，請使用者自己按 Ctrl+C", async () => {
   const { command } = mount();
   await vi.waitFor(() => expect(command()).not.toBe(""));

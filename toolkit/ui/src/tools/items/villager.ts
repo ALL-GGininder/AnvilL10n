@@ -145,7 +145,7 @@ function view(editor: Editor<Villager>): View {
     multiplier.setNumber(trade.price_multiplier);
     reward.setChecked(trade.no_reward ?? false);
     const own = chosen ? summary(item) : "";
-    const full = kit.button("名稱、附魔等設定", () => editor.edit(item!, title, (done) => {
+    const full = kit.button("名稱、附魔等設定", () => editor.edit(trades()[row][side]!, title, (done) => {
       back = true;
       pick(done);
     }));

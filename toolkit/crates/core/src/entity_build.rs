@@ -483,8 +483,10 @@ impl Builder {
         self.name(&mut out, mob.name.as_ref(), mob.name_visible, path);
         self.attributes(&mut out, mob, path);
         self.equipment(&mut out, mob, path);
-        let effects: Vec<String> =
-            mob.effects.iter().enumerate().filter_map(|(at, e)| self.effect(e, &format!("{path}effects.{at}"))).collect();
+        let numbered = mob.effects.iter().enumerate();
+        let effects: Vec<String> = numbered
+            .filter_map(|(at, e)| self.effect(e, &mob.effects[..at], &format!("{path}effects.{at}")))
+            .collect();
         if !effects.is_empty() {
             put(&mut out, "active_effects", format!("[{}]", effects.join(",")));
         }
@@ -521,7 +523,7 @@ impl Builder {
             if !health.is_finite() || health <= 0.0 {
                 self.error(&field, "血量要大於 0。");
             } else if health > MAX_HEALTH {
-                self.warn(&field, "over_native_max", format!("遊戲的血量上限是 {MAX_HEALTH}，超過的部分沒有作用。"));
+                self.warn(&field, "ignored", format!("遊戲的血量上限是 {MAX_HEALTH}，超過的部分沒有作用。"));
             }
             all.push(("max_health".into(), health));
         }
@@ -601,11 +603,15 @@ impl Builder {
         }
     }
 
-    fn effect(&mut self, effect: &Effect, path: &str) -> Option<String> {
+    /// `before` 是排在前面的效果。
+    fn effect(&mut self, effect: &Effect, before: &[Effect], path: &str) -> Option<String> {
         let id = short_id(&effect.id);
         if id.is_empty() {
             self.error(format!("{path}.id"), "還沒選效果。");
             return None;
+        }
+        if before.iter().any(|other| short_id(&other.id) == id) {
+            self.warn(path, "ignored", "和前面的效果相同，遊戲只會用最後一個。請只留一個。");
         }
         if effect.level == 0 || effect.level > MAX_EFFECT_LEVEL {
             self.error(format!("{path}.level"), format!("等級要在 1～{MAX_EFFECT_LEVEL} 之間。"));

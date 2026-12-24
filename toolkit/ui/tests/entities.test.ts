@@ -14,7 +14,7 @@ afterEach(clearMocks);
 
 const catalog: Catalog = {
   enchantments: [{ id: "sharpness", name: "測試鋒利", max_level: 5, curse: false, exclusive: [] }],
-  attributes: [{ id: "max_health", name: "測試生命" }, { id: "movement_speed", name: "測試速度" }], source: { game: { version: "98.1" } },
+  attributes: [{ id: "max_health", name: "測試生命" }, { id: "movement_speed", name: "測試速度" }, { id: "scale", name: "測試大小" }], source: { game: { version: "98.1" } },
 };
 const LOOK = { layers: [], flat: false };
 const NAMES: Record<string, string> = { emerald: "綠寶石", bread: "麵包", diamond: "鑽石", bow: "弓", zombie: "殭屍", skeleton: "骷髏", cow: "牛", iron_sword: "鐵劍" };
@@ -176,6 +176,15 @@ test("借用物品畫面：完成後帶回設定，物品畫面恢復原來的�
   await vi.waitFor(() => expect(document.activeElement?.textContent).toBe("名稱、附魔等設定"));
   expect(document.body.textContent).toContain("已設定：「特製麵包」");
 
+  // 剛改的數量也要帶過去，不能變回原來的。
+  type(input("數量"), "5");
+  button("名稱、附魔等設定").click();
+  await vi.waitFor(() => expect(input("名稱").value).toBe("特製麵包"));
+  button("完成").click();
+  await vi.waitFor(() => expect(value<Villager>().trades![0].sell).toEqual({ id: "bread", count: 5, custom_name: { text: "特製麵包" } }));
+  await vi.waitFor(() => expect(input("數量").value).toBe("5"));
+  type(input("數量"), "");
+
   // 取消時不變。
   button("名稱、附魔等設定").click();
   await vi.waitFor(() => expect(input("名稱").value).toBe("特製麵包"));
@@ -226,6 +235,16 @@ test("只和給予有關的提醒，選了給予才出現", async () => {
   expect([input("座標") !== undefined, input("給誰") !== undefined]).toEqual([false, true]);
   await choose("輸出：", "只有 NBT");
   await vi.waitFor(() => expect([command(), said()]).toEqual(["內容", []]));
+});
+
+test("結果會和預期不同的提醒，排在「貼到指令方塊」前面", async () => {
+  const warnings: Notice[] = [
+    { field: "", code: "use_command_block", message: "太長" }, { field: "trades.0.buy", code: "exact_cost", message: "要拿一樣的" },
+    { field: "trades.0.buy.count", code: "over_stack", message: "超過一疊" }];
+  await open("村民商人", { preview_villager: () => ({ built: { command: "指令", give: "", nbt: "", length_utf16: 300, warnings }, errors: [] }) });
+  await vi.waitFor(() => expect(said()[0]).toContain("超過一疊"));
+  button("全部 3 則").click();
+  expect([...document.querySelectorAll("dialog .kit-message")].map((m) => m.textContent!.slice(-3))).toEqual(["過一疊", "一樣的", "太長"].map((t) => t.slice(-3)));
 });
 
 test("看不到的欄位打錯了，不會擋住指令", async () => {
@@ -363,6 +382,16 @@ test("效果與屬性：新增、修改、移除", async () => {
   type(input("數值"), "0.35");
   button("套用").click();
   await vi.waitFor(() => expect(value<Spawner>().mobs[0].attributes).toEqual({ movement_speed: 0.35 }));
+
+  // 再加一項，原來的還在；已經有的不能再選，否則會蓋掉它。
+  button("新增屬性").click();
+  expect(button("測試速度")).toBeUndefined();
+  type(input("數值"), "2");
+  button("套用").click();
+  await vi.waitFor(() => expect(value<Spawner>().mobs[0].attributes).toEqual({ movement_speed: 0.35, scale: 2 }));
+  all<HTMLElement>(".kit-entry").find((b) => b.textContent!.startsWith("測試速度"))!.click();
+  button("移除").click();
+  await vi.waitFor(() => expect(value<Spawner>().mobs[0].attributes).toEqual({ scale: 2 }));
 });
 
 test("其他 NBT 照原文送出", async () => {

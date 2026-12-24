@@ -283,6 +283,16 @@ fn later(console: &mut dyn Console, version: &str) -> Outcome {
     // 26.x 等到玩家打開交易視窗才產生，所以只確認沒有變成「不能交易」。
     ensure!(!random.contains("Recipes: []"), "沒有填交易時，變成不能交易：{random}");
 
+    // 同一種效果寫兩次，只有最後一個有用。
+    let effects = "active_effects:[{id:\"speed\",amplifier:1,duration:-1},{id:\"speed\",amplifier:4,duration:-1}]";
+    console.ask(&format!("summon minecraft:pig 8 101 8 {{Tags:[\"twice\"],NoAI:1b,{effects}}}"))?;
+    let twice = entity(console, "twice")?;
+    ensure!(
+        twice.matches("minecraft:speed").count() == 1 && twice.contains("amplifier: 4b"),
+        "同一種效果寫兩次時，遊戲沒有只用最後一個：{twice}"
+    );
+    console.ask("kill @e[tag=twice]")?;
+
     for command in ["tick unfreeze", FAST] {
         console.ask(command)?;
     }

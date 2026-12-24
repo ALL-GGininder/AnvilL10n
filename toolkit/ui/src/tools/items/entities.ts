@@ -13,7 +13,7 @@ type Form = "command" | "give" | "nbt";
 /** 超過聊天欄的指令要貼到指令方塊。 */
 const CHAT = 256;
 /** 會讓結果和預期不同的排在前面。這兩種指令幾乎都要貼到指令方塊，所以那一則放在它們後面，複製時還會再提醒一次。 */
-const URGENT = ["op_only", "no_trades", "may_take_job", "may_level_up", "no_weapon", "min_over_max", "experimental", "unsupported", "ignored", "use_command_block"];
+const URGENT = ["op_only", "no_trades", "may_take_job", "may_level_up", "no_weapon", "min_over_max", "experimental", "unsupported", "ignored", "over_stack", "exact_cost", "use_command_block"];
 /** Rust 端用 32 位元整數記錄這些數字。 */
 const MOST = 2_147_483_647;
 

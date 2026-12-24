@@ -423,7 +423,7 @@ impl Compiler {
         let stack = self.effective(item.max_stack_size, item, "max_stack_size", Some(base.max_stack_size)).unwrap_or(1);
         if max_damage.is_some() && stack > 1 {
             let (field, fix) = if item.max_stack_size.is_some() {
-                ("max_stack_size", "請把堆疊上限改成 1，或在 extra 移除 max_damage")
+                ("max_stack_size", "請把堆疊上限改成 1，或在「其他元件」（extra）移除 max_damage")
             } else {
                 ("max_damage", "請同時把 max_stack_size 設成 1")
             };
@@ -533,12 +533,12 @@ impl Compiler {
             if !SELF_HIDING.contains(&id) {
                 if self.known(Kind::Component, id, "hidden") {
                     let message = format!(
-                        "1.21.4 以前不能單獨隱藏「{id}」，已省略。可以在 extra 加上 hide_additional_tooltip，隱藏其他說明。"
+                        "1.21.4 以前不能單獨隱藏「{id}」，已省略。可以在「其他元件」（extra）加上 hide_additional_tooltip，隱藏其他說明。"
                     );
                     self.warn("hidden", "unsupported", message);
                 }
             } else if item.extra.keys().any(|extra| short_id(extra) == id) {
-                let message = format!("「{id}」放在 extra，請直接在它的內容加上 show_in_tooltip:false。");
+                let message = format!("「{id}」放在「其他元件」（extra），請直接在它的內容加上 show_in_tooltip:false。");
                 self.warn("hidden", "unsupported", message);
             } else {
                 self.hide.push(id.into());

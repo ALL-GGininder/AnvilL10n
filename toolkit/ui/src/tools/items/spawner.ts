@@ -277,28 +277,31 @@ function view(editor: Editor<Spawner>): View {
   const attributeName = (id: string) => editor.catalog().attributes.find((a) => a.id === short(id))?.name ?? short(id);
   const drawAttributes = () => attributes.replaceChildren(
     ...Object.entries(now().attributes ?? {}).map(([id, value]) => kit.entry(attributeName(id), String(value), "", () => editAttribute(id, value))),
-    kit.button("新增屬性", () => editAttribute("movement_speed", undefined)));
-  const editAttribute = (from: string, start: number | undefined) => {
-    let [id, value] = [short(from), start];
+    kit.button("新增屬性", () => editAttribute(null, undefined)));
+  /** `from` 是要改的那一項；`null` 是新增。 */
+  const editAttribute = (from: string | null, start: number | undefined) => {
+    // 已經有的不再列出來，選到才不會把它蓋掉。血量有自己的欄位。
+    const used = ["max_health", ...Object.keys(now().attributes ?? {}).filter((key) => key !== from).map(short)];
+    const options = editor.catalog().attributes.filter((a) => !used.includes(a.id)).map(({ id, name }) => ({ value: id, label: name, note: name === id ? undefined : id }));
+    const first = options.find((o) => o.value === "movement_speed") ?? options[0];
+    let [id, value] = [from === null ? first?.value ?? "" : short(from), start];
     const finish = (add: boolean) => {
-      const { [from]: _, ...others } = now().attributes ?? {};
+      const { [from ?? ""]: _, ...others } = now().attributes ?? {};
       box.close();
       set({ attributes: add ? { ...others, [id]: value! } : others });
       drawAttributes();
       (attributes.lastElementChild as HTMLElement).focus({ preventScroll: true });
     };
     const ok = kit.button("套用", () => finish(true), { tone: "primary", disabled: value === undefined });
-    // 血量有自己的欄位。
-    const options = editor.catalog().attributes.filter((a) => a.id !== "max_health").map(({ id, name }) => ({ value: id, label: name, note: name === id ? undefined : id }));
     if (!options.some((o) => o.value === id)) options.unshift({ value: id, label: id, note: undefined });
     const number = kit.numberField(value, (next) => { value = next; ok.disabled = next === undefined; },
       { label: "數值", step: 0.05, placeholder: "例如 0.35", onBroken: () => { ok.disabled = true; } });
     const box: HTMLDialogElement = kit.dialog({
-      title: start === undefined ? "新增屬性" : attributeName(from),
+      title: from === null ? "新增屬性" : attributeName(from),
       body: [
         kit.field("屬性", kit.dropdown(options, id, (next) => { id = next; })), kit.field("數值", number),
         kit.text("這是生物本身的數值，會取代原版的。一般殭屍的移動速度是 0.23，攻擊傷害是 3。", "muted", { wrap: true })],
-      actions: [...(start === undefined ? [] : [kit.button("移除", () => finish(false))]), kit.button("取消", () => box.close()), ok],
+      actions: [...(from === null ? [] : [kit.button("移除", () => finish(false))]), kit.button("取消", () => box.close()), ok],
     });
   };
 

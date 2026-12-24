@@ -49,8 +49,9 @@ export async function itemPage(shell: Shell): Promise<ItemPage> {
     missing.hidden = !words;
     missing.replaceChildren(kit.text(words ?? "", "muted", { wrap: true }));
     model.setGlint(now.tooltip.glint);
-    // 借給別的畫面時，指令由那個畫面輸出，這裡只看錯誤和提醒。
-    const all = notes(now, draft.catalog).filter(({ code }) => !lent || code !== "use_command_block");
+    // 只和其他輸出方式有關的提醒不用出現。借給別的畫面時，指令由那個畫面輸出，用的是實體寫法。
+    const all = notes(now, draft.catalog).filter(({ code }) => (code === "use_command_block" ? !lent && draft.form === "command"
+      : code !== "no_stack_form" || lent || draft.form === "stack_snbt"));
     bottom.show(written(now.built, draft.form), all);
     form.mark(now);
   };
@@ -96,7 +97,7 @@ export async function itemPage(shell: Shell): Promise<ItemPage> {
       kit.message("warning", source.missing.game ? "讀不到中文譯名" : "找不到 Minecraft"),
       kit.text("物品圖示和中文搜尋需要讀取你電腦上的遊戲。現在可以用英文 ID 搜尋，指令照常產生。", "soft", { wrap: true }),
       kit.text(source.missing.reason, "muted", { wrap: true }),
-      kit.button("選擇遊戲資料夾", () => void chooseGame(), { tone: "primary" })));
+      kit.button("選擇遊戲資料夾", () => chooseGame(), { tone: "primary" })));
   };
   const chooseGame = async () => {
     try {

@@ -397,6 +397,19 @@ fn mobs_and_effects_must_exist_in_the_version() {
 }
 
 #[test]
+fn settings_the_game_ignores_are_pointed_out() {
+    let speed = |id: &str, level| Effect { id: id.into(), level, ..Effect::default() };
+    let twice = Mob {
+        health: Some(99999.0),
+        effects: vec![speed("speed", 1), speed("poison", 1), speed("minecraft:speed", 3)],
+        ..mob("cow")
+    };
+    let built = spawner_of(&cage(vec![twice]), "26.4.1");
+    let ignored: Vec<_> = codes(&built).into_iter().filter(|(_, code)| *code == "ignored").collect();
+    assert_eq!(ignored, [("mobs.0.health", "ignored"), ("mobs.0.effects.2", "ignored")]);
+}
+
+#[test]
 fn positions_are_checked() {
     for good in ["~ ~1 ~", "~ ~ ~", "^ ^ ^2", "100 64 -20", " 1  2   3 ", "~0.5 ~ ~-.5"] {
         assert_eq!(check_position(good, true), Ok(()), "{good}");

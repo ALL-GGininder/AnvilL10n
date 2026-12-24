@@ -413,7 +413,8 @@ impl Parser<'_> {
         match value.int() {
             Some(number) if (min..=max).contains(&number) => u32::try_from(number).ok(),
             _ => {
-                self.issue(value.start, format!("{name} 要是 {min}～{max} 的整數。"));
+                let gap = if name.is_ascii() { " " } else { "" };
+                self.issue(value.start, format!("{name}{gap}要是 {min}～{max} 的整數。"));
                 None
             }
         }
