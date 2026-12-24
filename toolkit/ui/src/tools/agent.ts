@@ -105,7 +105,7 @@ async function openAgent(first: Server): Promise<void> {
     // 等的時候換了另一個工具，結果就不是問它的了。
     if (asked === server) said.replaceChildren(kit.message(ok ? "done" : "error", `${SERVERS[asked].title}：${message}`));
   };
-  const testButton = kit.button("測試連線", () => void test());
+  const testButton = kit.button("測試連線", () => test());
   draw();
   const box: HTMLDialogElement = kit.dialog({
     title: "連接 Agent", wide: true,

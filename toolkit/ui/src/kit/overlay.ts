@@ -64,7 +64,7 @@ export interface DialogOptions {
   /** 底部的按鈕。 */
   actions: HTMLElement[];
   onClose?: () => void;
-  /** 內容要並列或很長時用寬的。裡面的 `scrollArea` 會自己捲動，按鈕一直看得到。 */
+  /** 內容要並列或很長時用寬的。放不下時中間會捲動，標題和按鈕一直看得到。 */
   wide?: boolean;
 }
 
@@ -77,7 +77,7 @@ export function dialog(options: DialogOptions): HTMLDialogElement {
   const node = el("dialog", { className: "kit-dialog" },
     el("div", { className: `kit-dialog-box skin${options.wide ? " kit-wide" : ""}` },
       el("div", { className: "kit-row" }, ...(options.icon ? [options.icon] : []), title),
-      ...options.body.map((child) => content(child)),
+      el("div", { className: "kit-dialog-body" }, ...options.body.map((child) => content(child))),
       actions));
   node.setAttribute("aria-labelledby", title.id);
   node.addEventListener("close", () => {

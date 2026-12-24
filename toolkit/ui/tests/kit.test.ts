@@ -173,6 +173,11 @@ test("滑桿：直接打數字改值，可以超出範圍；清空照原版；Es
   box().blur();
   expect([seen, caption()]).toEqual([[75, undefined], "攻擊傷害：6（原版）"]);
 
+  // 照原版時輸入框是空的，提示原版是多少。
+  press(node.input, "Enter");
+  expect([box().value, box().placeholder]).toEqual(["", "6（原版）"]);
+  press(box(), "Escape");
+
   node.input.value = "9";
   node.input.dispatchEvent(new Event("input"));
   expect(seen.at(-1)).toBe(9);
@@ -811,4 +816,21 @@ test("選色器下面可以加上其他選項", () => {
   const node = show(colorButton("顏色", undefined, () => {}, () => [checkbox("粗體", false, () => {})]));
   node.click();
   expect(document.querySelector("[role=dialog] input[type=checkbox]")).not.toBeNull();
+});
+
+test("按兩下只做一次：動作做完之前不理會，做完就能再按；失敗了也一樣", async () => {
+  let done!: () => void;
+  let fail!: (reason: Error) => void;
+  const slow = vi.fn(() => new Promise<void>((resolve, reject) => { done = resolve; fail = reject; }).catch(() => {}));
+  const quick = vi.fn();
+  const [a, b, c] = [button("還原", slow), button("加一", quick), entry("地圖", "", "", slow)];
+  for (let i = 0; i < 3; i++) { a.click(); b.click(); }
+  expect([slow.mock.calls.length, quick.mock.calls.length]).toEqual([1, 3]);
+  done();
+  await vi.waitFor(() => { a.click(); expect(slow).toHaveBeenCalledTimes(2); });
+  fail(new Error("失敗"));
+  await vi.waitFor(() => { a.click(); expect(slow).toHaveBeenCalledTimes(3); });
+  c.click();
+  c.click();
+  expect(slow).toHaveBeenCalledTimes(4);
 });

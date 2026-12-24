@@ -30,7 +30,7 @@ export async function settingsDialog(onMove: () => void, onFont: (font: Font) =>
     };
     const save = (changes: Partial<Settings>) => void changeSettings(changes).catch((error) => say("error", reason(error)));
 
-    const automatic = kit.button("改回自動尋找", () => void attempt(async () => {
+    const automatic = kit.button("改回自動尋找", () => attempt(async () => {
       await useGame(null);
       drawGame(null);
       return "會自動尋找遊戲。";
@@ -45,7 +45,7 @@ export async function settingsDialog(onMove: () => void, onFont: (font: Font) =>
       title: "設定",
       body: [
         kit.text("地圖存放在", "muted"), place,
-        kit.button("換地圖資料夾", () => void attempt(async () => {
+        kit.button("換地圖資料夾", () => attempt(async () => {
           // 換資料夾要重新啟動元件，做到一半的工作會中斷。
           const job = runningJob();
           if (job) throw new Error(`「${job}」還在進行，現在換資料夾會讓它中斷。請等它完成再換。`);
@@ -56,7 +56,7 @@ export async function settingsDialog(onMove: () => void, onFont: (font: Font) =>
           return "已更換。原來的地圖還留在舊的資料夾，換回去就看得到。";
         })),
         kit.text("遊戲資料夾", "muted"), game,
-        kit.button("換遊戲資料夾", () => void attempt(async () => {
+        kit.button("換遊戲資料夾", () => attempt(async () => {
           if (!(await pickGame())) return null;
           drawGame((await getSettings()).game_folder);
           return "已更換，圖示與譯名改從這裡讀取。";

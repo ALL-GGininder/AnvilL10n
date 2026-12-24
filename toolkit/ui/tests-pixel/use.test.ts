@@ -234,6 +234,51 @@ describe("只用鍵盤操作", () => {
     expect(await page.eval("[edits, t.selected]")).toEqual([[["r100", "譯文 100改", null]], 71]);
   });
 
+  test("譯文表格：一次打很多行，編輯框不會自己關掉；做完看得到剛才那一列", async () => {
+    await open("text");
+    await make(200);
+    await settle();
+    await page.eval(`t.select(3); t.edit()`);
+    await settle();
+    for (let i = 1; i <= 24; i++) {
+      await page.type(`第 ${i} 行\n`);
+      await settle();
+      expect(await page.eval("document.activeElement.tagName"), `第 ${i} 行`).toBe("TEXTAREA");
+    }
+    expect(await page.eval("[edits.length, document.activeElement.value.split('\\n').length]")).toEqual([0, 25]);
+    // 一次貼上很多行也一樣。
+    await page.type("很長的一頁\n".repeat(60));
+    await settle();
+    expect(await page.eval("[edits.length, document.activeElement.value.split('\\n').length]")).toEqual([0, 85]);
+    await page.key("Escape");
+    await settle();
+    const top = await spot(3);
+    expect(top, "放棄後看得到這一列").not.toBeNull();
+    expect(await page.eval("[edits.length, document.activeElement === list]")).toEqual([0, true]);
+    // 自己捲走時才會關閉，並存檔。
+    await page.eval(`t.edit()`);
+    await page.type("改");
+    await scroll(12);
+    await settle();
+    expect(await page.eval("edits")).toEqual([["r3", "譯文 3改", null]]);
+    expect(page.errors).toEqual([]);
+  });
+
+  test("彈窗的內容很長時只捲動中間，字和按鈕都在框裡", async () => {
+    await open("text");
+    await page.eval(`(() => { const box = kit.dialog({ title: "很長", body: [kit.message("error", "很長的說明，有很多行。\\n".repeat(80)), kit.textField("", () => {}, { label: "欄位" })], actions: [kit.button("取消", () => {}), kit.button("關閉", () => box.close())] }); })()`);
+    await settle();
+    const measure = () => page.eval<boolean[]>(`(() => {
+      const [box, body, last, title] = [".kit-dialog-box", ".kit-dialog-body", ".kit-actions", ".kit-dialog-box > .kit-row"].map((s) => document.querySelector(s).getBoundingClientRect());
+      return [box.top >= 0 && box.bottom <= innerHeight, last.bottom <= box.bottom, body.bottom <= last.top + 1, title.bottom <= body.top + 1, document.querySelector(".kit-dialog-box").scrollTop === 0];
+    })()`);
+    expect(await measure()).toEqual([true, true, true, true, true]);
+    await page.eval(`document.querySelector(".kit-dialog-body").scrollTop = 1e6`);
+    await settle();
+    expect(await measure()).toEqual([true, true, true, true, true]);
+    await page.key("Escape");
+  });
+
   test("選色器：用 Tab 離開就關閉", async () => {
     await open("text");
     await page.eval(`document.querySelector("#app").replaceChildren(kit.colorButton("顏色", "gold", () => {}), kit.button("後面", () => {}))`);

@@ -429,6 +429,43 @@ test("名稱清單的同名要到全部文字裡選一處，才單獨翻譯；�
   expect(button("單獨翻譯").hidden).toBe(true);
 });
 
+test("換篩選或搜尋後，選取的那一筆還在就留著，不在就回到第一筆", async () => {
+  const chosen = () => document.querySelector("[role=row][aria-selected=true]")?.children[1].textContent;
+  world.items = Array.from({ length: 40 }, (_, i) => item(i + 1, i >= 6 ? { status: "failed" } : {}));
+  world.answers.list_texts = ({ query, filter }) => {
+    const items = world.items.filter((i) => i.text.includes(query) && (filter === "all" || i.status === filter));
+    return { total: items.length, revision: world.revision, items };
+  };
+  await open();
+  document.querySelectorAll(".kit-list .kit-tr")[8].dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true }));
+  expect(chosen()).toBe("Sign 9");
+  button("不合格").click();
+  await wait(10);
+  expect(chosen()).toBe("Sign 9");
+  // 選取的不在這裡：不能停在同一個位置的別一筆上。
+  button("待翻").click();
+  await wait(10);
+  expect(chosen()).toBe("Sign 1");
+  const search = [...document.querySelectorAll("input")].find((i) => i.ariaLabel === "搜尋")!;
+  search.value = "Sign 1";
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  await wait(10);
+  expect(chosen()).toBe("Sign 1");
+});
+
+test("檢查要做好幾秒：按鈕看得出正在做，連按只做一次", async () => {
+  let answer!: (value: unknown) => void;
+  world.answers.check = () => new Promise((done) => { answer = done; });
+  await open();
+  const check = button("檢查");
+  for (let i = 0; i < 3; i++) check.click();
+  await wait(4000);
+  expect([check.textContent, called("check").length]).toEqual(["檢查中…", 1]);
+  answer({ errors: [], warnings: [], leftovers: [] });
+  await wait(10);
+  expect([check.textContent, document.querySelectorAll("dialog").length]).toEqual(["檢查", 1]);
+});
+
 test("可以下載時顯示大小；安裝中頁籤顯示進度，裝好就進入", async () => {
   world.status = { state: "missing", sources: ["download", "zip"], size: 38_000_000, file: "anvill10n-component-1.0.0.zip", page: "https://example.invalid/tag/v1.0.0" } as unknown as ComponentStatus;
   let done!: () => void;
@@ -721,11 +758,14 @@ test("匯入表格的預覽列出要留意的地方；簡體字確認後才一�
   });
   button("匯入表格").click();
   await wait(10);
+  expect(boxText()).toContain("Sign 1：一 → 壹");
   expect(boxText()).toContain("「壹」：匯出之後，這一筆在別處改過");
   expect(boxText()).toContain("「其他」第 3 列：含有簡體字");
   button("保留 1 筆簡體字").click();
   await wait(10);
   expect(boxText()).toContain("會改變 2 筆");
+  // 還沒翻過的只有原文。
+  expect(boxText()).toContain("Sign 2 → 皇后");
   expect(button("保留 1 筆簡體字")).toBeUndefined();
   button("套用").click();
   await wait(10);

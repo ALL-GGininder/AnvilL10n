@@ -95,7 +95,7 @@ export const installPage = (status: ComponentStatus, onReady: () => void, proble
     kit.text(`把英文地圖翻成繁體中文，可以自己翻，也可以交給你的 Agent。這個功能要另外安裝${size}。`, "soft", { wrap: true }),
     kit.text("安裝時可以先用物品產生器，它不受影響。", "muted", { wrap: true }),
     ...(status.file ? [kit.text(`不能下載時，也可以從 ${status.page} 下載「${status.file}」，再從本機壓縮檔安裝。`, "muted", { wrap: true })] : []),
-    said, bar, ...buttons, kit.button("連接 Agent", () => void agentDialog("map"))));
+    said, bar, ...buttons, kit.button("連接 Agent", () => agentDialog("map"))));
   return () => {
     left = true;
     working(false);
@@ -105,12 +105,18 @@ export const installPage = (status: ComponentStatus, onReady: () => void, proble
 /** 選一張已匯入的地圖，或匯入新的。 */
 export const choosePage = (workspaces: Workspace[], onOpen: () => void): Page => (panel, tools) => {
   let left = false;
+  let opening = false;
   const open = async (name: string) => {
+    // 同時選兩張時，元件會搶著寫同一個檔案。
+    if (opening) return;
+    opening = true;
     try {
       await call("select_workspace", { name });
       onOpen();
     } catch (error) {
       failed("不能開啟這張地圖", error);
+    } finally {
+      opening = false;
     }
   };
   /** 紀錄損壞的地圖：先說原因，有之前的紀錄時可以還原。 */
@@ -151,15 +157,15 @@ export const choosePage = (workspaces: Workspace[], onOpen: () => void): Page =>
   const which = ({ name, map_name }: Workspace) => (workspaces.filter((w) => w.map_name === map_name).length > 1 ? `．${name}` : "");
   tools.replaceChildren(
     ...(workspaces.some((w) => w.selected && !w.problem) ? [kit.button("返回", onOpen)] : []),
-    kit.button("設定", () => void settingsDialog(onOpen)));
+    kit.button("設定", () => settingsDialog(onOpen)));
   panel.replaceChildren(kit.page(
     kit.text("匯入地圖"),
     kit.text("支援 1.17 到 1.21.11 的地圖；26.1 到 26.4.1 是實驗性支援。原圖不會被修改。", "soft", { wrap: true }),
-    kit.button("選擇壓縮檔（zip）", () => void pick("open"), { tone: "primary" }),
-    kit.button("選擇世界資料夾", () => void pick("folder")),
+    kit.button("選擇壓縮檔（zip）", () => pick("open"), { tone: "primary" }),
+    kit.button("選擇世界資料夾", () => pick("folder")),
     ...(workspaces.length ? [kit.text("已匯入的地圖"), ...workspaces.map((w) => w.problem
-      ? kit.entry(w.map_name, "打不開", `${w.version}．${w.problem}${which(w)}`, () => void repair(w))
-      : kit.entry(w.map_name, w.selected ? "使用中" : "", `${w.version}．${STAGES[w.stage]}．已翻好 ${w.translated}／${w.total}${which(w)}`, () => void open(w.name)))] : [])));
+      ? kit.entry(w.map_name, "打不開", `${w.version}．${w.problem}${which(w)}`, () => repair(w))
+      : kit.entry(w.map_name, w.selected ? "使用中" : "", `${w.version}．${STAGES[w.stage]}．已翻好 ${w.translated}／${w.total}${which(w)}`, () => open(w.name)))] : [])));
   return () => { left = true; };
 };
 
@@ -172,7 +178,7 @@ function importDialog(path: string, onImport: (pack: string | null) => void): vo
   };
   const box: HTMLDialogElement = kit.dialog({
     title: "匯入地圖",
-    body: [kit.text(path, "soft", { wrap: true }), kit.button("另外附上材質包", () => void pickPack()), chosen],
+    body: [kit.text(path, "soft", { wrap: true }), kit.button("另外附上材質包", () => pickPack()), chosen],
     actions: [kit.button("取消", () => box.close()), kit.button("匯入", () => { box.close(); onImport(pack); }, { tone: "primary" })],
   });
 }

@@ -128,6 +128,8 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
   };
 
   let turn = 0;
+  /** 換了篩選或搜尋，讀完後要捲到這一筆；它不在裡面時回到最上面。`null` 是不用捲。 */
+  let jump: string | null = null;
   const load = async () => {
     const mine = ++turn;
     // 平常全部讀完才換掉畫面，捲動時才不會看到空白；還沒有東西可看時，大地圖要讀好幾秒，讀到多少先顯示多少。
@@ -140,6 +142,9 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     if (mine !== turn || left) return;
     rows = next;
     table.refresh(rows.length);
+    // 停在原來的位置會看不到選取的列，下面的按鈕卻是對它做。
+    if (jump !== null) table.select(Math.max(0, rows.findIndex(({ id }) => id === jump)));
+    jump = null;
     // 進度的總數不含不能翻譯的文字，和清單對不起來，所以用清單自己的筆數。
     if (view === "all" && query === "") filters.setCount("all", rows.length);
     drawButtons();
@@ -185,7 +190,7 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     if (JSON.stringify(shown) === reminded) return;
     reminded = JSON.stringify(shown);
     reminder.replaceChildren(...(shown === null ? [] : [kit.row(...(shown.batches
-      ? [kit.message("warning", "上次的還原還沒做完：譯文換回去了，中文地圖還是舊的。"), kit.spacer(), kit.button("做完還原", () => void built("還原", () => here("build", {})))]
+      ? [kit.message("warning", "上次的還原還沒做完：譯文換回去了，中文地圖還是舊的。"), kit.spacer(), kit.button("做完還原", () => built("還原", () => here("build", {})))]
       : [kit.message("warning", "上次的還原沒有做完，用的那份紀錄也損壞了。請另選一份還原。"), kit.spacer(), kit.button("選一份還原", restore)]))]));
   };
   const announce = (before: Progress, now: Progress) => {
@@ -234,13 +239,17 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
   const bar = kit.progress("翻譯進度", 0);
   const next = kit.el("div");
   const filters = kit.filters<View>("篩選", VIEWS, view, (chosen) => show(chosen));
+  const reload = () => {
+    jump = selected() ?? "";
+    void load().catch(report);
+  };
   const show = (chosen: View) => {
     view = chosen;
     filters.setValue(chosen);
     drawButtons();
-    void load().catch(report);
+    reload();
   };
-  const confirmAll = () => void act("名稱沒有確認", async () => {
+  const confirmAll = () => act("名稱沒有確認", async () => {
     const { confirmed, stage } = await here("confirm_names", { all: true });
     // 等人處理時 Agent 已經不會再翻，不能叫使用者等它。
     const rest = { names: "其餘的還沒有譯名，請自己填，或等 Agent 翻完。", waiting_for_person: "其餘的 Agent 翻不好，請在「名稱」裡自己填譯名。" }[stage as string];
@@ -269,17 +278,17 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
   // ---------- 下方：選取的這一筆 ----------
 
   const selected = () => rows[table.selected]?.id;
-  const status = (action: Action) => {
+  const status = async (action: Action) => {
     const id = selected();
     if (id === undefined) return;
-    void act("沒有改變", async () => {
+    await act("沒有改變", async () => {
       if (view === "names" && action === "confirm") return here("confirm_names", { ids: [id] });
       const { changed } = await here("set_status", { ids: [id], action });
       if (changed === 0) kit.toast("沒有改變", "這一筆已經是這個狀態，或不能翻譯。");
     });
   };
   /** 同名但意思不同的地方單獨翻譯，或併回去。 */
-  const separate = () => {
+  const separate = async (): Promise<void> => {
     const row = rows[table.selected];
     if (!row?.name) return;
     if (row.name.separate) return status("join");
@@ -337,9 +346,15 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
   };
   const build = () => buildDialog(progress ? progress.counts.total - progress.counts.translated : 0, Boolean(restoring?.batches),
     (batches) => void built("建立中文地圖", () => here("build", batches ? { batches } : {})));
-  const check = () => void act("沒有檢查", async () => {
-    const result = await here("check", {});
-    if (!left) checkedDialog(result);
+  /** 大地圖要檢查好幾秒，按鈕上要看得出正在做。 */
+  const checker = kit.button("檢查", async () => {
+    const say = (label: string) => kit.setText(checker.querySelector<HTMLElement>(".t")!, label);
+    say("檢查中…");
+    await act("沒有檢查", async () => {
+      const result = await here("check", {});
+      if (!left) checkedDialog(result);
+    });
+    say("檢查");
   });
   const test = async () => {
     kit.toast("正在測試連線", "通常幾秒就好，最多 45 秒。");
@@ -347,29 +362,31 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     if (ok) kit.toast("Agent 可以連線", message);
     else notice("Agent 不能連線", kit.message("error", message));
   };
-  const restore = () => void act("不能還原", async () => {
+  const restore = () => act("不能還原", async () => {
     const { snapshots } = await here("list_snapshots", {});
     if (left) return;
     snapshotsDialog(snapshots, ({ id }) => void built("還原", () => here("restore", { id })));
   });
 
+  const sources = async () => new Map((await loadRows("all", "", () => {})).map(({ id, text }) => [id, text]));
+
   // ---------- 版面 ----------
 
   const search = kit.textField("", (typed) => {
     query = typed.trim();
-    void load().catch(report);
+    reload();
   }, { label: "搜尋", placeholder: "搜尋" });
   tools.replaceChildren(
-    kit.button("換地圖", actions.onChoose), kit.button("匯出地圖", () => void exportMap()),
-    kit.button("設定", () => void settingsDialog(actions.onRestart, table.setFont)));
+    kit.button("換地圖", actions.onChoose), kit.button("匯出地圖", () => exportMap()),
+    kit.button("設定", () => settingsDialog(actions.onRestart, table.setFont)));
   panel.replaceChildren(kit.screen({
     header: kit.stack(kit.row(map.map_name, kit.stack(done, bar)), next, reminder, trouble),
     left: kit.panel("menu", search, filters, everything, kit.spacer(),
-      kit.button("匯出表格", () => void act("表格沒有匯出", () => exportTable(file, here))),
-      kit.button("匯入表格", () => void act("表格沒有匯入", () => importTable(here, () => left, () => void refresh()))),
-      kit.button("檢查", check), kit.button("還原", restore)),
+      kit.button("匯出表格", () => act("表格沒有匯出", () => exportTable(file, here))),
+      kit.button("匯入表格", () => act("表格沒有匯入", () => importTable(here, sources, () => left, () => void refresh()))),
+      checker, kit.button("還原", restore)),
     leftWidth: 122, main: table,
-    footer: kit.row(kit.button("連接 Agent", () => void agentDialog("map")), kit.button("測試連線", () => void test()), kit.spacer(), apart, skip, confirm, release,
+    footer: kit.row(kit.button("連接 Agent", () => agentDialog("map")), kit.button("測試連線", () => test()), kit.spacer(), apart, skip, confirm, release,
       kit.button("建立中文地圖", build, { tone: "primary" })),
   }));
   drawButtons();

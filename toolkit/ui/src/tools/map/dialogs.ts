@@ -264,17 +264,27 @@ export async function exportTable(name: string, call: Call): Promise<void> {
     ...(too_long.length ? [kit.message("warning", `有 ${too_long.length} 筆太長，Excel 放不下，請在這裡直接修改。`)] : []));
 }
 
+/** 每個編號的原文。 */
+type Sources = () => Promise<Map<string, string>>;
+
 /** 先預覽會改變哪些，確認後才套用。 */
-export async function importTable(call: Call, isLeft: () => boolean, onDone: () => void): Promise<void> {
+export async function importTable(call: Call, sources: Sources, isLeft: () => boolean, onDone: () => void): Promise<void> {
   const path = await pickPath({ kind: "open", title: "匯入表格", extensions: ["xlsx"] });
-  if (path !== null) await previewTable(path, [], call, isLeft, onDone);
+  if (path !== null) await previewTable(path, [], call, sources, isLeft, onDone);
 }
 
 /** `keep`：使用者確認要保留簡體字寫法的編號。 */
-async function previewTable(path: string, keep: string[], call: Call, isLeft: () => boolean, onDone: () => void): Promise<void> {
+async function previewTable(path: string, keep: string[], call: Call, sources: Sources, isLeft: () => boolean, onDone: () => void): Promise<void> {
   const more = keep.length > 0 ? { keep_simplified: keep } : {};
   const { changes, skipped, notices = [] } = await call("import_table", { path, apply: false, ...more });
+  // 沒有原文看不出是哪一筆。查不到不影響匯入。
+  const texts = changes.length ? await sources().catch(() => null) : null;
   if (isLeft()) return;
+  const line = ({ id, before, after }: (typeof changes)[number]) => {
+    const source = texts?.get(id);
+    const from = source === undefined ? before ?? "（還沒翻）" : before === null ? source : `${source}：${before}`;
+    return `${from} → ${after === "SKIP" ? "（不翻譯）" : after}`;
+  };
   const apply = async () => {
     try {
       const done = await call("import_table", { path, apply: true, ...more });
@@ -288,13 +298,13 @@ async function previewTable(path: string, keep: string[], call: Call, isLeft: ()
   const simplified = skipped.flatMap(({ id, reason }) => (id && isSimplified(reason) ? [id] : []));
   const again = kit.button(`保留 ${simplified.length} 筆簡體字`, () => {
     box.close();
-    void previewTable(path, [...keep, ...simplified], call, isLeft, onDone).catch((error) => failed("表格沒有匯入", error));
+    void previewTable(path, [...keep, ...simplified], call, sources, isLeft, onDone).catch((error) => failed("表格沒有匯入", error));
   });
   const box: HTMLDialogElement = mapDialog({
     title: "匯入表格", wide: true,
     body: [
       kit.text(changes.length ? `會改變 ${changes.length} 筆，視為你親自確認的譯文。` : "沒有要改變的譯文。", "soft", { wrap: true }),
-      ...(changes.length ? [listed("會改變的譯文", changes.map(({ before, after }) => `${before ?? "（還沒翻）"} → ${after === "SKIP" ? "（不翻譯）" : after}`))] : []),
+      ...(changes.length ? [listed("會改變的譯文", changes.map(line))] : []),
       ...(notices.length ? [kit.message("warning", `有 ${notices.length} 個地方請看一下，套用後仍可修改：`),
         listed("請看一下", notices.map(({ id, reason }) => `「${after(id)}」：${reason}`))] : []),
       ...(skipped.length ? [kit.message("warning", `${skipped.length} 列不會套用：`),

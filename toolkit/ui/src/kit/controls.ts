@@ -5,16 +5,29 @@ import { popup } from "./overlay";
 export interface ButtonOptions { disabled?: boolean; icon?: Node; tone?: "normal" | "primary" }
 
 /** 按鈕。`primary` 是畫面上最主要的一顆，一直用亮的樣式。只在真的不能按時才停用。 */
-export function button(label: string, onClick: () => void, options: ButtonOptions = {}): HTMLButtonElement {
-  const node = el("button", { type: "button", className: "kit-button skin", onclick: onClick, disabled: options.disabled ?? false },
+/** 很多人習慣按兩下。動作要等一下才完成時（回傳 Promise），做完之前再按都不理會。 */
+const once = (onClick: () => unknown) => {
+  let busy = false;
+  return () => {
+    if (busy) return;
+    const work = onClick();
+    if (!(work instanceof Promise)) return;
+    busy = true;
+    void work.finally(() => { busy = false; });
+  };
+};
+
+/** `onClick` 要花時間的話就回傳 Promise，見 `once`。 */
+export function button(label: string, onClick: () => unknown, options: ButtonOptions = {}): HTMLButtonElement {
+  const node = el("button", { type: "button", className: "kit-button skin", onclick: once(onClick), disabled: options.disabled ?? false },
     ...(options.icon ? [options.icon] : []), text(label));
   if (options.tone === "primary") node.classList.add("kit-primary");
   return node;
 }
 
 /** 清單裡可以按的一大列：左邊標題、右邊補充，下面一行說明（可以是空的）。`selected` 用在挑選其中一列。 */
-export function entry(title: string, note: string, detail: string, onClick: () => void, options: { icon?: HTMLElement; selected?: boolean } = {}): HTMLButtonElement {
-  const node = el("button", { type: "button", className: "kit-button kit-entry skin", onclick: onClick },
+export function entry(title: string, note: string, detail: string, onClick: () => unknown, options: { icon?: HTMLElement; selected?: boolean } = {}): HTMLButtonElement {
+  const node = el("button", { type: "button", className: "kit-button kit-entry skin", onclick: once(onClick) },
     el("span", {}, ...(options.icon ? [options.icon] : []), text(title, "normal", { wrap: true }), text(note)), ...(detail ? [text(detail, "normal", { wrap: true })] : []));
   if (options.selected !== undefined) node.ariaPressed = String(options.selected);
   return node;
@@ -253,7 +266,8 @@ export function slider(
 
   const type = (first?: string) => {
     let draft = current;
-    const box = numberField(current, (next) => { draft = next; }, { label, step });
+    // 照原版時輸入框是空的，要看得到原版是多少。
+    const box = numberField(current, (next) => { draft = next; }, { label, step, placeholder: fallback === undefined ? "照原版" : `${fallback}（原版）` });
     let closed = false;
     const close = (keep: boolean) => {
       // 移除輸入框時會再觸發一次 blur。

@@ -12,6 +12,8 @@ export interface ListControl extends HTMLDivElement {
   refresh(count?: number, find?: (row: HTMLElement, index: number) => number, keep?: HTMLElement): void;
   /** 捲到看得見第 `index` 列為止。 */
   reveal(index: number): void;
+  /** 這一列的高度變了，重新量。 */
+  measure(row: HTMLElement): void;
 }
 
 export interface ListOptions {
@@ -22,6 +24,8 @@ export interface ListOptions {
   render(index: number): HTMLElement;
   /** 重新整理或寬度改變時，優先讓哪一列留在原處（看得到時）。沒給時是最上面那一列。 */
   anchor?(): number;
+  /** 高度隨時會變的列（正在編輯）。照舊的高度算，它會被當成已經捲過去而拿掉。 */
+  live?(): HTMLElement | undefined;
 }
 
 /** 看得到的範圍前後多畫多少（像素），快速捲動時才不會看到空白。 */
@@ -96,7 +100,12 @@ export function virtualList(options: ListOptions): ListControl {
       look();
     }
   };
+  const remember = (wanted: HTMLElement | undefined) => {
+    if (!wanted || hidden()) return;
+    for (const [index, row] of rows) if (row === wanted) heights[index] = row.getBoundingClientRect().height;
+  };
   const draw = () => {
+    remember(options.live?.());
     if (count === 0) {
       rows.forEach((row) => row.remove());
       rows.clear();
@@ -187,6 +196,11 @@ export function virtualList(options: ListOptions): ListControl {
         draw();
         if (node.scrollTop === before) break;
       }
+      look();
+    },
+    measure(row: HTMLElement) {
+      remember(row);
+      draw();
       look();
     },
   });
@@ -289,7 +303,7 @@ export function translationTable(options: TableOptions): TableControl {
     node.append(cell(1, text(data.where, "muted", { wrap: true })), cell(2, text(data.text, "soft", { wrap: true })), translation);
     return node;
   };
-  const list = virtualList({ label: options.label, count, estimate: 19, render, anchor: () => selected });
+  const list = virtualList({ label: options.label, count, estimate: 19, render, anchor: () => selected, live: () => editor?.row });
   list.role = "grid";
   list.setAttribute("aria-colcount", "3");
 
@@ -326,7 +340,10 @@ export function translationTable(options: TableOptions): TableControl {
     if (changed) return () => options.onEdit(id, value, start.version);
   };
   const finish = (keep: boolean) => {
+    const row = editor?.row;
     close(keep)?.();
+    // 編輯框可能很高，關閉後這一列變矮了。
+    if (row && rowAt(selected) === row) list.measure(row);
     if (waiting !== null) refresh(waiting);
   };
   const edit = () => {
@@ -343,7 +360,8 @@ export function translationTable(options: TableOptions): TableControl {
     box.input.focus({ preventScroll: true });
     box.input.setSelectionRange(translation.length, translation.length);
     list.reveal(selected);
-    row.addEventListener("kit-remove", mine(() => finish(true)));
+    // 捲到看不見時，這一列馬上會拿掉，不能再捲回來。
+    row.addEventListener("kit-remove", mine(() => close(true)?.()));
     box.input.addEventListener("blur", mine(() => finish(true)));
     box.input.addEventListener("compositionstart", () => { now.composing = true; });
     box.input.addEventListener("compositionend", () => {
@@ -354,8 +372,11 @@ export function translationTable(options: TableOptions): TableControl {
       // 輸入法選字時的 Enter、Esc 不能當成儲存或放棄。
       if (event.isComposing) return;
       event.stopPropagation();
-      if (event.key === "Escape") finish(false);
-      else if (event.key === "Enter" && !event.shiftKey) {
+      if (event.key === "Escape") {
+        finish(false);
+        // 打了很多行再放棄時，畫面還停在很下面。
+        list.reveal(selected);
+      } else if (event.key === "Enter" && !event.shiftKey) {
         const next = indexOf(row) + 1;
         finish(true);
         select(next);
