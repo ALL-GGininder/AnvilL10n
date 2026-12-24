@@ -93,7 +93,7 @@ export PATH="$HOME/.cargo/bin:/d/anvilkit-tools/mingw64/bin:$PATH"
 - `toolkit/package.json`、`toolkit/package-lock.json`（兩處）
 - `toolkit/Cargo.toml`、`toolkit/Cargo.lock`
 - `toolkit/讀我.txt` 的第一行與網址
-- `README.md`、`docs/usage.md` 的發佈頁連結與檔名
+- `README.md`、`docs/usage.md` 的發佈頁連結與檔名：**真的要發佈時才改**，否則使用者會連到不存在的頁面
 - 新增 `docs/acceptance/v<版本>.md`，並更新 `docs/開發.md` 的連結
 
 `toolkit/component.lock.json` 跟著元件的版本，不用改。
