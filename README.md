@@ -16,12 +16,12 @@
 
 ## 下載與開始
 
-1. 到 [v2.1.2 發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v2.1.2)，在 Assets 下載檔名是 `AnvilKit` 開頭的壓縮檔。
+1. 到 [v2.1.3 發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v2.1.3)，在 Assets 下載檔名是 `AnvilKit` 開頭的壓縮檔。
 2. **先解壓縮**，不要直接在壓縮檔裡執行。放在哪個資料夾都可以，但裡面的檔案要放在一起。
 3. 開啟 `anvilkit.exe`。不需要安裝，也不需要系統管理員權限。
 4. 物品產生器馬上就能用。要翻譯地圖時，按上方的「地圖翻譯」，再按「安裝」。程式會從 GitHub 下載地圖翻譯元件，大約 25 MB。換新版之後，可能要再按一次「安裝」；地圖和譯文都會留著。
 
-不能下載元件時，自己從[元件的發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.1.3)下載 `anvill10n-component-1.1.3.zip`，不用解壓縮，再按「從本機壓縮檔安裝」。
+不能下載元件時，自己從[元件的發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.1.4)下載 `anvill10n-component-1.1.4.zip`，不用解壓縮，再按「從本機壓縮檔安裝」。
 
 接下來看[使用說明](docs/usage.md)，裡面有翻譯地圖的每一步。
 
