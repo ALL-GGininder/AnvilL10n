@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use anvilkit_component::{Home, LOCK, Mode, try_write};
+use anvilkit_component::{Home, Kind, LOCK, Mode, try_write};
 use anvilkit_mcp::link::Session;
 use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -45,7 +45,7 @@ pub fn run() -> Result<(), String> {
         .manage(mcasset::Assets::default())
         .manage(theme::Themes::default())
         .manage(commands::items::Translations::default())
-        .manage(Session::new(home.clone(), LOCK.clone(), Mode::Ui))
+        .manage(Session::new(home.clone(), LOCK.clone(), Kind::Map, Mode::Ui))
         .manage(commands::map::Installing::default())
         .manage(closing::Closing::default())
         .manage(home)

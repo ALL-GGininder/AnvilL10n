@@ -70,6 +70,8 @@ type Report<'a> = &'a dyn Fn(&str, u8);
 struct Service {
     ui: bool,
     root: PathBuf,
+    /// `--workspace`：固定的工作區。
+    fixed: Option<String>,
     options: Value,
     jobs: Arc<Mutex<BTreeMap<String, Value>>>,
 }
@@ -90,7 +92,9 @@ fn main() -> ExitCode {
         eprintln!("{message}");
         return ExitCode::from(3);
     }
-    let [serve, mode_flag, mode, root_flag, root] = args.as_slice() else {
+    let ([serve, mode_flag, mode, root_flag, root, fixed @ ..], true) =
+        (args.as_slice(), args.len() == 5 || (args.len() == 7 && args[5] == "--workspace"))
+    else {
         eprintln!("參數不符合介面規格第 2 節：{args:?}");
         return ExitCode::from(2);
     };
@@ -100,7 +104,8 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
     fs::create_dir_all(root).expect("建立工作區資料夾");
-    let service = Service { ui: mode == "ui", root: root.into(), options, jobs: Arc::default() };
+    let fixed = fixed.last().cloned();
+    let service = Service { ui: mode == "ui", root: root.into(), fixed, options, jobs: Arc::default() };
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         if service.options["silent"].as_bool() == Some(true) {
             continue;
@@ -190,7 +195,16 @@ impl Service {
                 "mode": if self.ui { "ui" } else { "agent" }, "pid": std::process::id(),
             })),
             "progress" => Ok(self.world()?.progress(&self.selected()?, self.ui)),
-            "next_batch" => self.change(|world| Ok(world.next_batch(number("max_items", 40)))),
+            "next_batch" => {
+                if self.options["confirm_before_batch"].as_bool() == Some(true) {
+                    self.change(|world| Ok(json!(world.finish_names())))?;
+                }
+                let answer = self.change(|world| Ok(world.next_batch(number("max_items", 40))))?;
+                // 測試用這個檔案數取了幾批、是哪個階段的。
+                let mut log = fs::OpenOptions::new().create(true).append(true).open(self.folder()?.join("batches.log"));
+                writeln!(log.as_mut().expect("batches.log"), "{}", answer["stage"]).expect("寫入 batches.log");
+                Ok(answer)
+            }
             "submit_translations" => {
                 let batch = word("batch")?;
                 let items = args["translations"].as_array().ok_or("缺少 translations")?;
@@ -415,6 +429,9 @@ impl Service {
     }
 
     fn selected(&self) -> Result<String, String> {
+        if let Some(name) = &self.fixed {
+            return if self.root.join(name).is_dir() { Ok(name.clone()) } else { Err(format!("找不到工作區：{name}")) };
+        }
         let text = fs::read(self.root.join("selected.json")).unwrap_or_default();
         let found: Value = serde_json::from_slice(&text).unwrap_or_default();
         let name = found["workspace"].as_str().unwrap_or_default();

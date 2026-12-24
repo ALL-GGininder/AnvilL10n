@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub use install::{InstallError, Installer, Source, clean, previous};
 pub use settings::{Scale, Settings, TableFont, check_writable, try_write};
@@ -137,6 +137,13 @@ impl Home {
         self.0.join("components")
     }
 
+    /// 這一種專案存放的資料夾。
+    pub fn projects(&self, kind: Kind) -> PathBuf {
+        match kind {
+            Kind::Map => self.workspaces(),
+        }
+    }
+
     pub fn component(&self, lock: &Lock) -> PathBuf {
         self.components().join(&lock.name).join(&lock.version)
     }
@@ -203,6 +210,43 @@ impl fmt::Display for ComponentError {
 
 impl std::error::Error for ComponentError {}
 
+/// 元件處理哪一種專案。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Map,
+}
+
+impl Kind {
+    /// `mcp <名稱>`、記錄檔 `<名稱>-ui.log`。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Map => "map",
+        }
+    }
+}
+
+/// 翻譯的一個階段；只做這一段時，離開就停。名稱和元件的 `stage` 相同（介面規格 3.1）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Task {
+    Names,
+    Text,
+}
+
+impl Task {
+    pub fn stage(self) -> &'static str {
+        match self {
+            Self::Names => "names",
+            Self::Text => "text",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [Self::Names, Self::Text].into_iter().find(|task| task.stage() == name)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     /// 外殼使用。
@@ -212,7 +256,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::Ui => "ui",
             Self::Agent => "agent",
@@ -244,9 +288,14 @@ impl Installed {
     }
 
     /// 啟動指令（介面規格第 2 節）。stdio 由呼叫的一方設定。
-    pub fn command(&self, mode: Mode, workspaces: &Path) -> Command {
+    ///
+    /// `fixed` 是固定的工作區；沒有時每次呼叫都看目前選的是哪一個。
+    pub fn command(&self, mode: Mode, workspaces: &Path, fixed: Option<&str>) -> Command {
         let mut command = Command::new(self.dir.join(&self.manifest.entry));
         command.args(["serve", "--mode", mode.name(), "--workspaces"]).arg(workspaces).current_dir(&self.dir);
+        if let Some(name) = fixed {
+            command.args(["--workspace", name]);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -315,9 +364,12 @@ mod tests {
         let home = Home::at(dir.path());
         install(&home, manifest("2.0.0", 1, "demo.exe"), Some("demo.exe"));
         let found = Installed::find(&home, &lock()).unwrap();
-        let command = found.command(Mode::Agent, Path::new("W:/maps"));
-        let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
-        assert_eq!(args, ["serve", "--mode", "agent", "--workspaces", "W:/maps"]);
+        let args = |fixed| {
+            let command = found.command(Mode::Agent, Path::new("W:/maps"), fixed);
+            command.get_args().map(|a| a.to_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(args(None), ["serve", "--mode", "agent", "--workspaces", "W:/maps"]);
+        assert_eq!(args(Some("a-b"))[5..], ["--workspace", "a-b"]);
     }
 
     #[test]

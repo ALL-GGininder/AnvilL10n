@@ -29,10 +29,11 @@ pub fn run_items() -> Result<(), Box<dyn Error>> {
     block_on(serve(chosen.map(items::Items::with_game).unwrap_or_default()))
 }
 
-/// 執行到 Agent 關閉 stdin 為止，並讓元件跟著結束。
-pub fn run_map() -> Result<(), Box<dyn Error>> {
+/// 執行到 Agent 關閉 stdin 為止，並讓元件跟著結束。`args` 是 `mcp map` 後面的參數。
+pub fn run_map(args: &[&str]) -> Result<(), Box<dyn Error>> {
+    let options = map::Options::parse(args)?;
     block_on(async {
-        let map = std::sync::Arc::new(map::Map::new(Home::locate(), LOCK.clone()));
+        let map = std::sync::Arc::new(map::Map::new(Home::locate(), LOCK.clone(), options));
         let result = serve(map.clone()).await;
         map.close().await;
         result

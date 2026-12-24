@@ -357,7 +357,7 @@ fn reinstalls_when_a_file_is_gone() {
 fn running(home: &Home, lock: &Lock) -> Child {
     let installed = Installed::find(home, lock).unwrap();
     let mut child = installed
-        .command(Mode::Agent, &home.workspaces())
+        .command(Mode::Agent, &home.workspaces(), None)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

@@ -3,17 +3,19 @@
 //! 元件沒安裝時仍能連上，呼叫任何工具都回覆原因。每次呼叫前才檢查元件，
 //! 所以使用者安裝之後，Agent 不必重新連線。
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anvilkit_component::{Home, Lock, Mode};
+use anvilkit_component::{Home, Kind, Lock, Mode, Task};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer, ServiceError};
 use rmcp::{ErrorData, ServerHandler};
+use serde_json::{Value, json};
 
-use crate::link::{STOPPED, Session};
+use crate::link::{Link, STOPPED, Session};
 
 /// 元件不能用時仍要列出的工具（介面規格 3.1）。能用時，清單以元件回報的為準。
 const TOOLS: [(&str, &str); 5] = [
@@ -24,16 +26,82 @@ const TOOLS: [(&str, &str); 5] = [
     ("lookup_names", "查詢名稱的統一譯名"),
 ];
 
-pub struct Map(Session);
+/// `mcp map` 的參數；在 AnvilKit 裡叫 Agent 翻譯時才有（計畫 v4.2 第 5.2 節）。
+#[derive(Debug, Default, PartialEq)]
+pub struct Options {
+    /// 固定在這個工作區，不看使用者目前選的。
+    pub at: Option<PathBuf>,
+    /// 只做這個階段；離開之後不再給文字。
+    pub task: Option<Task>,
+}
+
+impl Options {
+    pub fn parse(mut args: &[&str]) -> Result<Self, String> {
+        let mut options = Self::default();
+        while let [name, rest @ ..] = args {
+            let [value, rest @ ..] = rest else { return Err(format!("{name} 後面要有內容")) };
+            match *name {
+                "--at" if Path::new(value).is_absolute() => options.at = Some(value.into()),
+                "--at" => return Err(format!("--at 要是完整的路徑：{value}")),
+                "--task" => {
+                    options.task = Some(Task::parse(value).ok_or(format!("--task 只能是 names 或 text：{value}"))?);
+                }
+                _ => return Err(format!("沒有這個參數：{name}")),
+            }
+            args = rest;
+        }
+        Ok(options)
+    }
+}
+
+pub struct Map {
+    session: Session,
+    task: Option<Task>,
+}
 
 impl Map {
-    pub fn new(home: Home, lock: Lock) -> Self {
-        Self(Session::new(home, lock, Mode::Agent))
+    pub fn new(home: Home, lock: Lock, options: Options) -> Self {
+        let session = match options.at {
+            Some(at) => Session::fixed(home, lock, Kind::Map, at),
+            None => Session::new(home, lock, Kind::Map, Mode::Agent),
+        };
+        Self { session, task: options.task }
     }
 
     pub async fn close(&self) {
-        self.0.close().await;
+        self.session.close().await;
     }
+
+    /// 只做一個階段時的取批。`next_batch` 一呼叫就算「已發出」，所以先看階段；
+    /// 剛好在兩次呼叫之間改變時，拿到的文字也不交出去。
+    async fn next_batch(
+        &self,
+        link: &Link,
+        task: Task,
+        request: CallToolRequestParams,
+    ) -> Result<CallToolResult, ServiceError> {
+        let now = link.call(CallToolRequestParams::new("progress")).await?;
+        let Some(progress) = now.structured_content.as_ref().filter(|_| now.is_error != Some(true)) else {
+            return Ok(now);
+        };
+        if progress["stage"] != task.stage() {
+            return Ok(ended(&progress["stage"]));
+        }
+        let batch = link.call(request).await?;
+        match &batch.structured_content {
+            Some(answer) if batch.is_error != Some(true) && answer["stage"] != task.stage() => {
+                Ok(ended(&answer["stage"]))
+            }
+            _ => Ok(batch),
+        }
+    }
+}
+
+/// 階段結束後的回答，欄位和 `next_batch` 相同，但沒有文字。
+fn ended(stage: &Value) -> CallToolResult {
+    CallToolResult::structured(json!({
+        "stage": stage, "batch": null, "items": [], "message": "這一階段已經結束，請停止，不要再取批。",
+    }))
 }
 
 impl ServerHandler for Map {
@@ -48,7 +116,7 @@ impl ServerHandler for Map {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        let tools = match self.0.link().await {
+        let tools = match self.session.link().await {
             Ok(link) => link.tools().await.map_err(|e| {
                 eprintln!("讀不到地圖翻譯的工具清單：{e}");
             }),
@@ -65,13 +133,17 @@ impl ServerHandler for Map {
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let link = match self.0.link().await {
+        let link = match self.session.link().await {
             Ok(link) => link,
             Err(e) => return Ok(failure(e.without_path())),
         };
         let mut forwarded = CallToolRequestParams::new(request.name);
         forwarded.arguments = request.arguments;
-        match link.call(forwarded).await {
+        let answer = match self.task.filter(|_| forwarded.name == "next_batch") {
+            Some(task) => self.next_batch(&link, task, forwarded).await,
+            None => link.call(forwarded).await,
+        };
+        match answer {
             Ok(result) => Ok(result.into()),
             Err(ServiceError::McpError(e)) => Err(e),
             Err(e) => {
@@ -99,11 +171,26 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn reads_the_options() {
+        assert_eq!(Options::parse(&[]), Ok(Options::default()));
+        let both = Options { at: Some("W:/地圖 一/first".into()), task: Some(Task::Text) };
+        assert_eq!(Options::parse(&["--at", "W:/地圖 一/first", "--task", "text"]), Ok(both));
+        for (wrong, reason) in [
+            (&["--at"][..], "後面要有內容"),
+            (&["--at", "first"], "完整的路徑"),
+            (&["--task", "done"], "names 或 text"),
+            (&["--other", "1"], "沒有這個參數"),
+        ] {
+            assert!(Options::parse(wrong).unwrap_err().contains(reason), "{wrong:?}");
+        }
+    }
+
     /// 元件沒安裝時，仍能連上、列出工具，呼叫後得到規定的說明（計畫 3.3）。
     #[tokio::test]
     async fn answers_without_the_component() {
         let home = std::env::temp_dir().join("anvilkit-沒有這個資料夾");
-        let map = Map::new(Home::at(home), anvilkit_component::LOCK.clone());
+        let map = Map::new(Home::at(home), anvilkit_component::LOCK.clone(), Options::default());
         let (server_end, client_end) = tokio::io::duplex(1 << 16);
         let server = tokio::spawn(async move { map.serve(server_end).await.unwrap().waiting().await });
         let client = ().serve(client_end).await.unwrap();

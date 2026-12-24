@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anvilkit_component::{ComponentError, Home, Installed, Lock, Mode};
+use anvilkit_component::{ComponentError, Home, Installed, Kind, Lock, Mode};
 use rmcp::ServiceExt;
 use rmcp::model::{CallToolRequestParams, CallToolResult, JsonObject, Tool};
 use rmcp::service::{RoleClient, RunningService, ServiceError};
@@ -38,15 +38,15 @@ pub struct Link {
 
 impl Link {
     /// 找到已安裝的元件並啟動，確認協定版本。
-    pub async fn open(home: &Home, lock: &Lock, mode: Mode, workspaces: &Path) -> Result<Self, ComponentError> {
-        let mut command = Installed::find(home, lock)?.command(mode, workspaces);
+    async fn open(home: &Home, lock: &Lock, wanted: &Wanted, workspaces: &Path) -> Result<Self, ComponentError> {
+        let mut command = Installed::find(home, lock)?.command(wanted.mode, workspaces, wanted.fixed_name());
         // 官方譯名要從使用者選的遊戲資料夾讀。
         if let Some(folder) = home.settings().game_folder {
             command.env(GAME_ENV, folder);
         }
         std::fs::create_dir_all(workspaces).map_err(|e| ComponentError::Folder(workspaces.into(), e.to_string()))?;
         let deadline = Instant::now() + START_LIMIT;
-        let link = Self::spawn(command.into(), home.open_log(mode)).await.map_err(ComponentError::Broken)?;
+        let link = Self::spawn(command.into(), home.open_log(&format!("{}-{}", wanted.kind.name(), wanted.mode.name()))).await.map_err(ComponentError::Broken)?;
         let reason = match timeout_at(deadline, link.call(CallToolRequestParams::new("component_info"))).await {
             Ok(Ok(info)) => match info.structured_content.as_ref().and_then(|info| info["protocol"].as_u64()) {
                 Some(protocol) if protocol == u64::from(lock.protocol) => return Ok(link),
@@ -173,24 +173,52 @@ struct Folders {
     game: Option<PathBuf>,
 }
 
+/// 要哪一種元件。
+struct Wanted {
+    kind: Kind,
+    mode: Mode,
+    /// 固定的工作區。執行中使用者換了地圖，也不會接著翻另一張。
+    fixed: Option<PathBuf>,
+}
+
+impl Wanted {
+    fn fixed_name(&self) -> Option<&str> {
+        self.fixed.as_deref()?.file_name()?.to_str()
+    }
+
+    fn folder(&self, home: &Home) -> PathBuf {
+        let fixed = self.fixed.as_deref().and_then(Path::parent);
+        fixed.map_or_else(|| home.projects(self.kind), Path::to_owned)
+    }
+}
+
 /// 一個模式的元件：用到才啟動，中斷、換了工作區或遊戲資料夾時重新啟動。
 pub struct Session {
     home: Home,
     lock: Lock,
-    mode: Mode,
+    wanted: Wanted,
     open: Mutex<Option<(Folders, Arc<Link>)>>,
     /// 每次關閉加一。還在啟動的看到就放棄，關閉不必等它啟動完。
     closed: watch::Sender<u64>,
 }
 
 impl Session {
-    pub fn new(home: Home, lock: Lock, mode: Mode) -> Self {
-        Self { home, lock, mode, open: Mutex::new(None), closed: watch::Sender::new(0) }
+    pub fn new(home: Home, lock: Lock, kind: Kind, mode: Mode) -> Self {
+        Self::with(home, lock, Wanted { kind, mode, fixed: None })
+    }
+
+    /// 給 Agent 用、固定在一個工作區的元件；`workspace` 是完整路徑。
+    pub fn fixed(home: Home, lock: Lock, kind: Kind, workspace: PathBuf) -> Self {
+        Self::with(home, lock, Wanted { kind, mode: Mode::Agent, fixed: Some(workspace) })
+    }
+
+    fn with(home: Home, lock: Lock, wanted: Wanted) -> Self {
+        Self { home, lock, wanted, open: Mutex::new(None), closed: watch::Sender::new(0) }
     }
 
     pub async fn link(&self) -> Result<Arc<Link>, ComponentError> {
         let mut closed = self.closed.subscribe();
-        let now = Folders { workspaces: self.home.workspaces(), game: self.home.settings().game_folder };
+        let now = Folders { workspaces: self.wanted.folder(&self.home), game: self.home.settings().game_folder };
         let mut open = self.open.lock().await;
         if let Some((_, link)) = open.as_ref().filter(|(folders, link)| *folders == now && !link.is_closed()) {
             // 元件看到空的資料夾只會說沒有地圖，使用者會以為地圖不見了。
@@ -206,7 +234,7 @@ impl Session {
             biased;
             // 放棄時子程序會跟著停止；它還沒開始做事，不用等它收尾。
             _ = closed.changed() => return Err(ComponentError::Broken("啟動時被關閉".into())),
-            link = Link::open(&self.home, &self.lock, self.mode, &now.workspaces) => Arc::new(link?),
+            link = Link::open(&self.home, &self.lock, &self.wanted, &now.workspaces) => Arc::new(link?),
         };
         *open = Some((now, link.clone()));
         Ok(link)

@@ -455,6 +455,15 @@ impl World {
         confirmed
     }
 
+    /// 使用者自己翻好剩下的名稱，並全部確認。
+    pub fn finish_names(&mut self) -> usize {
+        for entry in self.entries.iter_mut().filter(|e| e.is_name() && e.status == "pending") {
+            let text = entry.markup.clone().unwrap_or_else(|| format!("譯名{}", entry.id));
+            entry.accept(&text, "person");
+        }
+        self.confirm_names(None)
+    }
+
     pub fn translations(&self) -> BTreeMap<String, String> {
         self.entries.iter().filter_map(|e| Some((e.source.clone(), e.translation.clone()?))).collect()
     }

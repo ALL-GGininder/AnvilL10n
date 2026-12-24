@@ -24,7 +24,7 @@ fn main() -> ExitCode {
             };
         }
         ["mcp", "items"] => anvilkit_mcp::run_items(),
-        ["mcp", "map"] => anvilkit_mcp::run_map(),
+        ["mcp", "map", ref options @ ..] => anvilkit_mcp::run_map(options),
         // 把檔案拖到圖示上，或用「開啟檔案」選了這個程式。
         [path, ..] if path != "mcp" => {
             gui::alert(&format!(

@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use anvilkit_component::{Home, Installer, Lock, Mode, Source};
+use anvilkit_component::{Home, Installer, Kind, Lock, Mode, Source};
 use anvilkit_mcp::link::{CallError, Session};
 use fake_component::Package;
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ fn start(package: Package) -> (TempDir, Home, Session) {
     let folder = dir.path().join("來源");
     package.write_folder(&folder);
     Installer::new(&home, &lock(), &|_, _| {}).install(Source::Local(&folder)).unwrap();
-    let session = Session::new(home.clone(), lock(), Mode::Ui);
+    let session = Session::new(home.clone(), lock(), Kind::Map, Mode::Ui);
     (dir, home, session)
 }
 
