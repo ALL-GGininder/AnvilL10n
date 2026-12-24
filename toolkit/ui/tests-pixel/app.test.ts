@@ -51,6 +51,9 @@ describe("發佈版", () => {
     const { page } = app;
     await page.send("Emulation.setDeviceMetricsOverride", { width: 480, height: 270, deviceScaleFactor: 2, mobile: false });
     try {
+      // 模擬的縮放不會像真的 Windows 那樣通知網頁；大小先變、縮放後變時，介面會停在舊的比例。
+      await page.settle();
+      await page.eval(`dispatchEvent(new Event("resize"))`);
       // 箭頭選單要等版本清單讀好才有。
       await expect.poll(() => page.eval(`document.querySelector(".kit-side") !== null`)).toBe(true);
       await page.settle();
