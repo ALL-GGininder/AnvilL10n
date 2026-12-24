@@ -234,9 +234,13 @@ test("存檔、關掉程式、重新開啟：商人和生怪磚都和存檔前�
     await screen.save("劍");
 
     await screen.choose("產生：", "村民商人");
+    // 交易清單畫好之後，按鈕才會停在最後的位置。
+    await screen.until(`${screen.input("指令")}.value.startsWith("/summon villager")`);
     await screen.click(screen.button("新增交易"));
     await screen.until(`document.activeElement === ${screen.input("物品")}`);
     await screen.click(screen.button("從存檔選"));
+    // 清單讀好之前不能按。
+    await screen.until(`${screen.button("放進去")}?.disabled === false`);
     await screen.click(screen.button("放進去"));
     await screen.becomes("villager", { profession: "farmer", trades: [{ buy: { id: "emerald" }, sell: { id: "bread" } }, { buy: { id: "emerald" }, sell: { ...sword, count: 64 } }] });
     await screen.choose("輸出：", "給予生怪蛋");
@@ -245,9 +249,12 @@ test("存檔、關掉程式、重新開啟：商人和生怪磚都和存檔前�
     await screen.save("老王的店");
 
     await screen.choose("產生：", "生怪磚");
+    await screen.until(`${screen.input("指令")}.value.startsWith("/setblock")`);
     await screen.choose("亮度與地形：", "不限");
     await screen.click(screen.slot("主手"));
     await screen.click(screen.button("從存檔選"));
+    // 清單讀好之前不能按。
+    await screen.until(`${screen.button("放進去")}?.disabled === false`);
     await screen.click(screen.button("放進去"));
     await screen.shot("存檔-裝備");
     await screen.click(screen.button("套用"));

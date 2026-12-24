@@ -532,7 +532,7 @@ describe.each(STYLES)("元件有問題，%s 風格（%s）", (theme) => {
       // 介面正在等元件啟動，同時測試連線。
       await app.page.eval(`void window.__TAURI_INTERNALS__.invoke("test_connection", { server: "map" }).then((answer) => { window.tested = answer; })`);
       await screen.wait("測試連線的回答", "window.tested !== undefined", 50_000);
-      expect(await app.page.eval("window.tested")).toMatchObject({ ok: false, message: expect.stringMatching(/地圖翻譯.*30 秒沒有回應.*重新安裝/) });
+      expect(await app.page.eval("window.tested")).toMatchObject({ ok: false, message: expect.stringMatching(/翻譯元件.*30 秒沒有回應.*重新安裝/) });
       await screen.shows("30 秒沒有回應");
       await screen.shot("silent");
       await screen.click("再試一次");
