@@ -1,13 +1,15 @@
 """模組翻譯：讀取、建立專案、勾選，以及模組增加、更新、移除之後（計畫 P4-U5 的 7.1、7.2）。"""
 
 import json
+import time
 from pathlib import Path
 
 import pytest
 from build_mods import GEARS, LAMPS, LOADERS, community, fake, jar, nested, pack, write
 
 from anvill10n.common.errors import WorkspaceError, WorkspaceExists
-from anvill10n.extract.mods import community_texts, read_mods
+from anvill10n.extract import mods as reading
+from anvill10n.extract.mods import community_texts, read_json, read_mods
 from anvill10n.profiles import RELEASES
 from anvill10n.translate import mods as projects
 from anvill10n.translate.mods import ModProject
@@ -168,6 +170,30 @@ def test_what_is_missing(tmp_path):
         make(tmp_path / "root", folder)
     with pytest.raises(WorkspaceError, match="不支援 Minecraft 1.12.2"):
         projects.release_named("1.12.2")
+
+
+def test_broken_language_files_do_not_take_forever():
+    since = time.perf_counter()
+    for text in ('"\\' * 100_000, "/* " * 100_000, ",/*" * 100_000, "," + " " * 200_000 + "x", '{"a":' * 50_000):
+        with pytest.raises((ValueError, RecursionError)):
+            read_json(text.encode())
+    assert time.perf_counter() - since < 5
+
+
+def test_a_very_deep_file_in_kubejs_is_only_skipped(tmp_path):
+    folder = write(tmp_path / "Pack/mods", one=jar("one", {"item.one.x": "Red Stone"})).parent
+    place = folder / "kubejs/assets/deep/lang"
+    place.mkdir(parents=True)
+    (place / "en_us.json").write_text("[" * 200_000)
+    found = read_mods([folder])
+    assert [mod.id for mod in found.mods] == ["one"] and any("kubejs" in line and "已略過" in line for line in found.warnings)
+
+
+def test_language_files_that_are_too_big_together(tmp_path, monkeypatch):
+    monkeypatch.setattr(reading, "MAX_LANGS", 200)
+    folder = write(tmp_path / "mods", **{f"m{n}": jar(f"m{n}", {f"item.m{n}.x": "Red Stone " * 5}) for n in range(9)})
+    with pytest.raises(WorkspaceError, match="合起來超過"):
+        read_mods([folder])
 
 
 def test_a_mod_with_only_english_ends_up_fully_translated(tmp_path):

@@ -57,6 +57,7 @@ MODS_NOTICE = (
 )
 MODS_WAITING = "常用詞都翻好了，要等使用者在工具包裡確認（或略過）才能繼續。請告訴使用者，先不要再取批。"
 STALE = "地圖已經切換或還原過，這一批作廢，沒有寫入任何譯文。請用 next_batch 重新取批。"
+MODS_STALE = "專案已經切換、還原，或重新讀取過模組，這一批作廢，沒有寫入任何譯文。請用 next_batch 重新取批。"
 
 
 def item_of(task: Task, text: str, known: Mapping[str, str], official: OfficialTerms | None) -> dict:
@@ -166,7 +167,7 @@ class Progress(Writing):
         """檢查並儲存譯文。批次不屬於目前的地圖狀態時，整批退回，不寫入也不計次數。"""
         identity, _, revision = batch.rpartition(".")
         if identity != f"{self.state.id}.{self.state.restores}" or not re.fullmatch(r"[0-9]{1,18}", revision):
-            return {"stale": True, "message": STALE}
+            return {"stale": True, "message": MODS_STALE if self.is_mods else STALE}
         accepted, rejected = [], []
         tasks = {uid: task for part in chunk(self.found, load_calls(self.workspace))[0] for task in part.tasks for uid in task.uids}
         for item in translations:

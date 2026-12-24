@@ -158,10 +158,10 @@ def _describe(mods: Iterable[Mod], texts: Iterable[Text], chosen: Collection[str
 
 
 def load_mods(workspace: Path) -> dict:
-    """mods.json：include_same 與 mods 清單。"""
+    """mods.json：include_same、讀取時每個檔案的大小與時間，以及 mods 清單。"""
     try:
         content = json.loads(read_shared(workspace / MODS))
-        return {"include_same": bool(content["include_same"]), "mods": list(content["mods"])}
+        return {"include_same": bool(content["include_same"]), "stamps": dict(content["stamps"]), "mods": list(content["mods"])}
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise records.damaged(MODS, error) from error
 
@@ -204,7 +204,7 @@ def _manifest(found: Found, paths: Iterable[Path], release: Release, name: str, 
         "profile": KIND_MODS,
         "source": {
             "name": name, "kind": KIND_MODS, "sha256": "", "root": "", "comment": "",
-            "paths": [str(Path(path).resolve()) for path in paths], "stamps": stamps(found.files),
+            "paths": [str(Path(path).resolve()) for path in paths],
         },
         "files": [], "packs": [], "warnings": warnings,
     }  # fmt: skip
@@ -212,8 +212,8 @@ def _manifest(found: Found, paths: Iterable[Path], release: Release, name: str, 
 
 def outdated(workspace: Path) -> bool:
     """模組改變了，還沒有重新讀取。"""
-    source = read_manifest(workspace)["source"]
-    return is_outdated(source["paths"], source["stamps"])
+    # 時間戳和文字一起放在 mods.json：還原到重新讀取之前時會一起換回去，才看得出和現在的模組不同
+    return is_outdated(read_manifest(workspace)["source"]["paths"], load_mods(workspace)["stamps"])
 
 
 # ---------------------------------------------------------------- 建立
@@ -235,7 +235,7 @@ def create(
     building = temporary_folder(root)
     try:
         write_manifest(building, _manifest(found, paths, release, found.name, [*found.warnings, *warnings]))
-        content = {"include_same": False, "mods": _describe(found.mods, texts, ())}
+        content = {"include_same": False, "stamps": stamps(found.files), "mods": _describe(found.mods, texts, ())}
         (building / MODS).write_bytes(records.json_file(content))
         (building / EXISTING).write_bytes(_existing_file(texts, done))
         records.save(building, [_record(text) for text in texts if text.state in (MISSING, SAME)])
@@ -274,6 +274,7 @@ class ModProject(Progress):
         super().__init__(workspace)
         content = load_mods(workspace)
         self.include_same: bool = content["include_same"]
+        self.stamps: dict = content["stamps"]
         self.mods: list[dict] = content["mods"]
 
     def choose(
@@ -338,16 +339,33 @@ class ModProject(Progress):
                     self._accept(record, same.translation, same.by, confirmed=same.confirmed)
 
     def _find_terms(self, official: OfficialTerms | None) -> int:
-        """從勾選的模組裡還沒翻的名稱算常用詞。決定過的留著，還沒決定的重新算。"""
+        """從勾選的模組裡還沒翻的名稱算常用詞。
+
+        一個都還沒決定時全部重新算。決定過之後，只從還沒算過的名稱（新勾選或新加入的）找，
+        否則每勾選一次都會冒出幾個排名在後面的，把 AI 擋住。
+        """
         self.apply_names()
         decided = {
             record.uid for name in self.names.values() if name.confirmed or name.target for record in name.records
         } | {record.uid for record in self.found if record.kind == TERM and record.reason == TERM_SKIPPED}  # fmt: skip
         kept = [record for record in self.found if record.kind == TERM and record.uid in decided]
         texts = [record for record in self.found if record.kind != TERM]
-        names = (r.raw_text_joined.strip() for r in texts if r.kind == MOD_NAME and r.status == records.PENDING)
-        found = common_terms(names, official, {record.raw_text_joined for record in kept}, LATER if kept else FIRST)
-        before = {record.uid for record in self.found if record.kind == TERM}
+        waiting = [record for record in texts if record.kind == MOD_NAME and record.status == records.PENDING]
+        known = {record.raw_text_joined for record in kept}
+        before = {record.uid: record.raw_text_joined for record in self.found if record.kind == TERM}
+
+        def terms(of: Iterable[Record], limit: int) -> list[tuple[str, int, str]]:
+            return common_terms((record.raw_text_joined.strip() for record in of), official, known, limit)
+
+        if kept:
+            undecided = set(before.values()) - known
+            found = [term for term in terms(waiting, FIRST) if term[0] in undecided]  # 還用得到的才留
+            known |= undecided
+            found += terms((record for record in waiting if not record.anchor.get("counted")), LATER)
+        else:
+            found = terms(waiting, FIRST)
+        for record in waiting:
+            record.anchor["counted"] = True
         new = [_term(*item) for item in found]
         self.found = [*kept, *new, *texts]
         self.by_uid = {record.uid: record for record in self.found}
@@ -376,7 +394,7 @@ class ModProject(Progress):
             records.STRINGS: records.lines(self.found),
             GLOSSARY: glossary.file_of(self.terms.values()),
             STATE: self.state.file(),
-            MODS: records.json_file({"include_same": self.include_same, "mods": self.mods}),
+            MODS: records.json_file({"include_same": self.include_same, "stamps": self.stamps, "mods": self.mods}),
             records.REVISION: str(self.revision + 1).encode(),
         }
         switch(self.workspace, files | more)
@@ -396,6 +414,7 @@ class ModProject(Progress):
         chosen = {mod["id"] for mod in self.mods if mod["chosen"]}
         states = {text.uid: text.state for text in texts}
         result = dict.fromkeys(("added", "changed", "removed", "restored", "provided"), 0)
+        is_stale = False
 
         kept = []
         for text in texts:
@@ -411,6 +430,7 @@ class ModProject(Progress):
                 result["restored"] += back is not None and kind == "same"
                 if kind != "same":
                     self.state.forget(record.uid)
+                    is_stale = True
             kept.append(record)
         for uid, record in old.items():
             if states.get(uid) in (MISSING, SAME):
@@ -423,6 +443,9 @@ class ModProject(Progress):
 
         self.found = [*(record for record in self.found if record.kind == TERM), *kept]
         self.by_uid = {record.uid: record for record in self.found}
+        if is_stale:  # 手上的批次是照舊的英文翻的，不能收
+            self.state.restores += 1
+        self.stamps = stamps(found.files)
         self.mods = _describe(found.mods, texts, chosen)
         self._apply_choice()
         result["new_terms"] = self._find_terms(official)
@@ -454,6 +477,8 @@ def _carry(prior: Record, record: Record) -> str:
         record.anchor["note"] = f"英文改過了，之前的譯文是：{prior.translation}"
         return "changed"
     record.separate, record.confirmed, record.by = prior.separate, prior.confirmed, prior.by
+    if prior.anchor.get("counted"):
+        record.anchor["counted"] = True
     if prior.status == records.TRANSLATED:
         # 只差頭尾的空白時，譯文照新的調整
         record.status, record.reason = records.TRANSLATED, prior.reason

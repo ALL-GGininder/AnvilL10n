@@ -140,6 +140,9 @@ def test_mods_that_are_not_chosen_are_never_sent(tmp_path):
         sent = {item["text"] for batch in await work(helper) for item in batch["items"]}
         assert sent == set(GEARS.values())
         assert not any("Oil Can" in text or "Steel Bolt" in text or "Long Rope" in text for text in helper.seen)
+        # 沒有勾選的不列；附了繁中卻還是英文的，選了才列。
+        assert {item["text"] for item in (await user("list_texts"))["items"]} == sent
+        assert (await user("list_texts", mod="lampworks"))["total"] == 0
         listed = await user("list_mods", query="LAMP")
         assert [(mod["id"], mod["chosen"], mod["translated"]) for mod in listed["items"]] == [("lampworks", False, 0)]
 
@@ -169,6 +172,57 @@ def test_the_same_name_is_sent_once_and_can_be_split(tmp_path):
         assert seen == {"A": "銅齒輪", "B": "銅製齒輪", "C": "銅齒輪"}
         await user("set_status", ids=[alone["id"]], action="join")
         assert {item["translation"] for item in (await user("list_texts"))["items"]} == {"銅齒輪"}
+
+    agents.run(scenario, ui(tmp_path / "mods"), agent(tmp_path / "mods"))
+
+
+def test_a_batch_taken_before_the_english_changed_is_refused(tmp_path):
+    folder = write(tmp_path / "mods", doors=jar("doors", {"gui.doors.a": "Open the red door", "gui.doors.b": "Knock twice"}))
+
+    async def scenario(user, helper):
+        await bring(user, folder)
+        await user("choose_mods", all=True)
+        old = await helper("next_batch")
+        # 只是多了一個模組：手上的批次照收。
+        write(folder, extra=jar("extra", {"gui.extra.a": "Something else"}))
+        await user.result("reload_mods")
+        [knock] = [item for item in old["items"] if item["text"] == "Knock twice"]
+        answer = await helper("submit_translations", batch=old["batch"], translations=[{"id": knock["id"], "text": "敲兩下"}])
+        assert answer["accepted"] == [knock["id"]]
+        # 英文改了：再取過一次批，舊的也不能收。
+        write(folder, doors=jar("doors", {"gui.doors.a": "Never open the blue door", "gui.doors.b": "Knock twice"}))
+        await user.result("reload_mods")
+        new = await helper("next_batch")
+        [door] = [item for item in old["items"] if item["text"] == "Open the red door"]
+        answer = await helper("submit_translations", batch=old["batch"], translations=[{"id": door["id"], "text": "打開紅色的門"}])
+        assert answer["stale"] is True and "模組" in answer["message"]
+        assert (await helper("submit_translations", batch=new["batch"], translations=[{"id": door["id"], "text": "絕對不要打開藍色的門"}]))["accepted"] == [door["id"]]
+
+    agents.run(scenario, ui(tmp_path / "mods-root"), agent(tmp_path / "mods-root"))
+
+
+@pytest.mark.parametrize("way", ["skip", "confirm"])
+def test_settled_terms_do_not_come_back_by_themselves(tmp_path, way):
+    write(tmp_path / "Pack/mods", **many(10, 100))
+
+    async def scenario(user, helper):
+        await bring(user, tmp_path / "Pack")
+        assert (await user("choose_mods", all=True))["new_terms"] > 5
+        if way == "skip":
+            await user("skip_terms")
+        else:
+            await work(helper)
+            await user("confirm_names", all=True)
+        # 同樣的勾選、取消再勾回來、沒有改變的重新讀取，都不會再擋住其他文字。
+        for ids in ({"all": True}, {"ids": []}, {"all": True}):
+            assert (await user("choose_mods", **ids))["new_terms"] == 0
+        assert (await user.result("reload_mods"))["new_terms"] == 0
+        assert (await user("progress"))["stage"] == "text"
+        # 新的模組帶來新的詞時才會再問。
+        write(tmp_path / "Pack/mods", kites=jar("kites", {f"item.kites.k{n}": f"{word} Kite" for n, word in enumerate("Red Blue Green Amber Dusk Dawn".split())}))
+        await user.result("reload_mods")
+        assert (await user("choose_mods", all=True))["new_terms"] == 1
+        assert [n["source"] for n in (await user("list_names"))["items"] if not n["confirmed"]] == ["Kite"]
 
     agents.run(scenario, ui(tmp_path / "mods"), agent(tmp_path / "mods"))
 
@@ -208,6 +262,8 @@ def test_restoring_brings_back_the_texts_and_the_choice(tmp_path):
         assert records.load(tmp_path / "mods" / name) == before
         assert [mod["id"] for mod in projects.load_mods(tmp_path / "mods" / name)["mods"] if mod["chosen"]] == ["gearbox"]
         assert (await user("progress"))["unfinished_restore"] is None
+        # 換回去的文字是照舊的模組，和現在的不同，要提醒重新讀取。
+        assert (await user("mods_source"))["outdated"] is True
         # 還原之前發出去的批次作廢。
         answer = await helper("submit_translations", batch=stale["batch"], translations=[])
         assert answer["stale"] is True

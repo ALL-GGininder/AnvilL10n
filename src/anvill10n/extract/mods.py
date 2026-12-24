@@ -20,6 +20,7 @@ from anvill10n.profiles import RELEASES
 from anvill10n.workspace.layout import is_usable
 
 MAX_LANG = 20 * 1024**2  # 一個語言檔
+MAX_LANGS = 100 * 1024**2  # 語言檔合起來
 MAX_JAR = 200 * 1024**2  # 一個包在裡面的 jar
 MAX_TOTAL = 4 * 1024**3  # 包在裡面的 jar 合起來
 MAX_JARS = 20_000
@@ -150,6 +151,7 @@ class _Reader:
         self.warnings = _Warnings()
         self.notify = notify
         self.total = 0
+        self.languages = 0
         self.jars = 0
         self.parts: list[tuple[int, _Part]] = []  # 第幾層、內容
 
@@ -211,9 +213,12 @@ class _Reader:
 
     def texts(self, data: bytes, label: str) -> dict[str, str] | None:
         """一個語言檔的內容；讀不懂時寫進警告並回傳 None。"""
+        self.languages += len(data)
+        if self.languages > MAX_LANGS:
+            raise WorkspaceError(f"語言檔合起來超過 {MAX_LANGS // 1024**2} MB，拒絕讀取。請分幾次選模組")
         try:
             content = read_json(data)
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:  # 一層包一層的壞檔會超過 Python 的上限
             self.warnings.add(f"{label} {'是空的' if not data.strip() else f'格式錯誤（{error}）'}，已略過")
             return None
         if not isinstance(content, dict):
@@ -254,12 +259,17 @@ def read_json(data: bytes):
         return json.loads(_plain_json(text), strict=False)
 
 
-_JSON_PART = re.compile(r'"(?:[^"\\\n]|\\.)*"|//[^\n]*|/\*.*?\*/|#[^\n]*|,(?=(?:\s|//[^\n]*(?:\n|$)|/\*.*?\*/|#[^\n]*(?:\n|$))*[}\]])', re.DOTALL)
+# 沒有結尾的引號與註解一直吃到底，壞檔才不會每個引號都從頭找一次
+_STRING = r'"(?:[^"\\\n]|\\.)*+(?:"|(?=\n)|\Z|\\)'
+_COMMENT = re.compile(rf"{_STRING}|//[^\n]*|/\*.*?(?:\*/|\Z)|#[^\n]*", re.DOTALL)
+_COMMA = re.compile(rf"{_STRING}|,(?=\s*+[}}\]])", re.DOTALL)
 
 
 def _plain_json(text: str) -> str:
     """拿掉註解和結尾多餘的逗號；字串裡面的不動。"""
-    return _JSON_PART.sub(lambda match: match[0] if match[0].startswith('"') else " ", text)
+    for part in (_COMMENT, _COMMA):
+        text = part.sub(lambda match: match[0] if match[0].startswith('"') else " ", text)
+    return text
 
 
 def _metadata(archive: zipfile.ZipFile) -> dict[str, tuple[str, str]]:

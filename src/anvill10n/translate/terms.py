@@ -56,7 +56,7 @@ def common_terms(
         text = max(written[key], key=lambda t: (written[key][t], t))
         if official and official.lookup(text):
             continue
-        longer = ((other, count) for other, count in inside[key].items() if other in often and other not in skipped)
+        longer = ((other, count) for other, count in inside[key].items() if other in often)
         if any(count >= COVERED * counts[key] for _, count in longer):
             continue
         chosen.append((text, counts[key], examples[key]))

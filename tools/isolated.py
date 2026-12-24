@@ -275,10 +275,12 @@ def _mods_served(program: Path, environment: dict[str, str], out: Path) -> bool:
         root = out / "隔離 環境" / f"模組 {label}"
         (root / "專案").mkdir(parents=True)
         roots.append(root)
-        # 專案會記下模組的位置，所以兩邊要用同一個位置
+        # 專案會記下模組的位置與修改時間，所以兩邊要相同
         source = out / "隔離 環境" / "模組 來源"
         shutil.rmtree(source, ignore_errors=True)
         build_modpack(source)
+        for path in source.rglob("*.jar"):
+            os.utime(path, (FIXED, FIXED))
 
         def server(mode: str) -> StdioServerParameters:
             if not packaged:
@@ -290,11 +292,14 @@ def _mods_served(program: Path, environment: dict[str, str], out: Path) -> bool:
             return await _use_mods(ui, agent, source, root)
 
         answers.append(run(scenario, server("ui"), server("agent")))
-    different = [name for name in differences(*roots) if not name.endswith("l10n/map.json")]  # 記了每個 jar 的修改時間
+    different = differences(*roots)
     same = answers[0] == answers[1]
     print(f"模組：{len(answers[1])} 個回答{'都' if same else '沒有都'}和原始碼執行相同；{len(tree(roots[1]))} 個檔案，{f'有 {len(different)} 個不同' if different else '逐檔相同'}")
     print("".join(f"  不同：{name}\n" for name in different[:10]), end="")
     return same and not different
+
+
+FIXED = 1_700_000_000  # 自編模組的修改時間
 
 
 async def _use_mods(ui: Session, agent: Session, source: Path, root: Path) -> list:
@@ -319,7 +324,9 @@ async def _use_mods(ui: Session, agent: Session, source: Path, root: Path) -> li
     await translate()
     keep(await ui("list_mods"))
     keep(await ui.result("build_pack", path=str(root / "第一次.zip")))
-    (source / "mods/extra.jar").write_bytes(jar("extra", {"item.extra.rope": "Extra Rope"}))
+    extra = source / "mods/extra.jar"
+    extra.write_bytes(jar("extra", {"item.extra.rope": "Extra Rope"}))
+    os.utime(extra, (FIXED, FIXED))
     keep(await ui.result("reload_mods"))
     keep(await ui("choose_mods", all=True, include_same=True))
     keep(await ui("skip_terms"))

@@ -11,7 +11,9 @@ from anvill10n.textcomp.markup import has_marks
 from anvill10n.translate import glossary, guardrail
 from anvill10n.translate.names import (
     FAILED,
+    NOT_CHOSEN,
     PENDING,
+    SAME_ENGLISH,
     TRANSLATED,
     UNUSABLE,
     WAITS,
@@ -156,10 +158,12 @@ class Reading:
         self, status: str = "all", kind: str | None = None, query: str = "", offset: int = 0, limit: int = 100,
         *, mod: str | None = None,
     ) -> dict:  # fmt: skip
-        """mod 只列出這個模組（命名空間）的文字。"""
+        """mod 只列出這個模組（命名空間）的文字。沒有勾選的模組不列，整合包會有好幾萬筆。"""
         needle, names = query.casefold(), self.names
 
         def matches(record: Record) -> bool:
+            if record.status == records.SKIP and record.reason in (NOT_CHOSEN, SAME_ENGLISH):
+                return False
             return (
                 (is_kept(record) if status == "skipped" else status in ("all", status_of(record)))
                 and (kind is None or (kind == "name") == (record.kind in NAME_KINDS))
