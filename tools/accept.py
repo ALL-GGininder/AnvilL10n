@@ -39,9 +39,12 @@ from anvill10n.extract import GRAPH, extract  # noqa: E402
 from anvill10n.translate import translate  # noqa: E402
 from anvill10n.translate.engines import FakeEngine  # noqa: E402
 from anvill10n.translate.guardrail import normalize  # noqa: E402
-from anvill10n.translate.progress import Progress, dumps  # noqa: E402
+from anvill10n.translate.names import dumps  # noqa: E402
+from anvill10n.translate.progress import Progress  # noqa: E402
 from anvill10n.translate.table import export_table, import_table  # noqa: E402
 from anvill10n.workspace import records  # noqa: E402
+from anvill10n.workspace.layout import ORIGINAL  # noqa: E402
+from anvill10n.workspace.manifest import original_hashes  # noqa: E402
 from anvill10n.workspace.records import NAME_KINDS  # noqa: E402
 
 MAX_SECONDS = 3  # 每次提交的上限
@@ -63,10 +66,10 @@ def copied(source: Path, target: Path) -> Path:
     path = target / workspaces.MANIFEST
     manifest = json.loads(path.read_text(encoding="utf-8"))
     if manifest["format"] < workspaces.FORMAT:
-        (target / workspaces.ORIGINAL).mkdir()
+        (target / ORIGINAL).mkdir()
         for name in ("map", "outer", "packs"):
             if (target / name).exists():
-                (target / name).rename(target / workspaces.ORIGINAL / name)
+                (target / name).rename(target / ORIGINAL / name)
         path.write_text(json.dumps({**manifest, "format": workspaces.FORMAT}), encoding="utf-8")
         extract(target)  # 會核對原圖，寫過譯文的舊工作區不能用
     return target
@@ -251,7 +254,7 @@ def rebuilding(arguments: argparse.Namespace) -> bool:
     path = copied(arguments.workspace, fresh(arguments.out / "build") / "demo")
     translate(path, FakeEngine(), None)
     size = workspaces.verify_original(path)
-    print(f"原圖 {size / 1024**2:.0f} MB，{len(workspaces.original_hashes(path))} 個檔案；{len(records.load(path))} 筆文字")
+    print(f"原圖 {size / 1024**2:.0f} MB，{len(original_hashes(path))} 個檔案；{len(records.load(path))} 筆文字")
 
     def product() -> dict[str, str]:
         return workspaces.read_build(path)["files"]

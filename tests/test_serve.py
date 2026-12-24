@@ -15,26 +15,21 @@ from agents import REPO, agent, fake, run, select, separate, ui, work
 from build_maps import build, nbt_bytes, zip_folder
 from helpers import contents, product, translated_workspace
 
-from anvill10n import serve
+from anvill10n import __version__
 from anvill10n import workspace as workspaces
 from anvill10n.build import snapshots
 from anvill10n.build.patch import NAME_IS_LOCKED
 from anvill10n.cli import main
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.extract import extract, players
+from anvill10n.serve import agent_tools, service, ui_tools
+from anvill10n.serve.service import PRIVATE_NAME, WAIT
 from anvill10n.textcomp.markup import visible_text
 from anvill10n.translate import table
-from anvill10n.translate.progress import (
-    MAX_CHARS,
-    MAX_ISSUED,
-    MAX_REJECTED,
-    STATE,
-    Progress,
-    dumps,
-    load_state,
-    save_state,
-    version_of,
-)
+from anvill10n.translate.names import dumps, version_of
+from anvill10n.translate.progress import MAX_ISSUED, MAX_REJECTED, Progress
+from anvill10n.translate.reading import MAX_CHARS
+from anvill10n.translate.state import STATE, load_state, save_state
 from anvill10n.workspace import read_build, records
 from anvill10n.workspace.records import AGENT, NAME_KINDS, PERSON
 
@@ -49,7 +44,7 @@ UI_TOOLS = AGENT_TOOLS | {
 @pytest.fixture(autouse=True)
 def without_the_game(monkeypatch):
     """結果不能取決於這台電腦有沒有安裝遊戲。"""
-    monkeypatch.setattr(serve, "official_for", lambda workspace: None)
+    monkeypatch.setattr(agent_tools, "official_for", lambda workspace: None)
 
 
 @pytest.fixture(scope="module")
@@ -115,7 +110,7 @@ def test_tools_of_each_mode(root):
         for call, mode, tools in ((person, "ui", UI_TOOLS), (helper, "agent", AGENT_TOOLS)):
             assert {tool.name for tool in (await call.client.list_tools()).tools} == tools
             info = await call("component_info")
-            assert info == {"name": "anvill10n", "version": serve.__version__, "protocol": 1, "mode": mode}
+            assert info == {"name": "anvill10n", "version": __version__, "protocol": 1, "mode": mode}
 
     run(scenario, ui(root), agent(root))
 
@@ -234,7 +229,7 @@ def test_failed_import_leaves_nothing(root, tmp_path, monkeypatch):
         assert "已經存在" in (await call.job("import_map", path=str(world), name="demo"))["error"]
         assert "工作區名稱" in (await call.job("import_map", path=str(world), name="../x"))["error"]
         with monkeypatch.context() as patch:
-            patch.setattr(serve, "extract", broken)
+            patch.setattr(ui_tools, "extract", broken)
             assert (await call.job("import_map", path=str(world), name="new"))["error"] == "抽取失敗"
         assert sorted(item.name for item in root.iterdir()) == ["demo", "selected.json"]
         assert (await call.result("import_map", path=str(world), name="new"))["workspace"] == "new"
@@ -244,7 +239,7 @@ def test_failed_import_leaves_nothing(root, tmp_path, monkeypatch):
 
 def test_only_one_job_at_a_time(root, monkeypatch):
     go = threading.Event()
-    monkeypatch.setattr(serve, "build", lambda *_, **options: go.wait(30) and None)
+    monkeypatch.setattr(ui_tools, "build", lambda *_, **options: go.wait(30) and None)
 
     async def scenario(call):
         job = (await call("build", batches=[1]))["job"]
@@ -386,7 +381,7 @@ def test_list_tells_zip_from_folder(root, tmp_path):
 
 def test_existing_name_has_a_code(root, tmp_path, monkeypatch):
     world = build("json_1_21_4", tmp_path / "source")
-    original = serve.extract
+    original = ui_tools.extract
 
     def slow(building):
         """匯入到一半時，另一個程序先建立了同名的工作區。"""
@@ -400,7 +395,7 @@ def test_existing_name_has_a_code(root, tmp_path, monkeypatch):
         assert status["error"] == f"工作區已經存在：{root / 'demo'}"
         assert contents(root) == before
         with monkeypatch.context() as patch:
-            patch.setattr(serve, "extract", slow)
+            patch.setattr(ui_tools, "extract", slow)
             status = await call.job("import_map", path=str(world), name="late")
         assert (status["code"], status["workspace"]) == ("workspace_exists", "late")
         assert contents(root / "late") == contents(root / "demo") and not list(root.glob(".tmp-*"))
@@ -1103,7 +1098,7 @@ def test_two_agents_at_once(root):
     finished(root / "demo")
     found = {r.uid: r for r in records.load(root / "demo")}
     assert accepted and all(found[uid].translation for uid in accepted)
-    assert max(times) < serve.WAIT
+    assert max(times) < WAIT
 
 
 HOLD = "import sys,time\nfrom pathlib import Path\nfrom anvill10n.workspace import lock\nwith lock(Path(sys.argv[1])):\n print('ready',flush=True)\n time.sleep(60)\n"
@@ -1134,7 +1129,7 @@ def test_killing_one_lets_the_other_continue(root):
 
 
 def test_waiting_too_long_is_explained(root, monkeypatch):
-    monkeypatch.setattr(serve, "WAIT", 0.3)
+    monkeypatch.setattr(service, "WAIT", 0.3)
     process = holder(root / "demo")
 
     async def scenario(call):
@@ -1380,7 +1375,7 @@ def test_the_agent_never_sees_a_workspace_name_with_a_player(tmp_path):
         imported(root, lines, name=name, change=board(["Bram_wick7"]))
 
     async def scenario(person, helper):
-        for name, shown in (("bram-wick7-castle", serve.PRIVATE_NAME), ("quiet-harbor", "quiet-harbor")):
+        for name, shown in (("bram-wick7-castle", PRIVATE_NAME), ("quiet-harbor", "quiet-harbor")):
             await person("select_workspace", name=name)
             assert (await person("progress"))["workspace"] == name
             assert (await helper("progress"))["workspace"] == shown

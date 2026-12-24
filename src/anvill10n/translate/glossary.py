@@ -1,7 +1,7 @@
 """名稱表：Minecraft 官方台灣譯名，以及每張地圖自己的名稱與專有名詞。
 
 官方譯名由本機安裝的 Minecraft 讀取，不存進工作區。地圖的名稱存在 l10n/glossary.json，
-每個名稱只有一個譯名（target），由程式套用到所有出現的地方，見 progress.Progress.apply_names。
+每個名稱只有一個譯名（target），由程式套用到所有出現的地方，見 writing.Writing.apply_names。
 使用者確認後鎖定（locked）；只有鎖定的譯名會強制要求其他譯文遵守。
 """
 

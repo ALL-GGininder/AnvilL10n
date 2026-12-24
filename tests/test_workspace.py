@@ -16,7 +16,9 @@ from anvill10n.cli import main
 from anvill10n.common.errors import WorkspaceError, describe
 from anvill10n.common.files import remove_tree
 from anvill10n.profiles import UnsupportedVersion
-from anvill10n.workspace import export, read_manifest, scan
+from anvill10n.workspace import export, locks, read_manifest, scan, sources
+from anvill10n.workspace.exporting import _Exporter
+from anvill10n.workspace.importing import MAX_PATH
 
 
 def snapshot(path: Path) -> dict:
@@ -224,7 +226,7 @@ def test_unsafe_paths_are_refused(name, nested, tmp_path, workspaces):
 
 @pytest.mark.parametrize("nested", [False, True], ids=["map", "pack"])
 def test_zip_bomb_is_refused(nested, tmp_path, workspaces, monkeypatch):
-    monkeypatch.setattr(ws, "MAX_BYTES", 1_000_000)
+    monkeypatch.setattr(sources, "MAX_BYTES", 1_000_000)
     files = {"World/zeros": bytes(2_000_000)}
     if nested:
         pack = make_zip(tmp_path / "pack.zip", files, level=None)
@@ -233,7 +235,7 @@ def test_zip_bomb_is_refused(nested, tmp_path, workspaces, monkeypatch):
 
 
 def test_too_many_files_are_refused(tmp_path, workspaces, monkeypatch):
-    monkeypatch.setattr(ws, "MAX_FILES", 10)
+    monkeypatch.setattr(sources, "MAX_FILES", 10)
     source = make_zip(tmp_path / "map.zip", {f"World/{number}": b"" for number in range(20)})
     refused(source, workspaces, "拒絕匯入")
 
@@ -241,7 +243,7 @@ def test_too_many_files_are_refused(tmp_path, workspaces, monkeypatch):
 def test_low_disk_space_is_refused(world, workspaces, monkeypatch):
     size = sum(path.stat().st_size for path in world.rglob("*") if path.is_file())
     usage = type("Usage", (), {"free": size * 3 - 1})
-    monkeypatch.setattr(ws.shutil, "disk_usage", lambda _path: usage)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: usage)
     refused(world, workspaces, "空間不足")
 
 
@@ -282,13 +284,13 @@ def test_map_open_in_the_game_is_refused(world, workspaces):
 def test_checking_at_the_same_time_is_not_the_game(world, workspaces, monkeypatch):
     """另一個程序正在檢查同一張地圖：session.lock 只會鎖住一下子。"""
     locked, asked = iter([OSError(13, "locked"), OSError(13, "locked"), None]), []
-    monkeypatch.setattr(ws, "_locked", lambda path: asked.append(path) or next(locked))
+    monkeypatch.setattr(sources, "_locked", lambda path: asked.append(path) or next(locked))
     scan(world, workspaces)
     assert len(asked) == 3
 
 
 def test_paths_that_are_too_long_are_explained(world, tmp_path):
-    room = ws.MAX_PATH - len(str(tmp_path.resolve())) - 60  # 留給檔案的長度很短
+    room = MAX_PATH - len(str(tmp_path.resolve())) - 60  # 留給檔案的長度很短
     deep = tmp_path / "/".join(["a" * 30] * (room // 31))
     result = scan(world, deep, name="demo")
     assert any("路徑太長" in warning and "較短" in warning for warning in result.warnings)
@@ -439,7 +441,7 @@ def test_leftovers_in_use_do_not_stop_the_start(tmp_path, monkeypatch):
     def busy(path):
         raise PermissionError(13, "使用中")
 
-    monkeypatch.setattr(ws, "remove_tree", busy)
+    monkeypatch.setattr(locks, "remove_tree", busy)
     ws.remove_abandoned(tmp_path)
 
 
@@ -480,7 +482,7 @@ def test_a_failed_replacement_keeps_the_old_file(tmp_path, workspaces, monkeypat
         raise OSError(28, "No space left on device")
 
     with monkeypatch.context() as patch:
-        patch.setattr(ws._Exporter, "write_zip", full)
+        patch.setattr(_Exporter, "write_zip", full)
         with pytest.raises(OSError):
             export(path, target, replace=True)
     assert target.read_bytes() == b"old" and not list(tmp_path.glob(".tmp-*"))

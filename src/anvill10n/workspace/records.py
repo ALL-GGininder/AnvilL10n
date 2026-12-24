@@ -15,7 +15,7 @@ from pathlib import Path
 
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.common.files import read_shared, write_atomic
-from anvill10n.workspace import read_manifest
+from anvill10n.workspace.manifest import read_manifest
 
 STRINGS = "l10n/strings.jsonl"
 REVISION = "l10n/revision"  # 每次寫入譯文或名稱表就加 1，讓介面知道內容有變

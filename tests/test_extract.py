@@ -11,7 +11,8 @@ from mecha import Mecha
 
 from anvill10n.cli import main
 from anvill10n.common.errors import WorkspaceError
-from anvill10n.extract import extract, jsonfile, mcfunction, skip_reason, syntax
+from anvill10n.extract import extract, jsonfile, mcfunction, syntax
+from anvill10n.extract.fragments import skip_reason
 from anvill10n.profiles import RELEASES, release_for
 from anvill10n.textcomp import ComponentError, json_codec
 from anvill10n.workspace import export, map_files, read_original, records, scan

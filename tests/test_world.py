@@ -9,12 +9,11 @@ import pytest
 from build_maps import IDS, build, nbt_bytes, region_bytes
 from helpers import built, product, translated_workspace
 
-from anvill10n import extract as extraction
 from anvill10n.build import validate
 from anvill10n.build import build as rebuild
 from anvill10n.cli import main
 from anvill10n.common.errors import WorkspaceError
-from anvill10n.extract import extract
+from anvill10n.extract import extract, extractor
 from anvill10n.nbt import Tag, parse, to_plain
 from anvill10n.nbt.container import open_container
 from anvill10n.nbt.region import compress
@@ -350,8 +349,8 @@ def test_command_line(tmp_path, capsys):
 
 def test_many_huge_chunks_are_refused(tmp_path, monkeypatch):
     """每個區塊都在上限內，合起來卻要讀好幾分鐘的壓縮炸彈。"""
-    monkeypatch.setattr(extraction, "_HUGE_CHUNK", 100)
-    monkeypatch.setattr(extraction, "_MAX_HUGE", 1000)
+    monkeypatch.setattr(extractor, "_HUGE_CHUNK", 100)
+    monkeypatch.setattr(extractor, "_MAX_HUGE", 1000)
     path = scan(build("snbt_1_21_8", tmp_path / "source"), tmp_path / "workspaces", "demo").path
     with pytest.raises(WorkspaceError, match="拒絕匯入"):
         extract(path)

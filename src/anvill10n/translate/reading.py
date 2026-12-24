@@ -1,0 +1,194 @@
+"""查詢翻譯進度：清單、名稱與各種狀態的筆數。"""
+
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping
+from pathlib import Path
+
+from anvill10n.common.errors import WorkspaceError
+from anvill10n.textcomp.markup import visible_text
+from anvill10n.translate import glossary, guardrail
+from anvill10n.translate.names import (
+    FAILED,
+    PENDING,
+    TRANSLATED,
+    UNUSABLE,
+    WAITS,
+    Entry,
+    Name,
+    dumps,
+    is_kept,
+    is_replaceable,
+    is_translatable,
+    names_in,
+    reason_of,
+    status_of,
+    version_of,
+)
+from anvill10n.translate.state import load_state
+from anvill10n.workspace import records
+from anvill10n.workspace.records import NAME_KINDS, SHARED_KINDS, Record
+
+MAX_CHARS = 9_000  # 一批回傳內容的上限；Claude Code 超過 10,000 tokens 會警告
+
+# 階段
+NAMES, WAITING, TEXT, DONE = "names", "waiting_for_person", "text", "done"
+
+
+class Reading:
+    """一個工作區目前的譯文、名稱表與進度；只查詢，不會修改。"""
+
+    def __init__(self, workspace: Path) -> None:
+        self.workspace = workspace
+        self.revision = records.revision(workspace)  # 先讀編號：讀到一半有人寫入時，下次比對仍會發現
+        self.found = records.load(workspace)
+        self.by_uid = {record.uid: record for record in self.found}
+        self.terms = {term.source: term for term in glossary.load(workspace)}
+        self.state = load_state(workspace)
+
+    @property
+    def names(self) -> dict[str, Name]:
+        return names_in(self.found, self.terms)
+
+    @property
+    def pending(self) -> int:
+        return sum(record.status == records.PENDING for record in self.found)
+
+    @property
+    def person(self) -> int:
+        """留給人處理的筆數。"""
+        return sum(status_of(record) == WAITS for record in self.found)
+
+    def stage(self) -> str:
+        names = self.names.values()
+        if any(record.status == records.PENDING for name in names for record in name.records):
+            return NAMES
+        if not all(name.confirmed for name in names):
+            return WAITING
+        return TEXT if self.pending else DONE
+
+    def summary(self) -> dict:
+        counts = Counter(map(status_of, self.found))
+        names = self.names.values()
+        return {
+            "workspace": self.workspace.name,
+            "stage": self.stage(),
+            "revision": self.revision,
+            "counts": {
+                "total": sum(counts[status] for status in (PENDING, TRANSLATED, WAITS, FAILED)),
+                "pending": counts[PENDING],
+                "translated": counts[TRANSLATED],
+                "waiting_for_person": counts[WAITS],
+                "failed": counts[FAILED],
+                "skipped": sum(map(is_kept, self.found)),
+            },
+            "person": counts[WAITS],
+            "names": {"total": len(names), "confirmed": sum(name.confirmed for name in names)},
+        }
+
+    def _record(self, uid: str) -> Record:
+        if uid not in self.by_uid:
+            raise WorkspaceError(f"沒有這一筆文字：{uid}；清單可能已經更新，請重新整理")
+        return self.by_uid[uid]
+
+    def entries(self) -> list[Entry]:
+        """可以由人翻譯的文字；共用譯文的只算一項。"""
+        names, found = self.names, {}
+        for record in self.found:
+            if record.status == records.SKIP and not is_kept(record):
+                continue  # 抽取時就判斷不需要翻譯
+            if not (is_translatable(record) or record.reason in UNUSABLE):
+                continue
+            if record.kind in NAME_KINDS:
+                key = (record.name, None if is_replaceable(record) else record.markup)
+            else:
+                key = (record.kind, record.markup) if record.kind in SHARED_KINDS else record.uid
+            found.setdefault(key, []).append(record)
+        entries = []
+        for group in found.values():
+            is_name = group[0].kind in NAME_KINDS
+            name = names.get(group[0].name) if is_name else None
+            main = next((record for record in group if name and record is name.main), group[0])
+            entries.append(Entry(main, group, is_name, name))
+        return entries
+
+    def view(self, record: Record, names: Mapping[str, Name] | None = None) -> dict:
+        is_name = record.kind in NAME_KINDS
+        confirmed = record.confirmed
+        if is_name:
+            name = (self.names if names is None else names).get(record.name)
+            confirmed = name is not None and name.confirmed
+        reason = reason_of(record)
+        if record.reason == records.PLAYER_NAME and (source := record.anchor.get("player_from")):
+            reason += f"（判斷的依據：{source}）。確定那不是玩家的名稱時，選「退回重翻」就會放行"
+        if record.status == records.TRANSLATED and not reason:  # 合格但值得看一下的
+            reason = "；".join(guardrail.notices(record.markup, record.translation)) or None
+        return {
+            "id": record.uid,
+            "kind": "name" if is_name else "text",
+            "type": record.kind,
+            "where": record.context_hint + (f" 第 {record.line} 行" if record.line else ""),
+            "text": record.markup or record.raw_text_joined,
+            "translation": record.translation,
+            "status": status_of(record),
+            "reason": reason,
+            "by": record.by,
+            "confirmed": confirmed,
+            "separate": record.separate,
+            "version": version_of(record),
+        }
+
+    def texts(self, status: str = "all", kind: str | None = None, query: str = "", offset: int = 0, limit: int = 100) -> dict:
+        needle, names = query.casefold(), self.names
+
+        def matches(record: Record) -> bool:
+            return (
+                (is_kept(record) if status == "skipped" else status in ("all", status_of(record)))
+                and (kind is None or (kind == "name") == (record.kind in NAME_KINDS))
+                and (not needle or any(needle in text.casefold() for text in _searchable(record)))
+            )
+
+        found = [record for record in self.found if matches(record)]
+        page = found[max(0, offset) : max(0, offset) + limit]
+        return {"total": len(found), "revision": self.revision, "items": [self.view(record, names) for record in page]}
+
+    def name_list(self, query: str = "", offset: int = 0, limit: int = 100) -> dict:
+        found = [name for name in self.names.values() if _matches(query, name.source, name.target)]
+        return {
+            "total": len(found),
+            "items": [
+                {
+                    "id": name.main.uid, "source": name.source, "target": name.target, "confirmed": name.confirmed,
+                    "places": len(name.records), "separate": name.separate, "version": version_of(name.main),
+                }
+                for name in found[max(0, offset) : max(0, offset) + limit]
+            ],
+        }  # fmt: skip
+
+    def lookup(self, query: str = "", limit: int = 50) -> dict:
+        """名稱表裡已有譯名的詞。"""
+        known = {
+            term.source: {"source": term.source, "target": term.target, "confirmed": term.locked}
+            for term in self.terms.values()
+            if term.target
+        }
+        for name in self.names.values():
+            if name.target and not name.separate:
+                known[name.source] = {"source": name.source, "target": name.target, "confirmed": name.confirmed}
+        found = [item for item in known.values() if _matches(query, item["source"], item["target"])]
+        return {"names": list(_within(found[: max(1, limit)], MAX_CHARS - 20))}
+
+
+def _within(items: Iterable[dict], room: int) -> Iterator[dict]:
+    for item in items:
+        room -= len(dumps(item)) + 1
+        if room < 0:
+            return
+        yield item
+
+
+def _matches(query: str, *texts: str | None) -> bool:
+    return any(query.casefold() in (text or "").casefold() for text in texts)
+
+
+def _searchable(record: Record) -> tuple[str, ...]:
+    return record.raw_text_joined, visible_text(record.translation or ""), record.context_hint

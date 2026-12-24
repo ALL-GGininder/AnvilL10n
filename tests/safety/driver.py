@@ -26,10 +26,10 @@ from pathlib import Path
 def installed(stage: str, reached):
     """在 stage 呼叫 reached()；測試也直接用它來丟例外。"""
     from anvill10n import workspace
-    from anvill10n.build import snapshots
     from anvill10n.build import rebuild as build
-    from anvill10n.workspace import records
+    from anvill10n.build import snapshots
     from anvill10n.translate.engines import FakeEngine
+    from anvill10n.workspace import exporting, products, records
 
     name, _, number = stage.partition(":")
     originals, counts = [], {}
@@ -51,12 +51,12 @@ def installed(stage: str, reached):
     hook(build, "_put", "write", after=int(number or 0))
     hook(build, "validate", "check")
     hook(workspace, "swap_in", "ready")
-    hook(workspace, "rename", "swap", lambda source, target: source.name == workspace.NEW)
+    hook(products, "rename", "swap", lambda source, target: source.name == workspace.NEW)
     hook(snapshots, "finish_restore", "replace")
     hook(snapshots, "write_atomic", "half", lambda path, data: path.name == "glossary.json")
     hook(snapshots, "write_atomic", "strings", lambda path, data: path.name == "strings.jsonl")
     hook(snapshots, "write_atomic", "snapshot", lambda path, data: path.parent.name == "data")
-    hook(workspace, "rename", "exported", lambda source, target: source.name == "result")
+    hook(exporting, "rename", "exported", lambda source, target: source.name == "result")
     hook(records, "save", "save")
     hook(FakeEngine, "translate", "engine")
     try:

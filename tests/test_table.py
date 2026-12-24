@@ -21,7 +21,8 @@ from anvill10n.common.errors import WorkspaceError
 from anvill10n.extract import extract
 from anvill10n.translate import table
 from anvill10n.translate.engines import FakeEngine
-from anvill10n.translate.progress import Progress, version_of
+from anvill10n.translate.names import version_of
+from anvill10n.translate.progress import Progress
 from anvill10n.translate.table import CHECK, COLUMNS, NAMES, TEXTS, export_table, import_table
 from anvill10n.workspace import FORMAT, records, scan
 from anvill10n.workspace.records import AGENT, PERSON

@@ -21,7 +21,7 @@ from anvill10n.extract import GRAPH
 from anvill10n.media import pictures
 from anvill10n.translate import glossary
 from anvill10n.translate.glossary import GLOSSARY
-from anvill10n.translate.progress import State, load_state, save_state
+from anvill10n.translate.state import State, load_state, save_state
 from anvill10n.workspace import RESTORED, RESTORING, records
 from anvill10n.workspace.records import STRINGS, sha256
 

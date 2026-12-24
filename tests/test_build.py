@@ -30,7 +30,8 @@ from anvill10n.common.files import remove, write_atomic
 from anvill10n.extract import GRAPH, extract
 from anvill10n.translate import translate
 from anvill10n.translate.engines import FakeEngine
-from anvill10n.translate.progress import Progress, version_of
+from anvill10n.translate.names import version_of
+from anvill10n.translate.progress import Progress
 from anvill10n.workspace import export, records, scan
 
 FUNCTION = "map/datapacks/gap/data/q/function/talk.mcfunction"

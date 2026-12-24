@@ -9,7 +9,7 @@ from collections.abc import Iterable
 
 from anvill10n.media import fonts
 from anvill10n.textcomp.markup import PLACEHOLDER
-from anvill10n.translate.progress import reason_of
+from anvill10n.translate.names import reason_of
 from anvill10n.workspace import records
 from anvill10n.workspace.records import Record
 

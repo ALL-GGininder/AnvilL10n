@@ -37,7 +37,8 @@ from anvill10n.nbt.region import Region
 from anvill10n.translate import glossary, translate
 from anvill10n.translate.engines import FakeEngine
 from anvill10n.translate.glossary import Term
-from anvill10n.workspace import export, records, scan
+from anvill10n.workspace import export, records, scan, sources
+from anvill10n.workspace.layout import OLD, ORIGINAL
 from anvill10n.workspace.records import NAME_KINDS
 
 HERE = Path(__file__).resolve().parent
@@ -101,7 +102,7 @@ def reference(*batches: int, pairs: bool = False) -> dict:
 
 def leftovers(path: Path) -> list[str]:
     """中斷後不該留下的暫存。"""
-    return [item.name for item in path.iterdir() if item.name.startswith(".tmp-") or item.name in (ws.NEW, ws.OLD, ws.RESTORING)]
+    return [item.name for item in path.iterdir() if item.name.startswith(".tmp-") or item.name in (ws.NEW, OLD, ws.RESTORING)]
 
 
 def cli(*arguments) -> subprocess.CompletedProcess:
@@ -273,7 +274,7 @@ def test_2b_a_changed_original_stops_everything(damage, command, tmp_path, capsy
     path = workspace(tmp_path)
     rebuild(path, [1])
     before = state(path)
-    original = path / ws.ORIGINAL / SHOP
+    original = path / ORIGINAL / SHOP
     original.chmod(0o600)
     original.write_text("say edited by hand") if damage == "edited" else original.unlink()
     code, output = run_main(capsys, command, path, *(["0001"] if command == "restore" else []))
@@ -283,8 +284,8 @@ def test_2b_a_changed_original_stops_everything(damage, command, tmp_path, capsy
 
 def test_2b_deleted_file_gives_a_clear_message(tmp_path, capsys):
     path = workspace(tmp_path)
-    (path / ws.ORIGINAL / SHOP).chmod(0o600)
-    (path / ws.ORIGINAL / SHOP).unlink()
+    (path / ORIGINAL / SHOP).chmod(0o600)
+    (path / ORIGINAL / SHOP).unlink()
     code, output = run_main(capsys, "build", path)
     assert code == 1 and "shop.mcfunction" in output
 
@@ -339,7 +340,7 @@ def test_2f_low_disk_space_is_noticed_before_anything_is_written(command, tmp_pa
     rebuild(path, [1])
     before, taken = state(path), snapshots.list_all(path)
     usage = type("Usage", (), {"free": ws.verify_original(path) * 2 - 1})
-    monkeypatch.setattr(ws.shutil, "disk_usage", lambda _path: usage)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: usage)
     code, output = run_main(capsys, command, path, *(["0001"] if command == "restore" else []))
     assert code == 1 and "磁碟空間不足" in output and "請清出空間" in output
     assert (state(path), snapshots.list_all(path)) == (before, taken)
@@ -935,7 +936,7 @@ def test_6g_encrypted_zip(nested, tmp_path):
 @pytest.mark.parametrize("nested", [False, True], ids=["map", "pack"])
 def test_6h_zip_bomb(nested, tmp_path, monkeypatch):
     """宣告的大小超過上限時拒絕；上限調小，只用 20 MB 測。"""
-    monkeypatch.setattr(ws, "MAX_BYTES", 5_000_000)
+    monkeypatch.setattr(sources, "MAX_BYTES", 5_000_000)
     files = {"World/zeros": bytes(20_000_000)}
     if nested:
         files = {"World/resources.zip": make_zip(tmp_path / "pack.zip", files, level=None).read_bytes()}
@@ -1314,7 +1315,7 @@ def test_7h_a_changed_original_or_product_is_not_exported(damage, tmp_path, caps
     rebuild(path)
     target = built(path, SHOP)
     if damage == "original":
-        target = path / ws.ORIGINAL / SHOP
+        target = path / ORIGINAL / SHOP
         target.chmod(0o600)
     if damage == "deleted":
         target.unlink()

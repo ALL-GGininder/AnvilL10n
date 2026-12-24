@@ -25,7 +25,9 @@ from anvill10n.common.errors import WorkspaceError
 from anvill10n.common.files import read_shared, write_atomic
 from anvill10n.textcomp.markup import visible_text
 from anvill10n.translate import guardrail
-from anvill10n.translate.progress import DONE, TEXT, Entry, Progress
+from anvill10n.translate.names import Entry
+from anvill10n.translate.progress import Progress
+from anvill10n.translate.reading import DONE, TEXT
 from anvill10n.workspace import FORMAT, MANIFEST, records
 
 NAMES, TEXTS = "名稱", "其他文字"  # 工作表
