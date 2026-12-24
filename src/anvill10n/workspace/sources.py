@@ -7,9 +7,11 @@ import re
 import time
 import zipfile
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from itertools import batched
 from pathlib import Path
 
 from anvill10n.common.errors import WorkspaceError
@@ -67,8 +69,19 @@ class Entry:
     meta: dict = field(default_factory=dict)  # 重建 zip 時需要的屬性
 
 
+def in_order[T, R](work: Callable[[T], R], items: Iterable[T]) -> Iterator[R]:
+    """用 8 個執行緒處理，結果依原本的順序回傳。
+
+    失敗時丟出的是順序中的第一個錯誤：後面還沒開始的會取消，正在做的等它停下來。
+    """
+    with ThreadPoolExecutor(8) as pool:
+        for batch in batched(items, 1000):  # 檔案最多 30 萬個，不一次全部排進去
+            yield from pool.map(work, batch)
+
+
 class Container:
     kind: str
+    parallel = False  # 能不能讓好幾個執行緒同時讀取；同一個 ZipFile 不行
     entries: list[Entry]
     comment = b""
 
@@ -98,6 +111,7 @@ class Container:
 
 class _Folder(Container):
     kind = "folder"
+    parallel = True
 
     def __init__(self, root: Path) -> None:
         self.entries = []
@@ -120,12 +134,15 @@ class _Folder(Container):
         return entry.path.open("rb")
 
     def digest(self) -> str:
+        def content(entry: Entry) -> bytes:
+            if entry.is_dir:
+                return b""
+            with self.open(entry) as stream:
+                return hashlib.file_digest(stream, "sha256").digest()
+
         total = hashlib.sha256()
-        for entry in self.entries:
-            total.update(entry.name.encode("utf-8", "surrogatepass") + b"\0")
-            if not entry.is_dir:
-                with self.open(entry) as stream:
-                    total.update(hashlib.file_digest(stream, "sha256").digest())
+        for entry, digest in zip(self.entries, in_order(content, self.entries), strict=True):
+            total.update(entry.name.encode("utf-8", "surrogatepass") + b"\0" + digest)
         return total.hexdigest()
 
 

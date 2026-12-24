@@ -13,7 +13,7 @@ from anvill10n.common.files import remove_tree, rename, temporary_folder
 from anvill10n.profiles import LevelInfo, read_level
 from anvill10n.workspace.layout import FORMAT, ORIGINAL, RAW, RESERVED, is_usable
 from anvill10n.workspace.manifest import write_manifest
-from anvill10n.workspace.sources import Budget, Container, Entry, Unreadable, open_folder, open_zip
+from anvill10n.workspace.sources import Budget, Container, Entry, Unreadable, in_order, open_folder, open_zip
 
 MAX_PATH = 240  # Windows 傳統路徑上限是 260，保留餘裕給暫存檔名
 
@@ -137,6 +137,7 @@ class _Importer:
         self._taken: dict[str, bool] = {}  # 已使用的路徑（不分大小寫）→ 是否為資料夾
         self._long: set[str] = set()  # 路徑太長，不能照原名存放的檔案
         self._raw = 0
+        self._waiting: list[tuple[dict, Container, Entry, Path]] = []  # 已經決定位置，還沒寫入的檔案
 
     def finish(self) -> list[str]:
         """全部寫入後的警告。"""
@@ -154,9 +155,11 @@ class _Importer:
             relative = entry.name.removeprefix(root) if inside else entry.name
             area = "map" if inside or not root else "outer"
             if inside and not entry.is_dir and self._is_pack(relative):
+                self._write_waiting()  # 維持原本的順序，錯誤才會是最前面的那一個
                 records.append(self._pack(container, entry, f"{area}/{relative}"))
             else:
                 records.append(self._plain(container, entry, area, relative))
+        self._write_waiting()
         return records
 
     def resource_pack(self, path: Path) -> dict:
@@ -173,6 +176,7 @@ class _Importer:
                 raise WorkspaceError(f"這不是資源包，最上層沒有 pack.mcmeta：{name}")
             pack.reserve(self.budget)
             files = [self._plain(pack, entry, stored, entry.name) for entry in pack.entries]
+            self._write_waiting()
             comment = pack.comment.decode("latin-1")
         return {"name": name, "kind": pack.kind, "path": stored, "files": files, "comment_zip": comment}
 
@@ -189,9 +193,21 @@ class _Importer:
             return record
         stored = self._place(area, relative)
         record["path"] = stored
-        record["sha256"] = self._write(container, entry, self.building / stored)
+        path = self.building / stored
+        if container.parallel:
+            record["sha256"] = ""  # 寫入時才知道
+            self._waiting.append((record, container, entry, path))
+        else:
+            record["sha256"] = self._write(container, entry, path)
         self.count += 1
         return record
+
+    def _write_waiting(self) -> None:
+        """同時寫入幾個檔案，並補上清單裡的 sha256。"""
+        waiting, self._waiting = self._waiting, []
+        digests = in_order(lambda item: self._write(*item[1:]), waiting)
+        for (record, *_), digest in zip(waiting, digests, strict=True):
+            record["sha256"] = digest
 
     def _pack(self, container: Container, entry: Entry, stored: str) -> dict:
         """把資料包或資源包解開；解不開就原樣保留並提出警告。"""
