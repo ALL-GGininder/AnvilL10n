@@ -9,7 +9,7 @@ import mutf8
 from anvill10n.textcomp.markup import MarkupError, split_markup, tags_of, visible_text
 from anvill10n.translate import hans
 from anvill10n.translate.glossary import mentioned
-from anvill10n.workspace.records import NAME_KINDS
+from anvill10n.workspace.records import MOD_KINDS, NAME_KINDS
 
 SIGN_LINES = 4
 MAX_STRING_BYTES = 65_535  # NBT 字串的上限（Modified UTF-8）
@@ -21,6 +21,12 @@ _FORMAT = re.compile(r"%(?:(\d+)\$)?([A-Za-z%])")
 _SECTION = re.compile(r"§.?", re.DOTALL)
 _MACRO = re.compile(r"\$\([A-Za-z0-9_]+\)")
 _SELECTOR = re.compile(r"@[praesn](?![A-Za-z0-9_])")
+# 模組的語言檔（只用在 MOD_KINDS）。遊戲載入時會把 %d、%.2f 換成 %s，其他的寫法留給模組自己處理
+_LOADED = re.compile(r"%(\d+\$)?[\d.]*[df]")
+_ARGUMENT = re.compile(r"%(?:(\d+)\$)?s|%%")
+_OTHER = re.compile(r"%(?:\d+\$)?[-#+,(0]*\d*(?:\.\d+)?[bBhHcCdoxXeEfgGaAsS](?![A-Za-z])")
+_BOOK = re.compile(r"\$\([^()\n]*\)")
+_BRACES = re.compile(r"\{[A-Za-z0-9_.]*\}")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffd\ud800-\udfff]")
 _PRIVATE_USE = re.compile("[\ue000-\uf8ff\U000f0000-\U0010ffff]")
 _CHINESE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
@@ -88,9 +94,13 @@ def _characters(source: str, text: str) -> list[str]:
 
 def _placeholders(source: str, text: str, kind: str) -> list[str]:
     problems = []
+    patterns = (("格式碼", _SECTION), ("變數", _MACRO), ("選擇器", _SELECTOR))
     if kind in FORMAT_KINDS:
         problems += format_arguments(source, text)
-    for name, pattern in (("格式碼", _SECTION), ("變數", _MACRO), ("選擇器", _SELECTOR)):
+    elif kind in MOD_KINDS:
+        problems += mod_arguments(source, text)
+        patterns = (("格式碼", _SECTION), ("記號", _BOOK), ("變數", _BRACES))
+    for name, pattern in patterns:
         before, after = Counter(pattern.findall(source)), Counter(pattern.findall(text))
         if missing := before - after:
             problems.append(f"少了{name} {' '.join(sorted(missing))}")
@@ -130,6 +140,32 @@ def format_arguments(source: str, text: str) -> list[str]:
     return problems
 
 
+def _loaded(value: str) -> tuple[str, list[str], str]:
+    """遊戲載入之後的樣子：換過的文字、遊戲不換而要照抄的參數，以及拿掉所有參數之後剩下的文字。"""
+    shown = _LOADED.sub(lambda match: f"%{match[1] or ''}s", value)
+    rest = _ARGUMENT.sub(" ", shown)
+    return shown, _OTHER.findall(rest), _OTHER.sub(" ", rest)
+
+
+def is_template(value: str) -> bool:
+    """遊戲會代入參數。有一個 % 不是參數（例如「50% chance」）時，遊戲整句照原樣顯示。"""
+    return "%" not in _loaded(value)[2]
+
+
+def mod_arguments(source: str, text: str) -> list[str]:
+    """模組語言檔的參數。%d 和 %s 在遊戲裡相同，所以可以互換。"""
+    if not is_template(source):
+        return []  # 原文就不是合法的寫法，只提醒，見 notices
+    before, others, _ = _loaded(source)
+    after, added, rest = _loaded(text)
+    if "%" in rest:
+        return ["有一個 % 不是參數，遊戲會整句顯示錯誤；要顯示百分號請寫成 %%"]
+    problems = format_arguments(before, after)
+    if Counter(others) != Counter(added):
+        problems.append(f"參數要照抄：{' '.join(sorted(set(others) | set(added)))}")
+    return problems
+
+
 def _layout(source: str, text: str, kind: str) -> list[str]:
     problems = []
     if kind == "picture":
@@ -164,13 +200,15 @@ def _simplified(source: str, shown: str, decided: list[str]) -> list[str]:
     return [SIMPLIFIED + "、".join(found)] if found else []
 
 
-def notices(source: str, text: str) -> list[str]:
+def notices(source: str, text: str, kind: str = "") -> list[str]:
     """不影響合格與否的提醒，請人看一下。合格的譯文還有簡體字，代表是人決定保留的。"""
+    odd = kind in MOD_KINDS and "%" in source and not is_template(visible_text(source))
     shown = visible_text(text)
     kept, found = _added(source, hans.simplified(shown)), _added(source, hans.suspicious(shown))
     return [
         *([f"{SIMPLIFIED}{'、'.join(kept)}，由人決定保留"] if kept else []),
         *([f"可能是簡體字：{'、'.join(found)}，請確認"] if found else []),
+        *(["原文的 % 不是遊戲認得的寫法，會照原樣顯示；沒有檢查參數"] if odd else []),
     ]
 
 

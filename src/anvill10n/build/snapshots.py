@@ -21,6 +21,7 @@ from anvill10n.extract import GRAPH
 from anvill10n.media import pictures
 from anvill10n.translate import glossary
 from anvill10n.translate.glossary import GLOSSARY
+from anvill10n.translate.mods import EXISTING, MODS, REMOVED
 from anvill10n.translate.state import State, load_state, save_state
 from anvill10n.workspace import RESTORED, RESTORING, records
 from anvill10n.workspace.records import STRINGS, sha256
@@ -29,10 +30,13 @@ FOLDER = "snapshots"
 MAX_SNAPSHOTS = 20
 BUILT = "產生地圖"
 BEFORE_RESTORE = "還原前自動保存"
+BEFORE_RELOAD = "重新讀取模組之前"
+PACKED = "建立資源包"
 BROKEN = "還原前自動保存（當時的紀錄已損壞，不能還原）"
 
 # hidden.json 和 graph.json 由原圖抽取而來，但要和 strings.jsonl 同一次抽取的才對得起來，所以一起存
-_FILES = (STRINGS, records.HIDDEN_TEXTS, GLOSSARY, GRAPH, pictures.LIST)
+# 最後三個只有模組翻譯的專案才有
+_FILES = (STRINGS, records.HIDDEN_TEXTS, GLOSSARY, GRAPH, pictures.LIST, MODS, EXISTING, REMOVED)
 
 
 @dataclass(frozen=True)
@@ -169,6 +173,12 @@ def replace_with(workspace: Path, snapshot: Snapshot, batches: Collection[int]) 
     marker = {"id": snapshot.id, "restores": state.restores + 1, "revision": records.revision(workspace) + 1}
     write_atomic(workspace / RESTORING, json.dumps(marker).encode())
     finish_restore(workspace)
+
+
+def restore_texts(workspace: Path, name: str) -> None:
+    """模組翻譯的還原：只換回當時的譯文與勾選，沒有成品要重做。"""
+    replace_with(workspace, get(workspace, name), ())
+    remove(workspace / RESTORED)
 
 
 def _usable(contents: dict[str, bytes]) -> bool:

@@ -25,33 +25,7 @@ def add_ui_tools(tool, service: Service) -> None:
     @tool
     def list_workspaces() -> dict[str, Any]:
         """已匯入的地圖。"""
-        selected = service.selected_name()
-        found = []
-        for manifest in sorted(service.root.glob(f"*/{workspaces.MANIFEST}")):
-            path = manifest.parents[1]
-            try:
-                service.path_of(path.name)
-                info = workspaces.read_manifest(path)
-            except (WorkspaceError, OSError, ValueError, TypeError, KeyError):
-                continue  # 不是這個工具建立的
-            summary, problem = {"stage": NAMES, "counts": {"translated": 0, "total": 0}}, None
-            try:
-                summary = Progress(path).summary()
-            except WorkspaceError as error:
-                if not (path / records.STRINGS).exists():
-                    continue  # 還沒有抽取文字
-                problem = str(error)  # 紀錄損壞；仍然列出來，才能還原
-            except (OSError, ValueError, TypeError, KeyError):
-                continue
-            found.append(
-                {
-                    "name": path.name, "map_name": info["name"], "version": info["version"], "form": info["source"]["kind"],
-                    "stage": summary["stage"],
-                    "translated": summary["counts"]["translated"], "total": summary["counts"]["total"],
-                    "selected": path.name == selected, "problem": problem,
-                }
-            )  # fmt: skip
-        return {"workspaces": found}
+        return {"workspaces": listed(service)}
 
     @tool
     def select_workspace(name: str) -> dict[str, Any]:
@@ -101,7 +75,7 @@ def add_ui_tools(tool, service: Service) -> None:
         limit: int = 100,
     ) -> dict[str, Any]:
         """文字清單，可以篩選與搜尋。"""
-        return service.read().texts(filter, kind, query, offset, _limit(limit))
+        return service.read().texts(filter, kind, query, offset, limited(limit))
 
     @tool
     def edit_text(
@@ -140,7 +114,7 @@ def add_ui_tools(tool, service: Service) -> None:
     @tool
     def list_names(offset: int = 0, limit: int = 100, query: str = "") -> dict[str, Any]:
         """名稱清單；同名的只列一次。"""
-        return service.read().name_list(query, offset, _limit(limit))
+        return service.read().name_list(query, offset, limited(limit))
 
     @tool
     def _build(batches: list[int] | None = None, workspace: Expected = None) -> dict[str, Any]:
@@ -187,7 +161,7 @@ def add_ui_tools(tool, service: Service) -> None:
     @tool
     def export_table(path: str, workspace: Expected = None) -> dict[str, Any]:
         """把要翻譯的文字匯出成 Excel 表格（.xlsx），取代已有的檔案。名稱還沒全部確認時只有名稱（names_only）。"""
-        target = _absolute(path)
+        target = absolute(path)
         return service.change(lambda current: table.export_table(current, target), workspace)
 
     @tool
@@ -198,7 +172,7 @@ def add_ui_tools(tool, service: Service) -> None:
 
         keep_simplified 是因為簡體字被退回，而使用者確認用字正確的那幾筆的 id。
         """
-        target = _absolute(path)
+        target = absolute(path)
         if not apply:
             current = Progress(service.selected(workspace))  # 預覽也會改動內容，只是不存檔，所以不能用 read
             return table.import_table(current, target, False, keep_simplified or ())
@@ -229,14 +203,45 @@ def add_ui_tools(tool, service: Service) -> None:
         return service.jobs[job].view()
 
 
-def _absolute(path: str) -> Path:
+def listed(service: Service) -> list[dict[str, Any]]:
+    """這個資料夾裡的地圖，或模組翻譯的專案。"""
+    selected = service.selected_name()
+    found = []
+    for manifest in sorted(service.root.glob(f"*/{workspaces.MANIFEST}")):
+        path = manifest.parents[1]
+        try:
+            service.path_of(path.name)
+            info = workspaces.read_manifest(path)
+        except (WorkspaceError, OSError, ValueError, TypeError, KeyError):
+            continue  # 不是這個工具建立的
+        summary, problem = {"stage": NAMES, "counts": {"translated": 0, "total": 0}}, None
+        try:
+            summary = Progress(path).summary()
+        except WorkspaceError as error:
+            if not (path / records.STRINGS).exists():
+                continue  # 還沒有抽取文字
+            problem = str(error)  # 紀錄損壞；仍然列出來，才能還原
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        found.append(
+            {
+                "name": path.name, "map_name": info["name"], "version": info["version"], "form": info["source"]["kind"],
+                "stage": summary["stage"],
+                "translated": summary["counts"]["translated"], "total": summary["counts"]["total"],
+                "selected": path.name == selected, "problem": problem,
+            }
+        )  # fmt: skip
+    return found
+
+
+def absolute(path: str, what: str = "表格的位置") -> Path:
     target = Path(path)
     if not target.is_absolute():
-        raise WorkspaceError(f"表格的位置要用完整路徑：{path}")
+        raise WorkspaceError(f"{what}要用完整路徑：{path}")
     return target
 
 
-def _limit(limit: int) -> int:
+def limited(limit: int) -> int:
     return max(1, min(limit, MAX_LIMIT))
 
 

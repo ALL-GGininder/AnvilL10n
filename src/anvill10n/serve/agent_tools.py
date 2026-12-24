@@ -45,6 +45,12 @@ def add_common_tools(tool, service: Service) -> None:
     def progress() -> dict[str, Any]:
         """目前的階段與各種狀態的筆數。unfinished_restore 不是 null 時，還原還沒做完。"""
         current = service.read()
+        if service.is_mods:
+            return current.summary() | {
+                "workspace": service.shown_name(current.workspace),
+                "estimate": service.estimator.batches(current, official_for(current.workspace)),
+                "unfinished_restore": None,
+            }
         colors = {"styles": "missing" if current.styles is None else "ready"} if service.mode == "ui" else {}
         return current.summary() | {
             "workspace": service.shown_name(current.workspace),

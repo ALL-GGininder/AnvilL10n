@@ -14,6 +14,7 @@ from anvill10n.common.files import read_shared, write_atomic
 from anvill10n.common.game import MinecraftNotFound
 from anvill10n.extract import players
 from anvill10n.profiles import UnsupportedVersion
+from anvill10n.translate.estimating import Estimator
 from anvill10n.translate.progress import Progress
 from anvill10n.translate.reading import Reading, contents_key
 
@@ -24,6 +25,7 @@ WAIT = 30  # 工作區被占用時最多等幾秒；MCP 用戶端通常 60 秒�
 CLEANING = 8  # 關閉時最多等匯出清理幾秒；主程式等 10 秒就會強制結束
 
 NOT_SELECTED = "請先在工具包裡選一張地圖"
+NO_PROJECT = "請先在工具包的「模組翻譯」選一個專案"
 PRIVATE_NAME = "（名稱可能含有玩家名稱，不顯示）"
 _EXPECTED = (WorkspaceError, UnsupportedVersion, MinecraftNotFound)
 
@@ -33,8 +35,8 @@ class WorkspaceChanged(WorkspaceError):
 
     code = "workspace_changed"
 
-    def __init__(self, wanted: str, selected: str) -> None:
-        super().__init__(f"目前選的地圖是「{selected}」，不是「{wanted}」，所以沒有寫入任何內容。請重新整理，選回「{wanted}」再試")
+    def __init__(self, wanted: str, selected: str, what: str = "地圖") -> None:
+        super().__init__(f"目前選的{what}是「{selected}」，不是「{wanted}」，所以沒有寫入任何內容。請重新整理，選回「{wanted}」再試")
         self.workspace = selected
 
 
@@ -71,9 +73,15 @@ class Service:
     exporting: threading.Thread | None = None
     reading: threading.Lock = field(default_factory=threading.Lock)
     latest: tuple[tuple, Reading] | None = None  # 上次查詢讀到的內容，以及當時檔案的樣子
+    kind: str = "map"  # map 或 mods；兩種的 root 不同，各自只看得到自己的
+    estimator: Estimator = field(default_factory=Estimator)
 
     def __post_init__(self) -> None:
         self.root = self.root.resolve()
+
+    @property
+    def is_mods(self) -> bool:
+        return self.kind == "mods"
 
     # ------------------------------------------------------------ 工作區
 
@@ -83,7 +91,9 @@ class Service:
         path = self.root / name
         # 連結可能指到別的地方，不跟著走
         if path.resolve() != path or not (path / workspaces.MANIFEST).is_file():
-            raise WorkspaceError(f"找不到工作區：{name}；請重新整理清單，或重新匯入地圖")
+            raise WorkspaceError(f"找不到工作區：{name}；請重新整理清單，或重新匯入{'模組' if self.is_mods else '地圖'}")
+        if workspaces.is_mods(path) != self.is_mods:  # 使用者把兩種放在同一個資料夾
+            raise WorkspaceError(f"這不是{'模組翻譯的專案' if self.is_mods else '地圖'}：{name}")
         return path
 
     def selected_name(self) -> str | None:
@@ -103,9 +113,9 @@ class Service:
         except WorkspaceError:
             path = None
         if path is None:
-            raise WorkspaceError(NOT_SELECTED)
+            raise WorkspaceError(NO_PROJECT if self.is_mods else NOT_SELECTED)
         if expected is not None and path.name.casefold() != expected.casefold():
-            raise WorkspaceChanged(expected, path.name)
+            raise WorkspaceChanged(expected, path.name, "專案" if self.is_mods else "地圖")
         return path
 
     def select(self, name: str) -> None:
@@ -180,7 +190,7 @@ class Service:
     def explain(self, error: Exception) -> str:
         """給人看的原因；沒料到的錯誤把細節寫進記錄。"""
         if isinstance(error, Busy):
-            return f"這張地圖正在使用中（例如正在寫入），等了 {WAIT} 秒還沒結束。沒有寫入任何內容，請稍後再試"
+            return f"這{'個專案' if self.is_mods else '張地圖'}正在使用中（例如正在寫入），等了 {WAIT} 秒還沒結束。沒有寫入任何內容，請稍後再試"
         if isinstance(error, _EXPECTED):
             message = str(error)
         elif isinstance(error, OSError):

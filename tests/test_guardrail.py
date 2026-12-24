@@ -2,7 +2,7 @@ import pytest
 
 from anvill10n.extract import syntax
 from anvill10n.textcomp import ComponentError
-from anvill10n.translate.guardrail import check, normalize
+from anvill10n.translate.guardrail import check, normalize, notices
 
 # （原文, 譯文, 類型）；每條規則各有合格與不合格的例子
 GOOD = [
@@ -112,3 +112,56 @@ def test_same_name_with_other_style_must_match():
 )
 def test_outer_spaces_follow_the_original(source, text, result):
     assert normalize(source, text) == result
+
+
+# 模組的語言檔：遊戲載入時把 %d、%.2f 換成 %s
+MOD_GOOD = [
+    ("Turns at %d rpm", "每分鐘 %d 轉"),
+    ("Turns at %d rpm", "每分鐘 %s 轉"),
+    ("Fuel left: %.2f", "剩餘燃料：%.2f"),
+    ("%2$.1f of %1$s", "%1$s 的 %2$.1f"),
+    ("%s gave %d", "%2$s 個是 %1$s 給的"),
+    ("Speed: %d%%", "速度：%d%%"),
+    ("50% chance to drop", "50% 機率掉落"),
+    ("50% chance to drop", "50%% 機率掉落"),
+    ("100%", "百分之百"),
+    ("Total: %,d", "總計：%,d"),
+    ("Read $(item)this$(br)$(l:base/intro)page$(/l)", "閱讀$(item)這個$(br)$(l:base/intro)頁面$(/l)"),
+    ("Holds {0} of {name}", "裝了 {name} 的 {0}"),
+    ("§6Gold §rtext", "§6金色§r文字"),
+    ("One\nTwo", "一\n二"),
+    ("Mail admin@place", "寄信給管理員"),
+]
+MOD_BAD = [
+    ("Turns at %d rpm", "每分鐘轉", "參數與原文不同"),
+    ("%.2f of %s", "%s", "參數與原文不同"),
+    ("%1$s and %2$s", "%1$s 和 %1$s", "參數與原文不同"),
+    ("Speed: %d%%", "速度：%d", "%% 的數量"),
+    ("Speed: %d%%", "速度：%d%", "寫成 %%"),
+    ("Half", "50%", "寫成 %%"),
+    ("Total: %,d", "總計：%d", "參數"),
+    ("Read $(item)this", "閱讀這個", "少了記號 $(item)"),
+    ("Holds {0}", "裝了", "少了變數 {0}"),
+    ("Holds {0}", "裝了 {1}", "少了變數 {0}"),
+    ("§6Gold", "金色", "少了格式碼"),
+    ("One\nTwo", "一二", "換行數量不同"),
+    ("Gear", "Gear", "沒有中文"),
+]
+
+
+@pytest.mark.parametrize("source, text", MOD_GOOD)
+@pytest.mark.parametrize("kind", ["mod_name", "mod_text"])
+def test_good_mod_translations_pass(source, text, kind):
+    assert check(source, text, kind) == []
+
+
+@pytest.mark.parametrize("source, text, problem", MOD_BAD)
+def test_bad_mod_translations_are_refused(source, text, problem):
+    assert any(problem in line for line in check(source, text, "mod_text")), check(source, text, "mod_text")
+
+
+def test_odd_percent_signs_are_only_mentioned():
+    assert any("%" in line for line in notices("50% chance", "50% 機率", "mod_text"))
+    assert notices("Speed: %d%%", "速度：%d%%", "mod_text") == []
+    assert notices("50% chance", "50% 機率", "lang") == [], "地圖的不受影響"
+

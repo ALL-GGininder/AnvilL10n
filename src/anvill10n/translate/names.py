@@ -16,6 +16,8 @@ PENDING, TRANSLATED, WAITS, FAILED, SKIPPED, UNSUPPORTED = (
 )  # fmt: skip
 _KEPT = (records.MODEL_SKIP, records.PERSON_SKIP)  # 由 Agent 或人決定保留原文；其他的 skip 是抽取時自動判斷的
 UNUSABLE = (records.REBUILD_FAILED, records.SERVER_ERROR)  # 譯文不能用，要換一種寫法
+# 模組翻譯：不發給 AI 的原因
+NOT_CHOSEN, SAME_ENGLISH, TERM_SKIPPED = "not_chosen", "same_english", "term_skipped"
 _REASONS = {
     records.TOO_LONG: "文字太長，要由人翻譯",
     records.REBUILD_FAILED: "譯文放不回地圖，保留原文；可以改寫譯文再試",
@@ -35,6 +37,9 @@ _REASONS = {
     records.PLAYER_NAME: "含有玩家名稱，不送給 AI，保留原文",
     "score_holder": "這是記分板上分數的名稱，所有用到的指令都要一起改，所以保留原文",
     "input_value": "這是輸入框的預設值或選項的代號，按下按鈕後會交給指令，所以保留原文",
+    NOT_CHOSEN: "這個模組還沒有勾選",
+    SAME_ENGLISH: "模組附了繁中，但內容和英文相同；要翻的話，勾選「包含還是英文的」",
+    TERM_SKIPPED: "使用者略過了這個常用詞",
     "other_locale": "只寫在其他地區的英文語言檔，en_us.json 沒有這個鍵",
 }
 

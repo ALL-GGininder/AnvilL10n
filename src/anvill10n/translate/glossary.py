@@ -148,7 +148,12 @@ def parse(data: bytes) -> list[Term]:
 
 
 def save(workspace: Path, terms: list[Term]) -> None:
-    records.save_versioned(workspace, GLOSSARY, records.json_file({"terms": [asdict(term) for term in terms]}))
+    records.save_versioned(workspace, GLOSSARY, file_of(terms))
+
+
+def file_of(terms: Iterable[Term]) -> bytes:
+    """glossary.json 的內容，parse 的相反。"""
+    return records.json_file({"terms": [asdict(term) for term in terms]})
 
 
 def locked(terms: Iterable[Term]) -> dict[str, str]:

@@ -8,6 +8,14 @@ from anvill10n.common.errors import WorkspaceError
 from anvill10n.workspace.layout import FORMAT, MANIFEST
 
 
+KIND_MODS = "mods"  # 清單的 kind；地圖沒有這一欄
+
+
+def is_mods(workspace: Path) -> bool:
+    """這是模組翻譯的專案，不是地圖。"""
+    return read_manifest(workspace).get("kind") == KIND_MODS
+
+
 def original_hashes(workspace: Path) -> dict[str, str]:
     """檔案（map/…）→ 匯入時內容的 SHA-256。"""
     manifest = read_manifest(workspace)

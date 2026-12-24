@@ -53,8 +53,13 @@ AGENT = "agent"
 
 # 整張地圖裡同樣的原文必須有相同譯名的類型：物品要能堆疊，名稱比對也不能斷
 NAME_KINDS = {"item_name", "entity_name", "bossbar", "objective", "team", "book_title"}
+# 模組翻譯（專案的 kind 是 mods）才有的類型。常用詞的流程和名稱相同：先翻、確認，之後的批次附上
+TERM = "term"
+MOD_NAME, MOD_TEXT = "mod_name", "mod_text"
+MOD_KINDS = {MOD_NAME, MOD_TEXT}
+NAME_KINDS |= {TERM}
 # 同樣的原文在整張地圖共用一個譯文的類型；說明不同的物品不能堆疊，內文不同的書也不能交易
-SHARED_KINDS = NAME_KINDS | {"item_lore", "book"}
+SHARED_KINDS = NAME_KINDS | {"item_lore", "book", MOD_NAME}
 
 
 @dataclass
@@ -127,8 +132,12 @@ def damaged(name: str, error: Exception) -> WorkspaceError:
 
 
 def save(workspace: Path, records: Iterable[Record]) -> None:
-    lines = [_dump(asdict(record)) + "\n" for record in records]
-    save_versioned(workspace, STRINGS, "".join(lines).encode("utf-8"))
+    save_versioned(workspace, STRINGS, lines(records))
+
+
+def lines(records: Iterable[Record]) -> bytes:
+    """strings.jsonl 的內容，parse 的相反。"""
+    return "".join(_dump(asdict(record)) + "\n" for record in records).encode("utf-8")
 
 
 def load_hidden(workspace: Path) -> dict[str, dict]:

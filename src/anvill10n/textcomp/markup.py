@@ -345,6 +345,11 @@ def has_marks(text: str) -> bool:
     return _TAG_LIKE.search(text) is not None
 
 
+def plain_markup(text: str) -> str:
+    """沒有樣式的文字寫成標記文字：像標記的內容要跳脫。"""
+    return _escape(text, before_tag=False)
+
+
 def visible_text(markup: str) -> str:
     """去掉標記後的文字。"""
     return "".join(piece.text for piece in split_markup(markup, tags_of(markup)))

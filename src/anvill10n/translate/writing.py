@@ -6,6 +6,8 @@ from anvill10n.textcomp.markup import visible_text
 from anvill10n.translate import glossary, guardrail
 from anvill10n.translate.glossary import Term, mentioned
 from anvill10n.translate.names import (
+    NOT_CHOSEN,
+    SAME_ENGLISH,
     UNUSABLE,
     Name,
     is_kept,
@@ -28,6 +30,11 @@ class Writing(Reading):
     @property
     def names(self) -> dict[str, Name]:
         return names_in(self.found, self.terms)  # 修改後會不同，所以每次重新整理
+
+    @property
+    def enforced(self) -> dict[str, str]:
+        """譯文一定要照用的譯名。模組的常用詞只是參考：同一個英文在不同的詞裡，中文可能不同。"""
+        return {} if self.is_mods else glossary.locked(self.terms.values())
 
     def _save(self, *, texts: bool = True, terms: bool = False) -> None:
         if terms:
@@ -112,7 +119,11 @@ class Writing(Reading):
         if record.kind in NAME_KINDS:
             return self._same_name(record)
         if record.kind in SHARED_KINDS:
-            return [r for r in self.found if r.kind == record.kind and r.markup == record.markup and is_translatable(r)]
+            return [
+                r for r in self.found
+                if r.kind == record.kind and r.markup == record.markup and r.name == record.name and is_translatable(r)
+                and r.reason not in (NOT_CHOSEN, SAME_ENGLISH)
+            ]  # fmt: skip
         return [record]
 
     def _spread(self, decided: Record, target: str, by: str) -> None:
@@ -152,6 +163,8 @@ class Writing(Reading):
             term.target, term.previous, term.locked = None, term.target or term.previous, False
 
     def _revisit(self, source: str, old: str, new: str) -> None:
+        if self.is_mods:
+            return  # 常用詞只是參考，改了也不影響已經翻好的
         # 和提交時的檢查一致，只看已確認的名詞；還沒決定的候選詞（例如 Amber Key Shop）不能蓋住 Amber Key
         decided = {*glossary.locked(self.terms.values()), source}
         for record in self.found:

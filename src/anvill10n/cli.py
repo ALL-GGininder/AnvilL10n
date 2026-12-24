@@ -126,6 +126,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--mode", choices=["ui", "agent"], required=True,
         help="ui 給工具包的介面；agent 給 AI 助理，只能取批、提交譯文與查詢",
     )  # fmt: skip
+    command.add_argument("--kind", choices=["map", "mods"], default="map", help="map 翻譯地圖（預設）；mods 翻譯模組")
     command.add_argument("--workspaces", type=Path, default=Path("workspaces"), help="工作區的上層資料夾")
     command.add_argument(
         "--workspace", dest="fixed", metavar="NAME",
@@ -383,7 +384,7 @@ def _media(arguments: argparse.Namespace) -> None:
 def _serve(arguments: argparse.Namespace) -> None:
     from anvill10n.serve import run  # 只有這個指令需要，載入較慢
 
-    run(arguments.mode, arguments.workspaces, arguments.fixed)
+    run(arguments.mode, arguments.workspaces, arguments.fixed, arguments.kind)
 
 
 def _export(arguments: argparse.Namespace) -> None:

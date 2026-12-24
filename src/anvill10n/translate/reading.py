@@ -30,7 +30,8 @@ from anvill10n.translate.names import (
 from anvill10n.translate.state import STATE, load_state
 from anvill10n.translate.styling import spans
 from anvill10n.workspace import records
-from anvill10n.workspace.records import NAME_KINDS, SHARED_KINDS, Record
+from anvill10n.workspace.manifest import is_mods
+from anvill10n.workspace.records import NAME_KINDS, SHARED_KINDS, TERM, Record
 
 MAX_CHARS = 9_000  # 一批回傳內容的上限；Claude Code 超過 10,000 tokens 會警告
 
@@ -48,6 +49,7 @@ class Reading:
         self.by_uid = {record.uid: record for record in self.found}
         self.terms = {term.source: term for term in glossary.load(workspace)}
         self.state = load_state(workspace)
+        self.is_mods = is_mods(workspace)
 
     @cached_property
     def names(self) -> dict[str, Name]:
@@ -76,7 +78,9 @@ class Reading:
         return TEXT if self.pending else DONE
 
     def summary(self) -> dict:
-        counts = Counter(map(status_of, self.found))
+        # 模組的常用詞只是參考，不算在筆數裡
+        texts = [record for record in self.found if record.kind != TERM] if self.is_mods else self.found
+        counts = Counter(map(status_of, texts))
         names = self.names.values()
         return {
             "workspace": self.workspace.name,
@@ -88,7 +92,7 @@ class Reading:
                 "translated": counts[TRANSLATED],
                 "waiting_for_person": counts[WAITS],
                 "failed": counts[FAILED],
-                "skipped": sum(map(is_kept, self.found)),
+                "skipped": sum(map(is_kept, texts)),
             },
             "person": counts[WAITS],
             "names": {"total": len(names), "confirmed": sum(name.confirmed for name in names)},
@@ -110,7 +114,7 @@ class Reading:
             if record.kind in NAME_KINDS:
                 key = (record.name, None if is_replaceable(record) else record.markup)
             else:
-                key = (record.kind, record.markup) if record.kind in SHARED_KINDS else record.uid
+                key = (record.kind, record.name, record.markup) if record.kind in SHARED_KINDS else record.uid
             found.setdefault(key, []).append(record)
         entries = []
         for group in found.values():
@@ -130,7 +134,7 @@ class Reading:
         if record.reason == records.PLAYER_NAME and (source := record.anchor.get("player_from")):
             reason += f"（判斷的依據：{source}）。確定那不是玩家的名稱時，選「退回重翻」就會放行"
         if record.status == records.TRANSLATED and not reason:  # 合格但值得看一下的
-            reason = "；".join(guardrail.notices(record.markup, record.translation)) or None
+            reason = "；".join(guardrail.notices(record.markup, record.translation, record.kind)) or None
         return {
             "id": record.uid,
             "kind": "name" if is_name else "text",
@@ -148,13 +152,18 @@ class Reading:
             "translation_spans": spans(record, record.translation, self.styles),
         }
 
-    def texts(self, status: str = "all", kind: str | None = None, query: str = "", offset: int = 0, limit: int = 100) -> dict:
+    def texts(
+        self, status: str = "all", kind: str | None = None, query: str = "", offset: int = 0, limit: int = 100,
+        *, mod: str | None = None,
+    ) -> dict:  # fmt: skip
+        """mod 只列出這個模組（命名空間）的文字。"""
         needle, names = query.casefold(), self.names
 
         def matches(record: Record) -> bool:
             return (
                 (is_kept(record) if status == "skipped" else status in ("all", status_of(record)))
                 and (kind is None or (kind == "name") == (record.kind in NAME_KINDS))
+                and (mod is None or mod in record.anchor.get("spaces", ()))
                 and (not needle or any(needle in text.casefold() for text in _searchable(record)))
             )
 

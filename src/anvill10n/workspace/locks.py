@@ -9,8 +9,9 @@ from pathlib import Path
 
 from anvill10n.common.errors import Busy, WorkspaceError
 from anvill10n.common.files import is_temporary, remove_tree, rename, temporary_folders
-from anvill10n.workspace.layout import BUILD_LOCK, BUILT, EXPORTING, LOCK, OLD, RESTORING
+from anvill10n.workspace.layout import BUILD_LOCK, BUILT, EXPORTING, LOCK, OLD, RESTORING, SWITCHING
 from anvill10n.workspace.manifest import read_manifest
+from anvill10n.workspace.switching import finish_switch
 
 
 @contextmanager
@@ -37,6 +38,8 @@ def lock(
                     raise Busy(f"另一個指令正在使用這個工作區，請等它完成再執行：{workspace}") from error
                 time.sleep(0.05)
         try:
+            if name == LOCK and (workspace / SWITCHING).exists():
+                finish_switch(workspace)
             if finish and name == LOCK and (workspace / RESTORING).exists():
                 from anvill10n.build.snapshots import finish_restore
 

@@ -24,6 +24,10 @@ class State:
         for counts in (self.issued, self.rejected, self.reasons):
             counts.pop(uid, None)
 
+    def file(self) -> bytes:
+        """progress.json 的內容。"""
+        return f"{json.dumps(self.__dict__, ensure_ascii=False)}\n".encode("utf-8", "replace")
+
 
 def load_state(workspace: Path) -> State:
     """檔案損壞時重新開始：譯文不在這裡，只會讓發出去的批次作廢，次數重新計算。"""
@@ -35,4 +39,4 @@ def load_state(workspace: Path) -> State:
 
 
 def save_state(workspace: Path, state: State) -> None:
-    write_atomic(workspace / STATE, f"{json.dumps(state.__dict__, ensure_ascii=False)}\n".encode("utf-8", "replace"))
+    write_atomic(workspace / STATE, state.file())
