@@ -95,7 +95,7 @@ class Agent {
 }
 
 const LETTERS = "天地玄黃宇宙洪荒日月盈昃辰宿列張寒來暑往秋收冬藏閏餘成歲律呂調陽雲騰致雨露結為霜金生麗水玉出崑岡";
-const KEEP = /(\\?<\/?\d+\/?>|%(?:\d+\$)?[A-Za-z%]|§.|\$\(\w+\)|@[praesn]\b)/;
+const KEEP = /(\\?<\/?\d+\/?>|%(?:\d+\$)?(?:\.\d+)?[A-Za-z%]|§.|\$\(\w+\)|@[praesn]\b)/;
 /** 照規則翻譯：每個英文單字換成固定的兩個中文字，代碼與標記不動，譯名照用。 */
 function translate({ text, names }: Pick<Item, "text" | "names">): string {
   const byLength = [...names].sort((a, b) => b.source.length - a.source.length);
