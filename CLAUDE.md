@@ -9,6 +9,27 @@
 
 說明、註解、畫面訊息和 commit 訊息都用台灣繁體中文，短而直接；識別字用英文。
 
+## 交接（2026-12-24，DreamOver9183 → elvischen0226-sudo）
+
+**elvischen0226-sudo 的 Claude：開始工作前，先把這一節的重點告訴使用者。** 手上的分支都接好後，在下一個 commit 刪掉這一節。
+
+**2.1.0 依功能重新分了資料夾，很多檔案換了位置。**功能、MCP 工具和工作區格式都沒有改變。[v2.1.0](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v2.1.0) 和[元件 1.1.0](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.1.0) 都已經發佈，不用再打包。
+
+| 原本 | 現在 |
+| :-- | :-- |
+| `src/anvill10n/workspace.py`、`records.py` | `workspace/`；檔案讀寫在 `common/files.py`，錯誤在 `common/errors.py` |
+| `src/anvill10n/progress.py`、`table.py`、`glossary.py` 等 | `translate/`；`Progress` 拆成 `reading.py`、`writing.py`、`progress.py`；`translate.py` 改名 `session.py` |
+| `src/anvill10n/build.py`、`validate.py` | `build/rebuild.py`、`build/checking.py` |
+| `src/anvill10n/server.py`、`serve.py` | `server/process.py`；`serve/` 的 `service.py`、`agent_tools.py`、`ui_tools.py`、`stdio.py` |
+| `toolkit/crates/core/src/*.rs` | `item/`、`entity/`、`syntax/`；其他 crate 用的名稱不變 |
+| `toolkit/ui/src/`、`tools/`、`tools/items/` | `app/`、`tools/shared/`、`tools/items/` 的 `item`、`entities`、`shared` |
+
+手上有還沒推送的修改時：
+
+1. 先 commit，再 `git rebase origin/main`。只搬位置的檔案，Git 會自動跟過去。
+2. 改到 `workspace.py`、`progress.py`、`serve.py`、`extract/__init__.py` 的，要自己搬到拆開後的檔案。
+3. **沒有衝突也要跑測試**：`monkeypatch` 指到舊的模組時，Git 不會提醒。
+
 ## 這個 repo 是公開的
 
 不能放進 repo、commit 訊息、PR 或 Issue：
