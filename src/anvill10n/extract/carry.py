@@ -26,11 +26,20 @@ def extract(workspace: Path) -> ExtractResult:
     hidden = json.dumps(result.hidden, ensure_ascii=False, indent=1)
     write_atomic(workspace / records.HIDDEN_TEXTS, f"{hidden}\n".encode("utf-8", "surrogatepass"))
     players.save_names(workspace, result.players)
+    records.save_styles(workspace, result.styles)
     records.save(workspace, result.records)
     content = {"calls": result.calls, "references": result.references, "pairs": result.pairs}
     graph = json.dumps(content, ensure_ascii=False, indent=1)
     write_atomic(workspace / GRAPH, f"{graph}\n".encode())
     return result
+
+
+def extract_styles(workspace: Path) -> int:
+    """替舊版建立的工作區補上顏色，不動其他檔案；回傳有樣式的筆數。"""
+    verify_original(workspace)
+    styles = Extractor(workspace).run().styles
+    records.save_styles(workspace, styles)
+    return len(styles)
 
 
 # 先前已經有結論、重新抽取也不必再試的原因

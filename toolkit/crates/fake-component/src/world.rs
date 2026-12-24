@@ -13,6 +13,8 @@ use serde_json::{Value, json};
 const MAX_REJECTED: u32 = 3;
 const ALL: [u64; 4] = [1, 2, 3, 4];
 const NAMES: [&str; 2] = ["Old Harbor Key", "Lantern Keeper"];
+/// 有兩種樣式的名稱：純文字、帶標記的寫法。`<1>` 是金色，其他沒有指定顏色。
+const STYLED: (&str, &str) = ("Harbor Bell", "Harbor <1>Bell</1>");
 const TEXTS: [(&str, &str); 5] = [
     ("任務說明", "Bring the Old Harbor Key to the pier."),
     ("對話", "Meet %s at the north pier after sunset."),
@@ -26,7 +28,11 @@ pub struct Entry {
     pub id: String,
     pub kind: String,
     pub place: String,
+    /// 沒有標記的原文；搜尋和比對名稱都用它。
     pub source: String,
+    /// 帶標記的原文；只有一種樣式時沒有。
+    #[serde(default)]
+    pub markup: Option<String>,
     pub translation: Option<String>,
     /// `pending`、`translated`、`person`、`failed`、`skip`。
     pub status: String,
@@ -46,6 +52,7 @@ impl Entry {
             kind,
             place,
             source,
+            markup: None,
             status,
             translation: None,
             reason: None,
@@ -62,12 +69,40 @@ impl Entry {
     }
 
     pub fn contains(&self, query: &str) -> bool {
-        self.source.contains(query) || self.translation.as_deref().unwrap_or("").contains(query)
+        self.source.contains(query) || self.target().unwrap_or_default().contains(query)
     }
 
-    pub fn view(&self) -> Value {
+    /// 沒有標記的譯文。
+    pub fn target(&self) -> Option<String> {
+        self.translation.as_deref().map(|text| self.markup.as_ref().map_or(text.into(), |_| visible(text)))
+    }
+
+    /// 原文或譯文要顯示的顏色；沒有樣式或標記不合格時是 null。
+    fn spans(&self, text: Option<&str>, colored: bool) -> Value {
+        let parts = text.filter(|_| colored && self.markup.is_some()).and_then(parts);
+        parts.map_or(Value::Null, |[before, marked, after]| {
+            let plain = |text: &str| (!text.is_empty()).then(|| json!({"text": text}));
+            let marked = Some(json!({"text": marked, "color": "gold"}));
+            [plain(before), marked, plain(after)].into_iter().flatten().collect()
+        })
+    }
+
+    /// `list_names` 的一項。
+    pub fn name_view(&self, colored: bool) -> Value {
         json!({
-            "id": self.id, "kind": self.kind, "where": self.place, "text": self.source, "translation": self.translation,
+            "id": self.id, "source": self.source, "target": self.target(), "confirmed": self.confirmed,
+            "places": if self.separate { 1 } else { 2 }, "separate": self.separate, "version": self.version.to_string(),
+            "markup": self.markup, "marked": self.markup.as_ref().and(self.translation.as_ref()),
+            "text_spans": self.spans(self.markup.as_deref(), colored),
+            "translation_spans": self.spans(self.translation.as_deref(), colored),
+        })
+    }
+
+    pub fn view(&self, colored: bool) -> Value {
+        json!({
+            "id": self.id, "kind": self.kind, "where": self.place, "text": self.markup.as_ref().unwrap_or(&self.source),
+            "text_spans": self.spans(self.markup.as_deref(), colored),
+            "translation_spans": self.spans(self.translation.as_deref(), colored), "translation": self.translation,
             "status": self.status, "reason": self.reason, "by": self.by, "confirmed": self.confirmed, "separate": self.separate,
             "version": self.version.to_string(),
         })
@@ -83,9 +118,28 @@ impl Entry {
     }
 
     fn reopen(&mut self) {
-        let version = self.version + 1;
-        *self = Self { version, ..Self::new(self.id.clone(), &self.kind, &self.place, self.source.clone()) };
+        let (version, markup) = (self.version + 1, self.markup.take());
+        *self = Self { version, markup, ..Self::new(self.id.clone(), &self.kind, &self.place, self.source.clone()) };
     }
+}
+
+/// `前<1>中</1>後` 拆成三段；沒有寫好這個標記時是 `None`。
+fn parts(text: &str) -> Option<[&str; 3]> {
+    let (before, rest) = text.split_once("<1>")?;
+    let (marked, after) = rest.split_once("</1>")?;
+    Some([before, marked, after])
+}
+
+fn visible(text: &str) -> String {
+    parts(text).map_or(text.into(), |parts| parts.concat())
+}
+
+/// 替純文字補上標記：前一半、後一半。真的元件照原文各段的字數，這裡只要看得出有補。
+fn restyle(text: &str) -> Option<String> {
+    let letters: Vec<char> = text.trim().chars().collect();
+    let (before, after) = letters.split_at(letters.len() / 2);
+    (!before.is_empty() && !text.contains('<'))
+        .then(|| format!("{}<1>{}</1>", String::from_iter(before), String::from_iter(after)))
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -111,14 +165,22 @@ pub struct World {
     pub batches: Vec<u64>,
     /// 還原換好了譯文、成品還沒換上時，是那份快照的批次。
     pub restored: Option<Vec<u64>>,
+    /// 有沒有顏色資料；舊版建立的工作區沒有。
+    #[serde(default)]
+    pub colored: bool,
     token: String,
     restores: u32,
 }
 
 impl World {
-    pub fn new(map_name: &str, form: &str, texts: usize) -> Self {
+    /// `styles` 是 `ready` 或 `missing` 時，多一個有兩種樣式的名稱；`missing` 像舊版建立的工作區。
+    pub fn new(map_name: &str, form: &str, texts: usize, styles: Option<&str>) -> Self {
         let names =
             NAMES.iter().enumerate().map(|(i, name)| Entry::new(format!("n{i}"), "name", "物品名稱", (*name).into()));
+        let styled = styles.map(|_| Entry {
+            markup: Some(STYLED.1.into()),
+            ..Entry::new("n9".into(), "name", "物品名稱", STYLED.0.into())
+        });
         let first = Entry::new("t0".into(), "text", "標題", format!("Welcome to {map_name}!"));
         let rest = (1..texts).map(|i| {
             let (place, text) = match TEXTS.get(i - 1) {
@@ -131,11 +193,12 @@ impl World {
             map_name: map_name.into(),
             form: form.into(),
             revision: 1,
-            entries: names.chain([first]).chain(rest).collect(),
+            entries: names.chain(styled).chain([first]).chain(rest).collect(),
             snapshots: Vec::new(),
             built: None,
             batches: ALL.to_vec(),
             restored: None,
+            colored: styles != Some("missing"),
             token: format!("{:08x}", map_name.bytes().fold(7u32, |n, b| n.wrapping_mul(31).wrapping_add(b.into()))),
             restores: 0,
         }
@@ -189,11 +252,11 @@ impl World {
         }
     }
 
-    pub fn progress(&self, workspace: &str) -> Value {
+    pub fn progress(&self, workspace: &str, ui: bool) -> Value {
         let [pending, translated, person, failed, skipped] =
             ["pending", "translated", "person", "failed", "skip"].map(|status| self.count(status));
         let names = self.entries.iter().filter(|e| e.is_name());
-        json!({
+        let mut answer = json!({
             "workspace": workspace, "stage": self.stage(), "revision": self.revision,
             "counts": {
                 "total": pending + translated + person + failed, "pending": pending, "translated": translated,
@@ -202,7 +265,11 @@ impl World {
             "person": person,
             "names": {"total": names.clone().count(), "confirmed": names.filter(|e| e.confirmed).count()},
             "unfinished_restore": self.restored.as_ref().map(|batches| json!({"batches": batches})),
-        })
+        });
+        if ui {
+            answer["styles"] = if self.colored { "ready" } else { "missing" }.into();
+        }
+        answer
     }
 
     /// 確認過的譯名中，`source` 用到的。
@@ -210,7 +277,7 @@ impl World {
         let decided = self.entries.iter().filter(|e| e.is_name() && e.confirmed);
         decided
             .filter(|e| e.source != source && source.contains(&e.source))
-            .filter_map(|e| Some((e.source.clone(), e.translation.clone()?)))
+            .filter_map(|e| Some((e.source.clone(), e.target()?)))
             .collect()
     }
 
@@ -229,7 +296,7 @@ impl World {
             .map(|e| {
                 let names: Vec<_> =
                     self.names_in(&e.source).iter().map(|(s, t)| json!({"source": s, "target": t})).collect();
-                json!({"id": e.id, "kind": e.kind, "where": e.place, "text": e.source, "names": names})
+                json!({"id": e.id, "kind": e.kind, "where": e.place, "text": e.markup.as_ref().unwrap_or(&e.source), "names": names})
             })
             .collect();
         let batch = (!items.is_empty()).then(|| format!("{}.{}.{}", self.token, self.restores, self.revision));
@@ -240,15 +307,19 @@ impl World {
     }
 
     /// 人改的譯文不能用的原因。簡體字只認一個「们」，人可以確認保留。
-    fn refusal(&self, source: &str, text: &str, keep_simplified: bool) -> Option<String> {
-        self.problem(source, text, false).or_else(|| {
+    fn refusal(&self, entry: &Entry, text: &str, keep_simplified: bool) -> Option<String> {
+        self.problem(entry, text, false).or_else(|| {
             let found = text.contains('们') && !keep_simplified;
             found.then(|| "含有簡體字：们（確定沒有寫錯時，可以選擇保留）".into())
         })
     }
 
     /// 不能用的原因。
-    fn problem(&self, source: &str, text: &str, by_agent: bool) -> Option<String> {
+    fn problem(&self, entry: &Entry, text: &str, by_agent: bool) -> Option<String> {
+        let source = &entry.source;
+        if entry.markup.is_some() && parts(text).is_none() {
+            return Some("缺少標記 <1>".into());
+        }
         if source.contains("%s") && !text.contains("%s") {
             return Some("少了「%s」。請把它放回句子裡。".into());
         }
@@ -271,7 +342,7 @@ impl World {
                 rejected.push(json!({"id": id, "reason": "使用者已經決定這一筆，不能覆蓋", "left": 0}));
                 continue;
             }
-            let problem = self.problem(&self.entries[at].source, text, true);
+            let problem = self.problem(&self.entries[at], text, true);
             let entry = &mut self.entries[at];
             if let Some(reason) = problem {
                 entry.rejected += 1;
@@ -298,23 +369,31 @@ impl World {
         let at = self.find(id)?;
         let entry = &self.entries[at];
         if entry.version.to_string() != base {
-            return Ok(json!({"conflict": true, "mine": text, "theirs": entry.translation, "item": entry.view()}));
+            return Ok(
+                json!({"conflict": true, "mine": text, "theirs": entry.translation, "item": entry.view(self.colored)}),
+            );
         }
-        if let Some(problem) = self.refusal(&entry.source, text, keep_simplified) {
+        let restyled = entry.markup.as_ref().and_then(|_| restyle(text));
+        let text = restyled.as_deref().unwrap_or(text);
+        if let Some(problem) = self.refusal(entry, text, keep_simplified) {
             return Err(format!("譯文沒有儲存：{problem}"));
         }
-        let old = entry.translation.clone();
+        let old = entry.target();
         self.entries[at].accept(text, "person");
         if self.entries[at].is_name() {
             self.rename(at, old);
         }
         self.revision += 1;
-        Ok(json!({"item": self.entries[at].view()}))
+        let mut answer = json!({"item": self.entries[at].view(self.colored)});
+        if restyled.is_some() {
+            answer["restyled"] = true.into();
+        }
+        Ok(answer)
     }
 
     /// 名稱改了：Agent 翻的句子退回待翻，人改過的標成待確認。
     fn rename(&mut self, at: usize, old: Option<String>) {
-        let (source, new) = (self.entries[at].source.clone(), self.entries[at].translation.clone());
+        let (source, new) = (self.entries[at].source.clone(), self.entries[at].target());
         let Some(old) = old.filter(|old| Some(old) != new.as_ref()) else { return };
         for entry in self.entries.iter_mut().filter(|e| !e.is_name() && e.source.contains(&source)) {
             if !entry.translation.as_deref().unwrap_or("").contains(&old) {
@@ -347,7 +426,7 @@ impl World {
                     entry.status = "skip".into();
                     entry.by = Some("person".into());
                     entry.confirmed = true;
-                    entry.translation = entry.is_name().then(|| entry.source.clone());
+                    entry.translation = entry.is_name().then(|| entry.markup.as_ref().unwrap_or(&entry.source).clone());
                     entry.reason = Some("由你決定不翻譯".into());
                 }
                 "separate" | "join" if !entry.is_name() => return Err("只有名稱可以標成例外".into()),
@@ -435,7 +514,7 @@ impl World {
                 continue;
             }
             let keep = keep_simplified.iter().any(|kept| kept == id);
-            if let Some(reason) = self.refusal(&self.entries[at].source, after, keep) {
+            if let Some(reason) = self.refusal(&self.entries[at], after, keep) {
                 skipped.push(json!({"sheet": "譯文", "row": row + 1, "id": id, "reason": reason}));
                 continue;
             }

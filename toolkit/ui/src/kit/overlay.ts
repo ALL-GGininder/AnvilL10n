@@ -68,17 +68,23 @@ export interface DialogOptions {
   wide?: boolean;
 }
 
+/** 換掉底部的按鈕。 */
+export function setActions(box: HTMLDialogElement, actions: HTMLElement[]): void {
+  const row = box.querySelector<HTMLElement>(".kit-actions")!;
+  row.replaceChildren(...actions);
+  row.style.setProperty("--count", String(actions.length));
+}
+
 /** 彈窗。開啟後焦點留在裡面，按 Esc 關閉。用回傳的 `close()` 關閉。 */
 export function dialog(options: DialogOptions): HTMLDialogElement {
   const title = text(options.title);
   title.id = newId("title");
-  const actions = el("div", { className: "kit-actions" }, ...options.actions);
-  actions.style.setProperty("--count", String(options.actions.length));
   const node = el("dialog", { className: "kit-dialog" },
     el("div", { className: `kit-dialog-box skin${options.wide ? " kit-wide" : ""}` },
       el("div", { className: "kit-row" }, ...(options.icon ? [options.icon] : []), title),
       el("div", { className: "kit-dialog-body" }, ...options.body.map((child) => content(child))),
-      actions));
+      el("div", { className: "kit-actions" })));
+  setActions(node, options.actions);
   node.setAttribute("aria-labelledby", title.id);
   node.addEventListener("close", () => {
     node.remove();

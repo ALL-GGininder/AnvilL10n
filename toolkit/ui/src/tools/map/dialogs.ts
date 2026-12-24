@@ -3,7 +3,7 @@ import { pickPath, showInFolder } from "../../api";
 import * as kit from "../../kit";
 import {
   Interrupted, type Built, type Checked, type Exported, type Job, type Leftover, type Problems, type Snapshot, type TextItem,
-  call, finish, isSimplified, reason, worded,
+  call, finish, hasMarks, isSimplified, reason, worded,
 } from "./component";
 
 /** 一次最多列幾項，其餘只說數量。 */
@@ -16,8 +16,8 @@ export function notice(title: string, ...body: kit.Child[]): void {
 
 export const failed = (title: string, error: unknown): void => notice(title, kit.message("error", reason(error)));
 
-/** 還沒存檔的譯文。 */
-export interface Unsaved { source: string; text: string }
+/** 還沒存檔的譯文。帶入原文後又改過時，`more` 是另外那一份。 */
+export interface Unsaved { source: string; text: string; more?: string }
 
 /** 只能用在目前這張地圖的彈窗，和裡面還沒存檔的譯文。 */
 const bound = new Map<HTMLDialogElement, () => Unsaved | null>();
@@ -40,10 +40,11 @@ export function closeDialogs(): Unsaved[] {
 }
 
 /** 離開了這張地圖，這一筆不能存。把打好的字留給使用者複製。 */
-export function movedDialog(map: string, { source, text }: Unsaved): void {
+export function movedDialog(map: string, { source, text, more }: Unsaved): void {
+  const copyable = (label: string, value: string) => kit.scrollArea(label, kit.textArea(value, () => {}, { label, font: "system", readOnly: true, rows: 3 }));
   notice("這一筆還沒有存檔", kit.message("warning", `地圖換成了別張，或剛才重新載入，所以沒有寫入。請先複製，回到「${map}」後再貼上。`),
     kit.text(`原文：${source}`, "soft", { wrap: true }),
-    kit.scrollArea("你的譯文", kit.textArea(text, () => {}, { label: "你的譯文", font: "system", readOnly: true, rows: 3 })));
+    copyable("你的譯文", text), ...(more === undefined ? [] : [copyable("從原文改的譯文", more)]));
 }
 
 export function ask(title: string, detail: string, action: string, onYes: () => void): void {
@@ -130,17 +131,69 @@ export function conflictDialog(mine: string, theirs: string | null, item: TextIt
   }, () => ({ source: item.text, text: mine }));
 }
 
-/** 沒有存檔時留著使用者打的字，改好再存。因為簡體字被退回時，可以確認用字正確，照樣存檔（`keep`）。 */
-export function rejectedDialog(why: string, source: string, text: string, onSave: (text: string, keep: boolean) => void): void {
+/** 存檔的結果。`why` 是被退回的原因；否則不必再改，`next` 是接著要做的事，例如開另一個彈窗；`kept` 是彈窗裡全部還沒存檔的字。 */
+export type Saved = { why: string } | { next?: (kept?: Unsaved) => void };
+
+/**
+ * 沒有存檔時留著使用者打的字，改好再存；再被退回時彈窗留著，只換掉原因。
+ * 因為簡體字被退回時，可以確認用字正確，照樣存檔（`keep`）。
+ */
+export function rejectedDialog(first: string, source: string, text: string, onSave: (text: string, keep: boolean) => Promise<Saved>,
+  spare = { other: source, isSource: false }): void {
   let typed = text;
-  const save = (label: string, keep: boolean, tone: kit.ButtonOptions["tone"] = "normal") =>
-    kit.button(label, () => { box.close(); onSave(typed, keep); }, { tone });
+  /** 原文和使用者打的字輪流顯示，兩份都留著，按錯了可以換回來。`other` 是沒有顯示的那一份。 */
+  let { other, isSource } = spare;
+  const kept = (): Unsaved => {
+    const [mine, changed] = isSource ? [other, typed] : [typed, other];
+    return { source, text: mine, ...(changed === source ? {} : { more: changed }) };
+  };
+  let saving = false;
+  const problem = kit.el("div", { role: "alert" });
+  const area = kit.textArea(text, (next) => { typed = next; }, { label: "譯文", font: "system", rows: 3 });
+  const save = async (keep: boolean) => {
+    saving = true;
+    lock();
+    const result = await onSave(typed, keep).catch((error): Saved => ({ why: reason(error) }));
+    saving = false;
+    if (!("why" in result)) {
+      box.close();
+      result.next?.(kept());
+      return;
+    }
+    // 存檔中按了 Esc：重新開啟，打好的字才不會不見。
+    if (!box.open) return rejectedDialog(result.why, source, typed, onSave, { other, isSource });
+    show(result.why);
+    lock();
+    area.input.focus();
+  };
+  const cancel = kit.button("放棄修改", () => box.close());
+  const keep = kit.button("用字沒錯，照樣存檔", () => save(true));
+  const ok = kit.button("存檔", () => save(false), { tone: "primary" });
+  const copyLabel = () => (isSource ? "換回我打的字" : "帶入原文");
+  const copy = kit.button(copyLabel(), () => {
+    [typed, other] = [other, typed];
+    isSource = !isSource;
+    kit.setText(copy.querySelector<HTMLElement>(".t")!, copyLabel());
+    area.setValue(typed);
+    area.input.focus();
+  });
+  const lock = () => {
+    for (const button of [cancel, keep, ok, copy]) button.disabled = saving;
+    area.input.readOnly = saving;
+  };
+  const actionsFor = (why: string) => [cancel, ...(isSimplified(why) ? [keep] : []), ok];
+  const show = (why: string) => {
+    problem.replaceChildren(kit.message("error", why));
+    kit.setActions(box, actionsFor(why));
+  };
   const box: HTMLDialogElement = mapDialog({
     title: "譯文還沒有存檔", wide: true,
-    body: [kit.message("error", why), kit.text(`原文：${source}`, "soft", { wrap: true }),
-      kit.scrollArea("譯文", kit.textArea(text, (next) => { typed = next; }, { label: "譯文", font: "system", rows: 3 }))],
-    actions: [kit.button("放棄修改", () => box.close()), ...(isSimplified(why) ? [save("用字沒錯，照樣存檔", true)] : []), save("存檔", false, "primary")],
-  }, () => ({ source, text: typed }));
+    body: [problem, kit.text(`原文：${source}`, "soft", { wrap: true }), kit.scrollArea("譯文", area),
+      ...(hasMarks(source) ? [kit.row(kit.text("<1>…</1> 裡是另一種樣式的字，<2/> 是圖示等不能翻的內容，每個都要保留。", "muted", { wrap: true }), kit.spacer(), copy)] : [])],
+    actions: [],
+    // 存檔中換了地圖時，由存檔的結果說明，才不會說兩次。
+  }, () => (saving ? null : kept()));
+  show(first);
 }
 
 // ---------- 建立、匯出、還原 ----------

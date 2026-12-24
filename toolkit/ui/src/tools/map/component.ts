@@ -1,5 +1,6 @@
 // 元件工具的型別與呼叫（docs/介面規格.md 第 3 節）。畫面不直接呼叫 invoke。
 import { type ComponentError, type ErrorCode, callComponent } from "../../api";
+import type { TipText } from "../../kit";
 
 export type Stage = "names" | "waiting_for_person" | "text" | "done";
 export type Filter = "all" | "pending" | "person" | "failed" | "translated" | "skipped";
@@ -17,9 +18,14 @@ export interface Progress {
    * 還原的工作正在執行時也會有。
    */
   unfinished_restore: { batches: number[] | null } | null;
+  /** `missing`：舊的工作區還沒有顏色資料，用 `add_styles` 補上。 */
+  styles: "ready" | "missing";
 }
 
-export interface TextItem {
+/** 有顏色的原文與譯文；沒有樣式、譯文的標記不合格，或還沒有顏色資料時是 `null`。 */
+interface Spans { text_spans: TipText[] | null; translation_spans: TipText[] | null }
+
+export interface TextItem extends Spans {
   id: string;
   kind: "name" | "text";
   where: string;
@@ -35,7 +41,18 @@ export interface TextItem {
   version: string;
 }
 
-export interface NameItem { id: string; source: string; target: string | null; confirmed: boolean; places: number; separate: boolean; version: string }
+export interface NameItem extends Spans {
+  id: string;
+  source: string;
+  target: string | null;
+  /** 帶標記的原文與譯文；原文沒有標記時都是 `null`。 */
+  markup: string | null;
+  marked: string | null;
+  confirmed: boolean;
+  places: number;
+  separate: boolean;
+  version: string;
+}
 
 export interface Workspace {
   name: string;
@@ -51,7 +68,8 @@ export interface Workspace {
   problem: string | null;
 }
 
-export type Edited = { item: TextItem } | { conflict: true; mine: string; theirs: string | null; item: TextItem };
+/** `restyled`：打的是沒有標記的字，樣式已自動分配。 */
+export type Edited = { item: TextItem; restyled?: boolean } | { conflict: true; mine: string; theirs: string | null; item: TextItem };
 export interface Problems { errors: string[]; warnings: string[] }
 /** 會留在地圖裡的英文。 */
 export interface Leftover { file: string; where: string; text: string; reason?: string | null }
@@ -82,6 +100,8 @@ interface Tools {
   list_texts: [{ filter?: Filter; kind?: "name" | "text"; query?: string; offset?: number; limit?: number }, { total: number; revision: number; items: TextItem[] }];
   list_names: [{ offset?: number; limit?: number; query?: string }, { total: number; items: NameItem[] }];
   edit_text: [{ id: string; translation: string; base_version: string; keep_simplified?: boolean } & Target, Edited];
+  /** 補上顏色資料，不會改變譯文。 */
+  add_styles: [Target, Job<{ styles: number }>];
   set_status: [{ ids: string[]; action: Action } & Target, { changed: number }];
   confirm_names: [{ ids?: string[]; all?: boolean } & Target, { confirmed: number; stage: Stage }];
   /** 省略 `batches` 是全部；上次還原沒做完時，是那份紀錄當時選的。 */
@@ -97,7 +117,7 @@ interface Tools {
   job_status: [{ job: string }, JobView];
 }
 
-const WRITES: ReadonlySet<keyof Tools> = new Set(["edit_text", "set_status", "confirm_names", "build", "export", "restore", "export_table", "import_table"]);
+const WRITES: ReadonlySet<keyof Tools> = new Set(["edit_text", "add_styles", "set_status", "confirm_names", "build", "export", "restore", "export_table", "import_table"]);
 /** 有 `workspace` 參數，由元件核對是哪一張地圖。 */
 export const isWrite = (tool: keyof Tools): boolean => WRITES.has(tool);
 
@@ -117,6 +137,9 @@ export const worded = (text: string): string => text.replace("請回傳 SKIP", "
 
 /** 因為簡體字被退回；人確認用字正確後可以保留（介面規格 3.2）。 */
 export const isSimplified = (reason: string): boolean => reason.includes("含有簡體字：");
+
+/** 文字裡有 `<1>…</1>`、`<2/>` 這類標記。 */
+export const hasMarks = (text: string): boolean => /(?<!\\)<\d+\/?>/.test(text);
 
 /** 錯誤的說明文字。 */
 export const reason = (error: unknown): string =>

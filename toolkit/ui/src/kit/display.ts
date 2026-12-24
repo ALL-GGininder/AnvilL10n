@@ -1,5 +1,5 @@
 // 顯示用的元件：圖示、訊息、進度、說明框、附魔列、物品格、選色器、拖放。
-import { el, text } from "./base";
+import { type Tone, el, text } from "./base";
 import { textField } from "./controls";
 import { popup } from "./overlay";
 
@@ -85,14 +85,33 @@ const COLOR_NAMES: Record<string, string> = {
 const HEX = /^#[0-9a-f]{6}$/i;
 
 /** 顏色名稱或 `#RRGGBB` → `#RRGGBB`；看不懂的回 `undefined`。 */
-export const colorValue = (color: string): string | undefined => COLORS[color] ?? (HEX.test(color) ? color.toUpperCase() : undefined);
+export const colorValue = (color: string): string | undefined => (Object.hasOwn(COLORS, color) ? COLORS[color] : HEX.test(color) ? color.toUpperCase() : undefined);
+
+/** 套用顏色與粗斜體。沒有指定或看不懂的顏色維持原樣。 */
+function styled(node: HTMLElement, part: TipText): HTMLElement {
+  const color = part.color && colorValue(part.color);
+  if (color) node.style.setProperty("--c", color);
+  for (const style of ["bold", "italic", "underlined", "strikethrough"] as const) node.classList.toggle(`kit-${style}`, part[style] ?? false);
+  return node;
+}
 
 /** 一行說明框文字，照遊戲的字型、陰影與粗斜體畫。 */
 export function tipLine(parts: TipText[]): HTMLElement {
-  return el("div", { className: "kit-tip-line" }, ...parts.map((part) => {
-    const node = text(part.text);
-    node.style.setProperty("--c", colorValue(part.color ?? "white") ?? "#FFFFFF");
-    for (const style of ["bold", "italic", "underlined", "strikethrough"] as const) node.classList.toggle(`kit-${style}`, part[style] ?? false);
+  return el("div", { className: "kit-tip-line" }, ...parts.map((part) => styled(text(part.text), { color: "white", ...part })));
+}
+
+/** 在深色的表格上看不清楚、墊淺色的底比較清楚的顏色，例如黑、深紅、藍。 */
+const isDark = (color: string): boolean => {
+  const [r, g, b] = [1, 3, 5].map((at) => (Number.parseInt(color.slice(at, at + 2), 16) / 255) ** 2.2);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.2;
+};
+
+/** 會換行的彩色文字。沒有指定顏色的部分用 `tone`；太暗的顏色墊上淺色的底。 */
+export function styledText(parts: TipText[], tone: Tone = "normal"): HTMLElement {
+  return el("span", { className: "kit-styled" }, ...parts.map((part) => {
+    const node = styled(text(part.text, tone, { wrap: true }), part);
+    const color = part.color && colorValue(part.color);
+    node.classList.toggle("kit-dark", Boolean(color) && isDark(color!));
     return node;
   }));
 }
@@ -265,7 +284,7 @@ export function colorButton(
       draw();
       onChange(color);
     });
-    const box = el("div", { className: "kit-menu skin", role: "dialog", ariaLabel: label }, picker, ...more());
+    const box = el("div", { className: "kit-menu skin", role: "dialog", ariaLabel: label }, el("div", { className: "kit-menu-body" }, picker, ...more()));
     close = popup(node, box, () => {
       close = null;
       node.ariaExpanded = "false";

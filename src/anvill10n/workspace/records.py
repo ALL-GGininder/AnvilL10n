@@ -43,6 +43,10 @@ PLAYER_NAME = "player_name"
 HIDDEN_TEXTS = "l10n/hidden.json"
 SHOWN_AGAIN = ("status", "reason", "raw_text_joined", "markup", "placeholders")
 
+# 每一筆的顏色與粗斜體，只用來顯示：uid → {標記編號或 base → 樣式}，沒有樣式的不列。
+# 不放進 Record：舊版的元件讀到不認得的欄位會說檔案已損壞，使用者就不能裝回舊版
+STYLES = "l10n/styles.json"
+
 # by：譯文由誰決定
 PERSON = "person"
 AGENT = "agent"
@@ -133,6 +137,22 @@ def load_hidden(workspace: Path) -> dict[str, dict]:
         return json.loads(read_shared(path)) if path.exists() else {}
     except ValueError as error:
         raise damaged(HIDDEN_TEXTS, error) from None
+
+
+def save_styles(workspace: Path, styles: dict[str, dict]) -> None:
+    write_atomic(workspace / STYLES, f"{json.dumps(styles, indent=0, sort_keys=True)}\n".encode())
+
+
+def load_styles(workspace: Path) -> dict[str, dict] | None:
+    """沒有（舊版建立的工作區）或損壞時是 None；它完全由原圖得到，可以重新產生。"""
+    try:
+        styles = json.loads(read_shared(workspace / STYLES))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(styles, dict) or not all(isinstance(looks, dict) for looks in styles.values()):
+        return None
+    is_whole = all(isinstance(look, dict) for looks in styles.values() for look in looks.values())
+    return styles if is_whole else None
 
 
 def show(record: Record, content: dict) -> None:

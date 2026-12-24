@@ -81,6 +81,7 @@ impl Package {
     /// | `silent` | 啟動後不回應 |
     /// | `ignore_close` | stdin 關閉後不結束 |
     /// | `texts` | 每張匯入的地圖有幾筆文字（預設 6） |
+    /// | `styles` | `"ready"` 或 `"missing"`：匯入的地圖多一個有兩種樣式的名稱；`missing` 時還沒有顏色資料 |
     /// | `job_ms` | 背景工作每一步停多久（預設 150 毫秒） |
     /// | `block_restore` | 還原時換好譯文就失敗，像成品被遊戲占用 |
     /// | `exec` | 改為執行這個指令（陣列），用來接真的 `python -m anvill10n` |

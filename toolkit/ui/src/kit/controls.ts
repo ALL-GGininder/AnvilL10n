@@ -375,7 +375,8 @@ export function dropdown<T extends string>(
   let list = options;
   let current = value;
   let at = 0;
-  let menu: HTMLElement | null = null;
+  /** 打開時的選項清單；外框是另一層，才不會跟著捲動。 */
+  let items: HTMLElement | null = null;
   let close = () => {};
   let typed = "";
   let typedAt = 0;
@@ -383,12 +384,12 @@ export function dropdown<T extends string>(
   const draw = () => setText(caption, prefix + (list.find((o) => o.value === current)?.label ?? ""));
   const mark = (index: number) => {
     at = index;
-    [...menu!.children].forEach((row, i) => {
+    [...items!.children].forEach((row, i) => {
       row.classList.toggle("kit-on", i === index);
       row.ariaSelected = String(list[i].value === current);
     });
-    menu!.children[index]?.scrollIntoView({ block: "nearest" });
-    node.setAttribute("aria-activedescendant", menu!.children[index]?.id ?? "");
+    items!.children[index]?.scrollIntoView({ block: "nearest" });
+    node.setAttribute("aria-activedescendant", items!.children[index]?.id ?? "");
   };
   const pick = (index: number) => {
     close();
@@ -399,32 +400,33 @@ export function dropdown<T extends string>(
     onChange(next);
   };
   const open = () => {
-    menu = el("div", { className: "kit-menu skin", role: "listbox", id: newId("menu") }, ...list.map((option, index) => {
+    items = el("div", { className: "kit-menu-body", role: "listbox", id: newId("menu") }, ...list.map((option, index) => {
       const row = el("div", { className: "kit-option", role: "option", id: newId("option") },
         text(option.label), ...(option.note ? [text(option.note, option.noteTone ?? "muted")] : []));
       row.addEventListener("pointermove", () => { if (at !== index) mark(index); });
       row.addEventListener("click", () => pick(index));
       return row;
     }));
+    const menu = el("div", { className: "kit-menu skin" }, items);
     // 焦點留在按鈕上，否則按下選項時會先失去焦點。
     menu.addEventListener("pointerdown", (event) => event.preventDefault());
     close = popup(node, menu, () => {
-      menu = null;
+      items = null;
       node.ariaExpanded = "false";
       node.removeAttribute("aria-activedescendant");
     });
     node.ariaExpanded = "true";
-    node.setAttribute("aria-controls", menu.id);
+    node.setAttribute("aria-controls", items.id);
     mark(Math.max(0, list.findIndex((o) => o.value === current)));
   };
 
   const node = el("button", { type: "button", className: "kit-button kit-dropdown skin", ariaHasPopup: "listbox", ariaExpanded: "false" },
     caption, el("span", { className: "kit-arrow", ariaHidden: "true" }));
   node.setAttribute("role", "combobox");
-  node.addEventListener("click", () => (menu ? close() : open()));
+  node.addEventListener("click", () => (items ? close() : open()));
   node.addEventListener("blur", () => close());
   node.addEventListener("keydown", (event) => {
-    if (!menu) {
+    if (!items) {
       if (["ArrowDown", "ArrowUp"].includes(event.key)) {
         event.preventDefault();
         open();

@@ -28,6 +28,7 @@ from anvill10n.cli import main
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.common.files import remove, write_atomic
 from anvill10n.extract import GRAPH, extract
+from anvill10n.textcomp.model import flatten
 from anvill10n.translate import translate
 from anvill10n.translate.engines import FakeEngine
 from anvill10n.translate.names import version_of
@@ -395,6 +396,28 @@ def test_a_name_is_the_same_everywhere(workspace):
     assert set(places(workspace).values()) == {"月之幣"}
     term = Progress(workspace).terms["Moon Token"]
     assert (term.target, term.locked, term.count) == ("月之幣", True, 3)
+
+
+def test_a_plain_name_keeps_its_colors_in_the_map(tmp_path):
+    """介面上打純文字；成品裡每一段的顏色和原圖相同，沒有多出標記或反斜線。"""
+    chest = (
+        '{id:"minecraft:chest",x:1,y:1,z:1,Items:[{Slot:0b,id:"minecraft:bell",count:1,components:{"minecraft:custom_name":'
+        '[{text:"\ue001 "},{text:"Harbor ",color:"gold",bold:1b},{text:"Bell",color:"#12AB34"}]}}]}'
+    )
+    path = prepared(tmp_path, blocks=[chest])
+    [record] = [r for r in records.load(path) if "Harbor" in r.raw_text_joined]
+    result = Progress(path).edit(record.uid, "港灣之鐘", version_of(record))
+    assert result["restyled"] and result["item"]["translation_spans"] == [
+        {"text": "{icon} "}, {"text": "港灣", "color": "gold", "bold": True}, {"text": "之鐘", "color": "#12AB34"},
+    ]  # fmt: skip
+    rebuild(path)
+    final = gapmap.read_world(export(path, tmp_path / "out"))
+    [chest] = [b for chunk in final["region/r.0.0.mca"] for b in chunk["block_entities"] if b["id"] == "minecraft:chest"]
+    # NBT 的清單只能放同一種值，所以混用時文字會包成 {"": 文字}
+    name = [part.get("", part) for part in chest["Items"][0]["components"]["minecraft:custom_name"]]
+    segments = [segment for segment in flatten(name) if segment.text]
+    shown = [(segment.text, segment.style.get("color"), bool(segment.style.get("bold"))) for segment in segments]
+    assert shown == [("\ue001", None, False), (" ", None, False), ("港灣", "gold", True), ("之鐘", "#12AB34", False)]
 
 
 def test_agent_names_are_kept_in_the_table(workspace):

@@ -58,6 +58,7 @@ class ExtractResult:
     pairs: dict[str, list[dict]] = field(default_factory=dict)  # 要成對改寫的名稱 → 比對條件的位置
     hidden: dict[str, dict] = field(default_factory=dict)  # 因為玩家名稱遮住的文字，見 records.HIDDEN_TEXTS
     players: list[str] = field(default_factory=list)  # 找到的玩家名稱
+    styles: dict[str, dict] = field(default_factory=dict)  # 顏色與粗斜體，見 records.STYLES
 
 
 # 遊戲存的區塊很少超過 8 MB；很多個這麼大的，多半是壓縮炸彈，讀完要好幾分鐘
@@ -81,6 +82,7 @@ class Extractor:
         self.references = ReferenceGraph(self.profile.text_format)
         self.players = Players()
         self.sources: dict[str, tuple[str, object]] = {}  # 名稱類紀錄的 uid →（語法, 原文）
+        self.styles: dict[str, dict] = {}
         self.lang_keys = self._lang_keys()
         self.wholes: dict[str, str] = {}  # 有一部分用翻譯鍵寫成的文字：uid → 完整的內容
         self.named_by_key: set[str] = set()  # 名稱是翻譯鍵，而且語言檔有這個鍵：由語言檔翻譯，地圖裡的不會改
@@ -119,6 +121,7 @@ class Extractor:
         result.pairs = dict(sorted(self.references.pairs.items()))
         # 同一行有兩段都無法解析時，會記到同一個位置；留一筆就夠
         result.records = list({record.uid: record for record in reversed(result.records)}.values())[::-1]
+        result.styles = {record.uid: self.styles[record.uid] for record in result.records if record.uid in self.styles}
         return result
 
     def _can_swap(self, record: Record) -> bool:

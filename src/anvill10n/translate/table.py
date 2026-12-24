@@ -13,7 +13,7 @@ import zipfile
 import zlib
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
@@ -28,6 +28,7 @@ from anvill10n.translate import guardrail
 from anvill10n.translate.names import Entry
 from anvill10n.translate.progress import Progress
 from anvill10n.translate.reading import DONE, TEXT
+from anvill10n.translate.styling import restyle
 from anvill10n.workspace import FORMAT, MANIFEST, records
 
 NAMES, TEXTS = "名稱", "其他文字"  # 工作表
@@ -211,8 +212,8 @@ def import_table(progress: Progress, path: Path, apply: bool, keep_simplified: C
 
     keep_simplified 是人看過退回的原因之後，確認要保留像簡體字的寫法的編號。
     """
-    lines = _read(path)
     entries = {record.uid: entry for entry in progress.entries() for record in entry.records}
+    lines = _read(path)
     before = {entry.main.uid: _target(entry) for entry in entries.values()}
     skipped: list[dict] = []
     changed: dict[str, list[Line]] = defaultdict(list)  # 代表的編號 → 改了它的列
@@ -226,6 +227,10 @@ def import_table(progress: Progress, path: Path, apply: bool, keep_simplified: C
         code = line.code if line.code.startswith(f"{progress.state.id}:") else ""
         if entry and times[line.id] == 1 and not line.problem and code == _check_code(progress, line.id, line.target):
             continue  # 匯出之後沒有動過
+        if entry and line.target.strip() != SKIP and (markup := restyle(progress.by_uid[line.id], line.target, progress.styles)):
+            line = replace(line, target=_plain(_escape(markup)))
+            if times[line.id] == 1 and not line.problem and line.target == shown:
+                continue  # 補上標記之後和現在相同，例如同一份表格再匯入一次
         if reason := _refusal(progress, line, times[line.id], entry, shown):
             skipped.append(line.skipped(reason))
         elif line.target.strip():

@@ -8,7 +8,7 @@ from pydantic import Field
 from anvill10n import workspace as workspaces
 from anvill10n.build import REPORT, BuildResult, Report, build, not_built, patch, restore, snapshots, validate
 from anvill10n.common.errors import WorkspaceError
-from anvill10n.extract import extract
+from anvill10n.extract import extract, extract_styles
 from anvill10n.serve.service import WAIT, Job, Service
 from anvill10n.translate import table
 from anvill10n.translate.progress import Progress
@@ -82,6 +82,17 @@ def add_ui_tools(tool, service: Service) -> None:
         return service.start(work)
 
     @tool
+    def add_styles(workspace: Expected = None) -> dict[str, Any]:
+        """替舊版建立的地圖補上顏色（progress 的 styles 是 missing 時）。只重新讀取原始地圖，不改變譯文。"""
+        path = service.selected(workspace)
+
+        def work(job: Job) -> dict:
+            job.report("讀取原始地圖的顏色", 20)
+            return {"styles": extract_styles(path)}
+
+        return service.start(work)
+
+    @tool
     def list_texts(
         filter: Literal["all", "pending", "person", "failed", "translated", "skipped"] = "all",
         kind: Literal["name", "text"] | None = None,
@@ -98,7 +109,8 @@ def add_ui_tools(tool, service: Service) -> None:
     ) -> dict[str, Any]:
         """使用者修改一筆譯文；base_version 是看到的那一筆的 version。
 
-        因為簡體字被退回，而使用者確認用字正確時，keep_simplified 填 true 再存一次。
+        名稱有好幾種樣式時可以只給純文字，標記會照原文補上，並回傳 restyled。因為簡體字被退回，而使用者
+        確認用字正確時，keep_simplified 填 true 再存一次。
         """
         return service.change(lambda current: current.edit(id, translation, base_version, keep_simplified), workspace)
 

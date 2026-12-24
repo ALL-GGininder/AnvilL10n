@@ -185,6 +185,8 @@ class Source:
                 status=records.SKIP if reason else records.PENDING, reason=reason,
             )  # fmt: skip
             found.append(record)
+            if unit.looks:
+                self.extractor.styles[record.uid] = unit.looks
             if unit.whole and not is_name and unit.owner in COMPARABLE | NAME_KINDS:
                 self.extractor.wholes[record.uid] = unit.whole
             if (index == 0 or (is_name and is_outer)) and record.kind in PAIR_KINDS and form in PAIR_FORMS:

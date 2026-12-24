@@ -452,15 +452,89 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
   });
 });
 
+/** 另開一個視窗，用照 `options` 出錯的假元件。 */
+const open = async (name: string, ...options: string[]) => {
+  const home = join(files, `home ${name}`);
+  cpSync(pack(`元件 ${name}`, "1.0.0", ...options), join(home, "components/anvill10n/1.0.0"), { recursive: true });
+  const app = await openApp(exe, { ANVILKIT_HOME: home, ANVILKIT_MINECRAFT: minecraft }, home);
+  return { home, app, screen: await Screen.open(app) };
+};
+
+/** 匯入一張自編的地圖，等表格出現。 */
+const bring = async (screen: Screen, path: string, title: string) => {
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, "自編的假地圖");
+  screen.picks = [path];
+  await screen.click("選擇壓縮檔（zip）");
+  await screen.click("匯入");
+  await screen.wait(title, `document.querySelector("#panel-map .kit-list")?.textContent.includes(${JSON.stringify(`Welcome to ${title}!`)})`);
+};
+
+describe.each(STYLES)("有顏色的名稱，%s 風格（%s）", (theme) => {
+  useStyle(theme, "顏色");
+
+  test("看得到顏色；打純文字也存得進去，存不了時同一個彈窗說明原因", async () => {
+    const { app, screen } = await open("顏色", 'styles="missing"');
+    /** 這一列原文和譯文有樣式的每一段：文字與實際畫出來的顏色。 */
+    const colors = () => app.page.eval<[string, string][][]>(`(() => {
+      const row = [...document.querySelectorAll("#panel-map .kit-list .kit-tr")].find((r) => r.children[1]?.textContent === "Harbor Bell");
+      return [1, 2].map((at) => [...row.children[at].querySelectorAll(".kit-styled .t")].map((t) => [t.textContent, getComputedStyle(t).color]));
+    })()`);
+    const [GOLD, WHITE] = ["rgb(255, 170, 0)", "rgb(255, 255, 255)"];
+    try {
+      await bring(screen, join(files, "Bell Town.zip"), "Bell Town");
+      await screen.click("名稱");
+      await screen.shows("這張地圖還沒有顏色資料");
+      await screen.shot("colors-missing");
+      expect(await colors()).toEqual([[], []]);
+      await screen.click("補上顏色");
+      await screen.shows("顏色已補上");
+      await screen.gone("這張地圖還沒有顏色資料");
+      await screen.wait("原文的顏色", `document.querySelector("#panel-map .kit-styled") !== null`);
+      const [[before, bell]] = await colors();
+      expect([before[0], bell]).toEqual(["Harbor ", ["Bell", GOLD]]);
+      expect(before[1]).not.toBe(GOLD);
+
+      // 編輯時原文改顯示標記，知道哪一段有顏色。
+      await screen.edit("Harbor Bell");
+      await screen.shows("Harbor <1>Bell</1>");
+      await screen.shot("colors-editing");
+      await app.page.type("港灣之鐘");
+      await app.page.key("Enter");
+      await screen.shows("樣式已自動分配");
+      await screen.wait("譯文的顏色", `document.querySelectorAll("#panel-map .kit-styled").length === 2`);
+      expect((await colors())[1]).toEqual([["港灣", WHITE], ["之鐘", GOLD]]);
+      await screen.shot("colors");
+
+      // 字太少，不知道怎麼分：說明原因，改好之後在同一個彈窗存檔。
+      await screen.edit("Harbor Bell");
+      expect(await app.page.eval("document.activeElement.value")).toBe("港灣<1>之鐘</1>");
+      await app.page.type("鐘");
+      await app.page.key("Enter");
+      await screen.shows("缺少標記 <1>");
+      await screen.shot("colors-refused");
+      await app.page.eval(`document.querySelector("dialog").dataset.same = "yes"`);
+      await screen.click("帶入原文");
+      expect(await app.page.eval(`document.querySelector("dialog textarea").value`)).toBe("Harbor <1>Bell</1>");
+      await app.page.eval(`document.querySelector("dialog textarea").select()`);
+      await app.page.type("们");
+      await screen.click("存檔");
+      await screen.wait("存檔的結果", `document.querySelector("dialog textarea")?.readOnly === false`);
+      expect(await app.page.eval(`document.querySelector("dialog").dataset.same`)).toBe("yes");
+      await app.page.eval(`document.querySelector("dialog textarea").select()`);
+      await app.page.type("<1>老</1>鐘");
+      await screen.click("存檔");
+      await screen.wait("彈窗關閉", `document.querySelector("dialog") === null`);
+      await expect.poll(async () => (await colors())[1]).toEqual([["老", GOLD], ["鐘", WHITE]]);
+      expect(app.page.errors).toEqual([]);
+    } finally {
+      await app.stop();
+    }
+  });
+});
+
 describe.each(STYLES)("元件有問題，%s 風格（%s）", (theme) => {
   useStyle(theme, "問題");
-  const open = async (name: string, ...options: string[]) => {
-    const home = join(files, `home ${name}`);
-    cpSync(pack(`元件 ${name}`, "1.0.0", ...options), join(home, "components/anvill10n/1.0.0"), { recursive: true });
-    const app = await openApp(exe, { ANVILKIT_HOME: home, ANVILKIT_MINECRAFT: minecraft }, home);
-    return { home, app, screen: await Screen.open(app) };
-  };
-
   test.each([
     ["協定不合", "protocol=2", "需要協定 1，元件用的是 2"],
     ["不能啟動", 'crash_on_start="缺少程式庫 demo.dll"', "缺少程式庫 demo.dll"],
@@ -502,16 +576,6 @@ describe.each(STYLES)("元件有問題，%s 風格（%s）", (theme) => {
       await app.stop();
     }
   });
-
-  /** 匯入一張自編的地圖，等表格出現。 */
-  const bring = async (screen: Screen, path: string, title: string) => {
-    mkdirSync(join(path, ".."), { recursive: true });
-    writeFileSync(path, "自編的假地圖");
-    screen.picks = [path];
-    await screen.click("選擇壓縮檔（zip）");
-    await screen.click("匯入");
-    await screen.wait(title, `document.querySelector("#panel-map .kit-list")?.textContent.includes(${JSON.stringify(`Welcome to ${title}!`)})`);
-  };
 
   test("元件一直沒有回應：10 秒內關得掉，測試連線說明真正的原因", async () => {
     const { app, screen } = await open("沒回應", "silent=true");

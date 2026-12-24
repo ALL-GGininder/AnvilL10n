@@ -363,6 +363,32 @@ def test_names_have_to_be_finished_first(make):
     assert export_table(Progress(path), file) == {"rows": 4, "too_long": [], "names_only": False}
 
 
+def test_plain_names_get_the_styles_of_the_original(make):
+    """表格裡不寫標記也套得上去；同一份再匯入一次，沒有東西要改。"""
+    bell = [{"text": "Harbor "}, {"text": "Bell", "color": "gold"}]
+    path = make(record(bell, "entity_name"))
+    assert [r.markup for r in records.load(path)] == ["Harbor <1>Bell</1>"]
+    file = edited(path, {"Harbor <1>Bell</1>": "港灣之鐘"}, NAMES)
+    assert [item["after"] for item in apply(path, file)["changes"]] == ["港灣<1>之鐘</1>"]
+    before = state(path)
+    for table in (file, exported(path)):
+        assert apply(path, table) == {"changes": [], "skipped": [], "notices": [], "applied": True}
+    assert state(path) == before
+
+
+def test_a_refused_plain_name_is_not_an_edit(make):
+    """Agent 交的純文字被退回後匯出；沒有動過的列不能因為補得上標記就當成使用者改的。"""
+    bell = [{"text": "Harbor "}, {"text": "Bell", "color": "gold"}]
+    path = make(record(bell, "entity_name", status="guard_failed", translation="港灣之鐘", by=AGENT))
+    file = exported(path)
+    before = state(path)
+    assert apply(path, file)["changes"] == [] and state(path) == before
+    change(file, {"Harbor <1>Bell</1>": "海港之鐘"})
+    assert [item["after"] for item in apply(path, file)["changes"]] == ["海港<1>之鐘</1>"]
+    change(file, {"Harbor <1>Bell</1>": "SKIP"})  # 代表不翻譯，不是譯名
+    assert [item["after"] for item in apply(path, file)["changes"]] == ["SKIP"]
+
+
 def test_a_whole_table_of_names_moves_on(make):
     """一次填完全部名稱（包括另一種樣式），套用後就進入下一階段；之後改名也一樣。"""
     path = named(make)

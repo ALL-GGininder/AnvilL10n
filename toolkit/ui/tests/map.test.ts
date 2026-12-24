@@ -22,14 +22,14 @@ const called = (name: string) => world.calls.filter(({ command }) => command ===
 const workspace = (more: Partial<Workspace> = {}): Workspace =>
   ({ name: "map-1", map_name: "海風小鎮", version: "1.21.4", stage: "text", translated: 0, total: 3, selected: true, form: "zip", problem: null, ...more });
 
-const WRITES = ["edit_text", "set_status", "confirm_names", "build", "export", "restore", "export_table", "import_table"];
+const WRITES = ["edit_text", "add_styles", "set_status", "confirm_names", "build", "export", "restore", "export_table", "import_table"];
 
 const tools: Record<string, (args: any) => unknown> = {
   list_workspaces: () => ({ workspaces: world.workspaces }),
   progress: () => {
     const count = (status: string) => world.items.filter((i) => i.status === status).length;
     return {
-      workspace: world.selected, stage: world.stage, revision: world.revision, person: world.person, names: { total: 0, confirmed: 0 }, unfinished_restore: world.restoring,
+      workspace: world.selected, stage: world.stage, revision: world.revision, person: world.person, names: { total: 0, confirmed: 0 }, unfinished_restore: world.restoring, styles: "ready",
       counts: { total: world.items.length, translated: count("translated"), pending: count("pending"), failed: count("failed"), skipped: 0, unsupported: 0 },
     };
   },
@@ -62,6 +62,8 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  // 彈窗會記在模組裡，留著會影響下一個測試。
+  for (const box of document.querySelectorAll("dialog")) box.close();
   clearMocks();
   // 每一次寫入都要說是哪一張地圖。
   expect(world.written.filter(([, workspace]) => !workspace)).toEqual([]);
@@ -745,6 +747,285 @@ test("因為簡體字被退回時，確認用字正確就能保留", async () =>
   expect(button("用字沒錯，照樣存檔")).toBeUndefined();
   expect(boxText()).toContain("不需要翻譯時請按「不翻譯」");
   expect(boxText()).not.toContain("SKIP");
+});
+
+// ---------- 有好幾種樣式的名稱 ----------
+
+const MARKED = "<1>Harbor</1> Bell";
+const box = () => document.querySelector("dialog");
+const field = () => document.querySelector<HTMLTextAreaElement>("dialog textarea")!;
+const type = (value: string) => {
+  field().value = value;
+  field().dispatchEvent(new Event("input", { bubbles: true }));
+};
+const reject = (message: string) => () => { throw { kind: "tool", message: `譯文沒有儲存：${message}` }; };
+/** 存檔會停住，直到呼叫 `answer` 或 `refuse`。 */
+const slowly = () => {
+  const saving = { answer: (_: unknown) => {}, refuse: (_: unknown) => {} };
+  world.answers.edit_text = () => new Promise((resolve, reject) => { saving.answer = resolve; saving.refuse = reject; });
+  return saving;
+};
+
+test("存檔被退回時彈窗留著，只換掉原因；每次都依新的原因決定能不能略過", async () => {
+  world.items[0] = item(1, { text: MARKED });
+  await open();
+  world.answers.edit_text = reject("缺少標記 <1>");
+  edit(0, "鐘");
+  await wait(10);
+  const first = box();
+  expect(boxText()).toContain("缺少標記 <1>");
+  expect(button("用字沒錯，照樣存檔")).toBeUndefined();
+
+  type("<1>后</1>鐘");
+  world.answers.edit_text = reject("含有簡體字：后（確定沒有寫錯時，可以選擇保留）");
+  button("存檔").click();
+  await wait(10);
+  expect([box() === first, document.querySelectorAll("dialog").length, field().value]).toEqual([true, 1, "<1>后</1>鐘"]);
+  expect(boxText()).toContain("含有簡體字");
+  expect(boxText()).not.toContain("缺少標記");
+  expect(button("用字沒錯，照樣存檔")).toBeDefined();
+
+  world.answers.edit_text = reject("缺少標記 <1>");
+  button("存檔").click();
+  await wait(10);
+  expect(button("用字沒錯，照樣存檔")).toBeUndefined();
+
+  world.answers.edit_text = ({ translation }) => ({ item: item(1, { text: MARKED, translation }) });
+  button("存檔").click();
+  await wait(10);
+  expect(box()).toBeNull();
+});
+
+test("存檔中按鈕停用、不能改字；失敗後恢復", async () => {
+  await open();
+  world.answers.edit_text = reject("少了「%s」");
+  edit(0, "一號");
+  await wait(10);
+  const states = () => [button("存檔").disabled, button("放棄修改").disabled, field().readOnly];
+  const saving = slowly();
+  expect(states()).toEqual([false, false, false]);
+  button("存檔").click();
+  await wait(10);
+  expect(states()).toEqual([true, true, true]);
+  saving.refuse({ kind: "tool", message: "譯文沒有儲存：還是少了" });
+  await wait(10);
+  expect([boxText().includes("還是少了"), states()]).toEqual([true, [false, false, false]]);
+});
+
+test("存檔中按 Esc：存好了就算了，失敗時重新開啟，打的字還在", async () => {
+  await open();
+  world.answers.edit_text = reject("少了「%s」");
+  edit(0, "一號");
+  await wait(10);
+  type("辛苦打的字");
+  const saving = slowly();
+  button("存檔").click();
+  await wait(10);
+  box()!.close();
+  expect(box()).toBeNull();
+  saving.refuse({ kind: "tool", message: "譯文沒有儲存：還是少了" });
+  await wait(10);
+  expect([boxText().includes("還是少了"), field().value]).toEqual([true, "辛苦打的字"]);
+
+  const again = slowly();
+  button("存檔").click();
+  await wait(10);
+  box()!.close();
+  again.answer({ item: item(1, { translation: "辛苦打的字" }) });
+  await wait(10);
+  expect(box()).toBeNull();
+});
+
+test("存檔中換了地圖：只說一次還沒有存檔", async () => {
+  await open();
+  world.answers.edit_text = reject("少了「%s」");
+  edit(0, "辛苦打的字");
+  await wait(10);
+  const saving = slowly();
+  button("存檔").click();
+  await wait(10);
+  switched();
+  await wait(1100);
+  expect(box()).toBeNull();
+  saving.refuse({ kind: "tool", message: "句子可能會改", code: "workspace_changed", workspace: "map-2" });
+  await wait(10);
+  expect(document.querySelectorAll("dialog")).toHaveLength(1);
+  expect([boxText().includes("回到「海風小鎮」後再貼上"), field().value]).toEqual([true, "辛苦打的字"]);
+});
+
+test("帶入原文之後離開這張地圖或按 Esc，兩份字都還在", async () => {
+  world.items[0] = item(1, { text: MARKED });
+  await open();
+  world.answers.edit_text = reject("缺少標記 <1>");
+  edit(0, "辛苦打的字");
+  await wait(10);
+  button("帶入原文").click();
+  const saving = slowly();
+  button("存檔").click();
+  await wait(10);
+  box()!.close();
+  saving.refuse({ kind: "tool", message: "譯文沒有儲存：還是少了" });
+  await wait(10);
+  expect([boxText().includes("還是少了"), field().value]).toEqual([true, MARKED]);
+  button("換回我打的字").click();
+  expect(field().value).toBe("辛苦打的字");
+
+  const fields = () => [...document.querySelectorAll<HTMLTextAreaElement>("dialog textarea")].map(({ value }) => value);
+  button("帶入原文").click();
+  type("改到一半的原文");
+  // 存檔送出之後才換地圖，和直接換地圖，結果相同。
+  const again = slowly();
+  button("存檔").click();
+  await wait(10);
+  switched();
+  again.refuse({ kind: "tool", message: "句子可能會改", code: "workspace_changed", workspace: "map-2" });
+  await wait(10);
+  expect(fields()).toEqual(["辛苦打的字", "改到一半的原文"]);
+});
+
+test("帶入原文之後另一個視窗換了地圖：留給使用者複製的是自己打的字", async () => {
+  world.items[0] = item(1, { text: MARKED });
+  await open();
+  world.answers.edit_text = reject("缺少標記 <1>");
+  edit(0, "辛苦打的字");
+  await wait(10);
+  button("帶入原文").click();
+  switched();
+  await wait(1100);
+  expect([...document.querySelectorAll<HTMLTextAreaElement>("dialog textarea")].map(({ value }) => value)).toEqual(["辛苦打的字"]);
+});
+
+test("帶入原文之後直接存檔，送出的是原文；沒有標記的不必帶入", async () => {
+  world.items[0] = item(1, { text: MARKED });
+  await open();
+  world.answers.edit_text = reject("缺少標記 <1>");
+  edit(0, "鐘");
+  await wait(10);
+  button("帶入原文").click();
+  expect(field().value).toBe(MARKED);
+  button("換回我打的字").click();
+  expect(field().value).toBe("鐘");
+  button("帶入原文").click();
+  expect(field().value).toBe(MARKED);
+  button("存檔").click();
+  await wait(10);
+  expect(called("edit_text").at(-1)!.args.translation).toBe(MARKED);
+  button("放棄修改").click();
+  edit(1, "二號");
+  await wait(10);
+  expect(button("帶入原文")).toBeUndefined();
+});
+
+const bell = (more: object = {}) => ({
+  id: "t1", source: "Harbor Bell", target: "港灣之鐘", markup: MARKED, marked: "<1>港灣</1>之鐘", confirmed: false, places: 2, separate: false, version: "v1",
+  text_spans: [{ text: "Harbor", color: "gold" }, { text: " Bell" }], translation_spans: [{ text: "港灣", color: "gold" }, { text: "之鐘" }], ...more,
+});
+const cells = () => [...document.querySelectorAll(".kit-list .kit-tr")][0].querySelectorAll<HTMLElement>(".kit-cell");
+const colorsOf = (cell: HTMLElement) => [...cell.querySelectorAll<HTMLElement>(".kit-styled > .t")].map((part) => [part.textContent, part.style.getPropertyValue("--c")]);
+
+test("名稱清單直接顯示顏色；編輯時看得到標記，放棄後恢復顏色", async () => {
+  world.answers.list_names = () => ({ total: 1, items: [bell()] });
+  await open();
+  button("名稱").click();
+  await wait(10);
+  const colored = () => [colorsOf(cells()[1]), colorsOf(cells()[2])];
+  const expected = [[["Harbor", "#FFAA00"], [" Bell", ""]], [["港灣", "#FFAA00"], ["之鐘", ""]]];
+  expect(colored()).toEqual(expected);
+
+  cells()[2].dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true }));
+  cells()[2].click();
+  const input = document.querySelector<HTMLTextAreaElement>(".kit-tr textarea")!;
+  expect([cells()[1].textContent, input.value]).toEqual([MARKED, "<1>港灣</1>之鐘"]);
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  expect(colored()).toEqual(expected);
+
+  // 沒有標記的名稱照舊。
+  world.answers.list_names = () => ({ total: 1, items: [bell({ markup: null, marked: null, text_spans: null, translation_spans: null })] });
+  world.revision++;
+  await wait(1100);
+  expect([cells()[1].textContent, cells()[2].textContent]).toEqual(["Harbor Bell", "港灣之鐘等你確認"]);
+});
+
+test("沒有存進去，或存檔後和原來相同時，表格換回實際的譯文", async () => {
+  await open();
+  const shown = () => cells()[2].textContent;
+  const before = shown();
+  world.answers.edit_text = reject("缺少標記 <1>");
+  edit(0, "被退回的字");
+  await wait(10);
+  button("放棄修改").click();
+  expect(shown()).toBe(before);
+  world.answers.edit_text = () => ({ item: item(1) }); // 頭尾的空白去掉後相同，版本不變
+  edit(0, "多打了空白 ");
+  await wait(10);
+  expect(shown()).toBe(before);
+});
+
+test("地圖裡的顏色名稱看不懂時，當成沒有顏色", async () => {
+  world.answers.list_names = () => ({ total: 1, items: [bell({ text_spans: [{ text: "Harbor", color: "constructor" }, { text: " Bell", color: "#12zz34" }] })] });
+  await open();
+  button("名稱").click();
+  await wait(10);
+  expect(colorsOf(cells()[1])).toEqual([["Harbor", ""], [" Bell", ""]]);
+});
+
+test("樣式自動分配時說明；單獨翻譯用沒有標記的原文搜尋", async () => {
+  world.answers.list_names = () => ({ total: 1, items: [bell()] });
+  world.answers.edit_text = () => ({ item: item(1), restyled: true });
+  await open();
+  button("名稱").click();
+  await wait(10);
+  edit(0, "海港鐘");
+  await wait(10);
+  expect(text()).toContain("樣式已自動分配");
+  button("單獨翻譯").click();
+  await wait(10);
+  expect(called("list_texts").at(-1)!.args.query).toBe("Harbor Bell");
+});
+
+test("舊的地圖可以補上顏色，完成後不用重開就看得到；失敗時說明原因，還能再按", async () => {
+  let styles = "missing";
+  world.items[0] = item(1, { text: MARKED });
+  world.answers.progress = (args) => ({ ...(tools.progress(args) as object), styles });
+  world.answers.list_texts = (args) => {
+    const answer = tools.list_texts(args) as any;
+    return styles === "missing" ? answer : { ...answer, items: answer.items.map((i: any) => (i.id === "t1" ? { ...i, text_spans: bell().text_spans } : i)) };
+  };
+  world.answers.add_styles = () => ({ job: "job-1" });
+  world.answers.job_status = () => ({ state: "failed", message: "", percent: 0, error: "原始地圖少了檔案" });
+  await open();
+  expect(text()).toContain("還沒有顏色資料");
+  expect(colorsOf(cells()[1])).toEqual([]);
+  button("補上顏色").click();
+  await wait(10);
+  expect(boxText()).toContain("原始地圖少了檔案");
+  button("關閉").click();
+  await wait(1100);
+
+  world.answers.job_status = () => { styles = "ready"; return { state: "done", message: "", percent: 100, result: { styles: 1 } }; };
+  button("補上顏色").click();
+  await wait(50);
+  expect(text()).not.toContain("還沒有顏色資料");
+  expect(colorsOf(cells()[1])).toEqual([["Harbor", "#FFAA00"], [" Bell", ""]]);
+  expect(world.written.filter(([name]) => name === "add_styles")).toHaveLength(2);
+});
+
+test.each([
+  ["done", "「海風小鎮」的譯文沒有改變"],
+  ["failed", "「海風小鎮」沒有補上顏色"],
+])("補上顏色時換了地圖：通知寫出是哪一張（%s）", async (state, expected) => {
+  let now = "running";
+  world.answers.progress = (args) => ({ ...(tools.progress(args) as object), styles: "missing" });
+  world.answers.add_styles = () => ({ job: "job-1" });
+  world.answers.job_status = () => ({ state: now, message: "", percent: 0, result: { styles: 1 }, error: "原始地圖少了檔案" });
+  await open();
+  button("補上顏色").click();
+  await wait(10);
+  switched();
+  await wait(1100);
+  now = state;
+  await wait(1100);
+  expect(document.body.textContent).toContain(expected);
 });
 
 test("匯入表格的預覽列出要留意的地方；簡體字確認後才一起套用", async () => {

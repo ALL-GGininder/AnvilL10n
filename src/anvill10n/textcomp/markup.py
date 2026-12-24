@@ -14,11 +14,11 @@ Message.rebuild 依標記放回去。原文裡剛好長得像標記的文字，�
 
 import re
 from collections.abc import Iterable, Iterator, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Protocol
 
 from anvill10n.textcomp import json_codec, snbt_codec
-from anvill10n.textcomp.model import CONTENT_FIELDS, ComponentError, Segment, TextFormat, dumps, flatten
+from anvill10n.textcomp.model import CONTENT_FIELDS, ComponentError, Raw, Segment, TextFormat, dumps, flatten
 
 _TAG = r"<(/?)([0-9]+)(/?)>"
 _TAG_LIKE = re.compile(r"(\\*)(</?[0-9]+/?>)")
@@ -38,6 +38,10 @@ _READ = {RUN, DIALOG, HOVER_ITEM}
 # 變數與格式碼：%s、%1$s、$(名稱)、§6
 _ARGUMENT = re.compile(r"%(?:(\d+)\$)?s|%%")
 PLACEHOLDER = re.compile(r"%(?:\d+\$)?[sdf]|%%|\$\([A-Za-z0-9_]+\)|§.")
+# 只影響外觀、可以直接畫在介面上的樣式
+_FLAGS = ("bold", "italic", "underlined", "strikethrough", "obfuscated")
+_NONZERO = re.compile(r"[+-]?0*[1-9]\d*[bsil]?", re.IGNORECASE)
+BASE = "base"  # 沒有標記的部分，見 Unit.looks
 
 
 class MarkupError(ValueError):
@@ -55,6 +59,7 @@ class Unit:
     hover: bool = False  # 滑鼠提示裡的物品：只是顯示，機關比對不到
     owner: str = ""  # 屬於哪一種文字，例如物品名稱裡的翻譯鍵是 item_name；空字串代表由外層決定
     whole: str = ""  # 用翻譯鍵寫成的文字，沒有語言檔時的完整內容；機關比對的是它
+    looks: dict[str, dict] = field(default_factory=dict)  # 標記編號或 BASE → 看得到的樣式；沒有樣式的不列
 
     def inside(self, kind: str, *, hover: bool = False) -> "Unit":
         """放在 kind 這種文字裡。"""
@@ -102,19 +107,22 @@ class Message:
         plain: bool = False,
         commands: CommandReader | None = None,
         keep_object: bool = False,
+        inherited: dict | None = None,
     ) -> None:
         """value 是解析後的元件。
 
         text_format 決定事件欄位的名稱（hoverEvent 或 hover_event），依地圖版本而定，與 value
         原本存成 JSON 或 SNBT 無關。plain 表示這裡只能放純字串，例如語言檔的內容。commands 用來
         讀取點擊後執行的指令、開啟的對話框，以及滑鼠提示裡的物品，沒有提供時不處理。keep_object 表示原本是物件時，不能寫成清單。
+        inherited 是外層的樣式，只用來顯示：翻譯鍵與參數會繼承它。
         """
         if plain and not isinstance(value, str):
             raise ComponentError("這裡只能是純字串")
+        self._inherited = inherited or {}
         try:
             segments = list(flatten(value))
             self._runs = _tagged([(segment, "") for segment in segments] if plain else _split(segments))
-            self._nested = [] if plain else list(_Nested.find(self._runs, text_format, commands))
+            self._nested = [] if plain else list(_Nested.find(self._runs, text_format, commands, self._inherited))
             has_key = any(segment.kind == "translate" for segment in segments)
             self._whole = "".join(map(_said, segments)) if has_key else ""
         except RecursionError as error:
@@ -132,7 +140,7 @@ class Message:
     def units(self) -> list[Unit]:
         """訊息本身，接著是滑鼠提示等附屬的文字。"""
         fonts = tuple((str(r.segment.style["font"]), r.segment.text) for r in self._runs if r.label == "font")
-        units = [Unit("", self._markup(), self._text(), fonts, whole=self._whole)]
+        units = [Unit("", self._markup(), self._text(), fonts, whole=self._whole, looks=self._looks())]
         for nested in self._nested:
             [own, *deeper] = nested.message.units()
             found = [replace(own, kind=own.kind or nested.kind), *deeper]
@@ -171,6 +179,10 @@ class Message:
             parts.append(text if run.tag is None else f"<{run.tag}>{text}</{run.tag}>")
         return "".join(parts)
 
+    def _looks(self) -> dict[str, dict]:
+        styles = {BASE if run.tag is None else str(run.tag): self._inherited | run.segment.style for run in self._runs}
+        return {name: look for name, style in styles.items() if (look := _look(style))}
+
     def _text(self) -> str:
         return "".join(f"{{{run.label}}}" if run.label else run.segment.text for run in self._runs)
 
@@ -189,6 +201,17 @@ class Message:
                 style = self._base if piece.tag is None else runs[piece.tag].segment.style
                 segments.append(Segment("text", {"text": piece.text}, style))
         return segments
+
+
+def _look(style: dict) -> dict:
+    """樣式裡看得到的部分。粗體等在 NBT 裡是 1b，在指令裡多半是 true。"""
+
+    def is_on(value) -> bool:
+        return bool(_NONZERO.fullmatch(value.text)) if isinstance(value, Raw) else value in (True, "true")
+
+    color = style.get("color")
+    look = {"color": color} if isinstance(color, str) else {}
+    return look | {name: True for name in _FLAGS if is_on(style.get(name))}
 
 
 def _compound(parts: list) -> dict:
@@ -304,6 +327,23 @@ def split_markup(markup: str, tags: Tags) -> list[Piece]:
     return pieces
 
 
+def join_markup(pieces: Sequence[Piece]) -> str:
+    """split_markup 的反向；內容像標記的文字會加上反斜線。"""
+    parts = []
+    for index, piece in enumerate(pieces):
+        if piece.single:
+            parts.append(f"<{piece.tag}/>")
+            continue
+        text = _escape(piece.text, before_tag=piece.tag is not None or index + 1 < len(pieces))
+        parts.append(text if piece.tag is None else f"<{piece.tag}>{text}</{piece.tag}>")
+    return "".join(parts)
+
+
+def has_marks(text: str) -> bool:
+    """有沒有寫標記，或像標記的文字。"""
+    return _TAG_LIKE.search(text) is not None
+
+
 def visible_text(markup: str) -> str:
     """去掉標記後的文字。"""
     return "".join(piece.text for piece in split_markup(markup, tags_of(markup)))
@@ -324,7 +364,7 @@ class _Nested:
 
     @classmethod
     def find(
-        cls, runs: list[_Run], text_format: TextFormat, commands: CommandReader | None
+        cls, runs: list[_Run], text_format: TextFormat, commands: CommandReader | None, inherited: dict
     ) -> Iterator["_Nested"]:
         seen = set()
         for run in runs:
@@ -336,7 +376,8 @@ class _Nested:
                 seen.add(key)
                 if kind not in _READ:
                     plain = kind in (FALLBACK, TRANSLATE_KEY)
-                    yield cls(kind, Message(value, text_format, plain=plain, commands=commands), *key)
+                    style = inherited | run.segment.style if owner == "content" else None
+                    yield cls(kind, Message(value, text_format, plain=plain, commands=commands, inherited=style), *key)
                 elif texts := read_event(kind, value, text_format, commands):
                     yield cls(kind, texts, *key)
 

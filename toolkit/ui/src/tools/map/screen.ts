@@ -3,10 +3,10 @@ import { pickPath, testConnection } from "../../api";
 import * as kit from "../../kit";
 import { agentDialog } from "../shared/agent";
 import {
-  type Action, type Filter, type Leftover, type NameItem, type Progress, type TextItem, type Workspace, call, codeOf, isDown, isWrite, reason, worded,
+  type Action, type Edited, type Filter, type Leftover, type NameItem, type Progress, type TextItem, type Workspace, call, codeOf, isDown, isWrite, reason, worded,
 } from "./component";
 import {
-  ask, buildDialog, builtDialog, checkedDialog, closeDialogs, conflictDialog, exportTable, exportedDialog, failed, importTable, movedDialog, notice,
+  type Saved, type Unsaved, ask, buildDialog, builtDialog, checkedDialog, closeDialogs, conflictDialog, exportTable, exportedDialog, failed, importTable, movedDialog, notice,
   rejectedDialog, runJob, runningJob, snapshotsDialog,
 } from "./dialogs";
 import { settingsDialog, tableFont } from "./settings";
@@ -23,18 +23,22 @@ const VIEWS: { value: View; label: string }[] = [
   { value: "person", label: "待你確認" }, { value: "failed", label: "不合格" }, { value: "skipped", label: "不翻譯" },
 ];
 
-/** 名稱才有 `name`：用在幾處，是不是同名但單獨翻譯的例外。 */
-type Row = kit.TableRow & { name?: { places: number; separate: boolean } };
+/** 名稱才有 `name`：沒有標記的原文、用在幾處，是不是同名但單獨翻譯的例外。 */
+type Row = kit.TableRow & { name?: { source: string; places: number; separate: boolean } };
 const SEPARATE = "同名但單獨翻譯";
 
 const nameRow = (item: NameItem): Row => ({
-  name: item, id: item.id, where: `用在 ${item.places} 處${item.separate ? `，${SEPARATE}` : ""}`, text: item.source, translation: item.target ?? "", version: item.version,
+  name: item, id: item.id, where: `用在 ${item.places} 處${item.separate ? `，${SEPARATE}` : ""}`, version: item.version,
+  // 有好幾種樣式時，編輯的是帶標記的寫法，才不會弄丟調整過的樣式。
+  text: item.markup ?? item.source, translation: item.marked ?? item.target ?? "",
+  shown: { text: item.text_spans ?? item.source, translation: item.translation_spans ?? item.target ?? "" },
   note: item.confirmed ? { kind: "done", text: "已確認" } : item.target ? { kind: "warning", text: "等你確認" } : undefined,
 });
 const NOTES: Partial<Record<TextItem["status"], "warning" | "error" | "info">> = { person: "warning", failed: "error", skip: "info", unsupported: "info" };
 const textRow = (item: TextItem): Row => ({
-  ...(item.kind === "name" ? { name: { places: 1, separate: item.separate } } : {}),
+  ...(item.kind === "name" ? { name: { source: item.text, places: 1, separate: item.separate } } : {}),
   id: item.id, where: item.kind === "name" && item.separate ? `${item.where}（${SEPARATE}）` : item.where, text: item.text, translation: item.translation ?? "", version: item.version,
+  shown: { text: item.text_spans ?? undefined, translation: item.translation_spans ?? undefined },
   note: item.reason ? { kind: NOTES[item.status] ?? "info", text: worded(item.reason) } : undefined,
 });
 
@@ -113,18 +117,29 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     onSelect: () => drawButtons(),
   });
   const sourceOf = (id: string) => rows.find((row) => row.id === id)?.text ?? "";
-  const save = async (id: string, text: string, version: string, keep = false, source = sourceOf(id)): Promise<void> => {
+  /** 存一次並回傳結果；畫面另外更新，不必等它。 */
+  const attempt = async (id: string, text: string, version: string, keep: boolean, source: string): Promise<Saved> => {
+    const moved = { next: (kept: Unsaved = { source, text }) => movedDialog(map.map_name, kept) };
+    let answer: Edited;
     try {
-      const answer = await here("edit_text", { id, translation: text, base_version: version, ...(keep ? { keep_simplified: true } : {}) });
-      if ("conflict" in answer) {
-        if (left) movedDialog(map.map_name, { source, text });
-        else conflictDialog(answer.mine, answer.theirs, answer.item, () => void save(id, answer.mine, answer.item.version, keep, source));
-      }
+      answer = await here("edit_text", { id, translation: text, base_version: version, ...(keep ? { keep_simplified: true } : {}) });
     } catch (error) {
-      if (left || error instanceof Moved) movedDialog(map.map_name, { source, text });
-      else rejectedDialog(reason(error), source, text, (next, keep) => void save(id, next, version, keep, source));
+      void refresh();
+      if (left || error instanceof Moved) return moved;
+      return { why: reason(error) };
     }
-    await refresh();
+    void refresh();
+    if ("conflict" in answer) {
+      const { mine, theirs, item } = answer;
+      return left ? moved : { next: () => conflictDialog(mine, theirs, item, () => void save(id, mine, item.version, keep, source)) };
+    }
+    if (answer.restyled && !left) kit.toast("樣式已自動分配", "顏色照原文各段的長短分配。要調整時再點一次譯文，移動裡面的標記。");
+    return {};
+  };
+  const save = async (id: string, text: string, version: string, keep = false, source = sourceOf(id)): Promise<void> => {
+    const result = await attempt(id, text, version, keep, source);
+    if ("why" in result) rejectedDialog(result.why, source, text, (next, keep) => attempt(id, next, version, keep, source));
+    else result.next?.();
   };
 
   let turn = 0;
@@ -163,8 +178,14 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
       if (now.workspace !== map.name) return moved();
       restoring = now.unfinished_restore;
       drawRestoring();
+      drawColors(now.styles === "missing");
       const before = progress;
-      if (before?.revision === now.revision) return;
+      // 補上顏色不會改變版本，但文字要重讀才看得到。
+      if (before?.revision === now.revision && before.styles === now.styles) {
+        // 存檔被退回，或和原來相同時版本不變，但那一列還顯示著剛才打的字。
+        if (quiet) table.refresh(rows.length);
+        return;
+      }
       // 先讀文字再換上方的數字，兩邊才會一致；第一次沒有舊的數字，先顯示。讀取失敗時不記下，下次會再讀。
       if (!before) drawProgress(now);
       await load();
@@ -192,6 +213,24 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     reminder.replaceChildren(...(shown === null ? [] : [kit.row(...(shown.batches
       ? [kit.message("warning", "上次的還原還沒做完：譯文換回去了，中文地圖還是舊的。"), kit.spacer(), kit.button("做完還原", () => built("還原", () => here("build", {})))]
       : [kit.message("warning", "上次的還原沒有做完，用的那份紀錄也損壞了。請另選一份還原。"), kit.spacer(), kit.button("選一份還原", restore)]))]));
+  };
+  /** 舊的地圖沒有顏色資料，按一下就能補上。 */
+  const colors = kit.el("div");
+  const drawColors = (isMissing: boolean) => {
+    if (!isMissing || runningJob()) return colors.replaceChildren();
+    if (colors.childElementCount > 0) return;
+    colors.replaceChildren(kit.row(kit.message("info", "這張地圖還沒有顏色資料。補上之後才看得到顏色，名稱的樣式也分配得比較準。"), kit.spacer(), kit.button("補上顏色", addColors)));
+  };
+  const addColors = async () => {
+    try {
+      await runJob("補上顏色", () => here("add_styles", {}), "譯文沒有改變。");
+      // 已經換到別張地圖時，要說清楚是哪一張。
+      if (left) kit.toast("顏色已補上", `「${map.map_name}」的譯文沒有改變。`, 10);
+      else kit.toast("顏色已補上", "譯文沒有改變。");
+    } catch (error) {
+      failed(left ? `「${map.map_name}」沒有補上顏色` : "沒有補上顏色", error);
+    }
+    await refresh();
   };
   const announce = (before: Progress, now: Progress) => {
     const good = now.counts.translated - before.counts.translated;
@@ -294,7 +333,7 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     if (row.name.separate) return status("join");
     if (row.name.places === 1) return status("separate");
     // 名稱清單把同名的併成一列，要單獨翻譯哪一處得從全部文字裡選。
-    search.input.value = query = row.text;
+    search.input.value = query = row.name.source;
     show("all");
     kit.toast("選要單獨翻譯的那一處", "這個名稱用在好幾個地方。選好之後再按一次「單獨翻譯」。", 10);
   };
@@ -380,7 +419,7 @@ export const mapPage = (map: Workspace, actions: ScreenActions): Page => (panel,
     kit.button("換地圖", actions.onChoose), kit.button("匯出地圖", () => exportMap()),
     kit.button("設定", () => settingsDialog(actions.onRestart, table.setFont)));
   panel.replaceChildren(kit.screen({
-    header: kit.stack(kit.row(map.map_name, kit.stack(done, bar)), next, reminder, trouble),
+    header: kit.stack(kit.row(map.map_name, kit.stack(done, bar)), next, reminder, colors, trouble),
     left: kit.panel("menu", search, filters, everything, kit.spacer(),
       kit.button("匯出表格", () => act("表格沒有匯出", () => exportTable(file, here))),
       kit.button("匯入表格", () => act("表格沒有匯入", () => importTable(here, sources, () => left, () => void refresh()))),

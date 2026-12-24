@@ -49,7 +49,9 @@ def shown(current: Reading) -> dict:
 
 def stored(current: Reading) -> dict:
     """物件裡的每一項內容。"""
-    return {key: value for key, value in vars(current).items() if key != "names"} | {"names": current.names}
+    return {key: value for key, value in vars(current).items() if key not in ("names", "styles")} | {
+        "names": current.names, "styles": current.styles,
+    }  # fmt: skip
 
 
 def same_look(path, name: str, data: bytes) -> None:
@@ -78,13 +80,15 @@ def test_saving_through_the_service_is_seen_at_once(service, path):
     assert shown(now) == shown(Progress(path))
 
 
-@pytest.mark.parametrize("name", [records.STRINGS, glossary.GLOSSARY])
+@pytest.mark.parametrize("name", [records.STRINGS, records.STYLES, glossary.GLOSSARY])
 def test_edited_files_are_seen_without_a_new_revision(name, service, path):
     """使用者直接改檔案時，版本編號不會增加。"""
     before = service.read()
     file = path / name
     if name == records.STRINGS:
         file.write_bytes(b"\n".join(file.read_bytes().splitlines()[:-1]) + b"\n")
+    elif name == records.STYLES:
+        file.write_text("{}")
     else:
         file.write_text(json.dumps({"terms": [{"source": "Demo", "target": "示範", "locked": True}]}))
     now = service.read()

@@ -1,7 +1,7 @@
 // 長清單：只建立看得到的列。每列高度可以不同，第一次顯示時量好記下來。
-import { el, guiPixel, setText, text } from "./base";
+import { type Tone, el, guiPixel, text } from "./base";
 import { type TextControl, textArea } from "./controls";
-import { icon } from "./display";
+import { type TipText, icon, styledText } from "./display";
 
 export interface ListControl extends HTMLDivElement {
   /**
@@ -215,6 +215,8 @@ export interface TableRow {
   where: string;
   text: string;
   translation: string;
+  /** 平常顯示的樣子，例如有顏色的文字。沒給時顯示 `text`、`translation`；編輯時一律改成顯示那兩個。 */
+  shown?: { text?: string | TipText[]; translation?: string | TipText[] };
   /** 這份譯文的版本，存檔時原樣交回，用來發現別人同時改了同一筆。 */
   version?: number | string;
   /** 顯示在譯文下方的提醒或錯誤。 */
@@ -258,6 +260,8 @@ interface Editor {
   box: TextControl<HTMLTextAreaElement>;
   /** 編輯框換掉的那段字，關閉時放回去。 */
   shown: HTMLElement;
+  /** 平常顯示的原文，關閉時放回去。 */
+  source: HTMLElement;
   /** 開始編輯時的譯文與版本；使用者有沒有改過，是和它比。 */
   start: Pick<TableRow, "translation" | "version">;
   /** 目前資料裡的譯文。 */
@@ -286,6 +290,7 @@ export function translationTable(options: TableOptions): TableControl {
     return node;
   };
 
+  const words = (content: string | TipText[], tone: Tone) => (typeof content === "string" ? text(content, tone, { wrap: true }) : styledText(content, tone));
   const render = (index: number) => {
     const data = options.row(index);
     const node = el("div", { className: "kit-tr", role: "row", id: id(index) });
@@ -296,12 +301,18 @@ export function translationTable(options: TableOptions): TableControl {
       return node;
     }
     ids.set(node, data.id);
-    const translation = cell(3, text(data.translation, "normal", { wrap: true }));
+    const translation = cell(3, words(data.shown?.translation ?? data.translation, "normal"));
     if (data.note) {
       translation.append(el("div", { className: "kit-message" }, icon(data.note.kind), text(data.note.text, data.note.kind === "info" ? "muted" : data.note.kind, { wrap: true })));
     }
-    node.append(cell(1, text(data.where, "muted", { wrap: true })), cell(2, text(data.text, "soft", { wrap: true })), translation);
+    node.append(cell(1, text(data.where, "muted", { wrap: true })), cell(2, words(data.shown?.text ?? data.text, "soft")), translation);
     return node;
+  };
+  /** 編輯時原文改成顯示 `text`，看得到要保留的標記。回傳原來顯示的那一段。 */
+  const showSource = (row: HTMLElement, data: TableRow) => {
+    const shown = row.children[1].firstElementChild as HTMLElement;
+    if (data.shown?.text !== undefined) shown.replaceWith(words(data.text, "soft"));
+    return shown;
   };
   const list = virtualList({ label: options.label, count, estimate: 19, render, anchor: () => selected, live: () => editor?.row });
   list.role = "grid";
@@ -329,13 +340,13 @@ export function translationTable(options: TableOptions): TableControl {
   /** 關閉編輯框，回傳還沒交出去的修改。 */
   const close = (keep: boolean): (() => void) | undefined => {
     if (!editor) return;
-    const { id, box, shown, start, latest } = editor;
+    const { row, id, box, shown, source, start, latest } = editor;
     editor = null;
     const value = box.input.value;
     const changed = keep && value !== start.translation && value !== latest;
     const focused = box.contains(document.activeElement);
-    setText(shown, changed ? value : latest);
-    box.replaceWith(shown);
+    box.replaceWith(changed ? words(value, "normal") : shown);
+    if (!source.parentElement) row.children[1].firstElementChild!.replaceWith(source);
     if (focused) list.focus({ preventScroll: true });
     if (changed) return () => options.onEdit(id, value, start.version);
   };
@@ -353,7 +364,7 @@ export function translationTable(options: TableOptions): TableControl {
     const { translation, version } = data;
     const shown = row.lastElementChild!.firstElementChild as HTMLElement;
     const box = textArea(translation, () => {}, { label: `譯文，原文是：${data.text}`, font: row.closest(".kit-system") ? "system" : "game", rows: 2 });
-    const now: Editor = { row, id: data.id, box, shown, start: { translation, version }, latest: translation, composing: false };
+    const now: Editor = { row, id: data.id, box, shown, source: showSource(row, data), start: { translation, version }, latest: translation, composing: false };
     const mine = (action: () => void) => () => { if (editor === now) action(); };
     editor = now;
     shown.replaceWith(box);
@@ -397,6 +408,7 @@ export function translationTable(options: TableOptions): TableControl {
     place.append(...notes);
     now.shown = shown as HTMLElement;
     const data = options.row(index)!;
+    now.source = showSource(now.row, data);
     now.latest = data.translation;
     if (now.box.input.value !== now.start.translation) return;
     now.start = { translation: data.translation, version: data.version };

@@ -18,7 +18,7 @@ use world::World;
 /// 兩種模式都有的工具（介面規格 3.1）。
 const COMMON: [&str; 5] = ["component_info", "progress", "next_batch", "submit_translations", "lookup_names"];
 /// 只有介面模式才有的（3.2）。
-const UI: [&str; 16] = [
+const UI: [&str; 17] = [
     "list_workspaces",
     "select_workspace",
     "import_map",
@@ -27,6 +27,7 @@ const UI: [&str; 16] = [
     "set_status",
     "confirm_names",
     "list_names",
+    "add_styles",
     "build",
     "check",
     "export",
@@ -38,8 +39,17 @@ const UI: [&str; 16] = [
 ];
 
 /// 寫入的工具，都可以指定 `workspace`。
-const WRITES: [&str; 8] =
-    ["edit_text", "set_status", "confirm_names", "import_table", "export_table", "build", "restore", "export"];
+const WRITES: [&str; 9] = [
+    "edit_text",
+    "set_status",
+    "confirm_names",
+    "import_table",
+    "export_table",
+    "add_styles",
+    "build",
+    "restore",
+    "export",
+];
 
 type Reply = Result<Value, Refusal>;
 
@@ -178,7 +188,7 @@ impl Service {
                 "name": "anvill10n", "version": self.options["version"], "protocol": self.options["protocol"],
                 "mode": if self.ui { "ui" } else { "agent" }, "pid": std::process::id(),
             })),
-            "progress" => Ok(self.world()?.progress(&self.selected()?)),
+            "progress" => Ok(self.world()?.progress(&self.selected()?, self.ui)),
             "next_batch" => self.change(|world| Ok(world.next_batch(number("max_items", 40)))),
             "submit_translations" => {
                 let batch = word("batch")?;
@@ -191,7 +201,7 @@ impl Service {
                     .entries
                     .iter()
                     .filter(|e| e.is_name() && e.translation.is_some())
-                    .map(|e| json!({"source": e.source, "target": e.translation, "confirmed": e.confirmed}))
+                    .map(|e| json!({"source": e.source, "target": e.target(), "confirmed": e.confirmed}))
                     .collect();
                 Ok(json!({"names": names}))
             }
@@ -201,7 +211,7 @@ impl Service {
                 for entry in fs::read_dir(&self.root).into_iter().flatten().flatten() {
                     let name = entry.file_name().into_string().unwrap_or_default();
                     let Ok(world) = World::load(&entry.path()) else { continue };
-                    let progress = world.progress(&name);
+                    let progress = world.progress(&name, self.ui);
                     found.push(json!({
                         "name": name, "map_name": world.map_name, "version": "1.21.4", "form": world.form,
                         "stage": progress["stage"],
@@ -224,6 +234,7 @@ impl Service {
                 }
                 let wanted = args["name"].as_str().map(str::to_owned);
                 let (root, texts) = (self.root.clone(), self.options["texts"].as_u64().unwrap_or(6) as usize);
+                let styles = self.options["styles"].as_str().map(str::to_owned);
                 self.start(move |report| {
                     report("複製地圖", 10);
                     let name = source.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -231,7 +242,8 @@ impl Service {
                         return Err("這不是 Minecraft 地圖：找不到 level.dat。請選擇世界資料夾或 zip。".into());
                     }
                     report("抽取文字", 50);
-                    let world = World::new(&name, if source.is_dir() { "folder" } else { "zip" }, texts);
+                    let form = if source.is_dir() { "folder" } else { "zip" };
+                    let world = World::new(&name, form, texts, styles.as_deref());
                     // 資料夾裡還有鎖定檔和目前選取的地圖，不能算進去。
                     let maps = fs::read_dir(&root).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).count();
                     // 和真的元件一樣，檔名有英文時用檔名，已經有的不能再用。
@@ -261,8 +273,12 @@ impl Service {
                     .filter(|e| filter == "all" || filter == e.status)
                     .filter(|e| e.contains(query))
                     .collect();
-                let page: Vec<_> =
-                    found.iter().skip(number("offset", 0)).take(number("limit", 100)).map(|e| e.view()).collect();
+                let page: Vec<_> = found
+                    .iter()
+                    .skip(number("offset", 0))
+                    .take(number("limit", 100))
+                    .map(|e| e.view(world.colored))
+                    .collect();
                 Ok(json!({"total": found.len(), "revision": world.revision, "items": page}))
             }
             "list_names" => {
@@ -273,14 +289,20 @@ impl Service {
                     .iter()
                     .skip(number("offset", 0))
                     .take(number("limit", 100))
-                    .map(|e| {
-                        json!({
-                            "id": e.id, "source": e.source, "target": e.translation, "confirmed": e.confirmed,
-                            "places": if e.separate { 1 } else { 2 }, "separate": e.separate, "version": e.version.to_string(),
-                        })
-                    })
+                    .map(|e| e.name_view(world.colored))
                     .collect();
                 Ok(json!({"total": found.len(), "items": page}))
+            }
+            "add_styles" => {
+                let folder = self.folder()?;
+                self.start(move |report| {
+                    report("讀取原始地圖的顏色", 20);
+                    Ok(World::change(&folder, |world| {
+                        world.colored = true;
+                        world.revision += 1;
+                        Ok(json!({"styles": world.entries.iter().filter(|e| e.markup.is_some()).count()}))
+                    })?)
+                })
             }
             "edit_text" => {
                 let (id, text, base) = (word("id")?, word("translation")?, word("base_version")?);

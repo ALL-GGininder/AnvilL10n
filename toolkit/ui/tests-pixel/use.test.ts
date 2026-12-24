@@ -293,6 +293,65 @@ describe("只用鍵盤操作", () => {
     expect([where, await page.eval(`document.querySelector(".kit-popup")`)]).toEqual(["後面", null]);
   });
 
+  /** 彈出選單的外框、可以捲動的內層，和指定元素的位置（CSS 像素）。 */
+  const popupAt = (selector: string) => page.eval<{ box: Rect; body: Rect; item: Rect; moved: number; hidden: number; wide: number; tall: number }>(`(() => {
+    const at = (node) => { const { x, y, width, height } = node.getBoundingClientRect(); return { x, y, width, height }; };
+    const box = document.querySelector(".kit-popup");
+    const body = box.querySelector(".kit-menu-body, [role=listbox]") ?? box;
+    return { box: at(box), body: at(body), item: at(box.querySelector(${JSON.stringify(selector)})), moved: box.scrollTop,
+      hidden: box.scrollHeight - box.clientHeight, wide: body.scrollWidth - body.clientWidth, tall: innerHeight };
+  })()`);
+  const inside = (inner: Rect, outer: Rect) => inner.y >= outer.y - 0.5 && inner.y + inner.height <= outer.y + outer.height + 0.5
+    && inner.x >= outer.x - 0.5 && inner.x + inner.width <= outer.x + outer.width + 0.5;
+
+  test("下拉選單：選項很多時外框不動，捲到底仍然包住清單，最長的選項沒有被切到", async () => {
+    await page.open(`${url}?theme=builtin&page=text`, 960, 540);
+    await page.eval(`document.querySelector("#app").replaceChildren(kit.dropdown([...Array(40).keys()].map((n) => (
+      { value: String(n), label: n === 20 ? "這是所有選項裡面最長的一個選項" : "選項 " + n, note: n === 20 ? "已驗證" : undefined })), "0", () => {}, "版本："))`);
+    await focus(".kit-dropdown");
+    await page.key("Enter");
+    for (const [key, row] of [["Home", 1], ["End", 40]] as const) {
+      await page.key(key);
+      await page.settle();
+      const { box, body, item, moved, hidden, wide, tall } = await popupAt(`[role=option]:nth-child(${row})`);
+      expect([moved, hidden, wide], "外框捲動、外框裝不下、選項被切到").toEqual([0, 0, 0]);
+      expect([box.y >= 0, box.y + box.height <= tall, inside(body, box), inside(item, body)], key).toEqual([true, true, true, true]);
+    }
+    await page.key("Escape");
+  });
+
+  test("選色器：視窗很矮時只捲動裡面，第一格的焦點框四邊都看得到", async () => {
+    await page.open(`${url}?theme=builtin&page=text`, 960, 540);
+    await page.eval(`document.querySelector("#app").replaceChildren(kit.colorButton("顏色", undefined, () => {},
+      () => ["粗體", "斜體", "底線", "刪除線"].flatMap((name) => [1, 2, 3, 4].map((n) => kit.checkbox(name + n, false, () => {})))))`);
+    await focus(".kit-color");
+    await page.key("Enter");
+    await page.settle();
+    const { box, body, item, moved, hidden, wide } = await popupAt("[role=radio]");
+    expect([moved, hidden, wide]).toEqual([0, 0, 0]);
+    expect(inside(body, box)).toBe(true);
+    // 焦點框往外畫 2 個 GUI 像素。
+    const g = await page.eval<number>(`parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--g")) || 2`);
+    expect(inside({ x: item.x - 2 * g, y: item.y - 2 * g, width: item.width + 4 * g, height: item.height + 4 * g }, body)).toBe(true);
+    await page.key("Escape");
+  });
+
+  test("搜尋：視窗很矮時只捲動結果，下面的說明仍然看得到", async () => {
+    await page.open(`${url}?theme=builtin&page=text`, 960, 540);
+    await page.eval(`document.querySelector("#app").replaceChildren(kit.searchField("", { label: "搜尋", onPick: () => {}, search: async () => (
+      { hits: [...Array(40).keys()].map((n) => ({ value: String(n), label: "結果 " + n })), message: "共 120 個，只列出前 40 個。請多打幾個字，才能找到其他的。" }) }))`);
+    // 輸入框放低一點，上下都放不下全部的結果。
+    await page.eval(`document.querySelector("#app").style.paddingTop = "200px"`);
+    await focus("input");
+    await page.type("a");
+    await page.settle();
+    const { box, body, item, hidden } = await popupAt(".kit-results-note");
+    const g = await page.eval<number>(`parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--g")) || 2`);
+    expect(body.height, "清單沒有被壓縮，測不到").toBeLessThan(184 * g - 1);
+    expect([hidden, inside(body, box), inside(item, box)]).toEqual([0, true, true]);
+    await page.key("Escape");
+  });
+
   test("拖曳附魔到物品上", async () => {
     await open("items");
     const [from, to] = await page.eval<{ x: number; y: number }[]>(`[".kit-enchant", ".kit-drop"].map((s) => {
@@ -324,6 +383,59 @@ test("內建字型沒有的字改用系統字型，不會是方框", async () =>
 });
 
 // ---------- 對比 ----------
+
+describe.each(styles)("%s：譯文表格的顏色", (kind) => {
+  test("遊戲的 16 種顏色都看得清楚，選取的列也一樣", async () => {
+    await page.open(`${url}?theme=${kind}&page=table`, 1280, 1000);
+    const found = await page.eval<{ name: string; row: number; color: string; rect: Rect }[]>(`(() => {
+      const names = "black dark_blue dark_green dark_aqua dark_red dark_purple gold gray dark_gray blue green aqua red light_purple yellow white".split(" ");
+      const rows = [0, 1].map((n) => ({ id: "c" + n, where: "顏色", text: "x", translation: "x", shown: { text: names.map((color) => ({ text: color + " ", color })) } }));
+      const table = kit.translationTable({ label: "顏色", count: 2, row: (at) => rows[at], onEdit: () => {} });
+      document.querySelector("#app").replaceChildren(table);
+      table.style.height = "600px";
+      return [];
+    })()`).then(() => page.settle()).then(() => page.eval<{ name: string; row: number; color: string; rect: Rect }[]>(`[...document.querySelectorAll(".kit-list .kit-tr")].flatMap((tr, row) =>
+      [...tr.querySelectorAll(".kit-styled > .t")].map((node) => {
+        const { x, y, width, height } = node.getClientRects()[0];
+        const d = devicePixelRatio;
+        return { name: node.textContent.trim(), row, color: getComputedStyle(node).color, rect: { x: x * d + 1, y: y * d + 1, width: width * d - 2, height: height * d - 2 } };
+      }))`));
+    expect(found).toHaveLength(32);
+    await page.eval(`document.head.insertAdjacentHTML("beforeend", "<style>.t, .t * { color: transparent !important; filter: none !important; }</style>")`);
+    await page.settle();
+    const image = await page.screenshot();
+    const weak = found.flatMap(({ name, row, color, rect }) => {
+      let [sum, count] = [0, 0];
+      for (const at of pixels(image, rect)) { sum += luminance(image.data.subarray(at)); count++; }
+      const value = contrast(luminance(color.match(/[\d.]+/g)!.map(Number)), sum / count);
+      return value < 4.5 ? [`${name}（第 ${row + 1} 列）：${value.toFixed(2)}`] : [];
+    });
+    expect(weak).toEqual([]);
+  });
+
+  test("系統字型也看得出粗體與斜體", async () => {
+    await page.open(`${url}?theme=${kind}&page=table`, 1280, 1000);
+    const ink = async (style: string) => {
+      await page.eval(`(() => {
+        const row = { id: "a", where: "", text: "x", translation: "x", shown: { text: [{ text: "Harbor 港灣", ${style} }] } };
+        const table = kit.translationTable({ label: "樣式", count: 1, row: () => row, onEdit: () => {} });
+        document.querySelector("#app").replaceChildren(table);
+        table.style.height = "300px";
+      })()`);
+      await page.settle();
+      const rect = await page.eval<Rect>(`(() => {
+        const { x, y, width, height } = document.querySelector(".kit-styled > .t").getBoundingClientRect();
+        return { x: x * devicePixelRatio, y: y * devicePixelRatio, width: width * devicePixelRatio, height: height * devicePixelRatio };
+      })()`);
+      const image = await page.screenshot();
+      return [...pixels(image, rect)].map((at) => luminance(image.data.subarray(at)));
+    };
+    const total = (values: number[]) => values.reduce((sum, value) => sum + value, 0);
+    const [plain, bold, italic] = [await ink("bold: false"), await ink("bold: true"), await ink("italic: true")];
+    expect(total(bold)).toBeGreaterThan(total(plain) * 1.1);
+    expect(italic).not.toEqual(plain);
+  });
+});
 
 describe.each(styles)("%s：文字與背景的對比", (kind) => {
   test.each(["sheet", "items", "nogame", "dialog", "table"])("%s", async (name) => {

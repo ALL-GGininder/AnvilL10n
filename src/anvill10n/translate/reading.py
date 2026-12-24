@@ -7,7 +7,7 @@ from pathlib import Path
 
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.common.files import read_shared
-from anvill10n.textcomp.markup import visible_text
+from anvill10n.textcomp.markup import has_marks, visible_text
 from anvill10n.translate import glossary, guardrail
 from anvill10n.translate.names import (
     FAILED,
@@ -27,6 +27,7 @@ from anvill10n.translate.names import (
     version_of,
 )
 from anvill10n.translate.state import STATE, load_state
+from anvill10n.translate.styling import spans
 from anvill10n.workspace import records
 from anvill10n.workspace.records import NAME_KINDS, SHARED_KINDS, Record
 
@@ -50,6 +51,11 @@ class Reading:
     @cached_property
     def names(self) -> dict[str, Name]:
         return names_in(self.found, self.terms)
+
+    @cached_property
+    def styles(self) -> dict[str, dict] | None:
+        """每一筆的顏色；舊版建立的工作區還沒有時是 None。"""
+        return records.load_styles(self.workspace)
 
     @property
     def pending(self) -> int:
@@ -137,6 +143,8 @@ class Reading:
             "confirmed": confirmed,
             "separate": record.separate,
             "version": version_of(record),
+            "text_spans": spans(record, record.markup, self.styles),
+            "translation_spans": spans(record, record.translation, self.styles),
         }
 
     def texts(self, status: str = "all", kind: str | None = None, query: str = "", offset: int = 0, limit: int = 100) -> dict:
@@ -157,13 +165,19 @@ class Reading:
         found = [name for name in self.names.values() if _matches(query, name.source, name.target)]
         return {
             "total": len(found),
-            "items": [
-                {
-                    "id": name.main.uid, "source": name.source, "target": name.target, "confirmed": name.confirmed,
-                    "places": len(name.records), "separate": name.separate, "version": version_of(name.main),
-                }
-                for name in found[max(0, offset) : max(0, offset) + limit]
-            ],
+            "items": [self._name_view(name) for name in found[max(0, offset) : max(0, offset) + limit]],
+        }
+
+    def _name_view(self, name: Name) -> dict:
+        main = name.main
+        # 退回的譯文不是譯名；決定不翻譯時，譯名就是原文
+        written = main.translation if main.status == records.TRANSLATED else main.markup if is_kept(main) else None
+        is_marked = has_marks(main.markup)
+        return {
+            "id": main.uid, "source": name.source, "target": name.target, "confirmed": name.confirmed,
+            "places": len(name.records), "separate": name.separate, "version": version_of(main),
+            "markup": main.markup if is_marked else None, "marked": written if is_marked else None,
+            "text_spans": spans(main, main.markup, self.styles), "translation_spans": spans(main, written, self.styles),
         }  # fmt: skip
 
     def lookup(self, query: str = "", limit: int = 50) -> dict:
@@ -201,6 +215,7 @@ def contents_key(workspace: Path) -> tuple | None:
     try:
         return (
             workspace, content(records.REVISION), appearance(records.STRINGS), appearance(glossary.GLOSSARY),
+            appearance(records.STYLES),
             records.sha256(content(STATE) or b""),
         )  # fmt: skip
     except OSError:

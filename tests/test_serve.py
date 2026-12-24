@@ -37,7 +37,7 @@ MAP = "snbt_1_21_8"
 AGENT_TOOLS = {"component_info", "progress", "next_batch", "submit_translations", "lookup_names"}
 UI_TOOLS = AGENT_TOOLS | {
     "list_workspaces", "select_workspace", "import_map", "list_texts", "edit_text", "set_status", "confirm_names",
-    "list_names", "build", "check", "export", "job_status", "list_snapshots", "restore", "export_table", "import_table",
+    "list_names", "add_styles", "build", "check", "export", "job_status", "list_snapshots", "restore", "export_table", "import_table",
 }  # fmt: skip
 
 
@@ -279,6 +279,7 @@ def test_writing_to_another_map_is_refused(root, tmp_path):
             "edit_text": {"id": name["id"], "translation": "新的譯名", "base_version": name["version"]},
             "set_status": {"ids": [text["id"]], "action": "skip"},
             "confirm_names": {"all": True},
+            "add_styles": {},
             "build": {"batches": [1]},
             "restore": {"id": "0001"},
             "export": {"path": str(tmp_path / "out")},
@@ -302,7 +303,7 @@ def test_writing_to_another_map_is_refused(root, tmp_path):
         assert (await call("set_status", ids=[text["id"]], action="unskip"))["changed"] == 1
         await call("export_table", **calls["export_table"], workspace="demo")
         await call("import_table", **calls["import_table"], workspace="demo")
-        for tool in ("build", "restore", "export"):
+        for tool in ("add_styles", "build", "restore", "export"):
             await call.result(tool, **calls[tool], workspace="demo")
 
     other = contents(root / "other")
@@ -718,6 +719,186 @@ def test_edits_are_checked_too(root):
         assert (released["status"], released["translation"], released["by"]) == ("pending", None, None)
 
     run(scenario, ui(root))
+
+
+def named(component: str) -> str:
+    return f"summon minecraft:pig ~ ~ ~ {{CustomName:{component}}}"
+
+
+GOLD_BELL = '["Harbor ",{text:"Bell",color:"gold"}]'  # → Harbor <1>Bell</1>
+
+
+@pytest.mark.parametrize(
+    ("component", "typed", "stored"),
+    [
+        (GOLD_BELL, "港灣之鐘", "港灣<1>之鐘</1>"),
+        (GOLD_BELL, "  港灣之鐘 ", "港灣<1>之鐘</1>"),  # 頭尾多打空白
+        (GOLD_BELL, "Harbor 之鐘", "Harbor <1>之鐘</1>"),  # 中間的空白保留，不從英文單字中間切開
+        (GOLD_BELL, "港鐘", "港<1>鐘</1>"),
+        ('["",{text:" ",bold:true},"Harbor Bell"]', "港灣之鐘", "<1> </1>港灣之鐘"),
+        ('"\\uE001 Harbor Bell"', "港灣之鐘", "<1/> 港灣之鐘"),  # 圖示和它後面的空白留著
+        ('["Harbor ",{text:"Bell",color:"gold"},{text:" II",color:"red"}]', "港灣之鐘二", "港灣<1>之鐘</1><2>二</2>"),
+        ('"Harbor Bell"', "港灣之鐘", "港灣之鐘"),
+    ],
+)
+def test_a_plain_name_keeps_the_styles_of_the_original(tmp_path, component, typed, stored):
+    """介面上看到的名稱沒有標記，使用者打純文字也要存得進去。"""
+    path = imported(tmp_path / "root", [named(component)])
+
+    async def scenario(call):
+        [name] = (await call("list_names", query="Harbor"))["items"]
+        result = await call("edit_text", id=name["id"], translation=typed, base_version=name["version"])
+        assert result["item"]["translation"] == stored
+        assert result.get("restyled", False) == (stored != typed)
+        [name] = (await call("list_names", query="Harbor"))["items"]
+        assert (name["target"], name["confirmed"]) == (typed.strip(), True)
+        assert (await call("lookup_names", query="Harbor"))["names"][0]["target"] == typed.strip()
+        # 只有標記不同時，留著調整過的樣式。
+        again = await call("edit_text", id=name["id"], translation=typed, base_version=name["version"])
+        assert again["item"]["translation"] == stored
+
+    run(scenario, ui(tmp_path / "root"))
+    assert [r.translation for r in records.load(path) if "Harbor" in r.raw_text_joined] == [stored]
+
+
+@pytest.mark.parametrize(
+    ("typed", "problem"),
+    [
+        ("", "譯文是空的"),
+        ("  ", "譯文是空的"),
+        ("鐘", "缺少標記 <1>"),  # 比樣式的段數還少，不知道怎麼分
+        ("<9>港灣</9>之鐘", "原文沒有標記 <9>"),
+        ("港灣<1>之鐘", "標記 <1> 沒有結束"),
+        ("\\<2>港灣之鐘", "缺少標記 <1>"),
+        ("港灣＜1＞之鐘＜/1＞", "缺少標記 <1>"),  # 全形的標記不能當成文字存進去
+        ("港灣<1 之鐘", "缺少標記 <1>"),
+        ("港湾之鐘", "含有簡體字"),
+        ("Port Bell", "譯文沒有中文"),
+    ],
+)
+def test_a_name_that_cannot_be_split_is_still_refused(tmp_path, typed, problem):
+    path = imported(tmp_path / "root", [named(GOLD_BELL)])
+    before = (path / records.STRINGS).read_bytes()
+
+    async def scenario(call):
+        [name] = (await call("list_names", query="Harbor"))["items"]
+        assert problem in await call.error("edit_text", id=name["id"], translation=typed, base_version=name["version"])
+
+    run(scenario, ui(tmp_path / "root"))
+    assert (path / records.STRINGS).read_bytes() == before
+
+
+def test_styles_set_by_a_person_are_kept(tmp_path):
+    imported(tmp_path / "root", [named(GOLD_BELL)])
+
+    async def scenario(call):
+        [name] = (await call("list_names", query="Harbor"))["items"]
+        edited = (await call("edit_text", id=name["id"], translation="港灣之<1>鐘</1>", base_version=name["version"]))
+        assert "restyled" not in edited
+        [name] = (await call("list_names", query="Harbor"))["items"]
+        assert (name["target"], name["marked"]) == ("港灣之鐘", "港灣之<1>鐘</1>")
+        again = await call("edit_text", id=name["id"], translation="港灣之鐘", base_version=name["version"])
+        assert again["item"]["translation"] == "港灣之<1>鐘</1>"
+
+    run(scenario, ui(tmp_path / "root"))
+
+
+def test_only_names_are_split(tmp_path):
+    """一般文字的標記常常不照順序，不能照字數猜。"""
+    imported(tmp_path / "root", ['tellraw @a ["Click ",{text:"here",color:"red"}," to help her."]'])
+
+    async def scenario(call):
+        [item] = (await call("list_texts", query="to help her"))["items"]
+        assert "缺少標記 <1>" in await call.error("edit_text", id=item["id"], translation="點這裡幫她", base_version=item["version"])
+
+    run(scenario, ui(tmp_path / "root"))
+
+
+# ---------------------------------------------------------------- 顏色
+
+
+HARBOR, BELL = {"text": "Harbor "}, {"text": "Bell", "color": "gold"}
+
+
+def test_names_and_texts_come_with_their_colors(tmp_path):
+    lines = [named(GOLD_BELL), 'tellraw @a {text:"Mind the step",color:"#12AB34",bold:true,italic:false}', tellraw("No colors here")]
+    imported(tmp_path / "root", lines)
+
+    async def scenario(call):
+        assert (await call("progress"))["styles"] == "ready"
+        [name] = (await call("list_names", query="Harbor"))["items"]
+        assert (name["source"], name["markup"], name["marked"]) == ("Harbor Bell", "Harbor <1>Bell</1>", None)
+        assert (name["text_spans"], name["translation_spans"]) == ([HARBOR, BELL], None)
+        await call("edit_text", id=name["id"], translation="港灣之鐘", base_version=name["version"])
+        [name] = (await call("list_names", query="Harbor"))["items"]
+        assert (name["target"], name["marked"]) == ("港灣之鐘", "港灣<1>之鐘</1>")
+        assert name["translation_spans"] == [{"text": "港灣"}, {"text": "之鐘", "color": "gold"}]
+
+        items = {item["text"]: item for item in (await call("list_texts", limit=500))["items"]}
+        assert items["Harbor <1>Bell</1>"]["text_spans"] == [HARBOR, BELL]
+        assert items["Harbor <1>Bell</1>"]["translation_spans"] == name["translation_spans"]
+        # 整段都是同一種樣式時沒有標記，也看得到顏色
+        assert items["Mind the step"]["text_spans"] == [{"text": "Mind the step", "color": "#12AB34", "bold": True}]
+        assert items["No colors here"]["text_spans"] is None
+
+        await call("set_status", ids=[name["id"]], action="skip")
+        [name] = (await call("list_names", query="Harbor"))["items"]
+        assert (name["target"], name["marked"], name["translation_spans"]) == ("Harbor Bell", name["markup"], [HARBOR, BELL])
+
+    run(scenario, ui(tmp_path / "root"))
+
+
+def test_a_refused_translation_is_not_shown_as_the_name(tmp_path):
+    path = imported(tmp_path / "root", [named(GOLD_BELL)])
+
+    async def scenario(call, helper):
+        for _ in range(MAX_REJECTED):
+            batch = await helper("next_batch")
+            [item] = [item for item in batch["items"] if "Harbor" in item["text"]]
+            await helper("submit_translations", batch=batch["batch"], translations=[{"id": item["id"], "text": "港灣之鐘"}])
+        [name] = (await call("list_names", query="Harbor"))["items"]
+        assert (name["target"], name["marked"], name["translation_spans"]) == (None, None, None)
+        [item] = (await call("list_texts", query="Harbor"))["items"]
+        assert (item["translation"], item["translation_spans"]) == ("港灣之鐘", None)
+
+    run(scenario, ui(tmp_path / "root"), agent(tmp_path / "root"))
+    assert [r.status for r in records.load(path) if "Harbor" in r.raw_text_joined] == [records.GUARD_FAILED]
+
+
+def test_an_old_workspace_can_get_its_colors(tmp_path):
+    path = imported(tmp_path / "root", [named(GOLD_BELL)])
+    styles, strings = path / records.STYLES, path / records.STRINGS
+    complete = styles.read_bytes()
+    styles.unlink()
+
+    async def scenario(call, helper):
+        [name] = (await call("list_names", query="Harbor"))["items"]
+        assert ((await call("progress"))["styles"], name["text_spans"], name["markup"]) == ("missing", None, "Harbor <1>Bell</1>")
+        await call("edit_text", id=name["id"], translation="港灣之鐘", base_version=name["version"])
+        before = strings.read_bytes()
+        for broken in (None, b"{", b"[]", b'{"a": 1}', b'{"a": {"1": "gold"}}'):
+            if broken is not None:
+                styles.write_bytes(broken)
+            assert (await call("progress"))["styles"] == "missing"
+            assert (await call.result("add_styles", workspace="demo")) == {"styles": len(json.loads(complete))}
+            assert ((await call("progress"))["styles"], styles.read_bytes(), strings.read_bytes()) == ("ready", complete, before)
+            [name] = (await call("list_names", query="Harbor"))["items"]
+            assert name["text_spans"] == [HARBOR, BELL] and name["confirmed"]
+        assert "目前選的地圖是" in await call.error("add_styles", workspace="other")
+        assert "styles" not in await helper("progress")
+
+    run(scenario, ui(tmp_path / "root"), agent(tmp_path / "root"))
+
+
+def test_the_format_of_the_records_has_not_changed(tmp_path):
+    """元件 1.1.1 讀到不認得的欄位會說檔案已損壞；使用者要能裝回舊版。"""
+    path = imported(tmp_path / "root", [named(GOLD_BELL)])
+    fields = [
+        "uid", "source_type", "file", "anchor", "span", "file_sha256", "profile", "syntax", "risk", "context_hint", "raw_text_joined",
+        "markup", "placeholders", "status", "reason", "translation", "by", "confirmed", "separate", "allowed",
+    ]  # fmt: skip
+    for line in (path / records.STRINGS).read_text(encoding="utf-8").splitlines():
+        assert list(json.loads(line)) == fields
 
 
 def test_a_person_can_keep_words_that_look_simplified(root, tmp_path):

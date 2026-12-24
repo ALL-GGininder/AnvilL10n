@@ -131,7 +131,7 @@ class Service:
                 return self.latest[1]
             self.latest = None
             current = Reading(path)
-            current.names  # 先整理好，之後就不會再改變
+            current.names, current.styles  # 先整理好，之後就不會再改變
             if key is not None and contents_key(path) == key:  # 讀的時候有人寫入，就不留下
                 self.latest = key, current
             return current

@@ -35,6 +35,7 @@ from anvill10n.translate.names import (
 )
 from anvill10n.translate.reading import DONE, MAX_CHARS, NAMES, WAITING
 from anvill10n.translate.state import save_state
+from anvill10n.translate.styling import restyle
 from anvill10n.translate.writing import Writing
 from anvill10n.workspace import records
 from anvill10n.workspace.records import AGENT, NAME_KINDS, PERSON, Record
@@ -209,14 +210,18 @@ class Progress(Writing):
     # ------------------------------------------------------------ 使用者的修改
 
     def edit(self, uid: str, translation: str, base_version: str, keep_simplified: bool = False) -> dict:
-        """人改譯文。base_version 是看到的版本；中途被改過時不寫入，兩份都回傳讓人選。"""
+        """人改譯文。base_version 是看到的版本；中途被改過時不寫入，兩份都回傳讓人選。
+
+        restyled 代表打的是純文字，標記由程式補上。
+        """
         record = self._record(uid)
         if version_of(record) != base_version:
             return {"conflict": True, "mine": translation, "theirs": record.translation, "item": self.view(record)}
+        before, is_restyled = record.translation, restyle(record, translation, self.styles) is not None
         if problems := self.decide(record, translation, keep_simplified=keep_simplified):
             raise WorkspaceError("譯文沒有儲存：" + "；".join(problems))
         self._save(terms=record.kind in NAME_KINDS)
-        return {"item": self.view(record)}
+        return {"item": self.view(record)} | ({"restyled": True} if is_restyled and record.translation != before else {})
 
     def decide(
         self, record: Record, translation: str, *, follow: bool = False, keep_simplified: bool = False
@@ -228,7 +233,7 @@ class Progress(Writing):
         """
         if not (is_translatable(record) or record.reason in UNUSABLE):
             return [f"這段文字不能修改：{self.view(record)['reason']}"]
-        text = guardrail.normalize(record.markup, translation)
+        text = guardrail.normalize(record.markup, restyle(record, translation, self.styles) or translation)
         # 人可以不照名稱表，其他檢查和 Agent 相同，否則寫不回地圖
         exact = self._decided(record) if follow else None
         if problems := guardrail.check(record.markup, text, record.kind, exact=exact, keep_simplified=keep_simplified):
