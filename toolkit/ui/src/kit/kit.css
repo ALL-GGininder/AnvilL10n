@@ -185,7 +185,7 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-menu { --s: var(--s-popup); --w: var(--w-popup); padding: 7g; display: flex; flex-direction: column; }
 /* 太長時只捲動裡面：外框的材質不會跟著捲，字會疊在後面的畫面上。 */
 .kit-popup.kit-menu { overflow: hidden; }
-.kit-menu > [role="listbox"], .kit-menu-body { min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; }
+.kit-popup.kit-menu > [role="listbox"], .kit-menu-body { min-height: 0; overflow: hidden auto; display: flex; flex-direction: column; }
 /* 往外多留 3g，焦點框才不會被切掉。 */
 .kit-menu-body { margin: -3g; padding: 3g; }
 .kit-option { flex: none; display: flex; justify-content: space-between; gap: 12g; padding: 3g 4g; }
