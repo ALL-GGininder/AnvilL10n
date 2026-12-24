@@ -52,15 +52,23 @@ impl Kind {
     }
 }
 
+/// 給誰與座標。存檔可能被人用記事本改過，型別不對時當成損壞，不交給畫面。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Places {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<String>,
+}
+
 /// 要存的內容。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Draft {
     pub name: String,
     /// 存檔時的指令版本；開啟時只用來提醒。
     pub version: String,
-    /// 給誰與座標。
     #[serde(default)]
-    pub places: Value,
+    pub places: Places,
     /// 輸出方式。
     #[serde(default)]
     pub form: String,
@@ -362,7 +370,7 @@ mod tests {
         Draft {
             name: name.into(),
             version: "1.21.4".into(),
-            places: json!({"selector": "@p"}),
+            places: Places { selector: Some("@p".into()), position: None },
             form: "command".into(),
             value: json!({"id": id}),
         }
@@ -438,7 +446,7 @@ mod tests {
     fn keeps_the_content_exactly() {
         let (_dir, library) = library();
         let value = json!({"mobs": [{"id": "zombie", "equipment": {"mainhand": {"id": "iron_sword", "count": 1}}}], "light": {}});
-        let draft = Draft { value: value.clone(), form: "give".into(), places: json!({"position": "~ ~1 ~"}), ..item("不限亮度", "") };
+        let draft = Draft { value: value.clone(), form: "give".into(), places: Places { selector: None, position: Some("~ ~1 ~".into()) }, ..item("不限亮度", "") };
         let file = library.save(Kind::Spawner, draft.clone(), false).unwrap();
         let saved = library.load(Kind::Spawner, &file).unwrap();
         assert_eq!(saved.draft, draft);
@@ -508,6 +516,20 @@ mod tests {
             assert!(row.path.is_file());
         }
         assert_eq!(library.list(Kind::Villager), Ok(vec![]), "還沒有資料夾");
+    }
+
+    #[test]
+    fn places_of_the_wrong_type_are_a_damaged_file() {
+        let (_dir, library) = library();
+        let file = library.save(Kind::Item, item("手改", "stone"), false).unwrap();
+        let path = library.path(Kind::Item, &file);
+        for places in [json!({"selector": 5}), json!({"position": ["~"]}), json!("@p")] {
+            let mut content: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            content["places"] = places;
+            fs::write(&path, content.to_string()).unwrap();
+            let Err(LibraryError::Failed { message }) = library.load(Kind::Item, &file) else { panic!() };
+            assert!(message.contains("檔案損壞"), "{message}");
+        }
     }
 
     #[test]

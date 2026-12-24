@@ -523,6 +523,15 @@ test("裝備格：從存檔選，或在物品畫面開啟存檔，數量都是 1
   await vi.waitFor(() => expect(input("數量").value).toBe("64"));
   button("完成").click();
   await vi.waitFor(() => expect(worn()!.head).toEqual({ id: "iron_sword", custom_name: { text: "自編之劍" } }));
+
+  // 上次借用時開啟的是別的存檔；這次要存的是這個物品，不能填上次的名稱，否則會蓋掉它。
+  button("頭：鐵劍").click();
+  await vi.waitFor(() => expect(inBox("名稱、附魔等設定").disabled).toBe(false));
+  inBox("名稱、附魔等設定").click();
+  await vi.waitFor(() => expect(button("完成")).toBeDefined());
+  inMenu("存檔").click();
+  await vi.waitFor(() => expect(box()!.querySelector("input")!.value).toBe("自編之劍"));
+  inBox("取消").click();
 });
 
 test("生怪磚存檔：不限亮度照原樣；開啟時座標和輸出方式都放回去", async () => {

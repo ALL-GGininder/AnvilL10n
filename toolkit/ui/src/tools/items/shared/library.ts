@@ -29,7 +29,14 @@ export interface Storable<T> {
   restore(saved: Saved<T>): void | Promise<void>;
 }
 
-export interface Library { save(): void; open(): void; /** 內容換成別的了，不再沿用剛才的名稱。 */ forget(): void }
+export interface Library {
+  save(): void;
+  open(): void;
+  /** 內容換成別的了，不再沿用剛才的名稱。 */
+  forget(): void;
+  /** 畫面暫時借給別的內容；回傳還回來時要呼叫的函式。 */
+  lend(): () => void;
+}
 
 export function library<T>(page: Storable<T>): Library {
   /** 目前的內容是哪一個存檔；再存一次時先填好。 */
@@ -54,7 +61,15 @@ export function library<T>(page: Storable<T>): Library {
     if (!page.touched()) return void go();
     confirmDialog("開啟存檔？", `目前的${page.title}還沒存檔的修改會不見。`, "開啟", () => void go());
   });
-  return { save, open, forget() { last = ""; } };
+  return {
+    save, open,
+    forget() { last = ""; },
+    lend() {
+      const mine = last;
+      last = "";
+      return () => { last = mine; };
+    },
+  };
 }
 
 /** 選一個存好的物品。交出去的是複本，之後改存檔不會影響它。 */

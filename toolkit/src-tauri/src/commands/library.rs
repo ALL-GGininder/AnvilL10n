@@ -20,7 +20,12 @@ fn check(kind: Kind, value: &Value) -> Result<(), String> {
         Kind::Villager => fits::<Villager>(value),
         Kind::Spawner => fits::<Spawner>(value),
     };
-    fitted.map_err(|e| format!("內容不是{}的格式（{e}）。", kind.title()))
+    fitted.map_err(|e| format!("內容不是{}的格式（{e}）。", kind.title()))?;
+    // 每一欄都可以省略，但沒有生物的生怪磚，畫面不知道要顯示什麼。
+    if kind == Kind::Spawner && value["mobs"].as_array().is_none_or(Vec::is_empty) {
+        return Err("內容不是生怪磚的格式（沒有生物）。".into());
+    }
+    Ok(())
 }
 
 fn open(home: &Home) -> Library {
@@ -95,6 +100,9 @@ mod tests {
         ] {
             check(kind, &good).unwrap();
             assert!(check(kind, &bad).unwrap_err().contains(kind.title()));
+        }
+        for empty in [json!({}), json!({"count": 2}), json!({"mobs": []})] {
+            assert!(check(Kind::Spawner, &empty).unwrap_err().contains("沒有生物"), "{empty}");
         }
     }
 }

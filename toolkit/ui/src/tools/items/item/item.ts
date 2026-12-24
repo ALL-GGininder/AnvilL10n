@@ -187,6 +187,7 @@ export async function itemPage(shell: Shell): Promise<ItemPage> {
   const header = kit.el("div", { hidden: true });
   const lend: ItemPage["lend"] = (item, title, done) => {
     const mine = { item: draft.item, selector: draft.selector };
+    const back = saves.lend();
     const lending = (on: boolean) => {
       lent = on;
       header.hidden = !on;
@@ -197,6 +198,7 @@ export async function itemPage(shell: Shell): Promise<ItemPage> {
     };
     const finish = (result: Item | null) => {
       lending(false);
+      back();
       void restore(mine.item, mine.selector);
       done(result);
     };
