@@ -178,6 +178,14 @@ export const itemCatalog = (version: string) => invoke<Catalog>("item_catalog", 
 /** 失敗時丟出原因。 */
 export const searchItems = (query: string, version: string, limit: number) => invoke<Found>("search_items", { query, version, limit });
 /** 沒有這個物品時丟出 `{ message }`。 */
+/** 這個物品最好的一組附魔：ID → 等級。互斥時照設定裡的順序選；附魔書是空的。 */
+export const bestEnchantments = (id: string, version: string) => invoke<Record<string, number>>("best_enchantments", { id, version });
+
+/** 不能並存的附魔。 */
+export interface EnchantGroup { label: string; enchantments: { id: string; name: string }[] }
+/** `groups` 照使用者排的順序，`default` 是預設的先後。 */
+export const enchantGroups = () => invoke<{ groups: EnchantGroup[]; default: string[] }>("enchant_groups");
+
 export async function describeItem(id: string, version: string): Promise<Description> {
   const { description, look } = await invoke<{ description: Omit<Description, "look">; look: Look }>("describe_item", { id, version });
   return { ...description, look };
@@ -316,6 +324,8 @@ export interface Settings {
   /** 介面大小；`null` 是自動，依視窗大小決定。 */
   scale: 2 | 4 | null;
   table_font: "system" | "game";
+  /** 一鍵最高附魔遇到互斥時的先後；`null` 是預設。 */
+  enchant_order: string[] | null;
   /** 看過「使用 Agent 時文字會送到哪裡」。 */
   privacy_read: boolean;
 }

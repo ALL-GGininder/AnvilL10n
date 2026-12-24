@@ -1,5 +1,6 @@
 //! 物品產生器的 command（T2）。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -8,6 +9,7 @@ use anvilkit_core::describe::{Description, NotFound};
 use anvilkit_core::look::{Look, look};
 use anvilkit_core::search::{Hit, Names};
 use anvilkit_core::tooltip::{Catalog, CatalogAttribute, CatalogEnchantment, Tooltip, catalog, tooltip};
+use anvilkit_component::Home;
 use anvilkit_core::{BuildOptions, Built, FieldError, Item, ParseError, Parsed};
 use serde::Serialize;
 use tauri::State;
@@ -146,6 +148,58 @@ pub fn describe_item(
     let names = names.as_deref().ok();
     let description = anvilkit_core::describe_item(&id, &version, names)?;
     Ok(DescriptionReply { look: appearance(&assets, names, &description.id), description })
+}
+
+/// 這個物品最好的一組附魔：ID 與等級。互斥時照設定裡的順序選。
+#[tauri::command(async)]
+pub fn best_enchantments(
+    id: String,
+    version: String,
+    home: State<'_, Home>,
+) -> Result<BTreeMap<String, u32>, NotFound> {
+    let order = home.settings().enchant_order.unwrap_or_default();
+    anvilkit_core::best_enchantments(&id, &version, &order)
+}
+
+#[derive(Serialize)]
+pub struct GroupsReply {
+    /// 照使用者的順序排好。
+    groups: Vec<GroupReply>,
+    /// 預設的先後，介面用來恢復預設。
+    default: Vec<&'static str>,
+}
+
+#[derive(Serialize)]
+pub struct GroupReply {
+    label: &'static str,
+    enchantments: Vec<NamedEnchantment>,
+}
+
+#[derive(Serialize)]
+pub struct NamedEnchantment {
+    id: &'static str,
+    /// 沒有譯名時是 ID。
+    name: String,
+}
+
+/// 互斥的附魔，供設定先後的彈窗使用。固定用最新的支援版本，才有全部的組。
+#[tauri::command(async)]
+pub fn enchant_groups(home: State<'_, Home>, translations: State<'_, Translations>) -> GroupsReply {
+    let version = VERSIONS[VERSIONS.len() - 1].version;
+    let names = translations.load(version).ok();
+    let order = home.settings().enchant_order.unwrap_or_default();
+    let of = |order: &[String]| anvilkit_core::enchant_groups(version, order).unwrap_or_default();
+    let named = |id| NamedEnchantment {
+        name: names.as_ref().and_then(|names| names.enchantment(id)).unwrap_or(id).to_owned(),
+        id,
+    };
+    GroupsReply {
+        default: of(&[]).into_iter().flat_map(|group| group.ids).collect(),
+        groups: of(&order)
+            .into_iter()
+            .map(|group| GroupReply { label: group.label, enchantments: group.ids.into_iter().map(named).collect() })
+            .collect(),
+    }
 }
 
 /// 指令和說明框由同一次呼叫算出，畫面上的兩邊才不會是不同時候的內容。

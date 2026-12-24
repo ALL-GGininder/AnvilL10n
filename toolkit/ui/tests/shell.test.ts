@@ -1,5 +1,5 @@
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { AppInfo } from "../src/api";
 import { DISCLAIMER } from "../src/app/about";
 import { start } from "../src/app/shell";
@@ -144,4 +144,51 @@ test("主程式沒有回應時說明錯誤", async () => {
   // 沒有資料可以顯示時，「關於」不能按。
   expect(button("關於").disabled).toBe(true);
   button("關閉").click();
+});
+
+test("附魔優先順序：用鍵盤也能調整，儲存整份順序；和預設相同時存 null；失敗時說明並留著", async () => {
+  const saved: unknown[] = [];
+  let broken = false;
+  const names = { sharpness: "測試鋒利", smite: "測試不死", mending: "測試修補", infinity: "測試無限" };
+  const group = (label: string, ...ids: (keyof typeof names)[]) => ({ label, enchantments: ids.map((id) => ({ id, name: names[id] })) });
+  mockIPC((command, args) => {
+    if (command === "app_info") return { version: "1.0.0", home: "H", game: { found: { version: "98.2" } } } satisfies AppInfo;
+    if (command === "get_settings") return { scale: null };
+    if (command === "enchant_groups") return { groups: [group("攻擊", "smite", "sharpness"), group("弓", "mending", "infinity")], default: ["sharpness", "smite", "mending", "infinity"] };
+    if (command === "change_settings") {
+      if (broken) throw "設定沒有存檔（測試）";
+      return void saved.push((args as { changes: unknown }).changes);
+    }
+    throw new Error(`沒有預期的呼叫：${command}`);
+  });
+  await start(root());
+  const open = async () => {
+    gear().click();
+    button("附魔優先順序").click();
+    await vi.waitFor(() => expect(document.querySelectorAll("dialog").length).toBeGreaterThan(1));
+  };
+  const last = () => [...document.querySelectorAll("dialog")].at(-1)!;
+  const press = (label: string) => [...last().querySelectorAll("button")].find((b) => (b.ariaLabel ?? b.textContent) === label)!;
+  const order = () => [...last().querySelectorAll(".kit-scroll .kit-row > .t")].map((t) => t.textContent);
+  await open();
+  expect(order()).toEqual(["1. 測試不死", "2. 測試鋒利", "1. 測試修補", "2. 測試無限"]);
+  // 最前面的不能再往上；移到最後時，焦點換到還能按的那一顆。
+  expect([press("測試不死上移").disabled, press("測試無限下移").disabled]).toEqual([true, true]);
+  press("測試無限上移").focus();
+  press("測試無限上移").click();
+  expect(order().slice(2)).toEqual(["1. 測試無限", "2. 測試修補"]);
+  expect((document.activeElement as HTMLElement).ariaLabel).toBe("測試無限下移");
+  broken = true;
+  press("儲存").click();
+  await vi.waitFor(() => expect(last().textContent).toContain("設定沒有存檔（測試）"));
+  broken = false;
+  press("儲存").click();
+  await vi.waitFor(() => expect(saved).toEqual([{ enchant_order: ["smite", "sharpness", "infinity", "mending"] }]));
+
+  while (document.querySelector("dialog")) last().close();
+  await open();
+  press("恢復預設").click();
+  expect(order().slice(0, 2)).toEqual(["1. 測試鋒利", "2. 測試不死"]);
+  press("儲存").click();
+  await vi.waitFor(() => expect(saved[1]).toEqual({ enchant_order: null }));
 });

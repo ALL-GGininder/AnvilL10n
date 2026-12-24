@@ -543,3 +543,48 @@ test("存檔、關掉程式、重新開啟：指令和輸出方式都和存檔�
     await app.stop();
   }
 });
+
+test("一鍵最高附魔：照預設加滿；改了優先順序，關掉重開仍然照改過的", async () => {
+  const home = join(made.empty, "附魔的家");
+  mkdirSync(home);
+  const environment = { ANVILKIT_MINECRAFT: made.game };
+  const best = async (screen: Screen, id: string) => {
+    await screen.click(screen.button("一鍵最高附魔"));
+    const all = await screen.invoke<Record<string, number>>("best_enchantments", { id, version: "26.4.1" });
+    const { built } = await screen.invoke<{ built: Built }>("preview_item", { item: { id, enchantments: all }, version: "26.4.1", options: { selector: "@p" } });
+    await screen.until(`${screen.input("指令")}.value === ${q(built.command)}`);
+    return Object.keys(all);
+  };
+  let app = await openApp(made.exe, environment, home);
+  try {
+    const screen = await Screen.open(app.page);
+    const usual = await best(screen, "iron_sword");
+    expect([usual.includes("sharpness"), usual.includes("smite")]).toEqual([true, false]);
+    await screen.shot("最高附魔");
+    // 附魔書要停用並說明。
+    await screen.pick("enchanted_book");
+    await screen.until(`${screen.button("一鍵最高附魔")}.disabled`);
+
+    await screen.click(`document.querySelector(".kit-top > button")`);
+    await screen.click(screen.button("附魔優先順序"));
+    await screen.until(`document.querySelectorAll("dialog").length === 2`);
+    await screen.shot("附魔優先順序");
+    // 只用鍵盤把不死剋星移到最前面。
+    await screen.page.eval(`document.querySelector('dialog [data-id="smite"][data-by="-1"]').focus()`);
+    for (let left = 5; left > 0 && !(await screen.page.eval(`document.querySelector('dialog [data-id="smite"][data-by="-1"]').disabled`)); left--) await screen.page.key("Enter");
+    await screen.click(screen.button("儲存"));
+    await screen.until(`document.querySelectorAll("dialog").length === 1`);
+    expect(app.page.errors).toEqual([]);
+  } finally {
+    await app.close();
+  }
+  app = await openApp(made.exe, environment, home);
+  try {
+    const screen = await Screen.open(app.page);
+    const changed = await best(screen, "iron_sword");
+    expect([changed.includes("sharpness"), changed.includes("smite")]).toEqual([false, true]);
+    expect(app.page.errors).toEqual([]);
+  } finally {
+    await app.stop();
+  }
+});

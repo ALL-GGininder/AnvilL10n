@@ -81,11 +81,12 @@ test("連續修改時一次只問一個，只顯示最後的內容", async () =>
 
 function panel(start: Draft) {
   const set = vi.fn();
-  const control = enchantmentPanel(() => start, set);
+  const replace = vi.fn((enchantments: Record<string, number>) => { start.item = { ...start.item, enchantments }; });
+  const control = enchantmentPanel(() => start, set, replace);
   document.body.append(control.node);
   control.draw();
   const row = (id: string) => control.node.querySelector<HTMLElement>(`[data-id="${id}"]`)!;
-  return { set, row, ...control };
+  return { set, replace, row, ...control };
 }
 const words = () => [...document.querySelectorAll("dialog .kit-message")].map((m) => [m.classList.contains("kit-error") ? "錯誤" : "提醒", m.textContent]);
 
@@ -125,6 +126,55 @@ test("拖到物品上：沒有的直接加到原生上限，已經有的改等�
   expect(document.querySelector<HTMLInputElement>("dialog input")!.value).toBe("3");
   button("移除").click();
   expect(set).toHaveBeenLastCalledWith("sharpness", null);
+});
+
+test("一鍵最高附魔：只是再加上別的就直接套用；會移除或改等級時列出來先問；相同時只通知", async () => {
+  const asked: unknown[] = [];
+  mockIPC((command, args) => { expect(command).toBe("best_enchantments"); asked.push(args); return { sharpness: 5, unbreaking: 5 }; });
+  const plain = panel(draft());
+  button("一鍵最高附魔").click();
+  await vi.waitFor(() => expect(plain.replace.mock.calls).toEqual([[{ sharpness: 5, unbreaking: 5 }]]));
+  expect([asked, document.querySelector("dialog")]).toEqual([[{ id: "iron_sword", version: "1.0" }], null]);
+  button("一鍵最高附魔").click();
+  await vi.waitFor(() => expect(document.querySelector(".kit-toasts")!.textContent).toContain("已經是最高附魔"));
+  expect(plain.replace).toHaveBeenCalledTimes(1);
+  document.body.replaceChildren();
+
+  // 互斥的、詛咒、超過上限的都會不見或改掉，要看得到。
+  const mixed = panel(draft({ enchantments: { "minecraft:smite": 3, binding_curse: 1, sharpness: 10, unbreaking: 5 } }));
+  button("一鍵最高附魔").click();
+  await vi.waitFor(() => expect(document.querySelector("dialog")).not.toBeNull());
+  const said = document.querySelector("dialog")!.textContent!;
+  expect(said).toMatch(/移除：.*III、.*I/);
+  expect(said).toMatch(/改等級：測試鋒利 X → V/);
+  expect(said).not.toContain("測試耐久");
+  button("取消").click();
+  expect(mixed.replace).not.toHaveBeenCalled();
+  button("一鍵最高附魔").click();
+  await vi.waitFor(() => expect(document.querySelector("dialog")).not.toBeNull());
+  button("換成最高附魔").click();
+  expect(mixed.replace.mock.calls).toEqual([[{ sharpness: 5, unbreaking: 5 }]]);
+});
+
+test("一鍵最高附魔：附魔書和沒有附魔的物品不能按，並說明原因；等的時候換了物品就不套用", async () => {
+  const book = panel(draft({ id: "minecraft:enchanted_book" }));
+  expect([button("一鍵最高附魔").disabled, book.node.textContent]).toEqual([true, expect.stringContaining("附魔書不能一鍵加滿")]);
+  document.body.replaceChildren();
+  const stone = draft({ id: "stone" });
+  stone.native = { ...stone.native!, enchantments: [] };
+  expect([panel(stone).node.textContent, button("一鍵最高附魔").disabled]).toEqual([expect.stringContaining("沒有可以用的附魔"), true]);
+  document.body.replaceChildren();
+
+  let answer: (value: unknown) => void = () => {};
+  mockIPC(() => new Promise((done) => { answer = done; }));
+  const now = draft();
+  const { replace } = panel(now);
+  button("一鍵最高附魔").click();
+  await vi.waitFor(() => expect(answer).not.toHaveLength(0));
+  now.item = { id: "bow" };
+  answer({ sharpness: 5 });
+  await new Promise((done) => setTimeout(done, 0));
+  expect([replace.mock.calls, document.querySelector("dialog")]).toEqual([[], null]);
 });
 
 test("匯入的不明附魔也列在清單裡，才能移除", () => {

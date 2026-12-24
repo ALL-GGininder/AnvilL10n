@@ -74,7 +74,7 @@ export async function itemPage(shell: Shell): Promise<ItemPage> {
   const enchantments = enchantmentPanel(read, (id, level) => {
     const others = Object.entries(draft.item.enchantments ?? {}).filter(([other]) => other.replace(/^minecraft:/, "") !== id);
     change({ enchantments: Object.fromEntries(level === null ? others : [...others, [id, level]]) });
-  });
+  }, (enchantments) => change({ enchantments }));
   const form = itemForm(read, change, (changes) => {
     Object.assign(draft, changes);
     preview.refresh();

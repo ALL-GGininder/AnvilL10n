@@ -1,5 +1,6 @@
 // 設定：程式的狀態、介面大小、非官方聲明和「關於」。按鈕是頁籤左邊的齒輪。
 import { DISCLAIMER, aboutDialog } from "./about";
+import { enchantOrderDialog } from "./enchant-order";
 import { type AppInfo, appInfo, changeSettings } from "../api";
 import * as kit from "../kit";
 
@@ -36,7 +37,8 @@ export function settingsButton(): SettingsButton {
     const box: HTMLDialogElement = kit.dialog({
       title: "設定",
       body: [
-        status, sizeDropdown(() => { said.replaceChildren(); void refresh(); }, fail), kit.text("自動：視窗夠大時用 4 倍，不夠大時用 2 倍。", "soft", { wrap: true }), said,
+        status, sizeDropdown(() => { said.replaceChildren(); void refresh(); }, fail), kit.text("自動：視窗夠大時用 4 倍，不夠大時用 2 倍。", "soft", { wrap: true }),
+        kit.button("附魔優先順序", () => enchantOrderDialog().catch(fail)), said,
         kit.text(DISCLAIMER, "muted", { wrap: true }),
       ],
       actions: [about, kit.button("關閉", () => box.close())],

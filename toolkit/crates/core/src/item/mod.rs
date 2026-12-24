@@ -2,6 +2,7 @@
 //!
 //! 介面和 Agent 都只填這個格式，不寫指令語法。JSON 欄位名稱就是這裡的欄位名稱。
 
+pub mod best;
 pub(crate) mod compare;
 pub mod compile;
 pub mod describe;

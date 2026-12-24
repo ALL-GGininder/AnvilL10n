@@ -13,6 +13,7 @@
 //! | `item/parse.rs` | 指令 → 中介格式 | T3 |
 //! | `item/compare.rs` | 比對兩個物品（讀回相符） | T1（T3 只使用） |
 //! | `item/search.rs` | 中文名稱、用中文或英文找物品 | T3（T2 只使用） |
+//! | `item/best.rs` | 一鍵最高附魔、互斥附魔的分組與順序 | T2 |
 //! | `item/describe.rs` | 查物品的原生數值與適用附魔 | T3（T2 只使用） |
 //! | `item/tooltip.rs` | 說明框的內容、附魔與屬性清單 | T2 |
 //! | `item/look.rs` | 物品的貼圖、是不是平面的 | T2 |
@@ -32,6 +33,7 @@ pub use entity::{
     EntityBuilt, EntityOptions, Mob, ParsedEntity, Spawner, Trade, Villager, build_spawner, build_villager, parse_spawner,
     parse_villager,
 };
+pub use item::best::{EnchantGroup, best_enchantments, enchant_groups};
 pub use item::compare::{compare_items, compare_nbt};
 pub use item::describe::describe_item;
 pub use item::search::search_items;

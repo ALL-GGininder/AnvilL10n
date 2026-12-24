@@ -67,6 +67,8 @@ pub fn run() -> Result<(), String> {
             commands::items::item_catalog,
             commands::items::search_items,
             commands::items::describe_item,
+            commands::items::best_enchantments,
+            commands::items::enchant_groups,
             commands::entities::preview_villager,
             commands::entities::preview_spawner,
             commands::entities::parse_villager,

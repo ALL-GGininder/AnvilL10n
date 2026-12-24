@@ -113,6 +113,8 @@ pub struct SettingsView {
     /// `null` 是自動。
     scale: Option<Scale>,
     table_font: TableFont,
+    /// `null` 是預設順序。
+    enchant_order: Option<Vec<String>>,
     privacy_read: bool,
 }
 
@@ -124,6 +126,7 @@ impl SettingsView {
             game_folder: settings.game_folder,
             scale: settings.scale,
             table_font: settings.table_font,
+            enchant_order: settings.enchant_order,
             privacy_read: settings.privacy_read,
         }
     }
@@ -144,6 +147,9 @@ pub struct SettingsChange {
     #[serde(default, deserialize_with = "present")]
     scale: Option<Option<Scale>>,
     table_font: Option<TableFont>,
+    /// 沒有這一欄是不改；`null` 是恢復預設。
+    #[serde(default, deserialize_with = "present")]
+    enchant_order: Option<Option<Vec<String>>>,
     privacy_read: Option<bool>,
 }
 
@@ -173,6 +179,9 @@ pub fn change_settings(
         }
         settings.scale = changes.scale.unwrap_or(settings.scale);
         settings.table_font = changes.table_font.unwrap_or(settings.table_font);
+        if let Some(order) = changes.enchant_order {
+            settings.enchant_order = order;
+        }
         settings.privacy_read = changes.privacy_read.unwrap_or(settings.privacy_read);
     })
     .map_err(|e| format!("設定沒有存檔（{e}）。請確認磁碟空間後再試。"))?;

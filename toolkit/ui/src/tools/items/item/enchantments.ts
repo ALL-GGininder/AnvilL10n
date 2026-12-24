@@ -1,8 +1,10 @@
 // 右側的附魔清單，以及設定等級的彈窗。
-import type { Enchantment } from "../../../api";
+import { type Enchantment, bestEnchantments } from "../../../api";
 import * as kit from "../../../kit";
 import type { Draft } from "../shared/draft";
+import { confirmDialog } from "../shared/dialogs";
 import { levelText } from "../shared/labels";
+import { reasonOf } from "../shared/shell";
 
 /** 指令的格式上限；超過時遊戲會拒絕。 */
 const MOST = 255;
@@ -30,6 +32,13 @@ function reminders(draft: Draft, enchantment: Enchantment, level?: number): stri
   ];
 }
 
+/** 不能用「一鍵最高附魔」的原因；可以用時是 `null`。 */
+function noBest({ item, native, catalog }: Draft): string | null {
+  if (short(item.id) === "enchanted_book") return "附魔書不能一鍵加滿：生存模式做不出放了全部附魔的書。";
+  const curses = new Set(catalog.enchantments.filter((e) => e.curse).map((e) => e.id));
+  return native?.enchantments.some((e) => !curses.has(e.id)) ? null : "這個物品在原版沒有可以用的附魔。";
+}
+
 export interface EnchantmentPanel {
   node: HTMLElement;
   draw(): void;
@@ -37,8 +46,14 @@ export interface EnchantmentPanel {
   drop(id: string): void;
 }
 
-export function enchantmentPanel(read: () => Draft, set: (id: string, level: number | null) => void): EnchantmentPanel {
+/** `replace` 一次換掉全部的附魔。 */
+export function enchantmentPanel(
+  read: () => Draft, set: (id: string, level: number | null) => void, replace: (all: Record<string, number>) => void,
+): EnchantmentPanel {
   const list = kit.scrollArea("附魔清單");
+  const best = kit.button("一鍵最高附魔", () => applyBest().catch((error) => kit.toast("不能加上附魔", reasonOf(error), 10)));
+  best.title = "加上原版最高等級的附魔。不能並存的，照「設定」裡的優先順序選。";
+  const reason = kit.el("div");
   let drawn: unknown[] = [];
 
   const row = (enchantment: Enchantment) => {
@@ -64,6 +79,9 @@ export function enchantmentPanel(read: () => Draft, set: (id: string, level: num
     const foreign = applied(draft).filter(({ id }) => !known.has(id)).map(({ id }) => find(draft, id));
     const usable = draft.catalog.enchantments.filter((e) => native.has(e.id));
     const others = draft.catalog.enchantments.filter((e) => !native.has(e.id));
+    const why = noBest(draft);
+    best.disabled = why !== null;
+    reason.replaceChildren(...(why ? [kit.text(why, "muted", { wrap: true })] : []));
     const { scrollTop } = list;
     const focused = (document.activeElement as HTMLElement | null)?.closest<HTMLElement>(".kit-enchant")?.dataset.id;
     list.replaceChildren(
@@ -72,6 +90,24 @@ export function enchantmentPanel(read: () => Draft, set: (id: string, level: num
       ...others.map(row));
     list.scrollTop = scrollTop;
     if (focused) list.querySelector<HTMLElement>(`[data-id="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+  };
+
+  /** 現在的附魔會被換掉時先問；只是再加上別的就不用。 */
+  const applyBest = async () => {
+    const { item: { id }, version } = read();
+    const next = await bestEnchantments(id, version);
+    // 等的時候換了物品或版本。
+    if (read().item.id !== id || read().version !== version) return;
+    const now = applied(read());
+    const named = (known: string, level: number) => `${find(read(), known).name} ${levelText(level)}`;
+    const removed = now.filter((e) => next[e.id] === undefined).map((e) => named(e.id, e.level));
+    const changed = now.filter((e) => next[e.id] !== undefined && next[e.id] !== e.level).map((e) => `${named(e.id, e.level)} → ${levelText(next[e.id])}`);
+    if (removed.length + changed.length === 0) {
+      if (now.length === Object.keys(next).length) return kit.toast("已經是最高附魔");
+      return replace(next);
+    }
+    const detail = [...(removed.length > 0 ? [`移除：${removed.join("、")}`] : []), ...(changed.length > 0 ? [`改等級：${changed.join("、")}`] : [])];
+    confirmDialog("換成最高附魔？", detail.join("\n"), "換成最高附魔", () => replace(next));
   };
 
   const edit = (enchantment: Enchantment, current?: number) => {
@@ -118,7 +154,7 @@ export function enchantmentPanel(read: () => Draft, set: (id: string, level: num
   };
 
   return {
-    node: kit.panel("container", "附魔", list),
+    node: kit.panel("container", "附魔", best, reason, list),
     draw,
     drop(id) {
       const enchantment = find(read(), id);

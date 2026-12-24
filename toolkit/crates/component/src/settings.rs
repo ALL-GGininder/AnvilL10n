@@ -24,6 +24,10 @@ pub struct Settings {
     /// 介面大小；`None` 是自動，由介面依視窗大小決定。
     pub scale: Option<Scale>,
     pub table_font: TableFont,
+    /// 一鍵最高附魔遇到互斥時的先後（附魔 ID）；`None` 是預設順序。
+    ///
+    /// 2.x 版不認得這一欄，用舊版改設定時會丟掉它。
+    pub enchant_order: Option<Vec<String>>,
     /// 看過「使用 Agent 時文字會送到哪裡」的說明。
     pub privacy_read: bool,
 }
@@ -195,6 +199,20 @@ mod tests {
     }
 
     #[test]
+    fn the_enchantment_order_is_kept_and_can_go_back_to_the_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        // 舊版的設定檔沒有這一欄。
+        fs::write(home.settings_file(), r#"{"scale": 2}"#).unwrap();
+        assert_eq!(home.checked_settings(), (Settings { scale: Some(Scale::Two), ..Settings::default() }, None));
+        let order = vec!["smite".to_owned(), "沒有這個".into()];
+        home.change_settings(|s| s.enchant_order = Some(order.clone())).unwrap();
+        assert_eq!(Home::at(dir.path()).settings().enchant_order, Some(order));
+        home.change_settings(|s| s.enchant_order = None).unwrap();
+        assert_eq!(home.settings().enchant_order, None);
+    }
+
+    #[test]
     fn a_damaged_file_is_ignored() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::at(dir.path());
@@ -214,6 +232,7 @@ mod tests {
             (r#""scale": 3"#, Some("scale")),
             (r#""table_font": "comic""#, Some("table_font")),
             (r#""privacy_read": "yes""#, Some("privacy_read")),
+            (r#""enchant_order": "smite""#, Some("enchant_order")),
             (r#""new_in_the_future": [1]"#, None),
         ] {
             // 記事本存的 BOM 也要讀得懂。
