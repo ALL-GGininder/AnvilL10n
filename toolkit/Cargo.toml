@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/core", "crates/theme", "crates/mcp", "crates/component", "crates/fake-component", "crates/accept", "src-tauri"]
 
 [workspace.package]
-version = "2.1.1"
+version = "2.1.2"
 edition = "2024"
 rust-version = "1.92"
 license = "AGPL-3.0-only"
