@@ -366,7 +366,8 @@ _NEVER_SHOWN = {"insertion", "profile", "SkullOwner", "can_place_on", "can_break
 _INTERNAL = {
     *_CONDITIONS, *_NEVER_SHOWN, "icon", "LastOutput", "author", "names", "tags", "Tags", "comment", "lock", "Lock",
 }  # fmt: skip
-_WORD = re.compile(r"[^\w\s]*[A-Za-z][A-Za-z'’\-]*[^\w\s]*")
+# 中間那段要以字母結尾，否則「a-----…」的每個 - 都有兩種配法，很長時要好幾秒
+_WORD = re.compile(r"[^\w\s]*[A-Za-z](?:[A-Za-z'’\-]*[A-Za-z])?[^\w\s]*")
 _CAPITALIZED = re.compile(r"[^\w\s]*[A-Z][a-z]{2,}[!?.:,…]*")
 _REFERENCE = re.compile(
     r"""(?:^|[\s#!"'])(?=[0-9_.\-]*[a-z])[a-z0-9_.\-]+:[a-z0-9_./\-]+|@[praesn](?:\[|\s|$)|[~^](?:-?\d|\s+[~^])"""

@@ -1,25 +1,31 @@
 """匯出：把成品組成地圖原本的形式。"""
 
+import json
 import shutil
 import warnings
 import zipfile
+from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
 
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.common.files import long_path, remove_tree, rename, temporary_folder
 from anvill10n.profiles import PROFILES
-from anvill10n.workspace.layout import BUILT, MANIFEST, is_usable, locate
+from anvill10n.workspace.layout import BUILT, EXPORTING, MANIFEST, is_usable, locate
 from anvill10n.workspace.locks import build_lock
 from anvill10n.workspace.manifest import read_manifest
 from anvill10n.workspace.products import damaged, verify_original
 from anvill10n.workspace.sources import CHUNK, sha256_file
 
 
-def export(workspace: Path, out: Path | None = None, wait: float = 0, *, replace: bool = False) -> Path:
+def export(
+    workspace: Path, out: Path | None = None, wait: float = 0, *,
+    replace: bool = False, cancelled: Callable[[], bool] = lambda: False,
+) -> Path:  # fmt: skip
     """把成品組成原本的形式（資料夾或 zip）。原圖或成品被改過時不匯出。
 
     不會覆蓋已存在的東西；replace 為真時（使用者已經同意）可以取代 zip 檔，新的做好才換上。
+    cancelled 變成真時停止，並清掉做到一半的檔案。
     """
     manifest = read_manifest(workspace)
     source = manifest["source"]
@@ -41,8 +47,10 @@ def export(workspace: Path, out: Path | None = None, wait: float = 0, *, replace
         parent.mkdir(parents=True, exist_ok=True)
         building = temporary_folder(parent)
         try:
+            # 那裡是使用者的資料夾，中途被結束時留下的東西要記得回來清
+            (workspace / EXPORTING).write_text(json.dumps({"folder": str(building)}), encoding="utf-8")
             result = building / "result"
-            writer = _Exporter(workspace, building, manifest, workspace / BUILT)
+            writer = _Exporter(workspace, building, manifest, workspace / BUILT, cancelled)
             if source["kind"] == "zip":
                 writer.write_zip(result, manifest["files"], source["comment"], writer.added_to_map())
             else:
@@ -50,16 +58,19 @@ def export(workspace: Path, out: Path | None = None, wait: float = 0, *, replace
             packs = []
             for pack in manifest["packs"]:
                 made, target = building / pack["name"], parent / pack["name"]
+                if target.name.casefold() == out.name.casefold():  # 和地圖同名，放不進同一個資料夾
+                    target = target.with_name(f"{target.stem}-資源包{target.suffix}")
                 writer.write_pack(made, pack)
                 if not target.exists():
                     packs.append((made, target))
                 elif not (made.is_file() and target.is_file() and sha256_file(made) == sha256_file(target)):  # 相同的就留著
-                    raise WorkspaceError(f"匯出位置已經有東西，請先移走或換一個位置：{out.parent / pack['name']}")
+                    raise WorkspaceError(f"匯出位置已經有東西，請先移走或換一個位置：{out.parent / target.name}")
             rename(result, parent / out.name, replace=replace)
             for made, target in packs:
                 rename(made, target)
         finally:
             remove_tree(building)
+            (workspace / EXPORTING).unlink(missing_ok=True)
     return out
 
 
@@ -96,8 +107,12 @@ def _write_world(workspace: Path, manifest: dict, out: Path, resource_pack: str,
 class _Exporter:
     """由原圖與成品 built 組出完整的地圖；built 為 None 時只用原圖。"""
 
-    def __init__(self, workspace: Path, building: Path, manifest: dict, built: Path | None) -> None:
+    def __init__(
+        self, workspace: Path, building: Path, manifest: dict, built: Path | None,
+        cancelled: Callable[[], bool] = lambda: False,
+    ) -> None:  # fmt: skip
         self.workspace = workspace
+        self.cancelled = cancelled
         self.built = built
         self.temporary = building / "pack.tmp"
         self.root = manifest["source"]["root"]
@@ -165,6 +180,8 @@ class _Exporter:
 
     def _content(self, record: dict) -> Path:
         """檔案內容的位置；解開的 zip 會重新壓縮。"""
+        if self.cancelled():
+            raise WorkspaceError("程式關閉了，沒有匯出")
         if "files" not in record:
             path = locate(self.workspace, record["path"], self.built)
             if not path.is_file():

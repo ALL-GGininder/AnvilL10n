@@ -94,3 +94,4 @@ def run(mode: str, root: Path, fixed: str | None = None) -> None:
     service = Service(mode, root, fixed)
     sys.stdin = io.TextIOWrapper(io.BufferedReader(_Input(service.closing)), encoding="utf-8")
     create_server(service).run("stdio")
+    service.finish()

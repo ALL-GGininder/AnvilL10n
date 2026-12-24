@@ -21,8 +21,9 @@ from anvill10n.textcomp import json_codec, snbt_codec
 from anvill10n.textcomp.model import CONTENT_FIELDS, ComponentError, Segment, TextFormat, dumps, flatten
 
 _TAG = r"<(/?)([0-9]+)(/?)>"
-_TAG_LIKE = re.compile(r"(\\*)(</?[0-9]+/?>)")
-_TOKEN = re.compile(rf"(\\*){_TAG}")
+# 只從第一個反斜線開始找，否則一長串反斜線的每一個都要重找一次，很長時要好幾秒
+_TAG_LIKE = re.compile(r"(?<!\\)(\\*)(</?[0-9]+/?>)")
+_TOKEN = re.compile(rf"(?<!\\)(\\*){_TAG}")
 _PRIVATE_USE = re.compile("([\ue000-\uf8ff\U000f0000-\U000ffffd\U00100000-\U0010fffd]+)")
 # 這些字型有完整的中文字，可以翻譯
 _READABLE_FONTS = {"default", "minecraft:default", "uniform", "minecraft:uniform"}

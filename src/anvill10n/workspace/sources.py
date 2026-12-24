@@ -30,6 +30,7 @@ _ZIP_ERRORS = (
     NotImplementedError,
     RuntimeError,
     OSError,
+    UnicodeDecodeError,  # 檔名標示是 UTF-8，內容卻不是
 )
 
 
@@ -154,7 +155,8 @@ class _Zip(Container):
         try:
             self.file = zipfile.ZipFile(path)
         except _ZIP_ERRORS as error:
-            raise Unreadable(f"zip 無法開啟：{error}") from error
+            why = "裡面有檔名的編碼不正確，請解壓縮再重新壓縮" if isinstance(error, UnicodeDecodeError) else error
+            raise Unreadable(f"zip 無法開啟：{why}") from error
         self.comment = self.file.comment
         try:
             self.entries = [self._entry(info) for info in self.file.infolist()]

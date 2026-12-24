@@ -8,6 +8,7 @@
 import hashlib
 import io
 import json
+import os
 import re
 import zipfile
 import zlib
@@ -83,8 +84,17 @@ def export_table(progress: Progress, path: Path, *, everything: bool = False) ->
     try:
         write_atomic(path, data.getvalue())
     except PermissionError as error:
-        raise WorkspaceError(CLOSE_FIRST.format(path)) from error
+        raise WorkspaceError(_refused(path, error)) from error
     return {"rows": rows, "too_long": too_long, "names_only": names_only}
+
+
+def _refused(path: Path, error: PermissionError) -> str:
+    """不能寫入的原因；這幾種情況，Windows 都只說「存取被拒」。"""
+    if error.filename2 is None:  # 還沒換上去，連暫存檔都寫不了
+        return f"不能寫入這個資料夾，請換一個位置：{path.parent}"
+    if not os.access(path, os.W_OK):
+        return f"這個檔案是唯讀的，請換一個檔名，或先取消唯讀：{path}"
+    return CLOSE_FIRST.format(path)
 
 
 def is_old(workspace: Path) -> bool:

@@ -1,14 +1,15 @@
 """同時執行與中斷：鎖住工作區，並清掉中斷留下的東西。"""
 
+import json
 import os
 import time
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from anvill10n.common.errors import Busy, WorkspaceError
-from anvill10n.common.files import remove_tree, rename, temporary_folders
-from anvill10n.workspace.layout import BUILD_LOCK, BUILT, LOCK, OLD, RESTORING
+from anvill10n.common.files import is_temporary, remove_tree, rename, temporary_folders
+from anvill10n.workspace.layout import BUILD_LOCK, BUILT, EXPORTING, LOCK, OLD, RESTORING
 from anvill10n.workspace.manifest import read_manifest
 
 
@@ -56,11 +57,25 @@ def build_lock(workspace: Path, wait: float = 0, cancelled: Callable[[], bool] =
             else:  # 換到一半就中斷：先回到舊的，做好的新成品留在 built.new
                 rename(old, built)
         for folder in [*temporary_folders(workspace), *temporary_folders(workspace / "out")]:
-            try:
+            with suppress(OSError):  # 被其他程式占用；不影響結果，下次再清
                 remove_tree(folder)
-            except OSError:
-                pass  # 被其他程式占用；不影響結果，下次再清
+        with suppress(OSError):
+            _clear_export(workspace)
         yield
+
+
+def _clear_export(workspace: Path) -> None:
+    """清掉上次匯出到一半就被結束，留在使用者資料夾裡的東西。"""
+    marker = workspace / EXPORTING
+    if not marker.is_file():
+        return
+    try:
+        folder = Path(json.loads(marker.read_bytes())["folder"])
+        if is_temporary(folder):
+            remove_tree(folder)
+    except (ValueError, KeyError, TypeError):
+        pass  # 記錄損壞，找不到是哪一個
+    marker.unlink(missing_ok=True)
 
 
 def tidy(workspace: Path) -> None:

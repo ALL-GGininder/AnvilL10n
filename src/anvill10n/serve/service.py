@@ -21,6 +21,7 @@ NAME = "anvill10n"
 PROTOCOL = 1
 SELECTED = "selected.json"  # 工具包目前選的工作區；agent 模式每次呼叫都重讀
 WAIT = 30  # 工作區被占用時最多等幾秒；MCP 用戶端通常 60 秒逾時
+CLEANING = 8  # 關閉時最多等匯出清理幾秒；主程式等 10 秒就會強制結束
 
 NOT_SELECTED = "請先在工具包裡選一張地圖"
 PRIVATE_NAME = "（名稱可能含有玩家名稱，不顯示）"
@@ -67,6 +68,7 @@ class Service:
     jobs: dict[str, Job] = field(default_factory=dict)
     starting: threading.Lock = field(default_factory=threading.Lock)
     closing: threading.Event = field(default_factory=threading.Event)
+    exporting: threading.Thread | None = None
     reading: threading.Lock = field(default_factory=threading.Lock)
     latest: tuple[tuple, Reading] | None = None  # 上次查詢讀到的內容，以及當時檔案的樣子
 
@@ -145,14 +147,20 @@ class Service:
 
     # ------------------------------------------------------------ 背景工作
 
-    def start(self, work: Callable[[Job], dict]) -> dict:
+    def start(self, work: Callable[[Job], dict]) -> threading.Thread:
         with self.starting:
             if any(job.state == "running" for job in self.jobs.values()):
                 raise WorkspaceError("另一個工作還在執行，請等它完成再試")
             name = f"job-{len(self.jobs) + 1}"
             job = self.jobs[name] = Job()
-        threading.Thread(target=self._work, args=(job, work), daemon=True).start()
-        return {"job": name}
+        thread = threading.Thread(target=self._work, args=(job, work), name=name, daemon=True)
+        thread.start()
+        return thread
+
+    def finish(self) -> None:
+        """關閉前等匯出停下來，把留在使用者資料夾裡的暫存清掉；其他工作中斷後，下次開啟會處理。"""
+        if self.exporting:
+            self.exporting.join(CLEANING)
 
     def _work(self, job: Job, work: Callable[[Job], dict]) -> None:
         try:

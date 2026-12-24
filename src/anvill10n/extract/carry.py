@@ -28,8 +28,7 @@ def extract(workspace: Path) -> ExtractResult:
     players.save_names(workspace, result.players)
     records.save(workspace, result.records)
     content = {"calls": result.calls, "references": result.references, "pairs": result.pairs}
-    graph = json.dumps(content, ensure_ascii=False, indent=1)
-    write_atomic(workspace / GRAPH, f"{graph}\n".encode())
+    write_atomic(workspace / GRAPH, records.json_file(content))
     return result
 
 

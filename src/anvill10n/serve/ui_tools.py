@@ -79,7 +79,7 @@ def add_ui_tools(tool, service: Service) -> None:
                 "total": Progress(result.path).summary()["counts"]["total"], "warnings": warnings,
             }  # fmt: skip
 
-        return service.start(work)
+        return {"job": service.start(work).name}
 
     @tool
     def list_texts(
@@ -143,7 +143,7 @@ def add_ui_tools(tool, service: Service) -> None:
         def work(job: Job) -> dict:
             return _built(build(path, batches, wait=WAIT, cancelled=service.closing.is_set, notify=job.report))
 
-        return service.start(work)
+        return {"job": service.start(work).name}
 
     @tool
     def check() -> dict[str, Any]:
@@ -165,11 +165,12 @@ def add_ui_tools(tool, service: Service) -> None:
 
         def work(job: Job) -> dict:
             job.report("匯出", 20)
-            out = workspaces.export(source, target, WAIT, replace=replace)
+            out = workspaces.export(source, target, WAIT, replace=replace, cancelled=service.closing.is_set)
             files = sum(item.is_file() for item in out.rglob("*")) if out.is_dir() else 1
             return {"path": str(out), "files": files, "not_built": not_built(source)}
 
-        return service.start(work)
+        service.exporting = service.start(work)
+        return {"job": service.exporting.name}
 
     @tool
     def export_table(path: str, workspace: Expected = None) -> dict[str, Any]:
@@ -206,7 +207,7 @@ def add_ui_tools(tool, service: Service) -> None:
         def work(job: Job) -> dict:
             return _built(restore(path, id, wait=WAIT, cancelled=service.closing.is_set, notify=job.report))
 
-        return service.start(work)
+        return {"job": service.start(work).name}
 
     @tool
     def job_status(job: str) -> dict[str, Any]:

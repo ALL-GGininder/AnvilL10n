@@ -43,7 +43,7 @@ class Chunk:
     @property
     def id(self) -> str:
         """內容相同編號就相同，中斷後可以接續。"""
-        return hashlib.sha256(self.serialized().encode()).hexdigest()[:16]
+        return hashlib.sha256(self.serialized().encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
     def serialized(self) -> str:
         return json.dumps([task.payload() for task in self.tasks], ensure_ascii=False)

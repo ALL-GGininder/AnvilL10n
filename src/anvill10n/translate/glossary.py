@@ -148,8 +148,7 @@ def parse(data: bytes) -> list[Term]:
 
 
 def save(workspace: Path, terms: list[Term]) -> None:
-    text = json.dumps({"terms": [asdict(term) for term in terms]}, ensure_ascii=False, indent=1)
-    records.save_versioned(workspace, GLOSSARY, f"{text}\n".encode())
+    records.save_versioned(workspace, GLOSSARY, records.json_file({"terms": [asdict(term) for term in terms]}))
 
 
 def locked(terms: Iterable[Term]) -> dict[str, str]:

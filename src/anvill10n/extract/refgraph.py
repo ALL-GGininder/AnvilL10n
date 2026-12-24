@@ -79,12 +79,14 @@ class ReferenceGraph:
             for step in path:
                 inner = inner[step]
             try:
-                own = open_value(found.form, inner, text_format or self.text_format).units()[0]
+                units = open_value(found.form, inner, text_format or self.text_format).units()
             except ComponentError:
                 continue
             covered.append(path)
-            text = own.whole or own.text  # 用翻譯鍵寫的名稱，比對的是翻譯鍵本身
-            self.add(text, reason, where, locate(path) if found.kind in PAIR_KINDS else None)
+            text = units[0].whole or units[0].text  # 用翻譯鍵寫的名稱，比對的是翻譯鍵本身
+            # 這種寫法的名稱如果不會翻譯，條件也不能換
+            fixed = units[0].whole and not any(unit.is_whole for unit in units)
+            self.add(text, reason, where, locate(path) if found.kind in PAIR_KINDS and not fixed else None)
             if "\n" in text:
                 for line in text.split("\n"):
                     self.add(line, reason, where)
@@ -112,11 +114,14 @@ class ReferenceGraph:
 
     def _reason(self, text: str) -> str | None:
         for line in [text, *text.split("\n")]:
-            if found := self.names.get(line.strip()):
+            # 從無法解析的指令找到的名稱，反斜線都已經去掉
+            if found := self.names.get(line.strip()) or self.names.get(line.strip().replace("\\", "")):
                 return min(reference.reason for reference in found)
         return "unparsed_reference" if self._in_loose(text.strip()) else None
 
     def _in_loose(self, text: str) -> bool:
+        if "\\" in text and self._in_loose(text.replace("\\", "")):
+            return True
         if len(text) < 2:
             return False
         # 要是一個完整的值才算，例如 name="Old Key" 或 {n:Old Key}；只是句子的一部分不算
@@ -157,6 +162,8 @@ class ReferenceGraph:
 
     def _pairable(self, text: str) -> bool:
         references = self.names.get(text)
+        if "\\" in text and text.replace("\\", "") in self.names:
+            return False
         return bool(references) and all(r.site for r in references) and not self._in_loose(text)
 
     def as_json(self) -> dict:

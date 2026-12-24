@@ -49,8 +49,12 @@ def _retry(action):
 
 def temporary_folders(parent: Path) -> list[Path]:
     """temporary_folder 在 parent 建立的資料夾。"""
-    found = [path for path in parent.glob(".tmp-*") if re.fullmatch(r"\.tmp-[0-9a-f]{12}", path.name)]
-    return [path for path in found if path.is_dir() and not path.is_symlink() and not path.is_junction()]
+    return [path for path in parent.glob(".tmp-*") if is_temporary(path)]
+
+
+def is_temporary(path: Path) -> bool:
+    named = re.fullmatch(r"\.tmp-[0-9a-f]{12}", path.name) is not None
+    return named and path.is_dir() and not path.is_symlink() and not path.is_junction()
 
 
 def temporary_folder(parent: Path) -> Path:
