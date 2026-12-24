@@ -1,6 +1,6 @@
 # AnvilKit（暫名）
 
-Minecraft Java 版的工具包：物品產生器和地圖翻譯的圖形介面，以及給 Agent 用的 MCP 入口。地圖翻譯是另外安裝的元件（Python），在主程式裡按「安裝」下載。
+Minecraft Java 版的工具包：物品產生器、地圖翻譯和模組翻譯的圖形介面，以及給 Agent 用的 MCP 入口。兩種翻譯共用一個另外安裝的元件（Python），在主程式裡按「安裝」下載。
 
 這份文件給開發者；一般使用請看[使用說明](../docs/usage.md)。
 
@@ -39,6 +39,7 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `npm run test:app -- items` | 在真正的視窗裡操作物品產生器，兩種介面風格各一次；自己建置，不用先 `pack` |
 | `npm run test:app -- entities` | 同上，操作村民商人與生怪磚的畫面 |
 | `npm run test:app -- map` | 在真正的視窗裡走完地圖翻譯，用假元件，兩種介面風格各一次；自己建置。設定 `ANVILKIT_SHOTS=<資料夾>` 會留下截圖 |
+| `npm run test:app -- mods` | 同上，走完模組翻譯，並和地圖翻譯同時使用 |
 | `npm run test:app -- real` | 打包好的主程式接**打包好的元件**，從安裝走到還原，另測下載安裝與大地圖，約 3 分鐘；要先 `npm run pack`，並有 `../.venv`（只用來組出自編的測試地圖） |
 | `npm run check:lock` | 核對 `component.lock.json` 和 `../dist/` 的元件 zip，不符就失敗 |
 | `npm run pack` | 先做 `check:lock`，再建置 release 版，連同第三方授權和 `讀我.txt` 放到 `dist/AnvilKit/` |
@@ -128,6 +129,7 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 |---|---|
 | `components/` | 元件，只留目前和前一版；正在使用的不刪 |
 | `workspaces/` | 地圖，可以在「設定」換位置 |
+| `mods/` | 模組翻譯的專案 |
 | `settings.json` | 遊戲與地圖資料夾、介面大小、表格字型、看過隱私說明沒有 |
 | `logs/` | 元件的記錄，介面和 Agent 各一份；`agent.log` 是在程式裡叫 Claude Code 翻譯的經過，不含地圖文字。超過 1 MB 換新檔並留一份舊的 |
 | `library/` | 玩家的存檔：`items/`、`villagers/`、`spawners/`，一個 JSON 一份 |
@@ -140,11 +142,12 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `anvilkit.exe` | 開啟介面 |
 | `anvilkit.exe mcp items` | 物品產生器的 MCP（stdio） |
 | `anvilkit.exe mcp map` | 啟動地圖翻譯元件並轉送（stdio）。`--at <工作區完整路徑>` 固定在一張地圖，`--task names` 或 `text` 只給這個階段的文字；程式自己叫 Claude Code 翻譯時才用 |
+| `anvilkit.exe mcp mods` | 同上，是模組翻譯；和 `mcp map` 各用自己的專案與元件程序，可以同時連線 |
 
 不需要安裝，也不寫登錄檔。移除時：
 
-1. 先匯出還要的地圖，並從 Agent 的設定拿掉 `anvilkit-items`、`anvilkit-map`。
-2. 刪除程式的資料夾和 `%LOCALAPPDATA%\AnvilKit`。**地圖和譯文也在裡面**（`workspaces/`），刪掉就救不回來；在「設定」換過位置時，它們在你選的資料夾。
+1. 先匯出還要的地圖，並從 Agent 的設定拿掉 `anvilkit-items`、`anvilkit-map`、`anvilkit-mods`。
+2. 刪除程式的資料夾和 `%LOCALAPPDATA%\AnvilKit`。**地圖和譯文也在裡面**（`workspaces/`、`mods/`），刪掉就救不回來；在「設定」換過位置時，它們在你選的資料夾。
 
 環境變數只給開發和測試用：`ANVILKIT_HOME` 換掉 `%LOCALAPPDATA%\AnvilKit`；`ANVILKIT_MINECRAFT` 指定遊戲資料夾；`ANVILKIT_CLAUDE` 指定要執行的 `claude`（自動測試用假的）。`ANVILKIT_LOCK` 見「地圖翻譯元件」，發佈版沒有作用。
 
@@ -164,8 +167,9 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `ui/src/kit/` | 介面元件，工具只從這裡取用 | S1 |
 | `ui/gallery/`、`ui/tests-pixel/` | 元件總表；像素、鍵盤、對比與捲動測試 | S1 |
 | `ui/src/app/` | 視窗的外框：分頁、「設定」與「關於」 | S1 |
-| `ui/src/tools/items/`、`map/` | 各工具的畫面；`items/` 再分成 `item/`、`entities/` 與兩者共用的 `shared/` | T2、T4、J1 |
+| `ui/src/tools/items/`、`map/`、`mods/` | 各工具的畫面；`items/` 再分成 `item/`、`entities/` 與兩者共用的 `shared/` | T2、T4、J1、P4-U5 |
 | `ui/src/tools/shared/` | 各工具共用：連接 AI 助理、選遊戲資料夾、隱私說明 | J1 |
+| `ui/src/tools/shared/translate/` | 地圖和模組共用的翻譯畫面：`tab.ts` 決定顯示哪一頁，`screen.ts` 是主要畫面，不同的部分由 `map/work.ts`、`mods/work.ts` 提供。狀態每個分頁一份（`createDesk`） | J1、P4-U5 |
 | `ui/src/api.ts` | 呼叫 Rust 的唯一通道，型別要和 `crates/core` 一致 | 跟著 Rust 一起改 |
 
 ## 介面元件
