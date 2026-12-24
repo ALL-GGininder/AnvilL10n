@@ -242,7 +242,7 @@ describe("發佈版與真的元件", () => {
     expect(await invoke(app.page, "component_status", {})).toMatchObject({ state: "missing", version: component.version, size: component.size, sources: ["download", "zip"] });
     await screen.shot("install");
     agent = await Agent.connect(home);
-    expect((await agent.call("next_batch")).error).toContain("請先在工具包裡安裝地圖翻譯");
+    expect((await agent.call("next_batch")).error).toContain("請先在工具包裡安裝翻譯元件");
   });
 
   test("從本機壓縮檔安裝：不是發佈的那一個就拒絕，正確的才裝；元件啟動時有說明", async () => {

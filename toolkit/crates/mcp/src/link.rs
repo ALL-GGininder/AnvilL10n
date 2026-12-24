@@ -44,7 +44,7 @@ impl Link {
         if let Some(folder) = home.settings().game_folder {
             command.env(GAME_ENV, folder);
         }
-        std::fs::create_dir_all(workspaces).map_err(|e| ComponentError::Folder(workspaces.into(), e.to_string()))?;
+        std::fs::create_dir_all(workspaces).map_err(|e| ComponentError::Folder(wanted.kind, workspaces.into(), e.to_string()))?;
         let deadline = Instant::now() + START_LIMIT;
         let link = Self::spawn(command.into(), home.open_log(&format!("{}-{}", wanted.kind.name(), wanted.mode.name()))).await.map_err(ComponentError::Broken)?;
         let reason = match timeout_at(deadline, link.call(CallToolRequestParams::new("component_info"))).await {
@@ -102,7 +102,7 @@ impl Link {
         self.service.cancellation_token().cancel();
         let mut child = self.child.lock().await;
         if timeout(EXIT_LIMIT, child.wait()).await.is_err() {
-            eprintln!("地圖翻譯沒有在 {} 秒內結束，已強制停止。", EXIT_LIMIT.as_secs());
+            eprintln!("翻譯元件沒有在 {} 秒內結束，已強制停止。", EXIT_LIMIT.as_secs());
             let _ = child.kill().await;
         }
     }
@@ -223,7 +223,7 @@ impl Session {
         if let Some((_, link)) = open.as_ref().filter(|(folders, link)| *folders == now && !link.is_closed()) {
             // 元件看到空的資料夾只會說沒有地圖，使用者會以為地圖不見了。
             if !now.workspaces.is_dir() {
-                return Err(ComponentError::Folder(now.workspaces, "資料夾不見了".into()));
+                return Err(ComponentError::Folder(self.wanted.kind, now.workspaces, "資料夾不見了".into()));
             }
             return Ok(link.clone());
         }
@@ -268,7 +268,7 @@ impl Session {
         if result.is_error == Some(true) {
             return Err(CallError::refused(&result));
         }
-        result.structured_content.ok_or_else(|| CallError::component("地圖翻譯的回答看不懂。請重新安裝。"))
+        result.structured_content.ok_or_else(|| CallError::component("翻譯元件的回答看不懂。請重新安裝。"))
     }
 
     /// 結束元件；下次呼叫會再啟動。

@@ -208,7 +208,7 @@ mod tests {
             let result = client.call_tool(CallToolRequestParams::new(tool.name)).await.unwrap();
             assert_eq!(result.is_error, Some(true));
             let text = serde_json::to_string(&result.content).unwrap();
-            assert!(text.contains("請先在工具包裡安裝地圖翻譯"), "{text}");
+            assert!(text.contains("請先在工具包裡安裝翻譯元件"), "{text}");
         }
         client.cancel().await.unwrap();
         server.await.unwrap().unwrap();

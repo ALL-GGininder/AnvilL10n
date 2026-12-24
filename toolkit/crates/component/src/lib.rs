@@ -156,16 +156,16 @@ pub enum ComponentError {
     NotInstalled,
     /// 裝了但不能用：`component.json` 損壞、缺啟動檔、版本或協定不合。
     Broken(String),
-    /// 存放地圖的資料夾不能用（例如隨身碟拔掉了）和原因。元件本身沒有問題，重新安裝也沒用。
-    Folder(PathBuf, String),
+    /// 存放地圖或模組專案的資料夾不能用（例如隨身碟拔掉了）和原因。元件本身沒有問題，重新安裝也沒用。
+    Folder(Kind, PathBuf, String),
 }
 
 impl ComponentError {
     /// 給 Agent 看的說明：不含本機的路徑，裡面有使用者的帳號名稱。
     pub fn without_path(&self) -> String {
         match self {
-            Self::Folder(..) => {
-                "找不到存放地圖的資料夾。請使用者開啟 AnvilKit 的「地圖翻譯」，裡面會說明怎麼處理。".into()
+            Self::Folder(kind, ..) => {
+                format!("找不到存放專案的資料夾。請使用者開啟 AnvilKit 的「{}」，裡面會說明怎麼處理。", kind.title())
             }
             _ => hide_user(&self.to_string()),
         }
@@ -197,13 +197,19 @@ pub fn hide_user(message: &str) -> String {
 impl fmt::Display for ComponentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotInstalled => write!(f, "請先在工具包裡安裝地圖翻譯。"),
+            Self::NotInstalled => write!(f, "請先在工具包裡安裝翻譯元件。"),
             Self::Broken(reason) => {
-                write!(f, "地圖翻譯不能啟動：{reason}。請再試一次；一直失敗時，請在工具包裡重新安裝。")
+                write!(f, "翻譯元件不能啟動：{reason}。請再試一次；一直失敗時，請在工具包裡重新安裝。")
             }
-            Self::Folder(folder, reason) => write!(
+            Self::Folder(Kind::Map, folder, reason) => write!(
                 f,
                 "找不到存放地圖的資料夾：{}（{reason}）。放在隨身碟或其他磁碟的話，請接上再試一次；也可以按「設定」換一個資料夾。",
+                folder.display()
+            ),
+            // 模組專案固定放在 AnvilKit 的資料夾，不能換。
+            Self::Folder(Kind::Mods, folder, reason) => write!(
+                f,
+                "不能使用存放模組專案的資料夾：{}（{reason}）。請確認它沒有被移走，磁碟也還有空間，再試一次。",
                 folder.display()
             ),
         }

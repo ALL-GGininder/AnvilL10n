@@ -150,6 +150,18 @@ async fn a_missing_map_folder_is_not_a_broken_component() {
     session.close().await;
 }
 
+/// 模組專案的資料夾不能換，所以不能叫使用者按「設定」。
+#[tokio::test]
+async fn a_missing_mods_folder_does_not_point_to_the_settings() {
+    let (_dir, home, map) = start(Package::new("1.0.0", 1));
+    let session = Session::new(home.clone(), lock(), Kind::Mods, Mode::Ui);
+    std::fs::write(home.projects(Kind::Mods), b"").unwrap();
+    let Err(CallError::Folder { message }) = call(&session, "list_workspaces", json!({})).await else { panic!() };
+    assert!(message.contains("模組") && !message.contains("設定"), "{message}");
+    assert!(session.link().await.err().unwrap().without_path().contains("模組翻譯"));
+    tokio::join!(session.close(), map.close());
+}
+
 /// 官方譯名要從使用者選的遊戲讀；換了資料夾就重新啟動。
 #[tokio::test]
 async fn passes_on_the_game_folder() {

@@ -76,7 +76,7 @@ impl fmt::Display for InstallError {
             Self::InUse => {
                 write!(
                     f,
-                    "已安裝的地圖翻譯正在使用中，所以沒有更換。請先關閉 Agent（例如 Claude Code），再按一次安裝。"
+                    "已安裝的翻譯元件正在使用中，所以沒有更換。請先關閉 Agent（例如 Claude Code），再按一次安裝。"
                 )
             }
             Self::Busy => write!(f, "另一個 AnvilKit 視窗正在安裝。請等它完成。"),

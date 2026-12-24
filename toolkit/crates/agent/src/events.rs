@@ -62,7 +62,7 @@ impl Trouble {
         let next = match self.reason {
             Reason::Login => "Claude Code 沒有登入，或登入已經過期。請按「登入 Claude」。",
             Reason::Limit => "Claude 的額度用完了，已經交回的譯文都還在。等額度恢復後再按一次就會接著翻。",
-            Reason::Offline => "Claude Code 連不上地圖翻譯的工具。請再試一次；一直失敗時，請重新安裝地圖翻譯。",
+            Reason::Offline => "Claude Code 連不上翻譯的工具。請再試一次；一直失敗時，請重新安裝翻譯元件。",
             Reason::Unsupported => "這個版本的 Claude Code 不認得需要的參數。請更新 Claude Code 再試。",
             Reason::Model => "這個模型不能用。請換一個模型，或選「帳號預設」。",
             Reason::Crashed => "Claude Code 中途停止了。已經交回的譯文都還在，請再試一次。",

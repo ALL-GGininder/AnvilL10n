@@ -53,7 +53,7 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     expect(await themeOf(app.page)).toBe(theme);
     await screen.shot("install");
     agent = await new Agent(home).start();
-    expect((await agent.call("next_batch")).error).toContain("請先在工具包裡安裝地圖翻譯");
+    expect((await agent.call("next_batch")).error).toContain("請先在工具包裡安裝翻譯元件");
     await generatorWorks(app.page);
   });
 

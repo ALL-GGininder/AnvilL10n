@@ -23,7 +23,7 @@ const IDLE: Duration = Duration::from_secs(30);
 const MEMORY_RUNS: usize = 3;
 /// 元件要在這之內跟著結束（計畫 3.2）。
 const EXIT_LIMIT: Duration = Duration::from_secs(10);
-const NOT_INSTALLED: &str = "請先在工具包裡安裝地圖翻譯";
+const NOT_INSTALLED: &str = "請先在工具包裡安裝翻譯元件";
 /// 自編文字，確認轉送時沒有改到編碼和跳脫字元。
 const SAMPLE: &str = "測試告示牌：小心階梯 §6★ 😀 \"引號\" \\ 換行\n第二行";
 
