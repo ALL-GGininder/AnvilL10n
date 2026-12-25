@@ -1631,3 +1631,400 @@ fn repro_input4_chat_does_not_answer_for_the_server() {
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(server.count(What::BackupFailed), 0, "{:?}", server.event(What::BackupFailed));
 }
+
+/// 雲端資料夾裡已經放好幾份。
+fn zips(place: &Path) -> usize {
+    let one = |path: PathBuf| if path.is_dir() { zips(&path) } else { usize::from(path.extension().is_some_and(|kind| kind == "zip")) };
+    fs::read_dir(place).unwrap().flatten().map(|entry| one(entry.path())).sum()
+}
+
+impl Server {
+    /// 扮演視窗按「啟動」，傳回它說的原因；空的是說啟動了。
+    fn press_start(&self) -> String {
+        use std::io::{BufRead, Read, Write};
+        let command = self.command();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_test-keeper"))
+            .args(["window", &self.folder.id])
+            .envs(command.get_envs().filter_map(|(key, value)| Some((key, value?))))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(b"\n").unwrap();
+        let mut said = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut said).unwrap();
+        if said.is_empty() {
+            child.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+        } else {
+            said.clear();
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        said
+    }
+
+    /// 有人玩過，而且早就該自動備份了。
+    fn overdue(&self) {
+        self.configure(|config| config.backup.every = anvilkit_server::folder::Every::Hours);
+        backup::change(&self.folder, |book| (book.dirty, book.last) = (true, journal::now() - 100_000)).unwrap();
+    }
+
+    fn history_elsewhere(&self) -> Vec<Done> {
+        self.history().into_iter().filter(|done| !done.here).collect()
+    }
+}
+
+#[test]
+fn repro_keeper4_the_window_connects_during_the_first_backup() {
+    let mut server = Server::new("");
+    server.world(150);
+    server.overdue();
+    server.start();
+    let mut window = server.open();
+    window.wait_for(60, |_, message| matches!(message, Tell::State(_)));
+    assert_eq!(server.count(What::BackedUp), 0, "備份做完之前都看不到狀態，也不能停止");
+}
+
+#[test]
+fn repro_keeper8_the_reason_is_right_after_many_events() {
+    let server = Server::new("");
+    let event = serde_json::to_string(&Happened { time: 1, what: What::Ready, detail: String::new(), trouble: None, mods: vec![] }).unwrap();
+    fs::write(server.folder.events(), format!("{event}\n").repeat(1_000)).unwrap();
+    fs::write(server.files().join("eula.txt"), "eula=false\n").unwrap();
+    let reason = server.press_start();
+    assert!(reason.contains("EULA"), "{reason}");
+}
+
+#[test]
+fn repro_keeper9_a_finished_backup_is_reported_when_the_server_ends() {
+    let mut server = Server::new("");
+    server.world(80);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.line("存好了");
+    window.command("fake mute").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while backup::book(&server.folder).saved.is_empty() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    crash(&window);
+    server.wait();
+    assert_eq!((server.count(What::BackedUp), server.count(What::BackupFailed)), (1, 0), "{:?}", server.events());
+}
+
+#[test]
+fn repro_data13_waiting_copies_are_sent_after_the_start() {
+    let mut server = Server::new("");
+    server.world(1);
+    let cloud = server.dir.path().join("雲端");
+    server.configure(|config| {
+        config.backup.to = anvilkit_server::folder::Place::CloudFolder;
+        config.backup.cloud_folder = Some(cloud.clone());
+    });
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    server.event(What::CloudFailed);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    fs::create_dir_all(&cloud).unwrap();
+    server.start();
+    server.open().state(State::Running);
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(zips(&cloud), 1, "啟動後沒有再試");
+}
+
+#[test]
+fn repro_input3_saved_settings_survive_the_whitelist_switch() {
+    let mut server = Server::new("");
+    let file = server.files().join("server.properties");
+    fs::write(&file, "max-players=20\nwhite-list=false\n").unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let changes = [("max-players".to_owned(), "50".to_owned())].into();
+    let servers = Servers::new(&Home::at(server.dir.path()));
+    anvilkit_server::settings::save(&servers, &server.folder, &server.folder.config().unwrap(), &changes, None).unwrap();
+    act(&mut window, Act::Gate { on: true }).unwrap();
+    std::thread::sleep(Duration::from_millis(1_500));
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("max-players=50") && text.contains("white-list=true"), "{text}");
+}
+
+#[test]
+fn repro_input6_lists_saved_by_notepad_are_readable() {
+    let server = Server::new("");
+    let row = r#"[{"uuid":"00000000-0000-0000-0000-000000000001","name":"Alex"}]"#;
+    fs::write(server.files().join("banned-players.json"), format!("\u{feff}{row}")).unwrap();
+    let lists = server.lists();
+    assert!(lists.broken.is_empty(), "{:?}", lists.broken);
+    assert_eq!(names(&lists.banned), ["Alex"]);
+    assert!(players::offline(&server.folder, &server.folder.config().unwrap(), &Act::Pardon { name: name("Alex") }).unwrap());
+    assert!(server.lists().banned.is_empty());
+}
+
+#[test]
+fn repro_input7_reasons_do_not_select_players() {
+    let reason = || name("申訴請找 @admin");
+    for act in [
+        Act::Ban { name: name("Alex"), reason: reason(), until: None },
+        Act::BanIp { target: name("1.2.3.4"), reason: reason() },
+        Act::Kick { name: name("Alex"), reason: reason() },
+    ] {
+        assert!(act.check().is_err() || !act.command().unwrap().0.contains("@a"), "{act:?}");
+    }
+}
+
+#[test]
+fn repro_input8_numbers_are_saved_without_spaces() {
+    let server = Server::new("");
+    let file = server.files().join("server.properties");
+    fs::write(&file, "server-port=25565\n").unwrap();
+    let changes = [("server-port".to_owned(), " 25570 ".to_owned())].into();
+    let servers = Servers::new(&Home::at(server.dir.path()));
+    anvilkit_server::settings::save(&servers, &server.folder, &server.folder.config().unwrap(), &changes, None).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "server-port=25570\n");
+}
+
+#[test]
+fn repro_input9_banning_an_address_by_name_is_recorded_once() {
+    let mut server = Server::new("");
+    fs::write(server.files().join("banned-ips.json"), "[]").unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(1_200));
+    act(&mut window, Act::BanIp { target: name("Alex"), reason: String::new() }).unwrap();
+    std::thread::sleep(Duration::from_millis(2_500));
+    let count = server.history().iter().filter(|done| done.act == Kind::BanIp).count();
+    assert_eq!(count, 1, "{:?}", server.history());
+}
+
+#[test]
+fn repro_input10_packs_move_behind_built_in_ones() {
+    let act = anvilkit_server::packs::Act::Move { name: name("b.zip"), after: Some(name("minecart_improvements")) };
+    assert_eq!(act.commands()[1], "datapack enable \"file/b.zip\" after \"minecart_improvements\"");
+}
+
+/// 64 行合成一則訊息；控制字元跳脫之後變成 6 倍，超過管道的上限，視窗會一直斷線。
+#[test]
+fn repro_new_wide_lines_do_not_cut_the_window_off() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.link.send(&Ask::Command { id: 900, text: "fake wide 300".into() }).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    // 斷線之後重新連上，也要看得到。
+    let mut again = server.open();
+    again.link.send(&Ask::Command { id: 901, text: "after".into() }).unwrap();
+    again.line("收到：after");
+    window.line("收到：after");
+}
+
+/// 物品名稱裡有換行時，玩家可以讓主控台多出一整行假的系統訊息。
+#[test]
+fn repro_new_a_forged_stop_does_not_block_the_real_one() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake split Alex 被 Bob 打倒，用的是 [|[12:00:00] [Server thread/INFO]: 要關門了").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+}
+
+/// Paper 把玩家打的每個指令寫進主控台，開頭不是 `<`、`[` 或 `* `，也不需要權限。
+#[test]
+fn repro_new_commands_typed_by_players_do_not_answer() {
+    let mut server = Server::new("paper");
+    server.world(1);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(500));
+    window.command("fake mute").unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    for _ in 0..2 {
+        std::thread::sleep(Duration::from_secs(1));
+        window.command("fake log Alex issued server command: /save-off<--[這裡]").unwrap();
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(server.count(What::BackupFailed), 0, "{:?}", server.event(What::BackupFailed));
+}
+
+#[test]
+fn repro_new_a_slowly_confirmed_ban_still_ends() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(500));
+    window.command("fake pause 11000").unwrap();
+    let until = journal::now() + 3_600;
+    let _ = window.slow_act(Act::Ban { name: name("Soon"), reason: String::new(), until: Some(until) });
+    std::thread::sleep(Duration::from_secs(3));
+    let banned = server.lists().banned;
+    assert_eq!(names(&banned), ["Soon"]);
+    assert_eq!(banned[0].until, Some(until), "一小時的封鎖變成永久的");
+}
+
+/// 手機版玩家（Floodgate）的名稱以 `.` 開頭。
+#[test]
+fn repro_new_players_with_a_dot_count() {
+    let mut server = Server::new("paper");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake join .Steve").unwrap();
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert!(backup::book(&server.folder).dirty, "不會自動備份");
+}
+
+/// 看到寫到一半或壞掉的清單時，不能記成每個人都被解除。
+#[test]
+fn repro_new_an_unreadable_list_is_not_a_pardon() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    act(&mut window, Act::Ban { name: name("Alex"), reason: String::new(), until: None }).unwrap();
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert!(server.history_elsewhere().is_empty());
+    let file = server.files().join("banned-players.json");
+    let text = fs::read(&file).unwrap();
+    fs::write(&file, &text[..text.len() / 2]).unwrap();
+    std::thread::sleep(Duration::from_millis(2_500));
+    fs::write(&file, &text).unwrap();
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert!(server.history_elsewhere().is_empty(), "{:?}", server.history_elsewhere());
+}
+
+/// 關機或停止打斷的自動備份，下次啟動要補做；當掉打斷的已經會補。
+#[test]
+fn repro_new_a_backup_interrupted_by_stop_is_made_up() {
+    let mut server = Server::new("");
+    server.world(150);
+    server.configure(|config| config.backup.every = anvilkit_server::folder::Every::Hours);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake join Alex").unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    assert_eq!((server.count(What::BackedUp), server.count(What::BackupFailed)), (0, 1), "太快了，沒有測到");
+    server.start();
+    let mut window = server.open();
+    window.wait_for(60, |_, message| matches!(message, Tell::State(status) if status.state == State::Running));
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(server.count(What::BackedUp) == 1 || window.status.last().unwrap().saving.is_some(), "{:?}", server.events());
+}
+
+/// 存起來的語言檔壞了，jar 裡還有好的。
+#[test]
+fn repro_new_a_damaged_phrase_file_is_read_again() {
+    let mut server = Server::new("");
+    server.world(1);
+    fs::write(server.folder.lang_file(), "{\"commands").unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake join Alex").unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    server.event(What::BackedUp);
+}
+
+/// `[時間] [執行緒/等級] (模組) 內容`：後面的 `]: ` 是玩家打的，不是開頭。
+#[test]
+fn repro_new_chat_is_not_part_of_the_heading() {
+    use anvilkit_server::console::parse;
+    let line = "[12:00:00] [Server thread/INFO] (Chat) <Alex> 哈]: 要關門了";
+    let read = parse(Core::Fabric, line).map(|line| line.text);
+    assert_ne!(read, Some("要關門了"));
+}
+
+/// 管道一建立就算啟動成功，之後才發現不能啟動。
+#[test]
+fn repro_new_a_late_refusal_is_told() {
+    let server = Server::new("");
+    server.world(80);
+    server.overdue();
+    fs::write(server.files().join("server.jar"), "壞掉").unwrap();
+    let reason = server.press_start();
+    server.event(What::Refused);
+    assert!(reason.contains("jar"), "說啟動了：{reason:?}");
+}
+
+/// 當掉時還在放上雲端：主執行緒等它，它又在等主執行緒收訊息。
+#[test]
+fn repro_new_many_messages_do_not_lock_up_the_end() {
+    let mut server = Server::new("");
+    server.world(60);
+    let cloud = server.dir.path().join("雲端");
+    fs::create_dir_all(&cloud).unwrap();
+    server.configure(|config| {
+        config.backup.to = anvilkit_server::folder::Place::CloudFolder;
+        config.backup.cloud_folder = Some(cloud.clone());
+    });
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    server.event(What::BackedUp);
+    crash(&window);
+    let link = window.link.clone();
+    std::thread::spawn(move || (0..20_000).all(|id| link.send(&Ask::State { id }).is_ok()));
+    let mut copied: Option<Instant> = None;
+    let keeper = server.keeper.as_mut().unwrap();
+    while keeper.try_wait().unwrap().is_none() {
+        if copied.is_none() && zips(&cloud) == 1 {
+            copied = Some(Instant::now());
+        }
+        assert!(copied.is_none_or(|at| at.elapsed() < Duration::from_secs(10)), "都放好了，保管程序卻沒有結束");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 很快地連上又離開、送壞掉的內容，都不能讓後面的視窗連不上。
+#[test]
+fn attack_hasty_and_broken_visitors() {
+    use std::io::Write;
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let pipe = pipe::name(&server.folder.id);
+    std::thread::scope(|scope| {
+        for thread in 0..8 {
+            let pipe = &pipe;
+            scope.spawn(move || {
+                for round in 0..400 {
+                    let Ok(stream) = Stream::connect(pipe, SOON) else { panic!("連不上") };
+                    let deep = "[".repeat(5_000) + "\n";
+                    let long = vec![b'x'; 70_000];
+                    let _ = match (thread + round) % 6 {
+                        0 => Ok(()),
+                        1 => (&stream).write_all(b"\xe4\xb8"),
+                        2 => (&stream).write_all(deep.as_bytes()),
+                        3 => (&stream).write_all(&long),
+                        4 => (&stream).write_all(b"{\"do\":\"stop\",\"id\":1}\n"),
+                        _ => (&stream).write_all(b"{\"do\":\"hello\",\"protocol\":1,\"app\":\"\"}\n{\"do\":\"hello\",\"protocol\":1,\"app\":\"\"}\n{\"do\":\"stop\",\"id\":1}\n"),
+                    };
+                }
+            });
+        }
+    });
+    window.command("still here").unwrap();
+    window.line("收到：still here");
+    let mut other = server.open();
+    other.state(State::Running);
+    assert_eq!(server.count(What::Stopped), 0);
+}
