@@ -1,6 +1,6 @@
 // 設定頁：記憶體、Java、圖示，以及 server.properties 的每一欄。只送出改過的，密碼不顯示。
 import {
-  type ServerField, type ServerSettings, type SettingsRefusal, configureServer, pickPath, saveServerSettings, serverIcon, serverPicture, serverSettings, setServerIcon,
+  type ServerField, type ServerMachine, type ServerSettings, type SettingsRefusal, configureServer, pickPath, saveServerSettings, serverIcon, serverPicture, serverSettings, setServerIcon,
 } from "../../api";
 import * as kit from "../../kit";
 import { keep } from "../shared/unsaved";
@@ -23,7 +23,7 @@ export function settingsSection(context: Context): Section {
   const { id } = context;
   const node = kit.fill();
   const changes = new Map<string, string>();
-  let machine: { memory_mb: number; java: string | null } | null = null;
+  let machine: ServerMachine | null = null;
   let view: ServerSettings;
   let words = "";
 
@@ -54,7 +54,7 @@ export function settingsSection(context: Context): Section {
     say(null);
     invalid.forEach((mark) => mark(null));
     try {
-      if (machine) await configureServer(id, machine.memory_mb, machine.java);
+      if (machine) await configureServer(id, machine);
       machine = null;
       if (changes.size) await saveServerSettings(id, Object.fromEntries(changes), stamp);
       changes.clear();
@@ -141,11 +141,11 @@ export function settingsSection(context: Context): Section {
   const draw = () => {
     invalid.clear();
     const wanted = (field: ServerField) => `${field.name}${field.key}${field.note ?? ""}`.toLowerCase().includes(words);
-    const memory = machine?.memory_mb ?? view.memory_mb;
-    const java = machine ? machine.java : view.java;
-    const own = (next: Partial<{ memory_mb: number; java: string | null }>) => {
-      machine = { memory_mb: memory, java, ...machine, ...next };
-      if (machine.memory_mb === view.memory_mb && machine.java === view.java) machine = null;
+    const saved: ServerMachine = { memory_mb: view.memory_mb, java: view.java, awake: view.awake, restart: view.restart };
+    const { memory_mb: memory, java, awake, restart } = machine ?? saved;
+    const own = (next: Partial<ServerMachine>) => {
+      const now: ServerMachine = { ...saved, ...machine, ...next };
+      machine = (Object.keys(saved) as (keyof ServerMachine)[]).every((key) => now[key] === saved[key]) ? null : now;
       update();
     };
     const pickJava = async () => {
@@ -157,6 +157,11 @@ export function settingsSection(context: Context): Section {
         kit.text("這台電腦", "warning"), pictures,
         kit.field("記憶體（MB）", kit.numberField(memory, (next) => { if (next !== undefined) own({ memory_mb: next }); }, { min: 1024, max: Math.max(1024, view.total_mb - 2048), step: 512, buttons: true })),
         kit.row(kit.text(`Java：${java ?? "自動選擇"}`, "normal", { wrap: true }), kit.button("選別的 Java", pickJava), ...(java ? [kit.button("改回自動", () => { own({ java: null }); draw(); })] : [])),
+        kit.text("執行", "warning"),
+        kit.field("不讓電腦睡眠", kit.dropdown([{ value: "off", label: "關閉" }, { value: "players", label: "有玩家在線時" }, { value: "running", label: "伺服器執行時" }], awake, (next) => own({ awake: next }))),
+        kit.text("螢幕照樣會關。闔上筆電、按電源鍵或自己選睡眠時擋不住；用電池時，新型的筆電仍然會睡。", "muted", { wrap: true }),
+        kit.checkbox("當掉後自動重開", restart, (next) => own({ restart: next })),
+        kit.text("等 10 秒、1 分鐘、5 分鐘各試一次。連接埠被占用、世界壞掉等再試也不會好的問題，馬上停下來。", "muted", { wrap: true }),
       ]),
       ...view.groups.flatMap((group) => {
         const fields = group.fields.filter(wanted);

@@ -10,14 +10,16 @@ use std::time::{Duration, Instant};
 
 use anvilkit_component::{HOME_ENV, Home};
 use anvilkit_server::backup::{self, BACKUPS_ENV};
+use anvilkit_server::folder::Awake;
 use anvilkit_server::folder::{Config, Folder, Servers, read_json};
 use anvilkit_server::journal;
 use anvilkit_server::java::JAVA_ENV;
-use anvilkit_server::keeper::{Happened, PATIENCE_ENV, Running, What};
+use anvilkit_server::keeper::{Happened, PATIENCE_ENV, RESTART_ENV, Running, What};
 use anvilkit_server::link::{Link, Presence, presence};
 use anvilkit_server::message::{Ask, State, Status, Tell, encode};
 use anvilkit_server::pipe::{self, Stream};
 use anvilkit_server::players::{self, Act, Done, Kind};
+use anvilkit_server::power::POWER_ENV;
 use anvilkit_server::process::Identity;
 use anvilkit_server::tray;
 use anvilkit_server::trouble::Trouble;
@@ -73,6 +75,9 @@ impl Server {
             .env(HOME_ENV, self.dir.path())
             .env(JAVA_ENV, env!("CARGO_BIN_EXE_fake-server"))
             .env(PATIENCE_ENV, "500")
+            // 重開各等 0.2、0.4、0.6 秒；穩定 3 秒後重新計算。
+            .env(RESTART_ENV, "200,400,600,3000")
+            .env(POWER_ENV, self.dir.path().join("power.txt"))
             .env(BACKUPS_ENV, self.dir.path().join("備份"))
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
@@ -1016,4 +1021,194 @@ fn deaths_are_recorded_with_their_places() {
     server.wait();
     let last = read().pop().unwrap();
     assert_eq!((last.player.as_str(), last.place), ("Nowhere", None));
+}
+
+impl Server {
+    fn configure(&self, change: impl FnOnce(&mut Config)) {
+        let mut config = self.folder.config().unwrap();
+        change(&mut config);
+        self.folder.save(&config).unwrap();
+    }
+
+    fn count(&self, what: What) -> usize {
+        self.events().iter().filter(|other| **other == what).count()
+    }
+
+    fn power(&self) -> Vec<String> {
+        fs::read_to_string(self.dir.path().join("power.txt")).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+}
+
+fn crash(window: &Window) {
+    window.link.send(&Ask::Command { id: 900, text: "fake crash".into() }).unwrap();
+}
+
+/// P6-U10 第 3、7 條：依序重開，第 4 次不再試；主控台接著編號，待辦和期限都接得上。
+#[test]
+fn a_crash_restarts_up_to_three_times() {
+    let mut server = Server::new("");
+    server.configure(|config| config.restart = true);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let first = server.java();
+    let run = window.run;
+    act(&mut window, Act::Ban { name: name("Soon"), reason: String::new(), until: Some(journal::now() + 2) }).unwrap();
+    for round in 1..=3 {
+        crash(&window);
+        window.state(State::Waiting);
+        assert!(!server.folder.run_file().exists());
+        window.state(State::Running);
+        assert_eq!(server.count(What::Started), round + 1);
+        assert_ne!(server.java(), first);
+    }
+    server.recorded(|done| done.act == Kind::Pardon);
+    // 同一條連線一直都在，編號沒有重新開始。
+    assert_eq!(window.run, run);
+    assert!(window.lines.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1));
+    crash(&window);
+    server.wait();
+    assert_eq!((server.count(What::Started), server.count(What::Crashed), server.events().last()), (4, 4, Some(&What::GaveUp)));
+}
+
+/// 第 3 條的後半：穩定一陣子之後重新計算。
+#[test]
+fn a_stable_server_starts_counting_again() {
+    let mut server = Server::new("");
+    server.configure(|config| config.restart = true);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    for _ in 0..2 {
+        crash(&window);
+        window.state(State::Waiting);
+        window.state(State::Running);
+    }
+    std::thread::sleep(Duration::from_millis(3_200));
+    for _ in 0..3 {
+        crash(&window);
+        window.state(State::Waiting);
+        window.state(State::Running);
+    }
+    assert_eq!(server.count(What::GaveUp), 0);
+}
+
+/// 第 4、8 條：自己停止的不重開；等待時可以不要重開，或現在就重開。預設不重開。
+#[test]
+fn only_real_crashes_restart() {
+    for how in ["stop", "ask", "icon"] {
+        let mut server = Server::new("");
+        server.configure(|config| config.restart = true);
+        server.keeper = Some(server.command().arg("tray").spawn().unwrap());
+        let mut window = server.open();
+        window.state(State::Running);
+        match how {
+            "stop" => window.command("stop").unwrap(),
+            "ask" => window.ask(|id| Ask::Stop { id }).unwrap(),
+            _ => _ = send(&server, tray::CHOOSE, tray::STOP, SOON),
+        }
+        server.wait();
+        assert_eq!((server.count(What::Started), server.events().last()), (1, Some(&What::Stopped)), "{how}");
+    }
+
+    let mut server = Server::new("");
+    server.configure(|config| config.restart = true);
+    let mut command = server.command();
+    server.keeper = Some(command.env(RESTART_ENV, "60000,60000,60000,60000").spawn().unwrap());
+    let mut window = server.open();
+    window.state(State::Running);
+    assert!(window.ask(|id| Ask::Restart { id }).is_err());
+    crash(&window);
+    window.state(State::Waiting);
+    assert!(window.status.last().unwrap().again > journal::now() + 30);
+    assert!(window.command("say hi").is_err());
+    window.ask(|id| Ask::Restart { id }).unwrap();
+    window.state(State::Running);
+    crash(&window);
+    window.state(State::Waiting);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    assert!(server.wait() < Duration::from_secs(3));
+    assert_eq!(server.count(What::Started), 2);
+}
+
+/// 第 5 條：再試也不會好的，只啟動一次就停下；其他的照樣再試。
+#[test]
+fn hopeless_failures_are_not_repeated() {
+    for (text, again) in [
+        ("java.lang.UnsupportedClassVersionError", false), ("FAILED_TO_BIND_TO_PORT", false), ("Exception_reading_level.dat", false),
+        ("You_need_to_agree_to_the_EULA", false), ("java.lang.OutOfMemoryError", true), ("不知道", true),
+    ] {
+        let mut server = Server::new("");
+        server.configure(|config| config.restart = true);
+        server.start();
+        let mut window = server.open();
+        window.state(State::Running);
+        fs::write(server.files().join("fake.txt"), format!("fail:{text}")).unwrap();
+        crash(&window);
+        server.wait();
+        assert_eq!((server.count(What::Failed), server.count(What::GaveUp)), (if again { 3 } else { 1 }, 1), "{text}");
+    }
+    // 一開始就啟動失敗：不是當掉，不重開。
+    let mut server = Server::new("fail:x");
+    server.configure(|config| config.restart = true);
+    server.start();
+    server.wait();
+    assert_eq!(server.events(), [What::Started, What::Failed]);
+}
+
+/// 第 6 條：備份途中當掉，重開之後自動存檔是開著的，那次備份標示失敗。
+#[test]
+fn a_backup_interrupted_by_a_crash_is_marked() {
+    let mut server = Server::new("");
+    server.world(150);
+    server.configure(|config| config.restart = true);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    server.java().end().unwrap();
+    window.state(State::Waiting);
+    window.state(State::Running);
+    let last = window.status.last().unwrap().clone();
+    assert!(last.saving.is_none() && !last.autosave_off);
+    assert_eq!((server.count(What::BackupFailed), server.zips().len()), (1, 0));
+    // 大檔案只是為了讓第一次來不及做完。
+    fs::remove_dir_all(server.files().join("world/region")).unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    server.event(What::BackedUp);
+}
+
+/// 第 1 條：三種設定在啟動、玩家進出、停止和當掉時，要求和取消的時機都正確。
+#[test]
+fn the_computer_stays_awake_only_when_asked() {
+    for (awake, expected) in [
+        (Awake::Off, &[][..]),
+        (Awake::Players, &["on", "off", "on", "off"][..]),
+        (Awake::Running, &["on", "off", "on", "off"][..]),
+    ] {
+        let mut server = Server::new("");
+        server.configure(|config| (config.awake, config.restart) = (awake, true));
+        server.start();
+        let mut window = server.open();
+        window.state(State::Running);
+        window.command("fake join Alex").unwrap();
+        window.players(&["Alex"]);
+        window.command("fake leave Alex").unwrap();
+        window.players(&[]);
+        window.command("fake join Alex").unwrap();
+        window.players(&["Alex"]);
+        crash(&window);
+        window.state(State::Waiting);
+        window.state(State::Running);
+        window.ask(|id| Ask::Stop { id }).unwrap();
+        server.wait();
+        let power = server.power();
+        if awake == Awake::Running {
+            // 最後一次由程序結束取消，不會寫進檔案。
+            assert_eq!(power, ["on", "off", "on"]);
+        } else {
+            assert_eq!(power, expected, "{awake:?}");
+        }
+    }
 }

@@ -9,12 +9,12 @@ use anvilkit_server::backup::{self, Saved};
 use anvilkit_server::check;
 use anvilkit_server::create::Step;
 use anvilkit_server::fetch::Cancel;
-use anvilkit_server::folder::{BackupPlan, Folder, Place, Servers};
+use anvilkit_server::folder::{Awake, BackupPlan, Folder, Place, Servers};
 use anvilkit_server::keeper;
 use anvilkit_server::mojang::Versions;
 use anvilkit_server::settings::{self, Refused, View};
 use anvilkit_server::upgrade::{self, Progress};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Manager, State};
 
@@ -27,10 +27,21 @@ const PICTURE: u64 = 20 << 20;
 pub struct Settings {
     #[serde(flatten)]
     view: View,
-    memory_mb: u32,
+    #[serde(flatten)]
+    machine: Machine,
     total_mb: u64,
-    java: Option<PathBuf>,
     has_icon: bool,
+}
+
+/// AnvilKit 自己的設定，不在 `server.properties` 裡。
+#[derive(Serialize, Deserialize)]
+pub struct Machine {
+    memory_mb: u32,
+    /// `null` 是自動選。
+    java: Option<PathBuf>,
+    awake: Awake,
+    /// 當掉後自動重開。
+    restart: bool,
 }
 
 #[tauri::command(async)]
@@ -38,7 +49,8 @@ pub fn server_settings(id: String, home: State<'_, Home>) -> Reply<Settings> {
     let (folder, config) = configured(&home, &id)?;
     let view = settings::view(&folder, &config).map_err(|e| format!("讀不到 server.properties（{e}）。"))?;
     let has_icon = folder.files(&config).join("server-icon.png").is_file();
-    Ok(Settings { view, memory_mb: config.memory_mb, total_mb: check::memory(), java: config.java, has_icon })
+    let machine = Machine { memory_mb: config.memory_mb, java: config.java, awake: config.awake, restart: config.restart };
+    Ok(Settings { view, machine, total_mb: check::memory(), has_icon })
 }
 
 /// `stamp` 是讀取時拿到的；`null` 是使用者決定蓋掉外面的修改。
@@ -50,9 +62,10 @@ pub fn server_save_settings(
     settings::save(&Servers::new(&home), &folder, &config, &changes, stamp.as_deref())
 }
 
-/// AnvilKit 自己的設定：記憶體和 Java。`java` 是 `null` 時自動選。下次啟動才會用到。
+/// 改記憶體、Java、睡眠和自動重開。下次啟動才會用到。
 #[tauri::command(async)]
-pub fn server_configure(id: String, memory_mb: u32, java: Option<PathBuf>, home: State<'_, Home>) -> Reply<()> {
+pub fn server_configure(id: String, machine: Machine, home: State<'_, Home>) -> Reply<()> {
+    let Machine { memory_mb, java, awake, restart } = machine;
     let (folder, mut config) = configured(&home, &id)?;
     let total = check::memory();
     if memory_mb < 1_024 || (total > 0 && u64::from(memory_mb) + 2_048 > total) {
@@ -63,8 +76,7 @@ pub fn server_configure(id: String, memory_mb: u32, java: Option<PathBuf>, home:
     {
         return Err("請選 java.exe。".into());
     }
-    config.memory_mb = memory_mb;
-    config.java = java;
+    (config.memory_mb, config.java, config.awake, config.restart) = (memory_mb, java, awake, restart);
     folder.save(&config).map_err(|e| format!("沒有存檔（{e}）。"))
 }
 

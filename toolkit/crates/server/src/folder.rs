@@ -26,6 +26,18 @@ pub enum Place {
     CloudFolder,
 }
 
+/// 什麼時候不讓電腦睡眠。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Awake {
+    #[default]
+    Off,
+    /// 有玩家在線時。
+    Players,
+    /// 伺服器執行時。
+    Running,
+}
+
 /// 多久備份一次。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -98,6 +110,11 @@ pub struct Config {
     pub memory_mb: u32,
     #[serde(default)]
     pub backup: BackupPlan,
+    #[serde(default)]
+    pub awake: Awake,
+    /// 當掉後自動重開。
+    #[serde(default)]
+    pub restart: bool,
     /// 換版本之後還沒有成功啟動過；可以回到這一版。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous: Option<Previous>,
@@ -118,6 +135,8 @@ impl Config {
             java: None,
             memory_mb: 2048,
             backup: BackupPlan::default(),
+            awake: Awake::Off,
+            restart: false,
             previous: None,
             other: Map::new(),
         }

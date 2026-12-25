@@ -411,7 +411,7 @@ export const testConnection = (server: "map" | "mods" | "items") => invoke<{ ok:
 
 export type ServerCore = "vanilla" | "fabric" | "paper";
 /** 保管程序說的狀態；`unknown` 是新版才有的。 */
-export type ServerState = "starting" | "running" | "stopping" | "unknown";
+export type ServerState = "starting" | "running" | "stopping" | "waiting" | "unknown";
 export interface ServerStatus {
   state: ServerState;
   /** 這個狀態從什麼時候開始（1970 年起的秒數）。 */
@@ -429,6 +429,8 @@ export interface ServerStatus {
   lists?: number;
   /** 這次執行記下了幾次死亡；變了就重讀。 */
   deaths?: number;
+  /** 等待重開時：什麼時候會重開（1970 年起的秒數）。 */
+  again?: number;
 }
 /** `kept` 有保管程序；`lost` 是保管程序不見了、Java 還在；`outside` 是世界正被別的程式使用；`unusable` 是設定讀不懂。 */
 export type ServerCondition = "stopped" | "kept" | "lost" | "outside" | "unusable";
@@ -464,11 +466,11 @@ export type ServerTell =
   | { is: "answer"; id: number; error: string | null };
 /** `run` 是這次執行的編號，重新連線時和 `openServer` 的 `after` 一起送回去。 */
 export type ServerHeard = { run: string } | { told: ServerTell } | "gone";
-export type ServerAsk = { do: "state" | "stop" | "backup" | "cancel_backup"; id: number } | { do: "command"; id: number; text: string } | { do: "kill"; id: number; sure: boolean } | { do: "player"; id: number; act: PlayerAct };
+export type ServerAsk = { do: "state" | "stop" | "backup" | "cancel_backup" | "restart"; id: number } | { do: "command"; id: number; text: string } | { do: "kill"; id: number; sure: boolean } | { do: "player"; id: number; act: PlayerAct };
 export type ServerTrouble = "eula" | "java" | "port" | "memory" | "world_used" | "world_broken" | "world_newer" | "unknown";
 export interface ServerEvent {
   time: number;
-  what: "refused" | "started" | "ready" | "stopped" | "failed" | "crashed" | "killed" | "backed_up" | "backup_failed" | "cloud_failed" | "act_failed" | "unknown";
+  what: "refused" | "started" | "ready" | "stopped" | "failed" | "crashed" | "killed" | "backed_up" | "backup_failed" | "cloud_failed" | "act_failed" | "gave_up" | "unknown";
   detail?: string;
   trouble?: ServerTrouble;
 }
@@ -512,7 +514,17 @@ export interface ServerField {
   danger?: boolean;
   port?: boolean;
 }
-export interface ServerSettings {
+/** AnvilKit 自己的設定，下次啟動才會用到。 */
+export interface ServerMachine {
+  memory_mb: number;
+  /** `null` 是自動選。 */
+  java: string | null;
+  /** 什麼時候不讓電腦睡眠。 */
+  awake: "off" | "players" | "running";
+  /** 當掉後自動重開。 */
+  restart: boolean;
+}
+export interface ServerSettings extends ServerMachine {
   groups: { title: string; fields: ServerField[] }[];
   /** 密碼不在裡面。 */
   values: Record<string, string>;
@@ -523,9 +535,7 @@ export interface ServerSettings {
   stamp: string;
   /** 執行中的伺服器正在用的值。 */
   running: Record<string, string>;
-  memory_mb: number;
   total_mb: number;
-  java: string | null;
   has_icon: boolean;
 }
 export type SettingsRefusal = { kind: "changed" } | { kind: "fields"; fields: Record<string, string> } | { kind: "failed"; message: string };
@@ -551,7 +561,7 @@ export type ServerDoing = ServerStep | { step: "backup" | "restore" | "import"; 
 export const serverSettings = (id: string) => invoke<ServerSettings>("server_settings", { id });
 /** 失敗時丟出 `SettingsRefusal`。`stamp` 是 `null` 時不管外面的修改。 */
 export const saveServerSettings = (id: string, changes: Record<string, string>, stamp: string | null) => invoke<void>("server_save_settings", { id, changes, stamp });
-export const configureServer = (id: string, memoryMb: number, java: string | null) => invoke<void>("server_configure", { id, memoryMb, java });
+export const configureServer = (id: string, machine: ServerMachine) => invoke<void>("server_configure", { id, machine });
 export const serverIcon = (id: string) => invoke<ArrayBuffer>("server_icon", { id });
 export const serverPicture = (path: string) => invoke<ArrayBuffer>("server_picture", { path });
 export const setServerIcon = (id: string, png: number[]) => invoke<void>("server_set_icon", { id, png });

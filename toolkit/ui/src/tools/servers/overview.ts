@@ -71,7 +71,13 @@ export function overviewSection(context: Context): Section {
       ];
     } else if (condition === "kept") {
       const starting = status?.state !== "running";
+      const wait = Math.max(0, Math.round((status?.again ?? 0) - Date.now() / 1000));
       body = [
+        ...(status?.state === "waiting" ? [
+          kit.message("warning", `伺服器當掉了，大約 ${wait} 秒後重開。主控台有當掉的原因。`),
+          kit.row(kit.button("現在重開", () => live.ask((ask) => ({ do: "restart", id: ask })).catch((error) => failed("沒有重開", error)), { tone: "primary" }),
+            kit.button("不要重開", () => live.ask((ask) => ({ do: "stop", id: ask })).catch((error) => failed("沒有取消", error)))),
+        ] : []),
         ...(status?.stuck ? [
           kit.message("warning", "關閉太久了。可以再等一下，或強制結束。"),
           kit.button("強制結束", () => confirm("強制結束伺服器？", ["還沒存檔的改變會不見，世界也可能壞掉。先看看主控台有沒有在存檔。"], "強制結束", () =>
@@ -90,12 +96,15 @@ export function overviewSection(context: Context): Section {
     state.replaceChildren(...body);
     const { events: all, last } = await serverEvents(id).catch(() => ({ events: [], last: "" }));
     if (mine !== turn) return;
-    const [latest] = all;
+    // 「不再自動重開」後面那一筆才是當掉的原因。
+    const gaveUp = all[0]?.what === "gave_up" ? all[0] : null;
+    const latest = all[gaveUp ? 1 : 0];
     const broken = condition === "stopped" && (latest?.what === "failed" || latest?.what === "crashed");
     if (broken) {
       const lines = kit.logView("主控台的最後幾行");
       lines.setLines(last.split("\n").map((text) => ({ text, tone: "normal" })));
       lines.style.maxHeight = "40vh";
+      if (gaveUp) state.prepend(kit.message("error", `不再自動重開：${gaveUp.detail}。`));
       state.prepend(kit.message("error", latest.what === "failed" ? `上次沒有啟動成功：${TROUBLES[latest.trouble ?? "unknown"]}` : `上次自己當掉了（${latest.detail}）。`),
         ...(latest.what === "crashed" || (latest.trouble ?? "unknown") === "unknown" ? [lines, kit.button("複製這幾行", () => navigator.clipboard.writeText(last).then(() => kit.toast("已複製")))] : []));
     }

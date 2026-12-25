@@ -42,7 +42,7 @@ const COMMANDS: Record<string, (args: any) => unknown> = {
   server_remove: ({ id }) => { world.servers.delete(id); },
   server_settings: () => ({
     groups: [{ title: "玩法", fields: FIELDS }], values: { ...world.values }, secrets: ["rcon.password"], others: ["my-key"], stamp: "s1",
-    running: world.running, memory_mb: 4096, total_mb: 16384, java: null, has_icon: false,
+    running: world.running, memory_mb: 4096, total_mb: 16384, java: null, awake: "off", restart: false, has_icon: false,
   }),
   server_save_settings: ({ changes }) => { Object.assign(world.values, changes); },
   server_icon: () => new ArrayBuffer(0),
@@ -649,4 +649,36 @@ test("用量只有看得到的時候才查", async () => {
   document.querySelector<HTMLElement>("#panel-servers")!.hidden = true;
   await vi.advanceTimersByTimeAsync(10_000);
   expect(count()).toBe(before);
+});
+
+test("不讓電腦睡眠和自動重開預設關閉，改了才送出", async () => {
+  add("a");
+  await open();
+  await enter("a");
+  await press("設定");
+  expect(box("當掉後自動重開").checked).toBe(false);
+  expect(shown()).toContain("闔上筆電");
+  box("當掉後自動重開").click();
+  await press("存檔");
+  expect(called("server_configure").at(-1)!.args).toEqual({ id: "a", machine: { memory_mb: 4096, java: null, awake: "off", restart: true } });
+  expect(called("server_save_settings")).toHaveLength(0);
+});
+
+test("等待重開時可以現在重開或不要重開；放棄之後說明原因", async () => {
+  const fake = add("a", { condition: "kept", status: RUNNING });
+  await open();
+  await enter("a");
+  await status({ state: "waiting", again: Math.floor(Date.now() / 1000) + 60 });
+  expect(shown()).toContain("等待重開");
+  await press("現在重開");
+  expect(called("server_ask").at(-1)!.args.ask.do).toBe("restart");
+  await press("不要重開");
+  expect(called("server_ask").at(-1)!.args.ask.do).toBe("stop");
+  fake.card.condition = "stopped";
+  fake.card.status = null;
+  fake.events = [{ time: 3, what: "gave_up", detail: "一小時內已經重開 3 次" }, { time: 2, what: "crashed", detail: "結束代碼 1" }];
+  fake.last = "最後一行";
+  await told("gone");
+  expect(shown()).toContain("不再自動重開：一小時內已經重開 3 次");
+  expect(shown()).toContain("上次自己當掉了");
 });

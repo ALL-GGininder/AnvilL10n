@@ -3,7 +3,7 @@ import type { ServerCard, ServerCore, ServerEvent, ServerProblem, ServerState, S
 import type { Tone } from "../../kit";
 
 export const CORES: Record<ServerCore, string> = { vanilla: "原版", fabric: "Fabric", paper: "Paper" };
-const STATES: Record<ServerState, string> = { starting: "啟動中", running: "執行中", stopping: "關閉中", unknown: "執行中" };
+const STATES: Record<ServerState, string> = { starting: "啟動中", running: "執行中", stopping: "關閉中", waiting: "等待重開", unknown: "執行中" };
 
 /** 一個伺服器現在的狀態，以及用什麼語氣顯示。 */
 export function stateOf(card: ServerCard): { label: string; tone: Tone } {
@@ -52,11 +52,11 @@ const EVENTS: Record<ServerEvent["what"], string> = {
   refused: "沒有啟動", started: "開始啟動", ready: "可以加入了", stopped: "停止了",
   failed: "啟動失敗", crashed: "自己當掉了", killed: "由你強制結束",
   backed_up: "備份好了", backup_failed: "沒有備份成功", cloud_failed: "備份沒有放上雲端",
-  act_failed: "玩家管理沒有做到", unknown: "其他",
+  act_failed: "玩家管理沒有做到", gave_up: "不再自動重開", unknown: "其他",
 };
 export const eventText = (event: ServerEvent) => EVENTS[event.what] + (event.detail && event.what !== "started" ? `：${event.detail}` : "");
 export const eventTone = (event: ServerEvent): Tone =>
-  ["failed", "crashed", "refused", "backup_failed", "act_failed"].includes(event.what) ? "error" : ["killed", "cloud_failed"].includes(event.what) ? "warning" : "soft";
+  ["failed", "crashed", "refused", "backup_failed", "act_failed", "gave_up"].includes(event.what) ? "error" : ["killed", "cloud_failed"].includes(event.what) ? "warning" : "soft";
 
 export const timeText = (seconds: number) => new Date(seconds * 1000).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 

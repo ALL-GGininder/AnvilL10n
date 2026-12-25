@@ -27,6 +27,7 @@ use crate::message::{Ask, PROTOCOL, Shown, State, Status, Tell, encode};
 use crate::phrases::Phrases;
 use crate::pipe::{self, Listener, Stream, read_line};
 use crate::players::{self, Act, Kind, Lists};
+use crate::power::{self, Power};
 use crate::process::{Identity, detach};
 use crate::properties::Properties;
 use crate::tray::{Choice, Tray};
@@ -56,6 +57,9 @@ const QUEUE: usize = 1_024;
 /// 測試與開發用：比較短的等待時間（毫秒）。發佈版沒有。
 #[cfg(debug_assertions)]
 pub const PATIENCE_ENV: &str = "ANVILKIT_SERVER_PATIENCE";
+/// 測試與開發用：三次重開各等多久、穩定多久重新計算（毫秒，用逗號分開）。
+#[cfg(debug_assertions)]
+pub const RESTART_ENV: &str = "ANVILKIT_SERVER_RESTART";
 
 /// `run.json`：正在執行的是哪一個 Java。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +98,8 @@ pub enum What {
     CloudFailed,
     /// 停止時記下來的玩家管理，啟動後沒有做到。
     ActFailed,
+    /// 不再自動重開，原因在 `detail`。
+    GaveUp,
     #[serde(other)]
     Unknown,
 }
@@ -141,9 +147,9 @@ fn claim(folder: &Folder) -> Result<fs::File, String> {
 
 enum Event {
     Output(Vec<u8>),
-    /// 標準輸出和錯誤輸出各送一次。
-    Silent,
-    Ended(Option<i32>),
+    /// 標準輸出和錯誤輸出各送一次。數字是第幾次啟動 Java：重開之後，舊的不算。
+    Silent(u32),
+    Ended(u32, Option<i32>),
     Joined(u64, Stream),
     Said(u64, String),
     Left(u64),
@@ -232,6 +238,7 @@ struct Window {
 }
 
 struct Keeper {
+    home: Home,
     folder: Folder,
     config: Config,
     core: Core,
@@ -262,8 +269,18 @@ struct Keeper {
     dying: VecDeque<Dying>,
     death_count: u64,
     phrases: Phrases,
+    /// 這個保管程序的編號；重開 Java 之後主控台接著編號，所以不變。
+    run: u64,
     java: Identity,
     input: Sender<String>,
+    /// 第幾次啟動 Java。
+    round: u32,
+    /// 什麼時候重開；`None` 是沒有要重開。
+    again: Option<Instant>,
+    /// 連續重開過幾次，以及這一次什麼時候啟動完成。
+    tries: usize,
+    ready: Option<Instant>,
+    power: Power,
     events: Receiver<Event>,
     windows: BTreeMap<u64, Window>,
     lines: VecDeque<Shown>,
@@ -293,16 +310,67 @@ fn patience() -> Duration {
     PATIENCE
 }
 
+/// 啟動 Java，並開始收它的輸出。第一次啟動和重開都走這裡，所以沒有同意 EULA 就不可能執行 Java。
+fn launch(
+    home: &Home, folder: &Folder, config: &Config, round: u32, tell: &SyncSender<Event>,
+) -> Result<(Identity, Sender<String>), String> {
+    let files = folder.files(config);
+    if !eula(&files) {
+        return Err("還沒有同意 Minecraft 的 EULA。".into());
+    }
+    let about = jar::about(&folder.jar(config)).map_err(|e| format!("不能使用伺服器的 jar（{e}）。"))?;
+    let java = java::find(home, &about.java, config.java.as_deref())
+        .ok_or_else(|| format!("找不到 Java {}。", about.java.major_version))?;
+    let mut child = Command::new(&java)
+        .arg(format!("-Xmx{}M", config.memory_mb))
+        // Windows 預設用系統的編碼，中文會變成亂碼。
+        .args(["-Dfile.encoding=UTF-8", "-Dstdin.encoding=UTF-8", "-Dstdout.encoding=UTF-8"])
+        .args(["-Dstderr.encoding=UTF-8", "-jar", config.jar.as_deref().unwrap_or(SERVER_JAR), "--nogui"])
+        .current_dir(&files)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("不能執行 Java（{e}）：{}", java.display()))?;
+    let identity = match Identity::of(&child) {
+        Ok(identity) => identity,
+        Err(e) => {
+            let _ = child.kill();
+            return Err(format!("不能確認 Java 有沒有啟動（{e}）。"));
+        }
+    };
+    let _ = write_json(&folder.run_file(), &Running { java: identity });
+    let _ = settings::remember(folder, config);
+    note(folder, What::Started, &config.version);
+    for output in [child.stdout.take().map(boxed), child.stderr.take().map(boxed)].into_iter().flatten() {
+        let tell = tell.clone();
+        thread::spawn(move || listen(output, round, &tell));
+    }
+    let input = feed(child.stdin.take());
+    let ended = tell.clone();
+    thread::spawn(move || ended.send(Event::Ended(round, child.wait().ok().and_then(|status| status.code()))));
+    Ok((identity, input))
+}
+
+/// 當掉後各等多久再重開，以及穩定執行多久之後重新計算。
+fn restarts() -> ([Duration; 3], Duration) {
+    #[cfg(debug_assertions)]
+    if let Ok(text) = std::env::var(RESTART_ENV) {
+        let all: Vec<Duration> = text.split(',').filter_map(|part| part.parse().ok().map(Duration::from_millis)).collect();
+        if let [one, two, three, stable] = all[..] {
+            return ([one, two, three], stable);
+        }
+    }
+    ([10, 60, 300].map(Duration::from_secs), Duration::from_secs(3_600))
+}
+
 impl Keeper {
     fn start(home: &Home, folder: Folder, config: Config, tray: bool) -> Result<Self, String> {
-        let files = folder.files(&config);
-        // 全部的啟動都經過這裡，所以沒有同意 EULA 就不可能執行 Java。
-        if !eula(&files) {
+        // 先看一次，才不會為了啟動不了的伺服器做備份。真正啟動時 `launch` 會再看。
+        if !eula(&folder.files(&config)) {
             return Err("還沒有同意 Minecraft 的 EULA。".into());
         }
-        let about = jar::about(&folder.jar(&config)).map_err(|e| format!("不能使用伺服器的 jar（{e}）。"))?;
-        let java = java::find(home, &about.java, config.java.as_deref())
-            .ok_or_else(|| format!("找不到 Java {}。", about.java.major_version))?;
         let mut listener = Listener::bind(&pipe::name(&folder.id))
             .map_err(|e| format!("不能建立和視窗溝通的管道（{e}）。"))?;
         let phrases = phrases(&folder, &folder.jar(&config));
@@ -310,45 +378,16 @@ impl Keeper {
         catch_up(&folder, &config);
         let waiting_acts = players::before_start(&folder, &config);
 
-        let mut child = Command::new(&java)
-            .arg(format!("-Xmx{}M", config.memory_mb))
-            // Windows 預設用系統的編碼，中文會變成亂碼。
-            .args(["-Dfile.encoding=UTF-8", "-Dstdin.encoding=UTF-8", "-Dstdout.encoding=UTF-8"])
-            .args(["-Dstderr.encoding=UTF-8", "-jar", config.jar.as_deref().unwrap_or(SERVER_JAR), "--nogui"])
-            .current_dir(&files)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("不能執行 Java（{e}）：{}", java.display()))?;
-        let identity = match Identity::of(&child) {
-            Ok(identity) => identity,
-            Err(e) => {
-                let _ = child.kill();
-                return Err(format!("不能確認 Java 有沒有啟動（{e}）。"));
-            }
-        };
-        let _ = write_json(&folder.run_file(), &Running { java: identity });
-        let _ = settings::remember(&folder, &config);
-        note(&folder, What::Started, &config.version);
-
         // 有上限：伺服器輸出太快時讓它等一下，不會一直占用記憶體。
         let (tell, events) = sync_channel(4_096);
         let own = tell.clone();
-        for output in [child.stdout.take().map(boxed), child.stderr.take().map(boxed)].into_iter().flatten() {
-            let tell = tell.clone();
-            thread::spawn(move || listen(output, &tell));
-        }
-        let input = feed(child.stdin.take());
+        let (java, input) = launch(home, &folder, &config, 0, &tell)?;
         // 圖示放不上去時，伺服器照樣要能執行。
         let chosen = tell.clone();
         let tray = tray.then(|| {
             let tip = tip(&config.name, State::Starting);
             Tray::show(&folder.id, &tip, move |choice| _ = chosen.send(Event::Chosen(choice))).ok()
         });
-        let ended = tell.clone();
-        thread::spawn(move || ended.send(Event::Ended(child.wait().ok().and_then(|status| status.code()))));
         thread::spawn(move || {
             for number in 0.. {
                 let Ok(stream) = listener.accept() else { break };
@@ -360,7 +399,8 @@ impl Keeper {
             }
         });
 
-        Ok(Self {
+        let mut keeper = Self {
+            home: home.clone(),
             folder,
             core: config.core,
             tell: own,
@@ -383,8 +423,14 @@ impl Keeper {
             dying: VecDeque::new(),
             death_count: 0,
             phrases,
-            java: identity,
+            run: java.started,
+            java,
             input,
+            round: 0,
+            again: None,
+            tries: 0,
+            ready: None,
+            power: Power::default(),
             events,
             windows: BTreeMap::new(),
             lines: VecDeque::new(),
@@ -402,7 +448,28 @@ impl Keeper {
             config,
             tray: tray.flatten(),
             reason: "",
-        })
+        };
+        keeper.stay_awake();
+        Ok(keeper)
+    }
+
+    /// 等待的時間到了，或使用者說現在就重開。
+    fn relaunch(&mut self) -> Result<(), String> {
+        self.again = None;
+        self.round += 1;
+        // 等待的時候可能改過設定。
+        self.config = self.folder.config().map_err(|e| e.to_string())?;
+        worlds::sweep(&self.folder, &self.config);
+        self.waiting_acts = players::before_start(&self.folder, &self.config);
+        (self.java, self.input) = launch(&self.home, &self.folder, &self.config, self.round, &self.tell)?;
+        (self.closing, self.stuck, self.killed, self.autosave_off) = (None, false, false, false);
+        (self.ready, self.dirty, self.stop_after) = (None, false, false);
+        self.become_(State::Starting);
+        Ok(())
+    }
+
+    fn stay_awake(&mut self) {
+        self.power.set(power::wanted(self.config.awake, self.state, self.players.len()));
     }
 
     fn work(mut self) {
@@ -416,8 +483,9 @@ impl Keeper {
                     for event in std::iter::once(event).chain(more) {
                         match event {
                             Event::Output(line) => self.output(&line),
-                            Event::Silent => silent += 1,
-                            Event::Ended(code) => ended = Some((code, Instant::now())),
+                            Event::Silent(round) => silent += u32::from(round == self.round),
+                            Event::Ended(round, code) if round == self.round => ended = Some((code, Instant::now())),
+                            Event::Ended(..) => {}
                             other => {
                                 // 新的視窗會自己收到前面的，先把這一批送給原本的。
                                 self.broadcast_lines();
@@ -439,7 +507,23 @@ impl Keeper {
             if let Some((code, at)) = ended
                 && (silent == 2 || at.elapsed() > Duration::from_secs(2))
             {
-                return self.finish(code);
+                (silent, ended) = (0, None);
+                if !self.ended(code) {
+                    return self.leave();
+                }
+            }
+            if self.state == State::Waiting {
+                match self.again {
+                    // 使用者說不要重開。
+                    None => return self.leave(),
+                    Some(at) if at <= Instant::now() => {
+                        if let Err(reason) = self.relaunch() {
+                            note(&self.folder, What::GaveUp, &reason);
+                            return self.leave();
+                        }
+                    }
+                    Some(_) => {}
+                }
             }
         }
     }
@@ -617,7 +701,37 @@ impl Keeper {
         self.looked = Instant::now().checked_sub(LOOK).unwrap_or(self.looked);
     }
 
-    fn finish(mut self, code: Option<i32>) {
+    /// 停止、當掉或啟動失敗之後，要不要重開，多久以後。
+    fn next_try(&mut self, what: What, trouble: Option<Trouble>) -> Option<Duration> {
+        if !self.config.restart {
+            return None;
+        }
+        let (waits, stable) = restarts();
+        if self.ready.is_some_and(|ready| ready.elapsed() >= stable) {
+            self.tries = 0;
+        }
+        match what {
+            What::Crashed => {}
+            // 重開的途中啟動失敗：再試也不會好的就停下來，還可能弄壞世界。
+            What::Failed if self.tries > 0 => {
+                use Trouble::{Eula, Java, Port, WorldBroken, WorldNewer};
+                if matches!(trouble, Some(Eula | Java | Port | WorldBroken | WorldNewer)) {
+                    note(&self.folder, What::GaveUp, "這種問題再試也不會好");
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        let Some(wait) = waits.get(self.tries) else {
+            note(&self.folder, What::GaveUp, "一小時內已經重開 3 次");
+            return None;
+        };
+        self.tries += 1;
+        Some(*wait)
+    }
+
+    /// 這一次的 Java 結束了。傳回 `true` 是正在等著重開。
+    fn ended(&mut self, code: Option<i32>) -> bool {
         for dying in std::mem::take(&mut self.dying) {
             self.bury(dying.death);
         }
@@ -657,6 +771,23 @@ impl Keeper {
         }
         write(&self.folder, what, if what == What::Stopped { self.reason } else { &code }, trouble);
         let _ = fs::remove_file(self.folder.run_file());
+        // 還在等回覆的要求不會有結果了。
+        let left = self.waiting.take().map(|(order, _)| order).into_iter().chain(std::mem::take(&mut self.orders));
+        for order in left.collect::<Vec<_>>() {
+            if let Goal::Player { asked: Some((window, id)), .. } = order.goal
+                && let Some(window) = self.windows.get_mut(&window)
+            {
+                window.send(encode(&Tell::Answer { id, error: Some("伺服器停止了，沒有收到結果。".into()) }));
+            }
+        }
+        self.players.clear();
+        let Some(wait) = self.next_try(what, trouble) else { return false };
+        self.again = Some(Instant::now() + wait);
+        self.become_(State::Waiting);
+        true
+    }
+
+    fn leave(self) {
         // 送完最後的內容再離開：放掉佇列，等寫的執行緒把剩下的寫完。
         let windows = self.windows.into_values().map(|window| window.stream).collect::<Vec<_>>();
         if !windows.is_empty() {
@@ -708,6 +839,7 @@ impl Keeper {
         if self.state == State::Starting && text.starts_with("Done (") {
             self.become_(State::Running);
             note(&self.folder, What::Ready, "");
+            self.ready = Some(Instant::now());
             // 接回來的、或在啟動途中就進來的人，用清單核對一次。
             self.orders.push_back(Order { command: "list".into(), good: &["commands.list.players"], bad: &[], limit: REPLY, goal: Goal::List });
             self.timers = players::timers(&self.folder);
@@ -765,6 +897,7 @@ impl Keeper {
 
     fn become_(&mut self, state: State) {
         self.state = state;
+        self.stay_awake();
         self.since = now();
         if let Some(tray) = &self.tray {
             tray.set_tip(&tip(&self.name, state));
@@ -783,10 +916,13 @@ impl Keeper {
             not_in_cloud: self.not_in_cloud,
             lists: self.revision,
             deaths: self.death_count,
+            again: self.again.map_or(0, |at| now() + at.saturating_duration_since(Instant::now()).as_secs()),
         })
     }
 
     fn announce(&mut self) {
+        // 有人進來或離開也會走到這裡。
+        self.stay_awake();
         let text = encode(&self.status());
         self.broadcast(&text, true);
     }
@@ -883,7 +1019,7 @@ impl Keeper {
             }
             window.limited = protocol != PROTOCOL;
             let limited = window.limited;
-            let mine = self.java.started;
+            let mine = self.run;
             let app = env!("CARGO_PKG_VERSION").into();
             let mut answers = vec![Tell::Hello { protocol: PROTOCOL, app, run: mine }, self.status()];
             if !limited {
@@ -901,7 +1037,7 @@ impl Keeper {
         let (id, result) = match ask {
             Ask::State { id } => return Some(vec![self.status(), Tell::Answer { id, error: None }]),
             Ask::Stop { id } => (id, self.stop()),
-            Ask::Command { id, .. } | Ask::Kill { id, .. } | Ask::Backup { id } | Ask::CancelBackup { id } | Ask::Player { id, .. }
+            Ask::Command { id, .. } | Ask::Kill { id, .. } | Ask::Backup { id } | Ask::CancelBackup { id } | Ask::Player { id, .. } | Ask::Restart { id }
                 if limited =>
             {
                 (id, Err("這個伺服器是另一個版本的 AnvilKit 開啟的，只能看狀態和停止。".into()))
@@ -909,6 +1045,13 @@ impl Keeper {
             Ask::Command { id, text } => (id, self.command(&text)),
             Ask::Kill { id, sure } => (id, self.kill(sure)),
             Ask::Backup { id } => (id, self.back_up(true)),
+            Ask::Restart { id } => match &mut self.again {
+                Some(at) => {
+                    *at = Instant::now();
+                    (id, Ok(()))
+                }
+                None => (id, Err("伺服器沒有在等著重開。".into())),
+            },
             Ask::Player { id, act } => match self.can_act(&act) {
                 Ok(()) => {
                     // 伺服器回覆之後才回答，見 `acted`。
@@ -930,6 +1073,11 @@ impl Keeper {
 
     fn stop(&mut self) -> Result<(), String> {
         if self.state == State::Stopping {
+            return Ok(());
+        }
+        if self.state == State::Waiting {
+            self.again = None;
+            write(&self.folder, What::Stopped, "不要重開", None);
             return Ok(());
         }
         // 先取消備份、恢復自動存檔，再關閉。
@@ -1094,6 +1242,9 @@ impl Keeper {
     }
 
     fn command(&mut self, text: &str) -> Result<(), String> {
+        if self.state == State::Waiting {
+            return Err("伺服器當掉了，正在等著重開。".into());
+        }
         let text = text.trim();
         let text = text.strip_prefix('/').unwrap_or(text);
         if text.is_empty() {
@@ -1179,6 +1330,7 @@ fn tip(name: &str, state: State) -> String {
     let state = match state {
         State::Starting => "啟動中",
         State::Stopping => "關閉中",
+        State::Waiting => "當掉了，等一下重開",
         _ => "執行中",
     };
     // 說明最長 127 個字，名稱太長時留下狀態。
@@ -1197,7 +1349,7 @@ fn boxed(output: impl Read + Send + 'static) -> Box<dyn Read + Send> {
 }
 
 /// 一行一行讀。太長的行只留前面，後面的丟掉。
-fn listen(output: Box<dyn Read + Send>, tell: &SyncSender<Event>) {
+fn listen(output: Box<dyn Read + Send>, round: u32, tell: &SyncSender<Event>) {
     let mut output = BufReader::new(output);
     let mut line = Vec::new();
     loop {
@@ -1217,7 +1369,7 @@ fn listen(output: Box<dyn Read + Send>, tell: &SyncSender<Event>) {
     if !line.is_empty() {
         let _ = tell.send(Event::Output(line));
     }
-    let _ = tell.send(Event::Silent);
+    let _ = tell.send(Event::Silent(round));
 }
 
 /// 伺服器沒有在讀的時候，寫入會卡住，所以另外開一個執行緒。

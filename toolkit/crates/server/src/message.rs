@@ -18,6 +18,8 @@ pub enum State {
     Starting,
     Running,
     Stopping,
+    /// 當掉了，正在等下一次重開。
+    Waiting,
     /// 以後的版本才有的狀態。
     #[serde(other)]
     Unknown,
@@ -48,6 +50,9 @@ pub struct Status {
     /// 這次執行記下了幾次死亡；變了就重讀。
     #[serde(default, skip_serializing_if = "is_none")]
     pub deaths: u64,
+    /// 等待重開時：什麼時候會重開（1970 年起的秒數）。
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub again: u64,
 }
 
 fn is_none(number: &u64) -> bool {
@@ -89,6 +94,8 @@ pub enum Ask {
     CancelBackup { id: u64 },
     /// 白名單、OP、封鎖和踢出。伺服器回覆之後才回答。
     Player { id: u64, act: Act },
+    /// 等待重開時，不等了，現在就重開。不要重開是 `stop`。
+    Restart { id: u64 },
     /// 強制結束 Java。`sure` 是使用者確認過了。
     Kill { id: u64, sure: bool },
 }
