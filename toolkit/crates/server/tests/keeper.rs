@@ -34,7 +34,10 @@ const LANG: &str = r#"{"commands.stop.stopping":"要關門了","multiplayer.play
     "commands.deop.success":"%s 不當管理員","commands.deop.failed":"本來就不是","commands.ban.success":"趕走 %s",
     "commands.ban.failed":"早就趕走了","commands.pardon.success":"原諒 %s","commands.pardon.failed":"沒有趕走過",
     "commands.banip.success":"擋下 %s","commands.pardonip.success":"放行 %s","argument.player.unknown":"沒這個人",
-    "commands.list.players":"有 %s 人，最多 %s 人：%s"}"#;
+    "commands.list.players":"有 %s 人，最多 %s 人：%s",
+    "commands.data.entity.query":"%s 的資料：%s","commands.data.get.unknown":"沒有 %s",
+    "argument.entity.notfound.entity":"找不到","death.attack.fall":"%1$s 摔扁了",
+    "death.attack.mob":"%1$s 被 %2$s 打倒","death.attack.mob.item":"%1$s 被 %2$s 打倒，用的是 %3$s"}"#;
 
 struct Server {
     folder: Folder,
@@ -970,4 +973,47 @@ fn the_player_list_is_checked_after_the_start() {
     window.players(&["Alex", "Steve"]);
     window.command("fake leave Alex").unwrap();
     window.players(&["Steve"]);
+}
+
+/// P6-U6 第 2、3 條：座標不會配錯；查不到就留空；聊天假裝的不算。
+#[test]
+fn deaths_are_recorded_with_their_places() {
+    use anvilkit_server::deaths::{self, Death};
+    let mut server = Server::new("online:Alex,Steve,Gone");
+    server.start();
+    let mut window = server.open();
+    window.players(&["Alex", "Steve", "Gone"]);
+    let send = |text: &str| window.link.send(&Ask::Command { id: 900, text: text.into() }).unwrap();
+    send("fake place Alex {pos: [I; 1, 64, -3], dimension: \"minecraft:overworld\"}");
+    send("fake place Steve {pos: [I; 9, 9, 9], dimension: \"minecraft:the_end\"}");
+    send("fake place Gone gone");
+    for fake in ["<Alex> Alex 摔扁了", "[Not Secure] <Steve> Alex 被 Steve 打倒", "Zombie 被 Alex 打倒", "Named entity 'Alex' died: Alex 摔扁了"] {
+        send(&format!("fake log {fake}"));
+    }
+    // 兩位同時、同一位連續、死亡後離線。
+    send("fake log Alex 被 Steve 打倒，用的是 [神 劍]");
+    send("fake log Steve 摔扁了");
+    send("fake log Gone 摔扁了");
+    let file = deaths::file(&server.folder);
+    let read = || journal::read::<Death>(&file);
+    let deadline = Instant::now() + SOON;
+    while read().len() < 3 {
+        assert!(Instant::now() < deadline, "{:?}", read());
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let all = read();
+    let find = |name: &str| all.iter().find(|death| death.player == name).unwrap();
+    assert_eq!((find("Alex").key.as_str(), find("Alex").args.clone()), ("death.attack.mob.item", vec![name("Alex"), name("Steve"), name("[神 劍]")]));
+    let place = |name: &str| find(name).place.as_ref().map(|place| (place.dimension.clone(), place.x, place.y, place.z));
+    assert_eq!(place("Alex"), Some(("minecraft:overworld".into(), 1, 64, -3)));
+    assert_eq!(place("Steve"), Some(("minecraft:the_end".into(), 9, 9, 9)));
+    assert_eq!(place("Gone"), None);
+    // 一直查不到的，最多三次就留空；停止時還在等的也會記下來。
+    window.link.send(&Ask::Command { id: 900, text: "fake join Nowhere".into() }).unwrap();
+    window.link.send(&Ask::Command { id: 900, text: "fake log Nowhere 摔扁了".into() }).unwrap();
+    window.line("Nowhere 摔扁了");
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    let last = read().pop().unwrap();
+    assert_eq!((last.player.as_str(), last.place), ("Nowhere", None));
 }

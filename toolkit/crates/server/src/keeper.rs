@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backup::{self, Saved};
 use crate::console::{Core, Level, parse, plain};
+use crate::deaths::{self, Death, Place, Sentences};
 use crate::fetch::Cancel;
 use crate::folder::{Config, Folder, SERVER_JAR, Servers, write_file, write_json};
 use crate::journal::{self, now};
@@ -40,6 +41,9 @@ const WIDTH: usize = 8 << 10;
 /// 等指令的回覆多久；`save-all flush` 要把整個世界寫進磁碟，所以久一點。
 const REPLY: Duration = Duration::from_secs(10);
 const FLUSH: Duration = Duration::from_secs(180);
+/// 死亡的座標最多查幾次，隔多久再查。
+const TRIES: u32 = 3;
+const AGAIN: Duration = Duration::from_secs(5);
 /// 多久看一次要不要自動備份，並更新備份的進度。
 const LOOK: Duration = Duration::from_secs(1);
 /// 當掉或啟動失敗時留下最後幾行。
@@ -168,6 +172,8 @@ enum Goal {
     SaveOn,
     /// 看有哪些人在線上。
     List,
+    /// 查這位玩家死在哪裡。
+    Place(String),
     Player {
         act: Act,
         /// 哪個視窗的第幾個要求。
@@ -194,6 +200,14 @@ const TROUBLES: [&str; 5] = [
     "command.unknown.command",
     "command.unknown.argument",
 ];
+
+/// 死亡訊息已經看到，還不知道在哪裡。
+struct Dying {
+    death: Death,
+    /// 查過幾次，下一次什麼時候。
+    tries: u32,
+    next: Instant,
+}
 
 /// 正在進行的備份。
 struct Saving {
@@ -243,6 +257,10 @@ struct Keeper {
     mine: Vec<(Kind, String, Instant)>,
     timers: BTreeMap<String, u64>,
     waiting_acts: Vec<Act>,
+    sentences: Sentences,
+    /// 等著查座標的死亡，最早的在前。
+    dying: VecDeque<Dying>,
+    death_count: u64,
     phrases: Phrases,
     java: Identity,
     input: Sender<String>,
@@ -361,6 +379,9 @@ impl Keeper {
             mine: vec![],
             timers: BTreeMap::new(),
             waiting_acts,
+            sentences: Sentences::new(&phrases),
+            dying: VecDeque::new(),
+            death_count: 0,
             phrases,
             java: identity,
             input,
@@ -441,6 +462,7 @@ impl Keeper {
         self.looked = Instant::now();
         self.watch_lists();
         self.expire();
+        self.look_for_places();
         if self.saving.is_some() {
             self.announce();
         } else if self.state == State::Running {
@@ -472,6 +494,63 @@ impl Keeper {
         }
         (self.lists, self.touched) = (lists, touched);
         self.revision += 1;
+        self.announce();
+    }
+
+    /// 有人死了：先記在這裡，查到座標（或查不到）再寫進紀錄。
+    fn died(&mut self, text: &str) -> bool {
+        let Some((key, args)) = self.sentences.read(text, &self.players) else { return false };
+        let player = args[0].clone();
+        // 前一次還沒查到，現在查到的會是這一次的位置，所以前一次的座標留空。
+        while let Some(at) = self.dying.iter().position(|dying| dying.death.player == player) {
+            if let Some(old) = self.dying.remove(at) {
+                self.bury(old.death);
+            }
+        }
+        let death = Death { time: now(), player, key, args, text: text.into(), place: None };
+        self.dying.push_back(Dying { death, tries: 0, next: Instant::now() });
+        self.look_for_places();
+        true
+    }
+
+    fn look_for_places(&mut self) {
+        let asked = |goal: &Goal, player: &str| matches!(goal, Goal::Place(name) if name == player);
+        let mut orders = vec![];
+        for dying in self.dying.iter_mut().filter(|dying| dying.next <= Instant::now()) {
+            let name = &dying.death.player;
+            let waiting = self.waiting.as_ref().is_some_and(|(order, _)| asked(&order.goal, name));
+            if waiting || self.orders.iter().any(|order| asked(&order.goal, name)) {
+                continue;
+            }
+            dying.tries += 1;
+            dying.next = Instant::now() + AGAIN;
+            orders.push(Order {
+                command: format!("data get entity {name} LastDeathLocation"),
+                good: &["commands.data.entity.query"],
+                bad: &["commands.data.get.unknown"],
+                limit: REPLY,
+                goal: Goal::Place(name.clone()),
+            });
+        }
+        self.orders.extend(orders);
+    }
+
+    /// 查座標有結果了。`found` 是查到的位置。
+    fn located(&mut self, player: &str, found: Option<Place>, gone: bool) {
+        let Some(at) = self.dying.iter().position(|dying| dying.death.player == player) else { return };
+        // 死亡畫面上可能還查不到，重生後再試。離線了就不必再查。
+        if found.is_none() && !gone && self.dying[at].tries < TRIES {
+            return;
+        }
+        if let Some(mut dying) = self.dying.remove(at) {
+            dying.death.place = found;
+            self.bury(dying.death);
+        }
+    }
+
+    fn bury(&mut self, death: Death) {
+        let _ = journal::append(&deaths::file(&self.folder), &death);
+        self.death_count += 1;
         self.announce();
     }
 
@@ -539,6 +618,9 @@ impl Keeper {
     }
 
     fn finish(mut self, code: Option<i32>) {
+        for dying in std::mem::take(&mut self.dying) {
+            self.bury(dying.death);
+        }
         // 期限寫進遊戲的檔案，之後不用 AnvilKit 啟動也會到期。
         let _ = players::write_expiry(&self.folder, &self.config);
         // 備份做到一半就停下來，等它收好自己的檔案；已經做好的繼續放上雲端。
@@ -613,6 +695,11 @@ impl Keeper {
                 if goal == Goal::List {
                     self.online(text);
                 }
+                if let Goal::Place(player) = &goal {
+                    let found = self.phrases.is("commands.data.entity.query", text).and_then(|args| deaths::place(args.last()?));
+                    let gone = matches!(reply, Reply::Bad("argument.entity.notfound.entity" | "argument.entity.notfound.player"));
+                    self.located(&player.clone(), found, gone);
+                }
                 self.waiting = None;
                 self.replied(goal, reply);
                 return;
@@ -648,6 +735,9 @@ impl Keeper {
                 }
                 return;
             }
+        }
+        if self.died(text) {
+            return;
         }
         if let Some(name) = self.phrases.is("multiplayer.player.left", text).and_then(|found| player(found.first()?)) {
             let before = self.players.len();
@@ -692,6 +782,7 @@ impl Keeper {
             autosave_off: self.autosave_off,
             not_in_cloud: self.not_in_cloud,
             lists: self.revision,
+            deaths: self.death_count,
         })
     }
 
@@ -900,6 +991,13 @@ impl Keeper {
     fn replied(&mut self, goal: Goal, reply: Reply) {
         let goal = match goal {
             Goal::List => return,
+            // 有回覆的在 `understand` 處理過了；這裡只剩沒有回覆的。
+            Goal::Place(player) => {
+                if matches!(reply, Reply::Silence) {
+                    self.located(&player, None, false);
+                }
+                return;
+            }
             Goal::Player { act, asked, waited } => return self.acted(act, asked, waited, &reply),
             other => other,
         };

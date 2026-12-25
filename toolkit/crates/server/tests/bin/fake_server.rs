@@ -88,6 +88,7 @@ fn main() {
     }
     let mut deaf = has("deaf");
     let (mut autosave, mut mute, mut broken) = (true, false, false);
+    let mut places: HashMap<String, String> = HashMap::new();
     // `online:` 後面是一開始就在線上的人。
     let mut online = mode.split_whitespace().find_map(|word| word.strip_prefix("online:")).unwrap_or_default().replace(',', ", ");
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -122,6 +123,20 @@ fn main() {
             ["pardon", name] => fake.list("banned-players.json", "name", name, false, "commands.pardon"),
             ["ban-ip", ip] | ["ban-ip", ip, _] => fake.list("banned-ips.json", "ip", ip, true, "commands.banip"),
             ["pardon-ip", ip] => fake.list("banned-ips.json", "ip", ip, false, "commands.pardonip"),
+            // 死亡的座標。`fake place 名稱 …` 先設定要回答什麼；沒有設定的當成還查不到。
+            ["data", "get", rest] => {
+                let name = rest.split(' ').nth(1).unwrap_or_default().to_owned();
+                match places.get(&name) {
+                    Some(place) if place == "gone" => fake.say("argument.entity.notfound.entity", &[]),
+                    Some(place) => fake.say("commands.data.entity.query", &[&name, place]),
+                    None => fake.say("commands.data.get.unknown", &["LastDeathLocation"]),
+                }
+            }
+            ["fake", "place", rest] => {
+                if let Some((name, place)) = rest.split_once(' ') {
+                    places.insert(name.to_owned(), place.to_owned());
+                }
+            }
             ["list"] => fake.say("commands.list.players", &["1", "20", &online]),
             ["fake", "online", names] => online = names.into(),
             ["fake", "mute"] => mute = true,

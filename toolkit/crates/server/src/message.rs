@@ -45,6 +45,9 @@ pub struct Status {
     /// 玩家的清單改過幾次；變了就重讀。
     #[serde(default, skip_serializing_if = "is_none")]
     pub lists: u64,
+    /// 這次執行記下了幾次死亡；變了就重讀。
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub deaths: u64,
 }
 
 fn is_none(number: &u64) -> bool {

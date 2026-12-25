@@ -5,6 +5,7 @@
 //! | `backup.rs` | 備份、還原、保留份數、同步資料夾 |
 //! | `check.rs` | 啟動前的檢查 |
 //! | `create.rs` | 建立伺服器、同意 EULA |
+//! | `deaths.rs` | 死亡紀錄 |
 //! | `folder.rs` | 一個伺服器的資料夾與 `server.json` |
 //! | `fetch.rs` | 下載一個檔案並核對雜湊，可以取消 |
 //! | `mojang.rs` | Mojang 官方清單：`server.jar` 和 Java |
@@ -26,6 +27,7 @@
 //! | `schedule.rs` | 什麼時候該自動備份 |
 //! | `settings.rs` | 伺服器設定的欄位表與存檔、圖示 |
 //! | `upgrade.rs` | 換遊戲版本 |
+//! | `usage.rs` | Java 用了多少 CPU 和記憶體 |
 //! | `worlds.rs` | 一個伺服器裡的多個世界 |
 //! | `unpack.rs` | 安全地解開 zip |
 //! | `tray.rs` | 工作列右下角的圖示，以及登出、關機時先存檔 |
@@ -34,6 +36,7 @@ pub mod backup;
 pub mod check;
 pub mod console;
 pub mod create;
+pub mod deaths;
 pub mod fetch;
 pub mod folder;
 pub mod jar;
@@ -57,4 +60,5 @@ pub mod tray;
 pub mod trouble;
 pub mod unpack;
 pub mod upgrade;
+pub mod usage;
 pub mod worlds;

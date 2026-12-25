@@ -56,6 +56,11 @@ impl Identity {
         (running && started(process.as_raw_handle()).is_ok_and(|at| at == self.started)).then_some(process)
     }
 
+    /// 只看，不能結束它。
+    pub fn look(self) -> Option<OwnedHandle> {
+        self.open(0)
+    }
+
     pub fn alive(self) -> bool {
         self.open(0).is_some()
     }

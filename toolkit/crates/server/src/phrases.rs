@@ -51,6 +51,17 @@ impl Phrase {
         Self { parts, args }
     }
 
+    /// 固定的字有多少，參數有幾個。越大的越具體：「用魔法」要比「用 <武器>」先試。
+    pub fn weight(&self) -> (usize, usize) {
+        let fixed = |part: &Part| if let Part::Text(text) = part { text.len() } else { 0 };
+        (self.parts.iter().map(fixed).sum(), self.args)
+    }
+
+    /// 第一個就是第一個參數，前面沒有別的字。
+    pub fn starts_with_first(&self) -> bool {
+        self.parts.first() == Some(&Part::Arg(0))
+    }
+
     /// 整句相符時，依編號傳回參數。句子沒有用到的編號是空字串。
     pub fn read<'a>(&self, text: &'a str) -> Option<Vec<&'a str>> {
         let mut found = vec![None; self.args];
