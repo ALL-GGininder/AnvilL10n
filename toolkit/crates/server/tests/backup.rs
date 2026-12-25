@@ -13,7 +13,7 @@ use anvilkit_component::Home;
 use anvilkit_server::backup::*;
 use anvilkit_server::console::Core;
 use anvilkit_server::fetch::Cancel;
-use anvilkit_server::folder::{Config, Folder, Place, Servers};
+use anvilkit_server::folder::{BackupPlan, Config, Folder, Place, Servers};
 
 struct Setup {
     dir: tempfile::TempDir,
@@ -155,7 +155,7 @@ fn a_failed_restore_changes_nothing() {
             failures += 1;
             assert_eq!(snapshot(&setup.files()), before, "{core:?} 第 {at} 步");
         }
-        assert_eq!(failures, if core == Core::Paper { 8 } else { 4 });
+        assert_eq!(failures, if core == Core::Paper { 9 } else { 5 });
         let read = |world: &str| fs::read_to_string(setup.files().join(world).join("中文 😀.json")).unwrap();
         assert_eq!(read("world"), "第一版");
         if core == Core::Paper {
@@ -213,7 +213,7 @@ fn unfinished_backups_are_never_visible() {
     fs::write(place.join("使用者的.part"), "x").unwrap();
     let half = setup.files().join(".anvilkit-restore-5/world");
     fs::create_dir_all(&half).unwrap();
-    sweep(&setup.folder, &setup.config, &setup.fallback());
+    sweep(&setup.folder, &setup.config, &setup.fallback()).unwrap();
     assert!(!place.join("world-1.zip.part").exists() && !half.exists());
     assert!(place.join("使用者的.part").exists(), "不是我們的不能刪");
     // 沒有世界、沒有 level.dat 時不會產生備份。
@@ -355,114 +355,289 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// data1：改回本機之後，雲端的不刪。
+/// 從雲端硬碟改成本機：只算本機的份數，以前放上雲端的不刪。
 #[test]
-fn repro_data1_cloud_copies_stay_after_going_local() {
+fn cloud_copies_stay_after_going_local() {
     let mut setup = Setup::new();
     setup.cloudy();
     setup.config.backup.keep = 2;
-    for _ in 0..2 { setup.save(false); setup.settle(); }
+    for _ in 0..2 {
+        setup.save(false);
+        setup.settle();
+    }
     assert_eq!(setup.count().1, 2);
     setup.config.backup.to = Place::Local;
-    for _ in 0..3 { setup.save(false); setup.settle(); }
-    assert_eq!(setup.count().1, 2, "雲端的被刪了");
+    for _ in 0..3 {
+        setup.save(false);
+        setup.settle();
+    }
+    assert_eq!(setup.count(), (2, 2), "雲端的不刪，本機的照份數留");
+    assert_eq!(book(&setup.folder).saved.len(), 4, "雲端的還在清單裡");
 }
 
-/// data2：讀不懂的紀錄不能被空的蓋掉。
+/// 讀不懂的紀錄改名留著，不能被空的蓋掉。暫時讀不到時不改。
 #[test]
-fn repro_data2_unreadable_records_are_not_replaced() {
+fn unreadable_records_are_not_replaced() {
     let setup = Setup::new();
     setup.save(true);
     let file = setup.folder.path().join("backups.json");
-    let text = fs::read_to_string(&file).unwrap().replace("vanilla", "forge");
-    fs::write(&file, &text).unwrap();
-    let _ = change(&setup.folder, |book| book.dirty = true);
-    let kept = fs::read_dir(setup.folder.path()).unwrap().flatten().any(|e| fs::read_to_string(e.path()).is_ok_and(|now| now == text));
-    assert!(kept, "原來的紀錄不見了：{}", fs::read_to_string(&file).unwrap());
+    let good = fs::read_to_string(&file).unwrap();
+    // 別的程式占著：不能當成空的。
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+    assert!(change(&setup.folder, |book| book.dirty = true).is_err());
+    drop(held);
+    assert_eq!(fs::read_to_string(&file).unwrap(), good);
+
+    for text in [good.replace("vanilla", "forge"), good[..good.len() / 2].to_owned(), String::new()] {
+        fs::write(&file, &text).unwrap();
+        change(&setup.folder, |book| book.dirty = true).unwrap();
+        assert!(book(&setup.folder).dirty);
+        let kept: Vec<PathBuf> = fs::read_dir(setup.folder.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.to_string_lossy().contains("backups.json.broken-"))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read_to_string(&kept[0]).unwrap(), text);
+        fs::remove_file(&kept[0]).unwrap();
+    }
+    assert_eq!(fs::read_to_string(setup.folder.events()).unwrap().lines().count(), 3, "每一次都有說明");
 }
 
-/// data4：時鐘調過之後，剛做好的不能馬上刪掉。
+/// 哪一份比較新看紀錄的先後。電腦的時鐘調過之後，剛做好的不能馬上刪掉。
 #[test]
-fn repro_data4_the_new_one_survives_a_clock_change() {
+fn the_new_one_survives_a_clock_change() {
     let mut setup = Setup::new();
     setup.config.backup.keep = 2;
-    for _ in 0..2 { setup.save(false); }
+    for _ in 0..2 {
+        setup.save(false);
+    }
     change(&setup.folder, |book| book.saved.iter_mut().for_each(|saved| saved.time += 86_400)).unwrap();
     let new = setup.save(false);
     prune(&setup.folder, &setup.config.backup).unwrap();
     assert!(new.local.unwrap().is_file(), "最新的一份被刪了");
-}
-
-/// data5：兩個伺服器用同一個自選的資料夾。
-#[test]
-fn repro_data5_two_servers_share_a_folder() {
-    let (mut one, mut two) = (Setup::new(), Setup::new());
-    let place = one.dir.path().join("一起用");
-    for (first, setup) in [(7u64, &mut one), (9, &mut two)] {
-        setup.config.backup.folder = Some(place.clone());
-        let mut seed = first;
-        let bytes: Vec<u8> = (0..4 << 20).flat_map(|_| { seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1); seed.to_le_bytes() }).collect();
-        fs::write(setup.files().join("world/region/r.1.0.mca"), bytes).unwrap();
-    }
-    let go = |setup: &Setup| save(&setup.folder, &setup.config, "world", false, false, &setup.fallback(), &Cancel::default(), NOTHING).map(|saved| saved.file);
-    let (a, b) = std::thread::scope(|s| { let a = s.spawn(|| go(&one)); let b = s.spawn(|| go(&two)); (a.join().unwrap(), b.join().unwrap()) });
-    println!("{a:?} {b:?} {:?}", fs::read_dir(&place).unwrap().flatten().map(|e| (e.file_name(), e.metadata().unwrap().len())).collect::<Vec<_>>());
-    assert!(a.is_ok() && b.is_ok(), "{a:?} {b:?}");
-}
-
-/// data6：還原在兩次改名之間斷電。
-#[test]
-fn repro_data6_power_loss_during_a_restore_keeps_a_world() {
-    let setup = Setup::new();
-    let zip = setup.save(true).local.unwrap();
-    let image = setup.dir.path().join("斷電");
-    setup.restore(&zip, &|stage| { if stage == Stage::MovedAway(0) { copy_tree(&setup.files(), &image) } Ok(()) }).unwrap();
-    fs::remove_dir_all(setup.files()).unwrap();
-    fs::rename(&image, setup.files()).unwrap();
-    sweep(&setup.folder, &setup.config, &setup.fallback());
-    let left: Vec<_> = fs::read_dir(setup.files()).unwrap().flatten().map(|e| e.file_name()).collect();
-    assert!(setup.files().join("world/level.dat").is_file(), "下次啟動會產生全新的世界，只剩 {left:?}");
-}
-
-/// data7：自選的資料夾裡，別人下載到一半的檔案不能刪。
-#[test]
-fn repro_data7_other_unfinished_files_are_kept() {
-    let mut setup = Setup::new();
-    let place = setup.dir.path().join("下載");
-    fs::create_dir_all(&place).unwrap();
-    setup.config.backup.folder = Some(place.clone());
-    fs::write(place.join("setup.zip.part"), "下載中").unwrap();
-    sweep(&setup.folder, &setup.config, &setup.fallback());
-    assert!(place.join("setup.zip.part").is_file());
-}
-
-/// data8：改回本機之後，以前選「留在本機」的自動備份也要照保留的份數刪。
-#[test]
-fn repro_data8_kept_back_copies_count_again_when_local() {
-    let mut setup = Setup::new();
-    setup.config.backup.keep = 2;
-    for _ in 0..4 {
-        setup.save(false);
-    }
-    change(&setup.folder, |book| book.saved.iter_mut().for_each(|saved| saved.stay = true)).unwrap();
-    prune(&setup.folder, &setup.config.backup).unwrap();
     assert_eq!(setup.count().0, 2);
 }
 
-/// data12：備份了另一個世界，不能把這一個當成也備份過。
+/// 兩個伺服器用同一個自選的資料夾，同一分鐘備份：各自放在自己的資料夾。就算編號也相同
+/// （兩台電腦共用一個網路資料夾），也不會寫進同一個檔案。
 #[test]
-fn repro_data12_each_world_remembers_its_changes() {
-    let setup = Setup::new();
-    setup.write("乙", "乙");
-    change(&setup.folder, |book| book.dirty = true).unwrap();
-    save(&setup.folder, &setup.config, "乙", false, false, &setup.fallback(), &Cancel::default(), NOTHING).unwrap();
-    let book = book(&setup.folder);
-    assert!(book.dirty || book.saved.iter().any(|saved| saved.world == "world"), "world 有改變，卻不會再備份");
+fn two_servers_can_share_a_folder() {
+    let (mut one, mut two) = (Setup::new(), Setup::new());
+    let place = one.dir.path().join("一起用");
+    let other = Servers::new(&Home::at(one.dir.path())).folder("b").unwrap();
+    let plan = BackupPlan { folder: Some(place.clone()), ..BackupPlan::default() };
+    assert_ne!(local_folder(&one.folder, &plan, &one.fallback()), local_folder(&other, &plan, &one.fallback()));
+
+    for (first, setup) in [(7u64, &mut one), (9, &mut two)] {
+        setup.config.backup.folder = Some(place.clone());
+        let mut seed = first;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            seed.to_le_bytes()
+        };
+        let bytes: Vec<u8> = (0..4 << 20).flat_map(|_| next()).collect();
+        fs::write(setup.files().join("world/region/r.1.0.mca"), bytes).unwrap();
+    }
+    let (a, b) = std::thread::scope(|scope| {
+        let (a, b) = (scope.spawn(|| one.save(false)), scope.spawn(|| two.save(false)));
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert_ne!(a.file, b.file);
+    for saved in [&a, &b] {
+        assert_eq!(sha256(saved.local.as_ref().unwrap(), &Cancel::default()).unwrap(), saved.sha256);
+    }
+    assert_eq!(fs::read_dir(place.join("a")).unwrap().count(), 2, "沒有留下 .part");
 }
 
-/// data14：區塊檔不壓縮，需要的空間是全部的大小。用稀疏檔，而且第一段就取消，不會真的占空間。
+/// 還原到一半斷電，或程式被結束：下次啟動前先整理好。不管停在哪一步，都是完整的一邊，不會少了世界。
 #[test]
-fn repro_data14_region_files_need_their_full_size() {
+fn a_restore_that_was_cut_off_is_settled_later() {
+    // 本來就有世界、還沒有世界，以及 Paper 的三個資料夾（備份裡沒有終界）。
+    for (core, exists) in [(Core::Vanilla, true), (Core::Vanilla, false), (Core::Paper, true)] {
+        let mut setup = Setup::new();
+        setup.config.core = core;
+        let zip = setup.dir.path().join("a.zip");
+        if core == Core::Paper {
+            setup.write("world_nether", "地獄一");
+        }
+        fs::rename(setup.save(true).local.unwrap(), &zip).unwrap();
+        for world in if core == Core::Paper { &["world", "world_nether", "world_the_end"][..] } else { &["world"] } {
+            setup.write(world, "第二版");
+        }
+        if !exists {
+            fs::remove_dir_all(setup.files().join("world")).unwrap();
+        }
+        let before = snapshot(&setup.files());
+        // 每一步都留下當時的樣子。
+        let images = std::cell::RefCell::new(vec![]);
+        let step = |stage: Stage| {
+            let image = setup.dir.path().join(format!("斷電 {}", images.borrow().len()));
+            copy_tree(&setup.files(), &image);
+            images.borrow_mut().push((stage, image));
+            Ok(())
+        };
+        setup.restore(&zip, &step).unwrap();
+        let after = snapshot(&setup.files());
+        let images = images.into_inner();
+        for (stage, image) in images {
+            fs::remove_dir_all(setup.files()).unwrap();
+            fs::rename(&image, setup.files()).unwrap();
+            sweep(&setup.folder, &setup.config, &setup.fallback()).unwrap();
+            // 終界只要收起來，所以收好就全部完成了。
+            let finished = if core == Core::Paper {
+                [Stage::MovedAway(2), Stage::MovedIn(2)].contains(&stage)
+            } else {
+                stage == Stage::MovedIn(0)
+            };
+            assert!(snapshot(&setup.files()) == *if finished { &after } else { &before }, "{core:?} {stage:?}");
+            // 之後還原照樣能用。
+            setup.restore(&zip, GO).unwrap();
+            assert_eq!(fs::read_to_string(setup.files().join("world/中文 😀.json")).unwrap(), "第一版");
+        }
+    }
+}
+
+/// 停在還原的一半的樣子，還沒有整理。
+fn cut_off(setup: &Setup) {
+    let zip = setup.save(true).local.unwrap();
+    let image = setup.dir.path().join("斷電");
+    let step = |stage| {
+        if stage == Stage::MovedAway(0) {
+            copy_tree(&setup.files(), &image);
+        }
+        Ok(())
+    };
+    setup.restore(&zip, &step).unwrap();
+    fs::remove_dir_all(setup.files()).unwrap();
+    fs::rename(&image, setup.files()).unwrap();
+}
+
+/// 放不回去時是錯誤，而且什麼都不刪；原因排除之後就能繼續。
+#[test]
+fn a_restore_that_cannot_be_settled_stops_everything() {
+    let setup = Setup::new();
+    let before = snapshot(&setup.files());
+    cut_off(&setup);
+    // 有人另外放了一個同名的世界。
+    setup.write("world", "別人的");
+    let stuck = snapshot(&setup.files());
+    let clean = || sweep(&setup.folder, &setup.config, &setup.fallback());
+    assert!(clean().unwrap_err().to_string().contains("還原前"));
+    assert_eq!(snapshot(&setup.files()), stuck);
+    let saving =
+        save(&setup.folder, &setup.config, "world", true, false, &setup.fallback(), &Cancel::default(), NOTHING);
+    assert!(saving.is_err(), "不能把別的世界當成原來的備份");
+    fs::remove_dir_all(setup.files().join("world")).unwrap();
+    // 原來的世界正被別的程式使用。
+    let old = fs::read_dir(setup.files())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.to_string_lossy().contains("還原前"))
+        .unwrap();
+    let busy = fs::File::open(old.join("level.dat")).unwrap();
+    assert!(clean().is_err());
+    drop(busy);
+    clean().unwrap();
+    assert_eq!(snapshot(&setup.files()), before);
+}
+
+/// 記號放在伺服器的檔案旁邊，匯入的伺服器可能帶著別人寫的：不能動到外面。
+#[test]
+fn a_strange_restore_mark_touches_nothing_outside() {
+    let setup = Setup::new();
+    let outside = setup.dir.path().join("外面");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("重要"), "x").unwrap();
+    let mark = setup.files().join(".anvilkit-restoring.json");
+    let text = |half: &str, new: &str, to: &str, old: &str| {
+        serde_json::json!({ "half": half, "moves": [{ "new": new, "to": to, "old": old }] }).to_string()
+    };
+    let half = ".anvilkit-restore-1";
+    let up = "../../../../外面";
+    for text in [
+        text(up, "world", "world", "舊的"),
+        text(half, up, "world", "舊的"),
+        text(half, "world", up, "world"),
+        text(half, "world", "新的", up),
+        text("world", "x", "y", "z"),
+        "{".into(),
+    ] {
+        fs::write(&mark, &text).unwrap();
+        let before = snapshot(setup.dir.path());
+        assert!(sweep(&setup.folder, &setup.config, &setup.fallback()).is_err(), "{text}");
+        assert_eq!(snapshot(setup.dir.path()), before);
+    }
+}
+
+/// 自選的資料夾裡，別人下載到一半的檔案不能刪；正在寫的備份也不能刪。
+#[test]
+fn other_unfinished_files_are_kept() {
+    let mut setup = Setup::new();
+    let place = setup.dir.path().join("下載");
+    let own = place.join("a");
+    fs::create_dir_all(&own).unwrap();
+    setup.config.backup.folder = Some(place.clone());
+    let others = [place.join("setup.zip.part"), place.join("world-20260101-0400.zip.part"), own.join("setup.zip.part")];
+    for other in &others {
+        fs::write(other, "下載中").unwrap();
+    }
+    let left = own.join("world-20260101-0400-2.zip.part");
+    fs::write(&left, "上次當掉時留下的").unwrap();
+    let clean = |_: u64, _: u64| sweep(&setup.folder, &setup.config, &setup.fallback()).unwrap();
+    save(&setup.folder, &setup.config, "world", false, false, &setup.fallback(), &Cancel::default(), &clean).unwrap();
+    assert!(!left.exists());
+    assert!(others.iter().all(|other| other.is_file()));
+}
+
+/// 選「留在本機」的舊備份：改回本機之後照樣算份數；下次改成雲端選「一起放上去」時就放上去。
+#[test]
+fn copies_kept_back_can_be_brought_along_later() {
+    let mut setup = Setup::new();
+    setup.config.backup.keep = 2;
+    let local = setup.config.backup.clone();
+    for _ in 0..4 {
+        setup.save(false);
+    }
+    setup.cloudy();
+    let cloudy = setup.config.backup.clone();
+    plan_changed(&setup.folder, &local, &cloudy, false).unwrap();
+    assert_eq!(setup.settle(), (0, None));
+    assert_eq!(setup.count(), (4, 0));
+
+    setup.config.backup.to = Place::Local;
+    plan_changed(&setup.folder, &cloudy, &setup.config.backup, true).unwrap();
+    setup.settle();
+    assert_eq!(setup.count(), (2, 0));
+
+    plan_changed(&setup.folder, &setup.config.backup, &cloudy, true).unwrap();
+    setup.config.backup = cloudy;
+    assert_eq!(setup.settle(), (0, None));
+    assert_eq!(setup.count(), (1, 2));
+}
+
+/// 有改變的世界各記各的：備份了另一個，不能把這一個當成也備份過。
+#[test]
+fn each_world_remembers_its_changes() {
+    let setup = Setup::new();
+    setup.write("乙", "乙");
+    change(&setup.folder, |book| (book.dirty, book.last) = (true, 5)).unwrap();
+    let save = |world: &str| {
+        save(&setup.folder, &setup.config, world, false, false, &setup.fallback(), &Cancel::default(), NOTHING).unwrap()
+    };
+    save("乙");
+    let now = book(&setup.folder);
+    assert!(now.dirty && now.last == 5, "world 有改變，卻不會再備份");
+    save("world");
+    let now = book(&setup.folder);
+    assert!(!now.dirty && now.last > 5);
+}
+
+/// 區塊檔不壓縮，需要的空間是全部的大小。用稀疏檔，而且第一段就取消，不會真的占空間。
+#[test]
+fn region_files_need_their_full_size() {
     let setup = Setup::new();
     let region = setup.files().join("world/region/r.9.9.mca");
     let file = fs::File::create(&region).unwrap();
@@ -477,12 +652,24 @@ fn repro_data14_region_files_need_their_full_size() {
     assert_eq!(error.kind(), io::ErrorKind::StorageFull, "放不下卻開始寫");
 }
 
+/// 同步資料夾放不下時不開始複製，本機的留著。
+#[test]
+fn the_cloud_folder_needs_room_too() {
+    let mut setup = Setup::new();
+    let cloud = setup.cloudy();
+    setup.save(true);
+    let free = anvilkit_server::check::free(&cloud).unwrap();
+    change(&setup.folder, |book| book.saved[0].size = free).unwrap();
+    assert_eq!(setup.settle().0, 1);
+    assert_eq!((setup.count(), fs::read_dir(cloud.join("a")).unwrap().count()), ((1, 0), 0));
+}
+
 const CHILD: &str = "ANVILKIT_TEST_CHANGE";
 
-/// data17 用的另一個程序。
+/// 下一個測試用的另一個程序。
 #[test]
-#[ignore = "由 repro_data17 執行"]
-fn data17_child() {
+#[ignore = "由 two_processes_can_change_the_records 執行"]
+fn change_child() {
     let Some(root) = std::env::var_os(CHILD) else { return };
     let folder = Servers::new(&Home::at(PathBuf::from(root))).folder("a").unwrap();
     for _ in 0..200 {
@@ -490,13 +677,13 @@ fn data17_child() {
     }
 }
 
-/// data17：視窗和保管程序同時改紀錄，都要留下來。
+/// 視窗和保管程序同時改紀錄，兩邊的都要留下來。
 #[test]
-fn repro_data17_two_processes_change_the_records() {
+fn two_processes_can_change_the_records() {
     let setup = Setup::new();
     let go = || {
         std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "data17_child", "--ignored"])
+            .args(["--exact", "change_child", "--ignored"])
             .env(CHILD, setup.dir.path().join("home"))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -508,9 +695,9 @@ fn repro_data17_two_processes_change_the_records() {
     assert_eq!((good, book(&setup.folder).last), ([true, true], 400));
 }
 
-/// data18：磁碟沒有接上時，不能當成已經刪掉。
+/// 磁碟沒有接上時，不能當成已經刪掉。
 #[test]
-fn repro_data18_records_stay_while_the_disk_is_away() {
+fn records_stay_while_the_disk_is_away() {
     let mut setup = Setup::new();
     let cloud = setup.cloudy();
     for _ in 0..3 {
@@ -520,22 +707,63 @@ fn repro_data18_records_stay_while_the_disk_is_away() {
     let away = setup.dir.path().join("拔掉了");
     fs::rename(&cloud, &away).unwrap();
     setup.config.backup.keep = 1;
-    let _ = prune(&setup.folder, &setup.config.backup);
+    prune(&setup.folder, &setup.config.backup).unwrap();
     fs::rename(&away, &cloud).unwrap();
     assert_eq!((setup.count().1, book(&setup.folder).saved.len()), (3, 3));
+    // 接回來之後照樣會清。
+    prune(&setup.folder, &setup.config.backup).unwrap();
+    assert_eq!((setup.count().1, book(&setup.folder).saved.len()), (1, 1));
 }
 
-/// 同步資料夾選到本機備份的上一層時，兩邊是同一個檔案，不能當成多出來的刪掉。
+/// 同步資料夾和本機的備份是同一個地方時，兩邊是同一個檔案，不能當成多出來的刪掉。
 #[test]
-fn repro_new_the_cloud_folder_is_the_local_one() {
+fn the_same_file_is_not_an_extra_copy() {
     let mut setup = Setup::new();
     fs::create_dir_all(setup.fallback()).unwrap();
     setup.config.backup.to = Place::CloudFolder;
-    setup.config.backup.cloud_folder = Some(setup.fallback());
+    // 只差大小寫，也是同一個。
+    let other = setup.dir.path().join("HOME/../備份 資料夾");
+    fs::create_dir_all(setup.dir.path().join("home")).unwrap();
+    setup.config.backup.cloud_folder = Some(other);
     for _ in 0..3 {
         setup.save(true);
         setup.settle();
     }
-    let zips = fs::read_dir(setup.fallback().join("a")).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|kind| kind == "zip")).count();
-    assert_eq!(zips, 3, "手動備份被刪掉了");
+    assert_eq!(setup.count(), (3, 3), "手動備份被刪掉了");
+    // 改回本機之後，它也是雲端的那一份。
+    setup.config.backup.to = Place::Local;
+    setup.config.backup.keep = 1;
+    setup.save(false);
+    setup.settle();
+    setup.save(false);
+    setup.settle();
+    assert_eq!(setup.count().0, 4);
+}
+
+/// 這種設定不收：不管怎麼寫，也不管資料夾建立了沒有。
+#[test]
+fn the_cloud_folder_cannot_be_the_local_one() {
+    let mut setup = Setup::new();
+    let overlaps = |setup: &Setup| overlaps(&setup.folder, &setup.config.backup, &setup.fallback());
+    assert!(!overlaps(&setup), "沒有選同步資料夾");
+    for exists in [false, true] {
+        if exists {
+            fs::create_dir_all(setup.fallback().join("a")).unwrap();
+        }
+        let root = setup.dir.path().to_string_lossy().into_owned();
+        for same in [
+            format!("{root}/備份 資料夾"),
+            format!("{}\\備份 資料夾\\", root.to_uppercase()),
+            format!("{root}/x/../備份 資料夾/."),
+        ] {
+            setup.config.backup.cloud_folder = Some(same.clone().into());
+            assert!(overlaps(&setup), "{same}");
+        }
+        setup.config.backup.cloud_folder = Some(setup.dir.path().join("備份 資料夾 2"));
+        assert!(!overlaps(&setup));
+    }
+    // 自選的本機位置也一樣。
+    let place = setup.dir.path().join("一起");
+    (setup.config.backup.folder, setup.config.backup.cloud_folder) = (Some(place.clone()), Some(place));
+    assert!(overlaps(&setup));
 }

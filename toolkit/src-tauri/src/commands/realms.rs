@@ -41,7 +41,7 @@ pub fn server_worlds(id: String, home: State<'_, Home>) -> Reply<Vec<World>> {
 #[tauri::command(async)]
 pub fn server_world_size(id: String, world: String, home: State<'_, Home>) -> Reply<u64> {
     let (folder, config) = configured(&home, &id)?;
-    worlds::size(&folder.files(&config), &config, &world, &Cancel::default()).map_err(failed("算不出大小"))
+    worlds::size(&folder, &config, &world, &Cancel::default()).map_err(failed("算不出大小"))
 }
 
 #[tauri::command(async)]
@@ -66,6 +66,8 @@ pub async fn server_world_import(
 ) -> Result<(), Refusal> {
     work(app, move |app, cancel| {
         let (folder, config) = at_rest(app, &id)?;
+        // 途中啟動伺服器的話，會清掉解到一半的資料夾。
+        let _lock = folder.lock().ok().flatten().ok_or_else(|| Refusal::Failed("請先停止伺服器。".into()))?;
         let report = |done, total| _ = progress.send(Doing::Import { done, total });
         worlds::import(&folder, &config, &path, &name, cancel, &report).map_err(|e| match e.kind() {
             io::ErrorKind::InvalidInput => Refusal::Failed(e.to_string()),
@@ -79,6 +81,7 @@ pub async fn server_world_import(
 pub fn server_world_delete(id: String, world: String, home: State<'_, Home>) -> Reply<()> {
     let (folder, config) = configured(&home, &id)?;
     stopped(&folder)?;
+    let _lock = folder.lock().ok().flatten().ok_or("請先停止伺服器。")?;
     worlds::delete(&folder, &config, &world, &recycle).map_err(failed("沒有刪除，檔案還在"))
 }
 

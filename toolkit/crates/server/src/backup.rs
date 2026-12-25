@@ -6,11 +6,15 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
-use std::path::{Path, PathBuf};
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
 use zip::write::SimpleFileOptions;
@@ -21,15 +25,21 @@ use crate::console::Core;
 use crate::fetch::{Cancel, Sum, matches};
 use crate::folder::{BackupPlan, Config, Folder, Place, part, read_json, write_json};
 use crate::journal::now;
+use crate::keeper::{What, note, world as in_use};
 use crate::schedule::Local;
 use crate::unpack::{self, Entry};
+use crate::worlds::same_world;
 use crate::{level, nbt};
 
 const ABOUT: &str = "anvilkit-backup.json";
 /// 還原時解到這個開頭的資料夾，做完就改名。
 const HALF: &str = ".anvilkit-restore-";
+/// 還原正在換資料夾，見 [`Restoring`]。
+const RESTORING: &str = ".anvilkit-restoring.json";
 /// 保留的空間，不把磁碟塞滿。
 const ROOM: u64 = 512 << 20;
+/// 等別的程序改完紀錄，最多等這麼久。改一次只要幾毫秒。
+const TURN: Duration = Duration::from_secs(10);
 
 /// zip 裡的說明。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,26 +96,63 @@ pub struct Book {
     /// 上次自動備份排程算過的時間。
     #[serde(default)]
     pub last: u64,
-    /// 上次備份之後有玩家進來過，世界可能改變了。
+    /// 上次備份之後有玩家進來過，使用中的世界可能改變了。
     #[serde(default)]
     pub dirty: bool,
+    /// 有改變、還沒備份就切換走的世界。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
 }
 
 fn book_file(folder: &Folder) -> PathBuf {
     folder.path().join("backups.json")
 }
 
-/// 讀不懂時當成沒有紀錄：只會少刪，不會多刪。
+/// 只看。讀不到或讀不懂時當成沒有紀錄：只會少刪，不會多刪。
 pub fn book(folder: &Folder) -> Book {
     read_json(&book_file(folder)).ok().flatten().unwrap_or_default()
 }
 
-/// 改紀錄。備份、上傳和記下「有人進來過」在不同的執行緒，一次只讓一個改，才不會互相蓋掉。
-/// 伺服器執行時只有保管程序會改；停止時由視窗改，並獨占 `run.lock`。
+/// 改之前讀的。讀不到就不能改，否則會用空的蓋掉；讀不懂的改名留著，再重新開始記。
+fn current(folder: &Folder) -> io::Result<Book> {
+    let path = book_file(folder);
+    match retry(|| read_json(&path)) {
+        Ok(book) => Ok(book.unwrap_or_default()),
+        Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {
+            let name = format!("backups.json.broken-{}", now());
+            fs::rename(&path, folder.path().join(&name))?;
+            note(
+                folder,
+                What::BackupFailed,
+                &format!("讀不懂備份的紀錄（{e}），已經改名成 {name}。備份的檔案都還在，只是清單重新開始"),
+            );
+            Ok(Book::default())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// 等別的程序改完。程序不管怎麼結束，Windows 都會放開。
+fn take_turn(folder: &Folder) -> io::Result<File> {
+    let begin = Instant::now();
+    loop {
+        if let Some(held) = folder.hold("backups.lock")? {
+            return Ok(held);
+        }
+        if begin.elapsed() > TURN {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "別的程式一直占著備份的紀錄"));
+        }
+        sleep(Duration::from_millis(5));
+    }
+}
+
+/// 改紀錄。備份、上傳和記下「有人進來過」在不同的執行緒，視窗和保管程序又是不同的程序，
+/// 一次只讓一個改，才不會互相蓋掉。
 pub fn change<T>(folder: &Folder, action: impl FnOnce(&mut Book) -> T) -> io::Result<T> {
-    static TURN: Mutex<()> = Mutex::new(());
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let before = book(folder);
+    static HERE: Mutex<()> = Mutex::new(());
+    let _here = HERE.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = take_turn(folder)?;
+    let before = current(folder)?;
     let mut after = before.clone();
     let result = action(&mut after);
     if after != before {
@@ -168,9 +215,12 @@ fn documents() -> Option<PathBuf> {
 }
 
 /// 沒有壓縮效果的檔案直接存，省時間。區塊檔裡面已經壓縮過。
+fn is_stored(name: &str) -> bool {
+    [".mca", ".mcc", ".dat", ".png", ".zip", ".jar", ".gz"].iter().any(|end| name.ends_with(end))
+}
+
 fn options(name: &str, size: u64) -> SimpleFileOptions {
-    let packed = [".mca", ".mcc", ".dat", ".png", ".zip", ".jar", ".gz"].iter().any(|end| name.ends_with(end));
-    let method = if packed { CompressionMethod::Stored } else { CompressionMethod::Deflated };
+    let method = if is_stored(name) { CompressionMethod::Stored } else { CompressionMethod::Deflated };
     SimpleFileOptions::default().compression_method(method).large_file(size > u64::from(u32::MAX) - (1 << 20))
 }
 
@@ -253,12 +303,17 @@ pub fn pack(
     let total: u64 = all.iter().map(|(_, _, size, _)| size).sum();
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
-        if free(parent).is_ok_and(|free| free < total / 2 + ROOM) {
+        // 直接存的一點都不會變小；其他的估一半。
+        let need: u64 = all.iter().map(|(_, name, size, _)| if is_stored(name) { *size } else { size / 2 }).sum();
+        if free(parent).is_ok_and(|free| free < need + ROOM) {
             return Err(io::ErrorKind::StorageFull.into());
         }
     }
-    let unfinished = Unfinished(part(to));
-    let out = Out { file: File::options().read(true).write(true).create(true).truncate(true).open(&unfinished.0)?, cancel };
+    let path = part(to);
+    // 已經有的可能是別的伺服器正在寫的，不能蓋掉。開著的時候也不讓別人寫或刪。
+    let file = File::options().read(true).write(true).create_new(true).share_mode(FILE_SHARE_READ).open(&path)?;
+    let mut unfinished = Unfinished(path);
+    let out = Out { file, cancel };
     let mut zip = ZipWriter::new(out);
     zip.start_file(ABOUT, SimpleFileOptions::default())?;
     zip.write_all(&serde_json::to_vec_pretty(about)?)?;
@@ -284,7 +339,8 @@ pub fn pack(
             progress(done.min(total), total);
         }
     }
-    zip.finish()?.file.sync_all()?;
+    let file = zip.finish()?.file;
+    file.sync_all()?;
     let files = all.iter().filter(|(.., is_folder)| !is_folder).count();
     let world = folders[0].file_name().unwrap_or_default().to_string_lossy();
     verify(&unfinished.0, &world, Some(files), cancel)?;
@@ -294,11 +350,14 @@ pub fn pack(
     if to.exists() {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    fs::rename(&unfinished.0, to)?;
+    drop(file);
+    retry(|| fs::rename(&unfinished.0, to))?;
+    // 換好名稱之後，`.part` 就不是這一份的了。
+    unfinished.0.clear();
     Ok((size, sum))
 }
 
-/// 寫到一半的檔案；換成正式的名稱之後，這裡就刪不到東西了。
+/// 寫到一半的檔案，沒有做完就刪掉。
 struct Unfinished(PathBuf);
 
 impl Drop for Unfinished {
@@ -368,9 +427,56 @@ pub fn folders(files: &Path, core: Core, world: &str) -> Vec<PathBuf> {
     all
 }
 
-/// 這個伺服器的本機備份資料夾。
+/// 這個伺服器的本機備份資料夾。自選的位置裡可能有使用者自己的檔案，也可能好幾個伺服器一起用，
+/// 所以一樣分到自己的資料夾。
 pub fn local_folder(folder: &Folder, plan: &BackupPlan, fallback: &Path) -> PathBuf {
-    plan.folder.clone().unwrap_or_else(|| fallback.join(&folder.id))
+    plan.folder.as_deref().unwrap_or(fallback).join(&folder.id)
+}
+
+/// 這個伺服器在同步資料夾裡的位置。
+fn cloud_place(folder: &Folder, plan: &BackupPlan) -> Option<PathBuf> {
+    plan.cloud_folder.as_ref().map(|cloud| cloud.join(&folder.id))
+}
+
+/// 本機的和同步資料夾裡的其實是同一個地方：等於只有一份，不能這樣設定。
+pub fn overlaps(folder: &Folder, plan: &BackupPlan, fallback: &Path) -> bool {
+    cloud_place(folder, plan).is_some_and(|cloud| same_place(&local_folder(folder, plan, fallback), &cloud))
+}
+
+/// 兩個寫法是不是同一個位置：不分大小寫，也看穿連結和 `..`。還不存在的部分照名稱比。
+fn same_place(one: &Path, two: &Path) -> bool {
+    let real = |path: &Path| {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+        let found = path.ancestors().find_map(|up| Some((fs::canonicalize(up).ok()?, path.strip_prefix(up).ok()?)));
+        // 用 `components` 重新組合，結尾有沒有 `\` 才會相同。
+        let real: PathBuf = match found {
+            Some((real, rest)) => real.components().chain(rest.components()).collect(),
+            None => path.components().collect(),
+        };
+        real.to_string_lossy().to_lowercase()
+    };
+    real(one) == real(two)
+}
+
+/// 備份的方式從 `from` 改成 `to`，在存檔之前先改紀錄。從本機改成雲端時，`bring` 是只在本機的
+/// 舊備份要不要一起放上去；不要的一直留在本機。
+pub fn plan_changed(folder: &Folder, from: &BackupPlan, to: &BackupPlan, bring: bool) -> io::Result<()> {
+    if from.to != Place::Local || to.to == Place::Local {
+        return Ok(());
+    }
+    change(folder, |book| {
+        for saved in book.saved.iter_mut().filter(|saved| !saved.in_cloud()) {
+            saved.stay = !bring;
+        }
+    })
+}
+
+/// 切換走之前有改變、還沒備份的世界。
+pub fn left_behind(folder: &Folder, config: &Config) -> Vec<String> {
+    let (now, files) = (in_use(folder, config), folder.files(config));
+    let mut worlds = book(folder).waiting;
+    worlds.retain(|world| !same_world(world, &now) && files.join(world).join("level.dat").is_file());
+    worlds
 }
 
 /// 做一份備份並記下來。世界要已經停下寫入。`fallback` 是預設的備份資料夾。
@@ -379,28 +485,44 @@ pub fn save(
     folder: &Folder, config: &Config, world: &str, manual: bool, hold: bool, fallback: &Path, cancel: &Cancel,
     progress: &dyn Fn(u64, u64),
 ) -> io::Result<Saved> {
+    let files = folder.files(config);
+    recover(&files)?;
     let time = now();
     let into = local_folder(folder, &config.backup, fallback);
     let known = book(folder);
     let stamp = Local::at(time).map(|local| local.stamp()).unwrap_or_else(|| time.to_string());
-    let file = (1..1_000)
-        .map(|number| if number == 1 { format!("{world}-{stamp}.zip") } else { format!("{world}-{stamp}-{number}.zip") })
+    let about =
+        About { format: 1, world: world.into(), version: config.version.clone(), core: config.core, time, manual };
+    let places = folders(&files, config.core, world);
+    let (file, to, (size, sha256)) = (1..1_000)
+        .map(
+            |number| if number == 1 { format!("{world}-{stamp}.zip") } else { format!("{world}-{stamp}-{number}.zip") },
+        )
         // 本機的刪掉之後，雲端還有同名的，所以紀錄裡有的也不能用。
-        .find(|name| !into.join(name).exists() && !known.saved.iter().any(|saved| saved.file == *name))
-        .ok_or(io::ErrorKind::AlreadyExists)?;
-    let about = About { format: 1, world: world.into(), version: config.version.clone(), core: config.core, time, manual };
-    let to = into.join(&file);
-    let (size, sha256) = pack(&folders(&folder.files(config), config.core, world), &about, &to, cancel, progress)?;
+        .filter(|name| !into.join(name).exists() && !known.saved.iter().any(|saved| saved.file == *name))
+        .find_map(|name| {
+            let to = into.join(&name);
+            match pack(&places, &about, &to, cancel, progress) {
+                // 別的程式剛好也用了這個名稱：換下一個。
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                done => Some(done.map(|done| (name, to, done))),
+            }
+        })
+        .unwrap_or_else(|| Err(io::ErrorKind::AlreadyExists.into()))?;
     let About { world, version, core, .. } = about;
     let saved = Saved {
         file, world, version, core, time, manual, size, sha256,
         local: Some(to), cloud: None, google: None, hold, stay: false,
     };
+    let current = same_world(&saved.world, &in_use(folder, config));
     change(folder, |book| {
         book.saved.push(saved.clone());
-        // 排程從最近一次備份重新算，手動的也算。
-        book.last = book.last.max(time);
-        book.dirty = false;
+        book.waiting.retain(|world| !same_world(world, &saved.world));
+        if current {
+            // 排程從最近一次備份重新算，手動的也算。
+            book.last = book.last.max(time);
+            book.dirty = false;
+        }
     })?;
     Ok(saved)
 }
@@ -432,7 +554,9 @@ pub fn offline_locked(
 }
 
 /// 清掉上次當掉時留下的 `.part` 和還原到一半的資料夾。只處理這裡會產生的名稱。
-pub fn sweep(folder: &Folder, config: &Config, fallback: &Path) {
+/// 還原到一半、又放不回原來的世界時是錯誤，這時不能啟動。
+pub fn sweep(folder: &Folder, config: &Config, fallback: &Path) -> io::Result<()> {
+    recover(&folder.files(config))?;
     let clear = |place: &Path, wanted: &dyn Fn(&str) -> bool| {
         for entry in fs::read_dir(place).into_iter().flatten().flatten() {
             if entry.file_name().to_str().is_some_and(wanted) {
@@ -441,18 +565,23 @@ pub fn sweep(folder: &Folder, config: &Config, fallback: &Path) {
             }
         }
     };
-    let half = |name: &str| name.ends_with(".zip.part");
+    // 備份的檔名結尾是時間或編號。
+    let half = |name: &str| {
+        let number = name.strip_suffix(".zip.part").and_then(|name| name.rsplit_once('-'));
+        number.is_some_and(|(_, number)| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    };
     clear(&local_folder(folder, &config.backup, fallback), &half);
-    if let Some(cloud) = &config.backup.cloud_folder {
-        clear(&cloud.join(&folder.id), &half);
+    if let Some(cloud) = cloud_place(folder, &config.backup) {
+        clear(&cloud, &half);
     }
     clear(&folder.files(config), &|name| name.starts_with(HALF));
+    Ok(())
 }
 
 /// 把還沒放上去的備份放進同步資料夾，並重新讀一次核對。傳回還有幾份沒放好，以及最後的原因。
 pub fn send(folder: &Folder, plan: &BackupPlan, cancel: &Cancel) -> (usize, Option<String>) {
     let Some(cloud) = plan.cloud_folder.as_ref().filter(|_| plan.to == Place::CloudFolder) else { return (0, None) };
-    let into = cloud.join(&folder.id);
+    let Some(into) = cloud_place(folder, plan) else { return (0, None) };
     let (mut left, mut reason) = (0, None);
     let waiting: Vec<Saved> = book(folder).saved.into_iter().filter(|saved| !saved.in_cloud() && !saved.stay).collect();
     for saved in waiting {
@@ -487,9 +616,13 @@ fn copy(from: &Path, to: &Path, saved: &Saved, cancel: &Cancel) -> io::Result<Pa
     }
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
+        if free(parent).is_ok_and(|free| free < saved.size + ROOM) {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
     }
     let unfinished = Unfinished(part(to));
-    let mut out = File::create(&unfinished.0)?;
+    let mut out =
+        File::options().write(true).create(true).truncate(true).share_mode(FILE_SHARE_READ).open(&unfinished.0)?;
     let mut input = File::open(from)?;
     let mut buffer = vec![0; 1 << 18];
     loop {
@@ -519,8 +652,8 @@ fn copy(from: &Path, to: &Path, saved: &Saved, cancel: &Cancel) -> io::Result<Pa
 pub(crate) fn retry<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
     for wait in [100, 300, 1_000] {
         match action() {
-            Err(e) if e.kind() != io::ErrorKind::InvalidData => {
-                std::thread::sleep(std::time::Duration::from_millis(wait));
+            Err(e) if !matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {
+                sleep(Duration::from_millis(wait));
             }
             done => return done,
         }
@@ -531,26 +664,36 @@ pub(crate) fn retry<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
 /// 照保留的份數刪掉舊的。只處理有紀錄的；手動備份永遠至少留一份完整的。
 ///
 /// 選雲端硬碟時：確認放上去之後，本機每個世界只留最新的一份；沒有確認的全部留著。
+/// 選本機時：只數、也只刪本機的，以前放上雲端的不動。
 pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
     let book = book(folder);
     let cloudy = plan.to != Place::Local;
     let keep = plan.keep.max(1) as usize;
-    let mut order: Vec<(usize, &Saved)> = book.saved.iter().enumerate().collect();
-    order.sort_by_key(|(at, saved)| std::cmp::Reverse((saved.time, *at)));
-    let remove = |path: &Path| match retry(|| fs::remove_file(path)) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => false,
-        _ => true,
+    // 放它的資料夾也不在時，可能是磁碟沒有接上，不能當成已經刪掉。
+    let remove = |path: &Path| {
+        let gone = || match fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+        path.parent().is_some_and(Path::is_dir) && retry(gone).is_ok()
+    };
+    // 本機和雲端的位置可能是同一個檔案，刪了一邊兩邊都沒有。
+    let one_file = |saved: &Saved| match (&saved.local, &saved.cloud) {
+        (Some(local), Some(cloud)) => same_place(local, cloud),
+        _ => false,
     };
     // 每個世界最新的一份放好了沒有。還沒放好時，本機的全部留著。
     let mut newest = HashMap::new();
     let mut autos = HashMap::<&str, usize>::new();
     // 刪掉了哪一份的哪一邊。刪檔案可能要等，所以先刪完再一次改紀錄。
     let (mut no_local, mut no_cloud) = (HashSet::new(), HashSet::new());
-    for (_, saved) in order {
+    // 紀錄只會往後加，所以後面的比較新。不看時間：電腦的時鐘可能調整過。
+    for saved in book.saved.iter().rev() {
         let first = !newest.contains_key(saved.world.as_str());
         let settled = *newest.entry(saved.world.as_str()).or_insert(saved.in_cloud());
         // 超過份數的自動備份。選雲端時數的是雲端那一份；還沒放上去的不刪。
-        if !saved.manual && !saved.hold && !saved.stay && (!cloudy || saved.in_cloud()) {
+        let counted = if cloudy { saved.in_cloud() && !saved.stay } else { saved.local.is_some() && !one_file(saved) };
+        if !saved.manual && !saved.hold && counted {
             let count = autos.entry(saved.world.as_str()).or_default();
             *count += 1;
             if *count > keep {
@@ -558,7 +701,7 @@ pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
                 if saved.local.as_deref().is_none_or(remove) {
                     no_local.insert(saved.file.clone());
                 }
-                if saved.cloud.as_deref().is_none_or(remove) {
+                if cloudy && saved.cloud.as_deref().is_none_or(remove) {
                     no_cloud.insert(saved.file.clone());
                 }
                 continue;
@@ -568,7 +711,7 @@ pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
             // 雲端那一份還在才能刪本機的。Google 的在上傳時已經核對過。
             let whole = |path: &Path| fs::metadata(path).is_ok_and(|file| file.len() == saved.size);
             let there = saved.google.is_some() || saved.cloud.as_deref().is_some_and(whole);
-            if there && saved.local.as_deref().is_none_or(remove) {
+            if there && !one_file(saved) && saved.local.as_deref().is_none_or(remove) {
                 no_local.insert(saved.file.clone());
             }
         }
@@ -594,8 +737,95 @@ pub const SIDES: [&str; 2] = ["_nether", "_the_end"];
 pub enum Stage {
     Checked,
     Unpacked,
+    /// 記號寫好了，還沒開始換。
+    Marked,
     MovedAway(usize),
     MovedIn(usize),
+}
+
+/// 還原時要換的資料夾，在動手之前寫在伺服器的檔案旁邊，全部換好就刪掉。看到它代表上次做到一半就停了。
+/// 位置都從伺服器的資料夾算起。
+#[derive(Serialize, Deserialize)]
+struct Restoring {
+    /// 解開的東西放在哪個資料夾。
+    half: String,
+    moves: Vec<Move>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Move {
+    /// 解好的，在 `half` 裡；`None` 是備份裡沒有這一個，只把現在的收起來。
+    new: Option<String>,
+    to: String,
+    /// 現在的要改成什麼名稱；`None` 是本來就沒有。
+    old: Option<String>,
+}
+
+/// 紀錄裡的位置換成真的路徑。伺服器的資料夾可能是別人給的，所以不能指到外面。
+fn inside(root: &Path, name: &str) -> io::Result<PathBuf> {
+    let plain = !name.is_empty() && Path::new(name).components().all(|part| matches!(part, Component::Normal(_)));
+    if plain { Ok(root.join(name)) } else { Err(invalid(format!("「{name}」不在伺服器的資料夾裡"))) }
+}
+
+/// 上次還原到一半就停了：已經全部換好的算完成，其他的放回原來的世界。
+/// 做不到時是錯誤，而且不刪任何東西；這時不能啟動，否則遊戲會產生全新的世界。
+pub fn recover(files: &Path) -> io::Result<()> {
+    let marked = match read_json::<Restoring>(&files.join(RESTORING)) {
+        Ok(None) => return Ok(()),
+        Ok(Some(marked)) => settle(files, &marked, true),
+        Err(e) => Err(e),
+    };
+    marked.map_err(|e| {
+        let reason = format!(
+            "上次的還原沒有做完，現在也整理不好（{e}）。原來的世界沒有刪掉，在伺服器的資料夾裡，名稱有「還原前」"
+        );
+        io::Error::new(e.kind(), reason)
+    })
+}
+
+/// 換到一半的資料夾整理成其中一邊的樣子，並刪掉記號。`finished` 是全部換好時要不要算完成。
+fn settle(files: &Path, marked: &Restoring, finished: bool) -> io::Result<()> {
+    if !marked.half.starts_with(HALF) {
+        return Err(invalid("紀錄的內容不對"));
+    }
+    let half = inside(files, &marked.half)?;
+    let mut places = Vec::new();
+    for Move { new, to, old } in &marked.moves {
+        let new = new.as_ref().map(|new| inside(&half, new)).transpose()?;
+        let old = old.as_ref().map(|old| inside(files, old)).transpose()?;
+        places.push((new, inside(files, to)?, old));
+    }
+    let moved = |(new, to, old): &(Option<PathBuf>, PathBuf, Option<PathBuf>)| {
+        new.as_ref().map_or(!to.exists(), |new| !new.exists() && to.exists())
+            && old.as_ref().is_none_or(|old| old.exists())
+    };
+    if !(finished && places.iter().all(moved)) {
+        for (new, to, old) in places.iter().rev() {
+            // 已經換成還原的那一個：先收回去。
+            if let Some(new) = new
+                && !new.exists()
+                && to.exists()
+                && old.as_ref().is_none_or(|old| old.exists())
+            {
+                fs::create_dir_all(&half)?;
+                retry(|| fs::rename(to, new))?;
+            }
+            if let Some(old) = old.as_ref().filter(|old| old.exists()) {
+                if to.exists() {
+                    let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    return Err(invalid(format!(
+                        "已經有別的「{}」，原來的是「{}」，請移走其中一個",
+                        name(to),
+                        name(old)
+                    )));
+                }
+                retry(|| fs::rename(old, to))?;
+            }
+        }
+    }
+    retry(|| fs::remove_file(files.join(RESTORING)))?;
+    let _ = fs::remove_dir_all(half);
+    Ok(())
 }
 
 /// 從一份 zip 還原，伺服器要已經停止。現在的世界改名成 `<世界>-還原前-<時間>` 留著。
@@ -604,6 +834,7 @@ pub fn restore(
     zip: &Path, files: &Path, world: &str, core: Core, cancel: &Cancel, progress: &dyn Fn(u64, u64),
     step: &dyn Fn(Stage) -> io::Result<()>,
 ) -> io::Result<()> {
+    recover(files)?;
     let (mut archive, entries) = unpack::open(zip)?;
     let from = source(&entries)?;
     if core != Core::Paper && SIDES.iter().any(|end| entries.iter().any(|entry| entry.path[0] == format!("{from}{end}"))) {
@@ -616,47 +847,64 @@ pub fn restore(
     }
     step(Stage::Checked)?;
     let time = now();
-    let half = HalfWay(files.join(format!("{HALF}{time}")));
+    let mut half = HalfWay(files.join(format!("{HALF}{time}")));
     // 主世界一定有；另外兩個是舊版 Paper 的。
     let mut moves = Vec::new();
     for end in ["", "_nether", "_the_end"] {
         let prefix = [format!("{from}{end}")];
+        let to = format!("{world}{end}");
+        let there = inside(files, &to)?.exists();
         if end.is_empty() || (core == Core::Paper && entries.iter().any(|entry| entry.path.starts_with(&prefix))) {
-            let unpacked = half.0.join(format!("world{end}"));
-            unpack::extract(&mut archive, &entries, &prefix, &unpacked, cancel, &|done| progress(done, total))?;
-            moves.push((unpacked, files.join(format!("{world}{end}"))));
-        } else if core == Core::Paper && files.join(format!("{world}{end}")).is_dir() {
+            let new = format!("world{end}");
+            unpack::extract(&mut archive, &entries, &prefix, &half.0.join(&new), cancel, &|done| {
+                progress(done, total)
+            })?;
+            moves.push((Some(new), to, there));
+        } else if core == Core::Paper && there {
             // 備份裡沒有這一個：現在的也要收起來，否則會和還原的主世界混在一起。
-            moves.push((PathBuf::new(), files.join(format!("{world}{end}"))));
+            moves.push((None, to, there));
         }
     }
-    level::read(&moves[0].0)?;
+    level::read(&half.0.join("world"))?;
     step(Stage::Unpacked)?;
 
     let stamp = Local::at(time).map(|local| local.stamp()).unwrap_or_else(|| time.to_string());
-    let away = |to: &Path| {
-        let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let away = |to: &str| {
+        let name = Path::new(to).file_name().unwrap_or_default().to_string_lossy().into_owned();
         (1..1_000)
-            .map(|n| files.join(if n == 1 { format!("{name}-還原前-{stamp}") } else { format!("{name}-還原前-{stamp}-{n}") }))
-            .find(|path| !path.exists())
+            .map(|n| if n == 1 { format!("{name}-還原前-{stamp}") } else { format!("{name}-還原前-{stamp}-{n}") })
+            .find(|name| !files.join(name).exists())
             .ok_or(io::ErrorKind::AlreadyExists)
     };
-    let mut undo = Undo(vec![]);
-    for (at, (unpacked, to)) in moves.iter().enumerate() {
-        if to.exists() {
-            let old = away(to)?;
-            retry(|| fs::rename(to, &old))?;
-            undo.0.push((old, to.clone()));
+    let moves = moves
+        .into_iter()
+        .map(|(new, to, there)| Ok(Move { old: there.then(|| away(&to)).transpose()?, new, to }))
+        .collect::<io::Result<Vec<_>>>()?;
+    let marked = Restoring { half: format!("{HALF}{time}"), moves };
+    // 先記下要做什麼，中途斷電才知道怎麼整理。
+    write_json(&files.join(RESTORING), &marked)?;
+    let swapped = (|| {
+        step(Stage::Marked)?;
+        for (at, Move { new, to, old }) in marked.moves.iter().enumerate() {
+            let to = files.join(to);
+            if let Some(old) = old {
+                retry(|| fs::rename(&to, files.join(old)))?;
+            }
+            step(Stage::MovedAway(at))?;
+            if let Some(new) = new {
+                retry(|| fs::rename(half.0.join(new), &to))?;
+            }
+            step(Stage::MovedIn(at))?;
         }
-        step(Stage::MovedAway(at))?;
-        if !unpacked.as_os_str().is_empty() {
-            retry(|| fs::rename(unpacked, to))?;
-            undo.0.push((to.clone(), unpacked.clone()));
-        }
-        step(Stage::MovedIn(at))?;
-    }
-    undo.0.clear();
-    Ok(())
+        // 刪掉記號才算完成。
+        retry(|| fs::remove_file(files.join(RESTORING)))
+    })();
+    let Err(e) = swapped else { return Ok(()) };
+    settle(files, &marked, false).inspect_err(|_| {
+        // 放不回去：都留著，下次再整理。
+        half.0.clear();
+    })?;
+    Err(e)
 }
 
 /// 備份裡的世界叫什麼：看說明；沒有說明時（使用者自己的 zip）找唯一有 `level.dat` 的資料夾。
@@ -676,17 +924,6 @@ fn source(entries: &[Entry]) -> io::Result<String> {
             }
         }
         _ => Err(invalid("裡面沒有 level.dat，不是世界的備份")),
-    }
-}
-
-/// 沒做完就把改過的名稱改回去，從最後一個開始。
-struct Undo(Vec<(PathBuf, PathBuf)>);
-
-impl Drop for Undo {
-    fn drop(&mut self) {
-        for (now, before) in self.0.drain(..).rev() {
-            let _ = retry(|| fs::rename(&now, &before));
-        }
     }
 }
 

@@ -604,7 +604,7 @@ fn fabric_starts_after_an_interrupted_upgrade() {
     let setup = Setup::new();
     let folder = half_changed(&setup);
     // 下次啟動時的整理。
-    anvilkit_server::worlds::sweep(&folder, &folder.config().unwrap());
+    anvilkit_server::worlds::sweep(&folder, &folder.config().unwrap()).unwrap();
     let all = arguments(&folder);
     assert!(all.is_ok(), "{all:?}");
 }

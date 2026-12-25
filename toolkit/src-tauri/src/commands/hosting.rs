@@ -174,14 +174,10 @@ pub fn server_backup_plan(id: String, plan: BackupPlan, bring: bool, home: State
     if plan.keep == 0 || plan.number > 1_000 {
         return Err("份數和間隔要大於 0。".into());
     }
-    if config.backup.to == Place::Local && plan.to != Place::Local && !bring {
-        backup::change(&folder, |book| {
-            for saved in book.saved.iter_mut().filter(|saved| saved.cloud.is_none() && saved.google.is_none()) {
-                saved.stay = true;
-            }
-        })
-        .map_err(|e| format!("沒有存檔（{e}）。"))?;
+    if plan.to == Place::CloudFolder && backup::overlaps(&folder, &plan, &backup::fallback()) {
+        return Err("同步資料夾和本機的備份位置是同一個地方，這樣只會有一份。請換一個資料夾。".into());
     }
+    backup::plan_changed(&folder, &config.backup, &plan, bring).map_err(|e| format!("沒有存檔（{e}）。"))?;
     config.backup = plan;
     folder.save(&config).map_err(|e| format!("沒有存檔（{e}）。"))
 }
@@ -219,9 +215,12 @@ pub async fn work<T: Send + 'static>(
     result.unwrap_or_else(|e| Err(Refusal::Failed(format!("程式出錯（{e}）。"))))
 }
 
+/// 確認已經停止，並先整理上次還原到一半的世界，否則接下來的工作會以為沒有世界。
 pub fn at_rest(app: &AppHandle, id: &str) -> Result<(Folder, anvilkit_server::folder::Config), Refusal> {
     let (folder, config) = configured(&app.state::<Home>(), id).map_err(Refusal::Failed)?;
     stopped(&folder).map_err(Refusal::Failed)?;
+    let _lock = folder.lock().ok().flatten().ok_or_else(|| Refusal::Failed("請先停止伺服器。".into()))?;
+    backup::recover(&folder.files(&config)).map_err(|e| Refusal::Failed(format!("{e}。")))?;
     Ok((folder, config))
 }
 

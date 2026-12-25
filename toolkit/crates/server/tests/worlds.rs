@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use anvilkit_component::Home;
+use anvilkit_server::backup::{book, change, left_behind, save};
 use anvilkit_server::console::Core;
 use anvilkit_server::fetch::Cancel;
 use anvilkit_server::folder::{Config, Folder, Servers};
@@ -317,9 +318,9 @@ fn sizes_can_be_cancelled() {
     fs::write(setup.files().join("world/region/a"), vec![0; 5_000]).unwrap();
     let cancel = Cancel::default();
     let level = common::level(4_671).len() as u64;
-    assert_eq!(size(&setup.files(), &setup.config, "world", &cancel).unwrap(), 5_000 + level);
+    assert_eq!(size(&setup.folder, &setup.config, "world", &cancel).unwrap(), 5_000 + level);
     cancel.now();
-    assert!(size(&setup.files(), &setup.config, "world", &cancel).is_err());
+    assert!(size(&setup.folder, &setup.config, "world", &cancel).is_err());
 }
 
 /// 第 7.3 節：讀 30 個世界的清單（不含大小）不到 2 秒。
@@ -337,83 +338,136 @@ fn thirty_worlds_are_listed_quickly() {
     assert!(begin.elapsed().as_secs_f32() < 2.0, "{:?}", begin.elapsed());
 }
 
-/// data16：只差大小寫的是同一個世界。
+/// 只差大小寫的是同一個世界：只列一次，使用中的不能刪除，也不必切換。
 #[test]
-fn repro_data16_the_world_in_use_cannot_be_deleted() {
+fn the_world_in_use_is_found_in_any_case() {
     let setup = Setup::new();
+    setup.world("B", 4_671);
     setup.set("level-name", "World");
     let gone = Cell::new(false);
-    let result = delete(&setup.folder, &setup.config, "world", &|_| { gone.set(true); Ok(()) });
-    assert_eq!((setup.names().len(), result.is_err(), gone.get()), (1, true, false), "{:?}", setup.names());
+    let result = delete(&setup.folder, &setup.config, "world", &|_| {
+        gone.set(true);
+        Ok(())
+    });
+    assert!(result.is_err() && !gone.get());
+    let all = list(&setup.folder, &setup.config);
+    assert_eq!((setup.names(), all[0].active, all[0].fresh), (vec!["world".to_owned(), "B".into()], true, false));
+    setup.switch("world");
+    assert_eq!(setup.get("level-name"), Some("World".into()));
+    // 切換時改用磁碟上的寫法。
+    setup.switch("b");
+    assert_eq!(setup.get("level-name"), Some("B".into()));
+    setup.switch("WORLD");
+    assert_eq!((setup.get("level-name"), setup.names().len()), (Some("world".into()), 2));
 }
 
-/// data15：加入世界的途中，另一個視窗啟動伺服器會清掉暫存的資料夾。
+/// 加入世界的途中，暫存的資料夾被清掉：不能說成功。zip 和資料夾都一樣。
 #[test]
-fn repro_data15_starting_during_an_import_is_noticed() {
+fn files_lost_during_an_import_are_noticed() {
     let mut setup = Setup::new();
     setup.config.backup.folder = Some(setup.dir.path().join("備份"));
     let zip = setup.dir.path().join("a.zip");
     let level = common::level(100);
     fs::write(&zip, common::zip(&[("a/region/r.0.0.mca", b"1"), ("a/region/r.0.1.mca", b"2"), ("a/level.dat", &level)])).unwrap();
-    let count = Cell::new(0);
-    let result = import(&setup.folder, &setup.config, &zip, "新", &Cancel::default(), &|_, _| {
-        count.set(count.get() + 1);
-        if count.get() == 2 {
-            sweep(&setup.folder, &setup.config);
-        }
-    });
-    let left = fs::read_dir(setup.files().join("新/region")).map_or(0, Iterator::count);
-    assert!(result.is_err() || left == 2, "說加入成功，區塊檔卻只剩 {left} 個");
+    let from = setup.dir.path().join("地圖");
+    fs::create_dir_all(from.join("a")).unwrap();
+    fs::create_dir_all(from.join("b")).unwrap();
+    for (name, bytes) in [("a/1", &b"1"[..]), ("b/2", b"2"), ("level.dat", &level)] {
+        fs::write(from.join(name), bytes).unwrap();
+    }
+    for source in [&zip, &from] {
+        let count = Cell::new(0);
+        let result = import(&setup.folder, &setup.config, source, "新", &Cancel::default(), &|_, _| {
+            count.set(count.get() + 1);
+            if count.get() == 1 {
+                sweep(&setup.folder, &setup.config).unwrap();
+            }
+        });
+        assert!(result.is_err(), "{source:?}");
+        assert_eq!(setup.names(), ["world"]);
+    }
 }
 
-/// data19：切換才剛開始就失敗，圖示要是現在的。
+/// 切換才剛開始就失敗，圖示要是現在的，不是以前記下來的。
 #[test]
-fn repro_data19_the_icon_is_the_current_one() {
+fn a_failed_switch_keeps_the_current_icon() {
     let setup = Setup::new();
     setup.world("B", 4_671);
     setup.switch("B");
     setup.switch("world");
     fs::write(setup.files().join("server-icon.png"), "圖三").unwrap();
-    let stop = |stage| if stage == Stage::Marked { Err(io::Error::other("中斷")) } else { Ok(()) };
-    assert!(switch(&setup.folder, &setup.config, "B", &stop).is_err());
-    assert_eq!(setup.icon().as_deref(), Some("圖三"));
-}
-
-/// 「甲_nether」在 Paper 是「甲」的地獄，不能另外當成一個世界。
-#[test]
-fn repro_new_a_world_cannot_be_named_like_a_side() {
-    let mut setup = Setup::new();
-    setup.config.core = Core::Paper;
-    for name in ["world_nether", "World_the_end"] {
-        assert!(setup.create(name, &[]).is_err(), "{name}");
+    for failing in [Stage::Saved, Stage::Marked] {
+        let stop = |stage| if stage == failing { Err(io::Error::other("中斷")) } else { Ok(()) };
+        assert!(switch(&setup.folder, &setup.config, "B", &stop).is_err());
+        assert_eq!(setup.icon().as_deref(), Some("圖三"));
     }
 }
 
-/// 同上：刪掉「B」時，不能連使用者另外加入的「B_nether」一起刪。
+/// 有改變、還沒備份就切換走：啟動前要補做的是那一個世界。切回來之後照樣記得。
 #[test]
-fn repro_new_deleting_a_world_keeps_the_others() {
+fn unsaved_changes_follow_their_world() {
+    let setup = Setup::new();
+    setup.world("B", 4_671);
+    let left = || left_behind(&setup.folder, &setup.config);
+    let dirty = || book(&setup.folder).dirty;
+    setup.switch("B");
+    assert!(left().is_empty() && !dirty());
+    setup.switch("world");
+    change(&setup.folder, |book| book.dirty = true).unwrap();
+    // 沒有切過去，就還是現在這一個的。
+    let stop = |stage| if stage == Stage::Icon { Err(io::Error::other("中斷")) } else { Ok(()) };
+    assert!(switch(&setup.folder, &setup.config, "B", &stop).is_err());
+    assert!(dirty() && left().is_empty());
+    setup.switch("B");
+    assert!(!dirty());
+    assert_eq!(left(), ["world"]);
+    setup.switch("world");
+    assert!(dirty() && left().is_empty());
+    setup.switch("B");
+    let place = setup.dir.path().join("備份");
+    save(&setup.folder, &setup.config, "world", false, false, &place, &Cancel::default(), &|_, _| {}).unwrap();
+    assert!(left().is_empty());
+    setup.switch("world");
+    assert!(!dirty());
+}
+
+/// 「甲_nether」在 Paper 是「甲」的地獄，不能另外當成一個世界。現在是別的種類也一樣：之後可以換成 Paper。
+#[test]
+fn a_world_cannot_be_named_like_a_side() {
+    let setup = Setup::new();
+    for name in ["world_nether", "World_the_end", "還沒有_NETHER"] {
+        assert!(setup.create(name, &[]).is_err(), "{name}");
+    }
+    setup.create("nether", &[]).unwrap();
+}
+
+/// 同上：刪掉「B」時，不能連使用者另外加入的「B_nether」一起刪，所以一開始就不收。
+#[test]
+fn deleting_a_world_keeps_the_others() {
     let mut setup = Setup::new();
     setup.world("B", 4_671);
     let from = setup.dir.path().join("另一個");
     fs::create_dir_all(&from).unwrap();
     fs::write(from.join("level.dat"), common::level(100)).unwrap();
-    let added = setup.import(&from, "B_nether").is_ok();
+    assert!(setup.import(&from, "B_nether").is_err());
+    setup.import(&from, "C").unwrap();
     setup.config.core = Core::Paper;
     delete(&setup.folder, &setup.config, "B", &|path| fs::remove_dir_all(path)).unwrap();
-    assert!(!added || setup.files().join("B_nether/level.dat").is_file(), "另一個世界也被刪了");
+    assert_eq!(setup.names(), ["world", "C"]);
 }
 
-/// 伺服器自己要用的名稱，還沒有那個資料夾時也不能當成世界。
+/// 伺服器自己要用的名稱，現在還沒有那個資料夾或檔案時，也不能當成世界。
 #[test]
-fn repro_new_names_the_server_uses_are_refused() {
+fn names_the_server_uses_are_refused() {
     let setup = Setup::new();
-    let taken: Vec<&str> = ["logs", "mods", "plugins", "config", "libraries", "ops.json", "eula.txt"].into_iter().filter(|name| setup.create(name, &[]).is_ok()).collect();
+    let names = ["logs", "Mods", "plugins", "config", "libraries", "versions", "ops.json", "eula.txt"];
+    let taken: Vec<&str> = names.into_iter().filter(|name| setup.create(name, &[]).is_ok()).collect();
     assert!(taken.is_empty(), "{taken:?}");
 }
 
 /// 從唯讀的檔案（例如光碟）複製的世界，伺服器要寫得進去。
 #[test]
-fn repro_new_an_imported_world_is_writable() {
+fn an_imported_world_is_writable() {
     let setup = Setup::new();
     let from = setup.dir.path().join("唯讀");
     fs::create_dir_all(from.join("region")).unwrap();
@@ -432,7 +486,7 @@ const DEEP: &str = "ANVILKIT_TEST_DEEP";
 
 /// 下一個測試用的另一個程序：卡住時才停得掉。
 #[test]
-#[ignore = "由 repro_new_a_very_deep_zip_is_refused 執行"]
+#[ignore = "由 a_very_deep_zip_is_refused 執行"]
 fn deep_child() {
     let Some(zip) = std::env::var_os(DEEP) else { return };
     let setup = Setup::new();
@@ -441,7 +495,7 @@ fn deep_child() {
 
 /// 幾千層資料夾的 zip（檔案只有幾 KB）只能是錯誤：不能當掉，也不能卡住。
 #[test]
-fn repro_new_a_very_deep_zip_is_refused() {
+fn a_very_deep_zip_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let zip = dir.path().join("a.zip");
     let level = common::level(100);
@@ -473,32 +527,33 @@ fn repro_new_a_very_deep_zip_is_refused() {
 
 /// 匯入的伺服器可以把世界放在下一層。切換走之後要切得回來。
 #[test]
-fn repro_new_a_nested_world_can_be_used_again() {
+fn a_nested_world_can_be_used_again() {
     let setup = Setup::new();
     setup.world("worlds/main", 4_671);
-    setup.set("level-name", "worlds/main");
-    assert!(setup.names().contains(&"worlds/main".to_owned()));
+    // 遊戲也接受反斜線。
+    for name in ["worlds/main", "worlds\\main"] {
+        setup.set("level-name", name);
+        assert_eq!(setup.names().len(), 2);
+        setup.switch("world");
+        assert_eq!(setup.names(), ["world", "worlds/main"]);
+        setup.switch("worlds/main");
+        assert_eq!(setup.get("level-name"), Some("worlds/main".into()));
+        assert!(!list(&setup.folder, &setup.config)[0].fresh);
+    }
     setup.switch("world");
-    assert!(setup.names().contains(&"worlds/main".to_owned()), "找不到原來的世界：{:?}", setup.names());
+    delete(&setup.folder, &setup.config, "worlds/main", &|path| fs::remove_dir_all(path)).unwrap();
+    assert_eq!(setup.names(), ["world"]);
 }
 
 /// 世界的名稱不能指到伺服器外面。
 #[test]
-fn repro_new_size_stays_inside_the_server() {
+fn size_stays_inside_the_server() {
     let setup = Setup::new();
     let outside = setup.dir.path().join("別的");
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("秘密.txt"), "12345").unwrap();
     for name in [outside.to_str().unwrap(), "..\\..", "world\\..\\.."] {
-        let found = size(&setup.files(), &setup.config, name, &Cancel::default());
+        let found = size(&setup.folder, &setup.config, name, &Cancel::default());
         assert!(found.is_err(), "{name}：{found:?}");
     }
-}
-
-/// 模組、外掛等資料夾現在還沒有，之後會有：不能拿來當世界的名稱。
-#[test]
-fn repro_new_worlds_do_not_take_the_servers_own_folders() {
-    let setup = Setup::new();
-    let taken: Vec<&str> = ["mods", "plugins", "config", "logs", "libraries", "versions"].into_iter().filter(|name| setup.create(name, &[]).is_ok()).collect();
-    assert!(taken.is_empty(), "{taken:?}");
 }

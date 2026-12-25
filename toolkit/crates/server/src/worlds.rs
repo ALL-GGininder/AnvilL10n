@@ -41,6 +41,15 @@ struct Own {
     fresh: bool,
 }
 
+/// 是不是同一個世界。Windows 的資料夾不分大小寫，`/` 和 `\\` 也相同。
+pub fn same_world(one: &str, two: &str) -> bool {
+    let plain = |name: &str| {
+        let parts = name.split(['/', '\\']).filter(|part| !part.is_empty() && *part != ".");
+        parts.map(str::to_lowercase).collect::<Vec<_>>()
+    };
+    plain(one) == plain(two)
+}
+
 fn own_file(folder: &Folder, world: &str) -> PathBuf {
     folder.path().join("worlds").join(format!("{world}.json"))
 }
@@ -72,10 +81,25 @@ pub struct World {
     pub problem: Option<String>,
 }
 
-/// 伺服器資料夾裡全部的世界，使用中的在最前面。不算大小，見 [`size`]。
-pub fn list(folder: &Folder, config: &Config) -> Vec<World> {
+/// `worlds` 裡有紀錄的世界。世界可以在下一層（`worlds/main`），紀錄也跟著在下一層。
+fn recorded(folder: &Folder) -> Vec<String> {
+    let (mut found, mut waiting) = (vec![], vec![(folder.path().join("worlds"), String::new())]);
+    while let Some((place, before)) = waiting.pop() {
+        for entry in fs::read_dir(place).into_iter().flatten().flatten() {
+            let Ok(name) = entry.file_name().into_string() else { continue };
+            if entry.path().is_dir() {
+                waiting.push((entry.path(), format!("{before}{name}/")));
+            } else if let Some(name) = name.strip_suffix(".json") {
+                found.push(format!("{before}{name}"));
+            }
+        }
+    }
+    found
+}
+
+/// 全部世界的名稱，和磁碟上的寫法相同。
+fn names(folder: &Folder, config: &Config) -> Vec<String> {
     let files = folder.files(config);
-    let active = current(folder, config);
     let mut names: Vec<String> = fs::read_dir(&files)
         .into_iter()
         .flatten()
@@ -88,14 +112,25 @@ pub fn list(folder: &Folder, config: &Config) -> Vec<World> {
     names.retain(|name| {
         !SIDES.iter().any(|end| name.strip_suffix(end).is_some_and(|main| all.iter().any(|other| other == main)))
     });
-    let saved = fs::read_dir(folder.path().join("worlds")).into_iter().flatten().flatten();
-    let waiting = saved.filter_map(|entry| entry.file_name().into_string().ok()?.strip_suffix(".json").map(str::to_owned));
-    for name in waiting.chain([active.clone()]) {
-        if !names.contains(&name) {
+    for name in recorded(folder).into_iter().chain([current(folder, config)]) {
+        if !names.iter().any(|other| same_world(other, &name)) {
             names.push(name);
         }
     }
-    let mut worlds: Vec<World> = names
+    names
+}
+
+/// 清單裡的這個世界，用磁碟上的寫法。
+fn find(folder: &Folder, config: &Config, world: &str) -> io::Result<String> {
+    let found = names(folder, config).into_iter().find(|name| same_world(name, world));
+    found.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到這個世界。"))
+}
+
+/// 伺服器資料夾裡全部的世界，使用中的在最前面。不算大小，見 [`size`]。
+pub fn list(folder: &Folder, config: &Config) -> Vec<World> {
+    let files = folder.files(config);
+    let active = current(folder, config);
+    let mut worlds: Vec<World> = names(folder, config)
         .into_iter()
         .map(|name| {
             let place = files.join(&name);
@@ -106,15 +141,19 @@ pub fn list(folder: &Folder, config: &Config) -> Vec<World> {
                 Some(Err(e)) => (None, Some(e.to_string())),
                 None => (None, None),
             };
-            World { active: name == active, fresh, level, problem, name }
+            World { active: same_world(&name, &active), fresh, level, problem, name }
         })
         .collect();
     worlds.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| a.name.cmp(&b.name)));
     worlds
 }
 
-/// 世界占多少空間。檔案很多時要一點時間，可以取消。
-pub fn size(files: &Path, config: &Config, world: &str, cancel: &Cancel) -> io::Result<u64> {
+/// 清單裡的世界占多少空間。檔案很多時要一點時間，可以取消。
+pub fn size(folder: &Folder, config: &Config, world: &str, cancel: &Cancel) -> io::Result<u64> {
+    measure(&folder.files(config), config, &find(folder, config, world)?, cancel)
+}
+
+fn measure(files: &Path, config: &Config, world: &str, cancel: &Cancel) -> io::Result<u64> {
     let mut total = 0;
     let mut waiting = folders(files, config.core, world);
     while let Some(folder) = waiting.pop() {
@@ -134,18 +173,57 @@ pub fn size(files: &Path, config: &Config, world: &str, cancel: &Cancel) -> io::
     Ok(total)
 }
 
+/// 伺服器自己要用的資料夾和檔案，現在可能還沒有。
+const TAKEN: [&str; 29] = [
+    "banned-ips.json",
+    "banned-players.json",
+    "bukkit.yml",
+    "bundler",
+    "cache",
+    "commands.yml",
+    "config",
+    "crash-reports",
+    "debug",
+    "defaultconfigs",
+    "eula.txt",
+    "help.yml",
+    "libraries",
+    "logs",
+    "mods",
+    "ops.json",
+    "permissions.yml",
+    "plugins",
+    "resourcepacks",
+    "server-icon.png",
+    "server-new.jar",
+    "server.jar",
+    "server.properties",
+    "spigot.yml",
+    "usercache.json",
+    "usernamecache.json",
+    "version_history.json",
+    "versions",
+    "whitelist.json",
+];
+
 /// 新的世界能不能叫這個名稱。
 fn check_name(folder: &Folder, config: &Config, name: &str) -> io::Result<()> {
     if !plain_name(name) || name.starts_with('.') {
         return Err(refused("這個名稱不能當資料夾。不能有 \\ / : * ? \" < > |，結尾也不能是句點或空白。"));
     }
     let lower = name.to_lowercase();
+    if TAKEN.contains(&lower.as_str()) {
+        return Err(refused("伺服器自己要用這個名稱，請換一個。"));
+    }
+    if SIDES.iter().any(|end| lower.ends_with(end)) {
+        return Err(refused("結尾不能是 _nether 或 _the_end：Paper 會把它當成另一個世界的地獄或終界。"));
+    }
     let taken = fs::read_dir(folder.files(config)).into_iter().flatten().flatten().any(|entry| {
         // Windows 不分大小寫；另外兩個是舊版 Paper 會用到的名稱。
         let other = entry.file_name().to_string_lossy().to_lowercase();
         other == lower || SIDES.iter().any(|end| other == format!("{lower}{end}"))
     });
-    if taken || list(folder, config).iter().any(|world| world.name.to_lowercase() == lower) {
+    if taken || names(folder, config).iter().any(|world| same_world(world, name)) {
         return Err(refused("已經有同名的世界或資料夾。"));
     }
     Ok(())
@@ -158,8 +236,8 @@ fn properties_file(folder: &Folder, config: &Config) -> PathBuf {
 /// 切換到哪一步。測試用它在每一步注入錯誤。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
-    Marked,
     Saved,
+    Marked,
     Icon,
     Switched,
 }
@@ -168,19 +246,25 @@ pub enum Stage {
 pub fn switch(
     folder: &Folder, config: &Config, to: &str, step: &dyn Fn(Stage) -> io::Result<()>,
 ) -> io::Result<()> {
+    backup::recover(&folder.files(config))?;
     recover(folder, config)?;
     let from = current(folder, config);
-    if from == to {
+    if same_world(&from, to) {
         return Ok(());
     }
-    if !list(folder, config).iter().any(|world| world.name == to) {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "找不到這個世界。"));
-    }
-    write_json(&switching_file(folder), &Switching { from: from.clone(), to: to.into() })?;
+    let to = &find(folder, config, to)?;
+    // 先記下現在的樣子，才寫記號：看到記號時，紀錄一定是這一次的，不會放回以前的圖示。
+    keep_own(folder, config, &from)?;
+    backup::change(folder, |book| {
+        // 這個世界還有沒備份的改變，切換走之後也要記得。
+        if book.dirty && !book.waiting.iter().any(|world| same_world(world, &from)) {
+            book.waiting.push(from.clone());
+        }
+    })?;
+    step(Stage::Saved)?;
+    write_json(&switching_file(folder), &Switching { from: from.clone(), to: to.clone() })?;
     let result = (|| {
         step(Stage::Marked)?;
-        keep_own(folder, config, &from)?;
-        step(Stage::Saved)?;
         put_icon(folder, config, to)?;
         step(Stage::Icon)?;
         // 最後才改設定檔：改名是一次完成的，它決定到底切過去了沒有。
@@ -198,12 +282,16 @@ pub fn switch(
     result.and(settled)
 }
 
-/// 上次切到一半：看設定檔停在哪一個世界，把圖示換成那一個的。
+/// 上次切到一半：看設定檔停在哪一個世界，把圖示和「有沒有改變」換成那一個的。
 pub fn recover(folder: &Folder, config: &Config) -> io::Result<()> {
     let Some(marked) = read_json::<Switching>(&switching_file(folder)).ok().flatten() else { return Ok(()) };
     let now = current(folder, config);
-    if (now == marked.from || now == marked.to) && own_file(folder, &now).is_file() {
+    let switched = same_world(&now, &marked.to);
+    if (switched || same_world(&now, &marked.from)) && own_file(folder, &now).is_file() {
         put_icon(folder, config, &now)?;
+    }
+    if switched {
+        backup::change(folder, |book| book.dirty = book.waiting.iter().any(|world| same_world(world, &now)))?;
     }
     fs::remove_file(switching_file(folder))
 }
@@ -257,8 +345,9 @@ pub fn create(folder: &Folder, config: &Config, name: &str, settings: BTreeMap<S
 pub fn import(
     folder: &Folder, config: &Config, from: &Path, name: &str, cancel: &Cancel, progress: &dyn Fn(u64, u64),
 ) -> io::Result<()> {
-    check_name(folder, config, name)?;
     let files = folder.files(config);
+    backup::recover(&files)?;
+    check_name(folder, config, name)?;
     let half = HalfWay(files.join(format!(".anvilkit-restore-import-{}", crate::journal::now())));
     let unpacked = half.0.join("world");
     // 舊版 Paper 的另外兩個資料夾，有就一起加入。
@@ -275,7 +364,7 @@ pub fn import(
         sides.extend(SIDES.iter().filter(|end| beside(end).join("level.dat").is_file()));
         only_paper(paper, &sides)?;
         // 種類是 Paper 時，大小本來就會算進旁邊的兩個。
-        let total = size(from.parent().unwrap_or(&from), config, &own_name, cancel)?;
+        let total = measure(from.parent().unwrap_or(&from), config, &own_name, cancel)?;
         if free(&files)? < total + ROOM {
             return Err(io::ErrorKind::StorageFull.into());
         }
@@ -283,6 +372,9 @@ pub fn import(
         copy(&from, &unpacked, cancel, &mut done, total, progress)?;
         for end in &sides {
             copy(&beside(end), &half.0.join(format!("world{end}")), cancel, &mut done, total, progress)?;
+        }
+        if measure(&half.0, config, "world", cancel)? != done {
+            return Err(io::Error::other("複製的途中有檔案不見了"));
         }
     } else {
         let (mut archive, entries) = unpack::open(from)?;
@@ -405,7 +497,14 @@ fn copy(from: &Path, to: &Path, cancel: &Cancel, done: &mut u64, total: u64, pro
         if kind.is_dir() {
             copy(&entry.path(), &target, cancel, done, total, progress)?;
         } else {
-            *done += fs::copy(entry.path(), target)?;
+            *done += fs::copy(entry.path(), &target)?;
+            // 唯讀也會一起複製過來，伺服器就寫不進去。
+            let mut permissions = fs::metadata(&target)?.permissions();
+            if permissions.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
+                permissions.set_readonly(false);
+                fs::set_permissions(&target, permissions)?;
+            }
             progress(*done, total);
         }
     }
@@ -422,13 +521,12 @@ impl Drop for HalfWay {
 
 /// 移到資源回收筒。正在使用的不能刪。`recycle` 平常是移到資源回收筒，測試時換成別的。
 pub fn delete(folder: &Folder, config: &Config, world: &str, recycle: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<()> {
-    if current(folder, config) == world {
+    let files = folder.files(config);
+    backup::recover(&files)?;
+    if same_world(&current(folder, config), world) {
         return Err(refused("這個世界正在使用。請先切換到別的世界。"));
     }
-    if !list(folder, config).iter().any(|other| other.name == world) {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "找不到這個世界。"));
-    }
-    let files = folder.files(config);
+    let world = &find(folder, config, world)?;
     let places: Vec<PathBuf> = folders(&files, config.core, world).into_iter().filter(|place| place.exists()).collect();
     match &places[..] {
         [] => {}
@@ -452,12 +550,16 @@ pub fn delete(folder: &Folder, config: &Config, world: &str, recycle: &dyn Fn(&P
     for own in [own_file(folder, world), own_icon(folder, world)] {
         let _ = fs::remove_file(own);
     }
+    // 之後同名的新世界不是這一個。
+    let _ = backup::change(folder, |book| book.waiting.retain(|other| !same_world(other, world)));
     Ok(())
 }
 
-/// 清掉加入到一半的資料夾，並整理好換到一半的檔案。
-pub fn sweep(folder: &Folder, config: &Config) {
-    let _ = upgrade::recover(folder);
-    backup::sweep(folder, config, &backup::fallback());
+/// 啟動之前整理：先把還原到一半的世界放好，再整理換到一半的版本，最後清掉加入到一半的資料夾。
+/// 世界或伺服器的檔案放不好時是錯誤，不能啟動：可能會產生全新的世界，或用新的版本打開舊的世界。
+pub fn sweep(folder: &Folder, config: &Config) -> io::Result<()> {
+    backup::sweep(folder, config, &backup::fallback())?;
+    upgrade::recover(folder).map_err(|e| io::Error::new(e.kind(), format!("上次換到一半的檔案整理不好（{e}）")))?;
     let _ = recover(folder, config);
+    Ok(())
 }
