@@ -10,6 +10,8 @@ export interface Keeper {
   unsaved(): boolean;
   /** 能存的都存好；要使用者決定的會留著。 */
   save(): Promise<void>;
+  /** 沒存的是什麼；沒有給就是譯文。 */
+  what?: string;
 }
 /** 每個分頁各登記自己的，藏起來的分頁也可能有打到一半的字。 */
 const keepers = new Set<Keeper>();
@@ -67,7 +69,7 @@ export function guardWindow(): void {
     if (!unsaved()) return finish(true);
     since = performance.now();
     warned = dialog({
-      title: "還有譯文沒有存檔", calm: true,
+      title: `還有${[...keepers].find((keeper) => keeper.unsaved())?.what ?? "譯文"}沒有存檔`, calm: true,
       body: [message("warning", "請先決定要不要保留，再關閉視窗。直接關閉的話，沒存檔的字會不見。")],
       actions: [button("回去處理", () => warned?.close()), button("放棄並關閉", () => answerClose(true))],
       onClose: () => { warned = null; },

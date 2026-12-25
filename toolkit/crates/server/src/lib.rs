@@ -23,6 +23,8 @@
 //! | `keeper.rs` | 保管程序：啟動 Java，收主控台、送指令 |
 //! | `link.rs` | 視窗這一邊：啟動保管程序並連上它 |
 //! | `schedule.rs` | 什麼時候該自動備份 |
+//! | `settings.rs` | 伺服器設定的欄位表與存檔、圖示 |
+//! | `upgrade.rs` | 換遊戲版本 |
 //! | `unpack.rs` | 安全地解開 zip |
 //! | `tray.rs` | 工作列右下角的圖示，以及登出、關機時先存檔 |
 
@@ -47,6 +49,8 @@ pub mod pipe;
 pub mod process;
 pub mod properties;
 pub mod schedule;
+pub mod settings;
 pub mod tray;
 pub mod trouble;
 pub mod unpack;
+pub mod upgrade;

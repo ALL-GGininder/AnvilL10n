@@ -1,0 +1,368 @@
+//! 伺服器設定（計畫 6.5）：欄位表、讀寫 `server.properties`、伺服器圖示。
+//!
+//! 欄位表 `data/properties.json` 的說明是自己寫的；每個版本有哪些欄位、預設值是什麼，
+//! 用官方程式產生的檔案核對（`tests/official-properties.json`）。
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::sync::LazyLock;
+
+use anvilkit_core::data::VERSIONS;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::folder::{Config, Folder, Servers, write_file};
+use crate::properties::Properties;
+
+/// 一個值最長多少字。
+const LONGEST: usize = 10_000;
+/// 圖示一定要是 64×64。
+pub const ICON: u32 = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice {
+    pub value: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Bool,
+    Number,
+    Choice,
+    Text,
+    /// 密碼：不送到畫面，也不寫進記錄、事件和備份。
+    Secret,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Field {
+    pub key: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    pub kind: Kind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Choice>,
+    /// 清單以外的值也可以，例如資料包加的世界類型。
+    #[serde(default)]
+    pub open: bool,
+    /// 每個世界各自一份。
+    #[serde(default)]
+    pub world: bool,
+    /// 改之前要先說明。
+    #[serde(default)]
+    pub danger: bool,
+    /// 不能和別的連接埠相同。
+    #[serde(default)]
+    pub port: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub title: String,
+    pub fields: Vec<Field>,
+}
+
+static TABLE: LazyLock<Vec<Group>> =
+    LazyLock::new(|| serde_json::from_str(include_str!("../data/properties.json")).unwrap_or_default());
+
+fn place(version: &str) -> Option<usize> {
+    VERSIONS.iter().position(|known| known.version == version)
+}
+
+/// 這個版本有的欄位。
+pub fn table(version: &str) -> Vec<Group> {
+    let at = place(version);
+    let has = |field: &Field| {
+        let after = field.since.as_deref().is_none_or(|since| at >= place(since));
+        after && field.until.as_deref().is_none_or(|until| at <= place(until))
+    };
+    TABLE
+        .iter()
+        .map(|group| Group { title: group.title.clone(), fields: group.fields.iter().filter(|field| has(field)).cloned().collect() })
+        .filter(|group| !group.fields.is_empty())
+        .collect()
+}
+
+fn find(key: &str) -> Option<&'static Field> {
+    TABLE.iter().flat_map(|group| &group.fields).find(|field| field.key == key)
+}
+
+/// 每個世界各自一份的欄位。
+pub fn world_keys() -> impl Iterator<Item = &'static str> {
+    TABLE.iter().flat_map(|group| &group.fields).filter(|field| field.world).map(|field| field.key.as_str())
+}
+
+pub fn is_secret(key: &str) -> bool {
+    // 不認得的欄位看名稱：寧可多遮。
+    find(key).map_or_else(
+        || ["password", "secret", "token"].iter().any(|word| key.to_lowercase().contains(word)),
+        |field| field.kind == Kind::Secret,
+    )
+}
+
+/// 畫面要的全部內容。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct View {
+    pub groups: Vec<Group>,
+    /// 密碼不在裡面。
+    pub values: BTreeMap<String, String>,
+    /// 已經有設定的密碼。
+    pub secrets: Vec<String>,
+    /// 表裡沒有的欄位。
+    pub others: Vec<String>,
+    /// 這次讀到的檔案；存檔時要還給我們，才知道有沒有在外面被改過。
+    pub stamp: String,
+    /// 執行中的伺服器正在用的值；和 `values` 不同的要重新啟動才生效。
+    pub running: BTreeMap<String, String>,
+}
+
+fn file(folder: &Folder, config: &Config) -> PathBuf {
+    folder.files(config).join("server.properties")
+}
+
+fn stamp(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+fn plain(properties: &Properties) -> BTreeMap<String, String> {
+    properties.all().into_iter().filter(|(key, _)| !is_secret(key)).collect()
+}
+
+/// 伺服器啟動時記下正在用的值，不含密碼。
+pub fn remember(folder: &Folder, config: &Config) -> io::Result<()> {
+    let properties = Properties::parse(&fs::read(file(folder, config))?);
+    crate::folder::write_json(&folder.path().join("running.json"), &plain(&properties))
+}
+
+pub fn view(folder: &Folder, config: &Config) -> io::Result<View> {
+    let bytes = fs::read(file(folder, config))?;
+    let properties = Properties::parse(&bytes);
+    let groups = table(&config.version);
+    let known = |key: &str| key == "level-name" || groups.iter().any(|group| group.fields.iter().any(|field| field.key == key));
+    let all = properties.all();
+    let running = crate::folder::read_json(&folder.path().join("running.json")).ok().flatten().unwrap_or_default();
+    Ok(View {
+        secrets: all.iter().filter(|(key, value)| is_secret(key) && !value.is_empty()).map(|(key, _)| key.clone()).collect(),
+        others: all.keys().filter(|key| !known(key)).cloned().collect(),
+        values: plain(&properties),
+        groups,
+        stamp: stamp(&bytes),
+        running,
+    })
+}
+
+/// 沒有存檔的原因。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Refused {
+    /// 檔案在外面被改過。
+    Changed,
+    /// 這幾欄要改；鍵是欄位。
+    Fields { fields: BTreeMap<String, String> },
+    Failed { message: String },
+}
+
+fn check(field: Option<&Field>, value: &str) -> Result<(), String> {
+    if value.chars().count() > LONGEST {
+        return Err("太長了".into());
+    }
+    let Some(field) = field else { return Ok(()) };
+    match field.kind {
+        Kind::Bool if !["true", "false"].contains(&value) => Err("只能是 true 或 false".into()),
+        Kind::Number => match value.trim().parse::<i64>() {
+            Err(_) => Err("請填整數".into()),
+            Ok(number) if field.min.is_some_and(|min| number < min) => Err(format!("最小是 {}", field.min.unwrap_or_default())),
+            Ok(number) if field.max.is_some_and(|max| number > max) => Err(format!("最大是 {}", field.max.unwrap_or_default())),
+            Ok(_) => Ok(()),
+        },
+        Kind::Choice if !field.open && !field.choices.iter().any(|choice| choice.value == value) => Err("不在可以選的項目裡".into()),
+        _ => Ok(()),
+    }
+}
+
+/// 只寫入有改變的欄位。`stamp` 是 [`view`] 給的；`None` 是使用者決定不管外面的修改。
+pub fn save(
+    servers: &Servers, folder: &Folder, config: &Config, changes: &BTreeMap<String, String>, seen: Option<&str>,
+) -> Result<(), Refused> {
+    let failed = |e: io::Error| Refused::Failed { message: format!("沒有存檔（{e}）。") };
+    let path = file(folder, config);
+    let bytes = fs::read(&path).map_err(failed)?;
+    if seen.is_some_and(|seen| seen != stamp(&bytes)) {
+        return Err(Refused::Changed);
+    }
+    let mut properties = Properties::parse(&bytes);
+    let mut wrong = BTreeMap::new();
+    for (key, value) in changes {
+        // 切換世界有自己的做法，見 `worlds.rs`。
+        let reason = if key == "level-name" || key.trim().is_empty() { Err("不能在這裡改".into()) } else { check(find(key), value) };
+        if let Err(reason) = reason {
+            wrong.insert(key.clone(), reason);
+        }
+        properties.set(key, value);
+    }
+    ports(servers, folder, &properties, changes, &mut wrong);
+    if !wrong.is_empty() {
+        return Err(Refused::Fields { fields: wrong });
+    }
+    write_file(&path, &properties.to_bytes()).map_err(failed)
+}
+
+/// 同一個伺服器裡正在使用的連接埠不能相同；也不能和別的伺服器相同。
+fn ports(
+    servers: &Servers, folder: &Folder, properties: &Properties, changes: &BTreeMap<String, String>,
+    wrong: &mut BTreeMap<String, String>,
+) {
+    let read = |properties: &Properties, key: &str| properties.get(key).and_then(|text| text.trim().parse::<u16>().ok());
+    let on = |properties: &Properties, key: &str| properties.get(key) == Some("true");
+    let main = read(properties, "server-port");
+    // 查詢用的是 UDP，可以和主要的連接埠相同。
+    if on(properties, "enable-rcon") && main.is_some() && main == read(properties, "rcon.port") {
+        wrong.entry("rcon.port".into()).or_insert("和伺服器的連接埠相同".into());
+    }
+    if !changes.contains_key("server-port") {
+        return;
+    }
+    for other in servers.list().into_iter().filter(|other| other.id != folder.id) {
+        let Ok(config) = other.config() else { continue };
+        let theirs = Properties::parse(&fs::read(file(&other, &config)).unwrap_or_default());
+        if main.is_some() && main == Some(crate::check::port(&theirs)) {
+            wrong.entry("server-port".into()).or_insert(format!("「{}」已經用了這個連接埠", config.name));
+        }
+    }
+}
+
+/// 圖示。畫面已經縮成 64×64 的 PNG，這裡只核對。
+pub fn set_icon(folder: &Folder, config: &Config, png: &[u8]) -> io::Result<()> {
+    let bad = |reason: &str| Err(io::Error::new(io::ErrorKind::InvalidData, reason));
+    // 開頭 8 個位元組是 PNG 的記號，接著是 IHDR，寬和高在第 16、20 個位元組。
+    if png.len() < 33 || !png.starts_with(b"\x89PNG\r\n\x1a\n") || &png[12..16] != b"IHDR" {
+        return bad("不是 PNG");
+    }
+    let number = |at: usize| u32::from_be_bytes([png[at], png[at + 1], png[at + 2], png[at + 3]]);
+    if (number(16), number(20)) != (ICON, ICON) || png.len() > 1 << 20 {
+        return bad("圖示要是 64×64");
+    }
+    write_file(&folder.files(config).join("server-icon.png"), png)
+}
+
+#[cfg(test)]
+mod tests {
+    use anvilkit_component::Home;
+
+    use super::*;
+
+    /// P6-U2 第 3 條：和官方程式產生的逐項相符，沒有少、沒有多，預設值也合法。
+    #[test]
+    fn the_table_matches_the_official_files() {
+        #[derive(Deserialize)]
+        struct Official {
+            all: BTreeMap<String, String>,
+            versions: BTreeMap<String, BTreeMap<String, String>>,
+        }
+        let official: Official = serde_json::from_str(include_str!("../tests/official-properties.json")).unwrap();
+        assert_eq!(official.versions.len(), VERSIONS.len());
+        for known in &VERSIONS {
+            let own = &official.versions[known.version];
+            let mut keys: Vec<&String> = official.all.keys().chain(own.keys()).filter(|key| *key != "level-name").collect();
+            keys.sort();
+            let table = table(known.version);
+            let mut ours: Vec<&String> = table.iter().flat_map(|group| &group.fields).map(|field| &field.key).collect();
+            ours.sort();
+            assert_eq!(ours, keys, "{}", known.version);
+            for (key, value) in official.all.iter().chain(own) {
+                assert_eq!(check(find(key), value), Ok(()), "{} {key}={value}", known.version);
+            }
+        }
+        assert!(TABLE.iter().flat_map(|group| &group.fields).all(|field| !field.name.is_empty()));
+    }
+
+    fn setup() -> (tempfile::TempDir, Servers, Folder, Config) {
+        let dir = tempfile::tempdir().unwrap();
+        let servers = Servers::new(&Home::at(dir.path()));
+        let folder = servers.folder("a").unwrap();
+        let config = Config::new("甲", "1.21.11");
+        folder.save(&config).unwrap();
+        write_file(&file(&folder, &config), "#說明\nmotd=舊的\nserver-port=25565\nrcon.password=秘密abc\nmy-key=1\nlevel-name=world\nenable-rcon=true\nrcon.port=25575\n".as_bytes()).unwrap();
+        (dir, servers, folder, config)
+    }
+
+    fn changes(all: &[(&str, &str)]) -> BTreeMap<String, String> {
+        all.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect()
+    }
+
+    /// 第 1、6、8 條。
+    #[test]
+    fn only_changes_are_written_and_secrets_stay_hidden() {
+        let (_dir, servers, folder, config) = setup();
+        let seen = view(&folder, &config).unwrap();
+        assert_eq!((seen.others.clone(), seen.secrets.clone()), (vec!["my-key".to_owned()], vec!["rcon.password".to_owned()]));
+        assert!(!serde_json::to_string(&seen).unwrap().contains("秘密abc"));
+        remember(&folder, &config).unwrap();
+        assert!(!fs::read_to_string(folder.path().join("running.json")).unwrap().contains("秘密abc"));
+        save(&servers, &folder, &config, &changes(&[("motd", "新的 😀"), ("my-key", "2")]), Some(&seen.stamp)).unwrap();
+        let text = fs::read_to_string(file(&folder, &config)).unwrap();
+        assert_eq!(text, "#說明\nmotd=新的 😀\nserver-port=25565\nrcon.password=秘密abc\nmy-key=2\nlevel-name=world\nenable-rcon=true\nrcon.port=25575\n");
+        // 上面存過之後，原本看到的已經是舊的。
+        assert_eq!(save(&servers, &folder, &config, &changes(&[("motd", "x")]), Some(&seen.stamp)), Err(Refused::Changed));
+        assert_eq!(fs::read_to_string(file(&folder, &config)).unwrap(), text);
+        save(&servers, &folder, &config, &changes(&[("motd", "x")]), None).unwrap();
+        let now = view(&folder, &config).unwrap();
+        assert_eq!((now.values["motd"].as_str(), now.running["motd"].as_str()), ("x", "舊的"));
+    }
+
+    /// 第 5 條。
+    #[test]
+    fn wrong_values_name_the_field() {
+        let (_dir, servers, folder, config) = setup();
+        let other = servers.folder("b").unwrap();
+        other.save(&Config::new("乙", "1.21.11")).unwrap();
+        write_file(&file(&other, &Config::new("乙", "1.21.11")), b"server-port=25570\n").unwrap();
+        let before = fs::read(file(&folder, &config)).unwrap();
+        let refused = |all: &[(&str, &str)]| match save(&servers, &folder, &config, &changes(all), None) {
+            Err(Refused::Fields { fields }) => fields,
+            other => panic!("{other:?}"),
+        };
+        for (key, value) in [
+            ("max-players", "-1"), ("max-players", "x"), ("max-players", ""), ("max-players", "1.5"), ("view-distance", "33"),
+            ("pvp", "yes"), ("difficulty", "5"), ("level-name", "x"), ("server-port", "0"), ("server-port", "25570"),
+            ("rcon.port", "25565"), ("motd", &"長".repeat(10_001)),
+        ] {
+            assert_eq!(refused(&[(key, value)]).keys().collect::<Vec<_>>(), [key], "{key}={value}");
+        }
+        assert_eq!(refused(&[("max-players", "x"), ("pvp", "x")]).len(), 2);
+        assert_eq!(fs::read(file(&folder, &config)).unwrap(), before);
+        save(&servers, &folder, &config, &changes(&[("level-type", "mymod:strange"), ("max-players", "30")]), None).unwrap();
+    }
+
+    #[test]
+    fn icons_are_checked() {
+        let (_dir, _, folder, config) = setup();
+        let make = |width: u32, height: u32| {
+            let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            png.extend(width.to_be_bytes());
+            png.extend(height.to_be_bytes());
+            png.extend([0; 20]);
+            png
+        };
+        set_icon(&folder, &config, &make(64, 64)).unwrap();
+        let before = fs::read(folder.files(&config).join("server-icon.png")).unwrap();
+        for bad in [make(65, 64), make(64, 1), b"\xff\xd8\xff".to_vec(), vec![], [make(64, 64), vec![0; 1 << 20]].concat()] {
+            assert!(set_icon(&folder, &config, &bad).is_err());
+        }
+        assert_eq!(fs::read(folder.files(&config).join("server-icon.png")).unwrap(), before);
+    }
+}

@@ -419,6 +419,12 @@ export interface ServerStatus {
   /** 關閉太久了，可以強制結束。 */
   stuck: boolean;
   players: string[];
+  /** 正在備份，做到百分之幾。 */
+  saving?: number;
+  /** 備份後沒有確認自動存檔已經恢復。 */
+  autosave_off?: boolean;
+  /** 有幾份備份還沒放到雲端。 */
+  not_in_cloud?: number;
 }
 /** `kept` 有保管程序；`lost` 是保管程序不見了、Java 還在；`outside` 是世界正被別的程式使用；`unusable` 是設定讀不懂。 */
 export type ServerCondition = "stopped" | "kept" | "lost" | "outside" | "unusable";
@@ -454,11 +460,11 @@ export type ServerTell =
   | { is: "answer"; id: number; error: string | null };
 /** `run` 是這次執行的編號，重新連線時和 `openServer` 的 `after` 一起送回去。 */
 export type ServerHeard = { run: string } | { told: ServerTell } | "gone";
-export type ServerAsk = { do: "state" | "stop"; id: number } | { do: "command"; id: number; text: string } | { do: "kill"; id: number; sure: boolean };
+export type ServerAsk = { do: "state" | "stop" | "backup" | "cancel_backup"; id: number } | { do: "command"; id: number; text: string } | { do: "kill"; id: number; sure: boolean };
 export type ServerTrouble = "eula" | "java" | "port" | "memory" | "world_used" | "world_broken" | "world_newer" | "unknown";
 export interface ServerEvent {
   time: number;
-  what: "refused" | "started" | "ready" | "stopped" | "failed" | "crashed" | "killed" | "unknown";
+  what: "refused" | "started" | "ready" | "stopped" | "failed" | "crashed" | "killed" | "backed_up" | "backup_failed" | "cloud_failed" | "unknown";
   detail?: string;
   trouble?: ServerTrouble;
 }
@@ -486,6 +492,75 @@ export const serverPlace = (id: string) => invoke<{ lan: string | null; port: nu
 export const renameServer = (id: string, name: string) => invoke<void>("server_rename", { id, name });
 /** 移到資源回收筒；檔案在別的位置時只從清單拿掉。 */
 export const removeServer = (id: string) => invoke<void>("server_remove", { id });
+
+export interface ServerField {
+  key: string;
+  name: string;
+  note?: string;
+  kind: "bool" | "number" | "choice" | "text" | "secret";
+  min?: number;
+  max?: number;
+  choices?: { value: string; label: string }[];
+  /** 清單以外的值也可以。 */
+  open?: boolean;
+  /** 每個世界各自一份。 */
+  world?: boolean;
+  danger?: boolean;
+  port?: boolean;
+}
+export interface ServerSettings {
+  groups: { title: string; fields: ServerField[] }[];
+  /** 密碼不在裡面。 */
+  values: Record<string, string>;
+  /** 已經有設定的密碼。 */
+  secrets: string[];
+  others: string[];
+  /** 存檔時還回去，才知道檔案有沒有在外面被改過。 */
+  stamp: string;
+  /** 執行中的伺服器正在用的值。 */
+  running: Record<string, string>;
+  memory_mb: number;
+  total_mb: number;
+  java: string | null;
+  has_icon: boolean;
+}
+export type SettingsRefusal = { kind: "changed" } | { kind: "fields"; fields: Record<string, string> } | { kind: "failed"; message: string };
+export interface BackupPlan {
+  every: "off" | "hours" | "day" | "week" | "month";
+  /** 每 N 小時、星期幾（0 是星期日）或幾號。 */
+  number: number;
+  at: string;
+  keep: number;
+  folder: string | null;
+  to: "local" | "google" | "cloud_folder";
+  cloud_folder: string | null;
+}
+export interface ServerBackup {
+  file: string; world: string; version: string; time: number; manual: boolean; size: number;
+  local: string | null; cloud: string | null;
+  /** 檔案真的還在本機、在雲端。 */
+  here: boolean; there: boolean;
+}
+export interface ServerBackups { plan: BackupPlan; folder: string; synced: boolean; world: string; saved: ServerBackup[]; previous: string | null }
+export type ServerDoing = ServerStep | { step: "backup" | "restore"; done: number; total: number };
+
+export const serverSettings = (id: string) => invoke<ServerSettings>("server_settings", { id });
+/** 失敗時丟出 `SettingsRefusal`。`stamp` 是 `null` 時不管外面的修改。 */
+export const saveServerSettings = (id: string, changes: Record<string, string>, stamp: string | null) => invoke<void>("server_save_settings", { id, changes, stamp });
+export const configureServer = (id: string, memoryMb: number, java: string | null) => invoke<void>("server_configure", { id, memoryMb, java });
+export const serverIcon = (id: string) => invoke<ArrayBuffer>("server_icon", { id });
+export const serverPicture = (path: string) => invoke<ArrayBuffer>("server_picture", { path });
+export const setServerIcon = (id: string, png: number[]) => invoke<void>("server_set_icon", { id, png });
+export const serverBackups = (id: string) => invoke<ServerBackups>("server_backups", { id });
+/** `bring`：從本機改成雲端時，舊的要不要一起放上去。 */
+export const saveBackupPlan = (id: string, plan: BackupPlan, bring: boolean) => invoke<void>("server_backup_plan", { id, plan, bring });
+/** 下面幾個都要等一段時間，可以用 `cancelServer` 取消；失敗時丟出 `ServerRefusal`。 */
+export const backupServer = (id: string, progress: Channel<ServerDoing>) => invoke<string>("server_backup", { id, progress });
+export const restoreServer = (id: string, file: string, progress: Channel<ServerDoing>) => invoke<void>("server_restore", { id, file, progress });
+export const upgradeServer = (id: string, version: string, progress: Channel<ServerDoing>) => invoke<void>("server_upgrade", { id, version, progress });
+export const goBackServer = (id: string, progress: Channel<ServerDoing>) => invoke<void>("server_go_back", { id, progress });
+/** 可以換成哪些新的版本。會連到 Mojang。 */
+export const newerVersions = (id: string) => invoke<string[]>("server_newer", { id });
 
 /** 遊戲 jar 裡的檔案，例如 `assetUrl("assets/minecraft/textures/item/apple.png")`。沒有時是 404。 */
 export const assetUrl = (path: string, version = "latest") => `http://mcasset.localhost/${encodeURIComponent(version)}/${path}`;

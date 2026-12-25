@@ -68,6 +68,18 @@ impl Default for BackupPlan {
     }
 }
 
+/// 換版本之前的樣子。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Previous {
+    pub version: String,
+    /// 舊的 jar 現在叫什麼，以及原來的名稱。
+    pub jar: String,
+    pub named: String,
+    /// 強制做的那一份備份；還沒有世界時是 `None`。
+    #[serde(default)]
+    pub backup: Option<String>,
+}
+
 /// `server.json`。`None` 是使用預設值。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
@@ -86,6 +98,9 @@ pub struct Config {
     pub memory_mb: u32,
     #[serde(default)]
     pub backup: BackupPlan,
+    /// 換版本之後還沒有成功啟動過；可以回到這一版。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Previous>,
     /// 不認得的欄位照樣留著。
     #[serde(flatten)]
     pub other: Map<String, Value>,
@@ -103,6 +118,7 @@ impl Config {
             java: None,
             memory_mb: 2048,
             backup: BackupPlan::default(),
+            previous: None,
             other: Map::new(),
         }
     }

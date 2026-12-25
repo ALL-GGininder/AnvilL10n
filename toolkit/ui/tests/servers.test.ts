@@ -3,7 +3,7 @@
 // 背景程序由假的後端扮演；真的程序在 crates/server 的測試裡。
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { ServerCard, ServerEvent, ServerHeard, ServerProblem, ServerStatus } from "../src/api";
+import type { BackupPlan, ServerBackup, ServerCard, ServerEvent, ServerField, ServerHeard, ServerProblem, ServerStatus } from "../src/api";
 import { tabs } from "../src/kit";
 import { servers } from "../src/tools/servers";
 import { askBeforeClosing } from "../src/tools/servers/closing";
@@ -12,6 +12,7 @@ import { problemText } from "../src/tools/servers/words";
 interface Fake { card: ServerCard; problems: ServerProblem[]; events: ServerEvent[]; last: string }
 let world: {
   servers: Map<string, Fake>; lan: string | null; calls: { name: string; args: any }[];
+  values: Record<string, string>; running: Record<string, string>; plan: BackupPlan; saved: ServerBackup[];
   answers: Record<string, (args: any) => unknown>; out: { send(heard: ServerHeard): void; run: string; after: number }[];
 };
 const called = (name: string) => world.calls.filter((call) => call.name === name);
@@ -39,12 +40,31 @@ const COMMANDS: Record<string, (args: any) => unknown> = {
   server_events: ({ id }) => { const { events, last } = world.servers.get(id)!; return { events, last }; },
   server_place: () => ({ lan: world.lan, port: 25570, files: "D:\\伺服器" }),
   server_remove: ({ id }) => { world.servers.delete(id); },
+  server_settings: () => ({
+    groups: [{ title: "玩法", fields: FIELDS }], values: { ...world.values }, secrets: ["rcon.password"], others: ["my-key"], stamp: "s1",
+    running: world.running, memory_mb: 4096, total_mb: 16384, java: null, has_icon: false,
+  }),
+  server_save_settings: ({ changes }) => { Object.assign(world.values, changes); },
+  server_icon: () => new ArrayBuffer(0),
+  server_backups: () => ({ plan: world.plan, folder: "D:\\備份", synced: false, world: "world", saved: world.saved, previous: null }),
+  server_backup_plan: ({ plan }) => { world.plan = plan; },
+  server_newer: () => ["26.4.1", "26.4"],
 };
+const FIELDS: ServerField[] = [
+  { key: "online-mode", name: "檢查是不是正版帳號", kind: "bool", danger: true },
+  { key: "max-players", name: "最多幾位玩家", kind: "number", min: 0 },
+  { key: "difficulty", name: "難度", kind: "choice", choices: [{ value: "easy", label: "簡單" }, { value: "hard", label: "困難" }] },
+  { key: "rcon.password", name: "RCON 的密碼", kind: "secret" },
+];
 
 beforeEach(() => {
   localStorage.clear();
   document.body.replaceChildren();
-  world = { servers: new Map(), lan: "192.168.0.7", calls: [], answers: {}, out: [] };
+  world = {
+    servers: new Map(), lan: "192.168.0.7", calls: [], answers: {}, out: [], running: {}, saved: [],
+    values: { "online-mode": "true", "max-players": "20", difficulty: "easy", "my-key": "1" },
+    plan: { every: "day", number: 1, at: "04:00", keep: 10, folder: null, to: "local", cloud_folder: null },
+  };
   mockIPC((name, args) => {
     world.calls.push({ name, args });
     return (world.answers[name] ?? COMMANDS[name] ?? (() => null))(args);
@@ -314,4 +334,156 @@ test("關閉視窗前：第一次說明，可以留下、停止再關，或讓�
   expect(leave).toHaveBeenCalledTimes(2);
   // 說明過就不再問。
   expect(await askBeforeClosing(leave, stay)).toBe(false);
+});
+
+const box = (label: string) => [...document.querySelectorAll("label")].find((node) => node.textContent === label)!.querySelector("input")!;
+const fill = async (label: string, value: string) => {
+  const input = [...document.querySelectorAll(".kit-field")].find((node) => node.textContent?.startsWith(label))!.querySelector("input")!;
+  input.value = value;
+  input.dispatchEvent(new Event("input"));
+  input.dispatchEvent(new Event("change"));
+  await settle();
+  return input;
+};
+
+test("設定：只送出改過的，密碼不顯示，危險的先問", async () => {
+  add("a");
+  await open();
+  await enter("a");
+  await press("設定");
+  expect(shown()).toContain("其他欄位");
+  expect(button("存檔")!.disabled).toBe(true);
+  const secret = [...document.querySelectorAll<HTMLInputElement>("input")].find((input) => input.type === "password")!;
+  expect([secret.value, secret.placeholder]).toEqual(["", "已經設定，不顯示。輸入新的才會改"]);
+
+  box("檢查是不是正版帳號").click();
+  await settle();
+  expect(shown()).toContain("冒用別人的名稱");
+  await press("取消");
+  expect(box("檢查是不是正版帳號").checked).toBe(true);
+  expect(button("存檔")!.disabled).toBe(true);
+  box("檢查是不是正版帳號").click();
+  await settle();
+  await press("關閉驗證");
+  await fill("最多幾位玩家", "30");
+  await press("存檔");
+  expect(called("server_save_settings").at(-1)!.args).toEqual({ id: "a", changes: { "online-mode": "false", "max-players": "30" }, stamp: "s1" });
+  expect(button("存檔")!.disabled).toBe(true);
+  // 改回原來的值就不算改過。
+  await fill("最多幾位玩家", "31");
+  await fill("最多幾位玩家", "30");
+  expect(button("存檔")!.disabled).toBe(true);
+});
+
+test("設定：說得出是哪一欄；檔案在外面被改過時先問", async () => {
+  add("a");
+  world.answers.server_save_settings = () => Promise.reject({ kind: "fields", fields: { "max-players": "最小是 0" } });
+  await open();
+  await enter("a");
+  await press("設定");
+  const input = await fill("最多幾位玩家", "-1");
+  await press("存檔");
+  expect(shown()).toContain("最多幾位玩家：最小是 0");
+  expect(input.getAttribute("aria-invalid")).toBe("true");
+  world.answers.server_save_settings = ({ stamp }) => (stamp === null ? undefined : Promise.reject({ kind: "changed" }));
+  await press("存檔");
+  expect(shown()).toContain("在外面被改過");
+  await press("寫入我改的");
+  expect(called("server_save_settings").at(-1)!.args.stamp).toBeNull();
+});
+
+test("設定：沒有存就離開時先問", async () => {
+  add("a");
+  await open();
+  await enter("a");
+  await press("設定");
+  await fill("最多幾位玩家", "5");
+  await press("總覽");
+  expect(shown()).toContain("設定還沒存檔");
+  await press("取消");
+  expect(button("存檔")!.disabled).toBe(false);
+  await press("返回");
+  await press("放棄修改");
+  expect(shown()).toContain("你的伺服器");
+  expect(called("server_save_settings")).toHaveLength(0);
+});
+
+test("設定：執行中標示要重新啟動才生效", async () => {
+  add("a", { condition: "kept", status: RUNNING });
+  world.running = { ...world.values, "max-players": "10" };
+  await open();
+  await enter("a");
+  await press("設定");
+  expect(shown()).toContain("目前用的是「10」，重新啟動後才會換成新的");
+});
+
+const copy = (more: Partial<ServerBackup> = {}): ServerBackup =>
+  ({ file: "world-1.zip", world: "world", version: "1.21.11", time: 1_798_000_000, manual: false, size: 5e6, local: "D:\\備份\\a.zip", cloud: null, here: true, there: false, ...more });
+
+test("備份：預設在本機；改成雲端時問舊的要不要一起放上去", async () => {
+  add("a");
+  world.saved = [copy()];
+  world.answers.pick_path = () => "G:\\我的雲端硬碟";
+  await open();
+  await enter("a");
+  await press("備份");
+  expect(shown()).toContain("放在 D:\\備份");
+  const place = [...document.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent === "本機")!;
+  const cloud = async () => {
+    place.click();
+    await settle();
+    [...document.querySelectorAll<HTMLElement>("[role=option]")].find((node) => node.textContent?.includes("雲端硬碟"))!.click();
+    await settle();
+  };
+  await cloud();
+  expect(shown()).toContain("舊的備份要一起放上去嗎");
+  expect(called("server_backup_plan")).toHaveLength(0);
+  await press("不要，留在本機");
+  expect(called("server_backup_plan").at(-1)!.args).toMatchObject({ bring: false, plan: { to: "cloud_folder", cloud_folder: "G:\\我的雲端硬碟" } });
+  // 不知道有沒有上傳完，所以不能說「已上傳」。
+  expect(shown()).toContain("不知道那個軟體上傳完了沒有");
+  expect(shown()).not.toContain("已上傳");
+});
+
+test("備份：清單標示位置；還原要先停止、先確認", async () => {
+  const { card } = add("a", { condition: "kept", status: RUNNING });
+  world.saved = [copy({ file: "1", there: true, cloud: "G:\\1" }), copy({ file: "2", here: false, there: true, cloud: "G:\\2" }), copy({ file: "3", here: false })];
+  await open();
+  await enter("a");
+  await status({});
+  await press("備份");
+  for (const where of ["在兩邊", "在雲端", "在檔案不見了"]) expect(shown()).toContain(where);
+  expect([...document.querySelectorAll<HTMLButtonElement>("button")].filter((node) => node.textContent === "還原").every((node) => node.disabled)).toBe(true);
+  await press("馬上備份");
+  expect(called("server_ask").at(-1)!.args.ask.do).toBe("backup");
+  await status({ saving: 40 });
+  expect(shown()).toContain("正在備份，40%");
+  await status({ autosave_off: true, not_in_cloud: 2 });
+  expect(shown()).toContain("沒有收到自動存檔已經恢復的確認");
+  expect(shown()).toContain("有 2 份還沒放到雲端");
+
+  card.condition = "stopped";
+  card.status = null;
+  await told("gone");
+  const restores = [...document.querySelectorAll<HTMLButtonElement>("button")].filter((node) => node.textContent === "還原");
+  expect(restores.map((node) => node.disabled)).toEqual([false, false, true]);
+  await press("還原");
+  expect(shown()).toContain("現在的世界不會刪掉");
+  expect(called("server_restore")).toHaveLength(0);
+  await press("還原");
+  expect(called("server_restore")[0].args).toMatchObject({ id: "a", file: "1" });
+});
+
+test("換遊戲版本：說明回不去，確認之後才做", async () => {
+  add("a");
+  await open();
+  await enter("a");
+  await press("備份");
+  await press("換成新的版本");
+  expect(shown()).toContain("世界升級之後不能再用舊版開啟");
+  expect(called("server_upgrade")).toHaveLength(0);
+  world.answers.server_upgrade = () => Promise.reject({ kind: "failed", message: "備份沒有成功，所以沒有換版本（x）。" });
+  await press("備份並更換");
+  expect(called("server_upgrade")[0].args).toMatchObject({ id: "a", version: "26.4.1" });
+  expect(shown()).toContain("備份沒有成功，所以沒有換版本");
 });

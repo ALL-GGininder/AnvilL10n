@@ -65,8 +65,8 @@ export function live(id: string): Live {
     }
     const { told } = heard;
     if (told.is === "state") {
-      const { state, since, stuck, players } = told;
-      status = { state, since, stuck, players };
+      const { is: _, ...next } = told;
+      status = next;
       changed.forEach((listener) => listener());
     } else if (told.is === "lines") {
       const added = told.lines.filter((line) => line.number > after);

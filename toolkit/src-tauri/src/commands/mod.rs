@@ -1,12 +1,14 @@
 //! 介面呼叫的 command。只包裝 `anvilkit-core` 等 crate，不寫指令語法。
 //!
-//! `items.rs` 由 T2 負責，`entities.rs`（村民商人與生怪磚）由 T4 負責，`map.rs`（地圖翻譯、設定、連接 Agent）由 J1 負責，`library.rs` 是存檔（P4-U1），`agent.rs` 是在這裡叫 Claude Code 翻譯（P4-U3），`server.rs` 是伺服器管理（P6，做完之前用 feature `servers` 關著）。新增後要登記到 `gui.rs`。
+//! `items.rs` 由 T2 負責，`entities.rs`（村民商人與生怪磚）由 T4 負責，`map.rs`（地圖翻譯、設定、連接 Agent）由 J1 負責，`library.rs` 是存檔（P4-U1），`agent.rs` 是在這裡叫 Claude Code 翻譯（P4-U3），`server.rs`、`hosting.rs` 是伺服器管理（P6，做完之前用 feature `servers` 關著）。新增後要登記到 `gui.rs`。
 
 pub mod agent;
 pub mod entities;
 pub mod items;
 pub mod library;
 pub mod map;
+#[cfg(feature = "servers")]
+pub mod hosting;
 #[cfg(feature = "servers")]
 pub mod server;
 

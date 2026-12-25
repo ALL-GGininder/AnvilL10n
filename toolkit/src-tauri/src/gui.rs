@@ -141,6 +141,32 @@ pub fn run() -> Result<(), String> {
             commands::server::server_rename,
             #[cfg(feature = "servers")]
             commands::server::server_remove,
+            #[cfg(feature = "servers")]
+            commands::hosting::server_settings,
+            #[cfg(feature = "servers")]
+            commands::hosting::server_save_settings,
+            #[cfg(feature = "servers")]
+            commands::hosting::server_configure,
+            #[cfg(feature = "servers")]
+            commands::hosting::server_icon,
+            #[cfg(feature = "servers")]
+            commands::hosting::server_picture,
+            #[cfg(feature = "servers")]
+            commands::hosting::server_set_icon,
+            #[cfg(feature = "servers")]
+            commands::hosting::server_backups,
+            #[cfg(feature = "servers")]
+            commands::hosting::server_backup_plan,
+            #[cfg(feature = "servers")]
+            commands::hosting::server_backup,
+            #[cfg(feature = "servers")]
+            commands::hosting::server_restore,
+            #[cfg(feature = "servers")]
+            commands::hosting::server_newer,
+            #[cfg(feature = "servers")]
+            commands::hosting::server_upgrade,
+            #[cfg(feature = "servers")]
+            commands::hosting::server_go_back,
         ])
         .setup(|app| {
             closing::watch();

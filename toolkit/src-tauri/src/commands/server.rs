@@ -33,7 +33,7 @@ use tauri::{AppHandle, Manager, State};
 const START: Duration = Duration::from_secs(30);
 const SOON: Duration = Duration::from_secs(2);
 
-/// 介面目前開著的連線，以及正在建立的伺服器。
+/// 介面目前開著的連線，以及正在做的事（建立、備份、還原、換版本）。
 #[derive(Default)]
 pub struct Desk {
     next: AtomicU32,
@@ -45,21 +45,38 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type Reply<T> = Result<T, String>;
+impl Desk {
+    /// 開始一個可以取消的工作。
+    pub fn begin(&self) -> Result<Cancel, Refusal> {
+        let mut making = lock(&self.making);
+        if making.is_some() {
+            return Err(Refusal::Failed("正在做別的事，請等它完成。".into()));
+        }
+        let cancel = Cancel::default();
+        *making = Some(cancel.clone());
+        Ok(cancel)
+    }
+
+    pub fn end(&self) {
+        lock(&self.making).take();
+    }
+}
+
+pub type Reply<T> = Result<T, String>;
 
 fn folder(home: &Home, id: &str) -> Reply<Folder> {
     let folder = Servers::new(home).folder(id).filter(|folder| folder.path().is_dir());
     folder.ok_or_else(|| "找不到這個伺服器，可能已經被移走。".into())
 }
 
-fn configured(home: &Home, id: &str) -> Reply<(Folder, Config)> {
+pub fn configured(home: &Home, id: &str) -> Reply<(Folder, Config)> {
     let folder = folder(home, id)?;
     let config = folder.config().map_err(|e| e.to_string())?;
     Ok((folder, config))
 }
 
 /// 只有完全停止時才能做的事。
-fn stopped(folder: &Folder) -> Reply<()> {
+pub fn stopped(folder: &Folder) -> Reply<()> {
     match link::presence(folder) {
         Ok(Presence::Stopped) => Ok(()),
         Ok(_) => Err("請先停止伺服器。".into()),
@@ -181,15 +198,7 @@ impl From<CreateError> for Refusal {
 /// 做好才回來，傳回編號。一次只能建立一個。
 #[tauri::command]
 pub async fn server_create(app: AppHandle, wish: NewServer, progress: Channel<Step>) -> Result<String, Refusal> {
-    let cancel = Cancel::default();
-    {
-        let desk = app.state::<Desk>();
-        let mut making = lock(&desk.making);
-        if making.is_some() {
-            return Err(Refusal::Failed("正在建立另一個伺服器，請等它完成。".into()));
-        }
-        *making = Some(cancel.clone());
-    }
+    let cancel = app.state::<Desk>().begin()?;
     let worker = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let NewServer { name, version, memory_mb, folder, backup } = wish;
@@ -197,7 +206,7 @@ pub async fn server_create(app: AppHandle, wish: NewServer, progress: Channel<St
         create::create(&worker.state::<Home>(), &wish, &cancel, &|step| _ = progress.send(step))
     })
     .await;
-    lock(&app.state::<Desk>().making).take();
+    app.state::<Desk>().end();
     match result {
         Ok(made) => made.map(|folder| folder.id).map_err(Refusal::from),
         Err(e) => Err(Refusal::Failed(format!("建立時程式出錯（{e}）。"))),

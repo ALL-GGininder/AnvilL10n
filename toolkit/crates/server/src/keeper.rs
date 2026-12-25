@@ -29,7 +29,7 @@ use crate::process::{Identity, detach};
 use crate::properties::Properties;
 use crate::tray::{Choice, Tray};
 use crate::trouble::{self, Trouble};
-use crate::{jar, java, lang, schedule};
+use crate::{jar, java, lang, schedule, settings, upgrade};
 
 /// 主控台留多少；更早的看伺服器自己的 `logs/`。
 const LINES: usize = 2_000;
@@ -281,6 +281,7 @@ impl Keeper {
             }
         };
         let _ = write_json(&folder.run_file(), &Running { java: identity });
+        let _ = settings::remember(&folder, &config);
         note(&folder, What::Started, &config.version);
 
         // 有上限：伺服器輸出太快時讓它等一下，不會一直占用記憶體。
@@ -493,6 +494,10 @@ impl Keeper {
         if self.state == State::Starting && text.starts_with("Done (") {
             self.become_(State::Running);
             note(&self.folder, What::Ready, "");
+            if self.config.previous.take().is_some() {
+                // 舊的檔案刪不掉也沒關係，只是多占空間。
+                let _ = upgrade::settled(&self.folder);
+            }
             return;
         }
         if self.phrases.is("commands.stop.stopping", text).is_some() && self.state != State::Stopping {
@@ -864,7 +869,7 @@ impl Window {
 }
 
 /// 目前使用的世界。
-fn world(folder: &Folder, config: &Config) -> String {
+pub fn world(folder: &Folder, config: &Config) -> String {
     let text = fs::read(folder.files(config).join("server.properties")).unwrap_or_default();
     let properties = Properties::parse(&text);
     properties.get("level-name").filter(|name| !name.is_empty()).unwrap_or("world").into()

@@ -2,10 +2,12 @@
 import { type ServerCard, checkServer, serverList, startServer } from "../../api";
 import * as kit from "../../kit";
 import { isAway } from "../shared/away";
+import { backupsSection } from "./backups";
 import { consoleSection } from "./console";
 import { failed } from "./desk";
 import { type Live, live as connect } from "./live";
 import { overviewSection } from "./overview";
+import { settingsSection } from "./settings";
 import { CORES, stateOf } from "./words";
 
 /** 多久看一次有沒有在別的地方啟動或停止（毫秒）。 */
@@ -15,6 +17,10 @@ export interface Section {
   node: HTMLElement;
   /** 切到這一頁時呼叫。 */
   shown?(): void;
+  /** 要離開這一頁。傳回 `true` 是還有沒存的東西，問過之後由它決定要不要呼叫 `go`。 */
+  leaving?(go: () => void): boolean;
+  /** 離開這個伺服器時呼叫。 */
+  closed?(): void;
 }
 
 export interface Context {
@@ -33,6 +39,8 @@ export interface Context {
 const SECTIONS: { id: string; title: string; make(context: Context): Section }[] = [
   { id: "overview", title: "總覽", make: overviewSection },
   { id: "console", title: "主控台", make: consoleSection },
+  { id: "settings", title: "設定", make: settingsSection },
+  { id: "backups", title: "備份", make: backupsSection },
 ];
 
 /** 傳回離開時要呼叫的函式。 */
@@ -113,7 +121,7 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
   const main = kit.fill();
   let now = "";
   const links = SECTIONS.map(({ id, title }) => {
-    const node = kit.button(title, () => select(id));
+    const node = kit.button(title, () => { if (id === now || !made.get(now)?.leaving?.(() => select(id))) select(id); });
     return { id, node };
   });
   const select = (id: string) => {
@@ -136,7 +144,7 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
     if (!line.connected) void look();
   });
   panel.replaceChildren(kit.screen({
-    header: kit.row(kit.button("返回", leave), title, kit.text(`${card.core ? CORES[card.core] : ""} ${card.version}`, "muted"), state, kit.spacer(), start, stop),
+    header: kit.row(kit.button("返回", () => { if (!made.get(now)?.leaving?.(leave)) leave(); }), title, kit.text(`${card.core ? CORES[card.core] : ""} ${card.version}`, "muted"), state, kit.spacer(), start, stop),
     left: kit.panel("menu", ...links.map(({ node }) => node)),
     leftWidth: 90,
     main,
@@ -149,6 +157,7 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
     left = true;
     clearInterval(timer);
     line.close();
+    made.forEach((section) => section.closed?.());
   };
   return close;
 }

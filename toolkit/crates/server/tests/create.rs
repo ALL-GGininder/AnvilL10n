@@ -11,6 +11,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 use anvilkit_component::Home;
+use anvilkit_server::backup::{self, BACKUPS_ENV};
 use anvilkit_server::check::{Problem, check};
 use anvilkit_server::create::{CreateError, Step, Wish, accept_eula, adopt, create};
 use anvilkit_server::fetch::Cancel;
@@ -18,6 +19,7 @@ use anvilkit_server::folder::{BackupPlan, Config, Folder, Servers};
 use anvilkit_server::java::{self, JAVA_ENV};
 use anvilkit_server::mojang::{MOJANG_ENV, Needs, Versions};
 use anvilkit_server::properties::Properties;
+use anvilkit_server::upgrade::{go_back, newer, settled, upgrade};
 use sha1::{Digest, Sha1};
 use site::Site;
 
@@ -30,7 +32,10 @@ static SITE: LazyLock<Site> = LazyLock::new(|| {
     // 官方程式產生設定檔時會失敗的 jar：假伺服器看結尾判斷。
     let mut broken = common::jar("1.21.8", LANG);
     broken.extend(b"broken");
+    let next = common::jar("26.1", LANG);
     let versions = [
+        ("26.2", "release", good.clone(), sha1(b"other")),
+        ("26.1", "release", next.clone(), sha1(&next)),
         ("1.21.11", "release", good.clone(), sha1(&good)),
         ("1.21.10", "release", good.clone(), sha1(b"other")),
         ("1.21.9", "release", b"!cut".to_vec(), sha1(b"other")),
@@ -72,10 +77,11 @@ static SITE: LazyLock<Site> = LazyLock::new(|| {
     }
     site.put("/all.json", serde_json::json!({ "windows-x64": all }).to_string().as_bytes());
 
-    // SAFETY: 第一次用到網站時設定，這時測試還沒有讀這兩個環境變數。
+    // SAFETY: 第一次用到網站時設定，這時測試還沒有讀這些環境變數。
     unsafe {
         std::env::set_var(MOJANG_ENV, &site.url);
         std::env::set_var(JAVA_ENV, env!("CARGO_BIN_EXE_fake-server"));
+        std::env::set_var(BACKUPS_ENV, tempfile::tempdir().unwrap().keep());
     }
     site
 });
@@ -127,7 +133,7 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
 #[test]
 fn only_supported_releases_are_offered() {
     LazyLock::force(&SITE);
-    assert_eq!(Versions::fetch().unwrap().supported(), ["1.21.11", "1.21.10", "1.21.9", "1.21.8"]);
+    assert_eq!(Versions::fetch().unwrap().supported(), ["26.2", "26.1", "1.21.11", "1.21.10", "1.21.9", "1.21.8"]);
     assert!(SITE.asked.lock().unwrap().contains(&"/version_manifest_v2.json".into()));
 }
 
@@ -326,4 +332,54 @@ fn snapshot_names(root: &Path) -> Vec<PathBuf> {
     let mut all: Vec<PathBuf> = fs::read_dir(root).unwrap().flatten().map(|entry| entry.path()).collect();
     all.sort();
     all
+}
+
+/// P6-U3 第 10 條：備份沒有成功就不換；不能換成舊的；新版啟動不了時可以用備份回去。
+#[test]
+fn changing_the_version_can_be_undone() {
+    let (_dir, home) = home();
+    let folder = make(&home, &wish("甲", "1.21.11")).unwrap();
+    let config = || folder.config().unwrap();
+    let go = |version: &str| upgrade(&home, &folder, version, &Cancel::default(), &|_| {});
+    let place = files(&folder);
+    let world = place.join("world");
+    fs::create_dir_all(&world).unwrap();
+    fs::write(world.join("level.dat"), common::level(1)).unwrap();
+    fs::write(world.join("內容"), "舊版的世界").unwrap();
+    let list = Versions::fetch().unwrap();
+    assert_eq!(newer(&list, &config()), ["26.2", "26.1"]);
+
+    let before = snapshot(&place);
+    for bad in ["1.21.11", "1.21.10", "26.2", "9.9"] {
+        assert!(go(bad).is_err(), "{bad}");
+        assert_eq!((snapshot(&place), config().version), (before.clone(), "1.21.11".into()), "{bad}");
+    }
+    // 備份做不成。
+    fs::write(world.join("level.dat"), "壞掉").unwrap();
+    assert!(go("26.1").unwrap_err().to_string().contains("備份沒有成功"));
+    assert_eq!(config().version, "1.21.11");
+    assert!(!place.join("server-26.1.jar").exists());
+    fs::write(world.join("level.dat"), common::level(1)).unwrap();
+
+    let old_jar = fs::read(place.join("server.jar")).unwrap();
+    go("26.1").unwrap();
+    assert_eq!(config().version, "26.1");
+    assert_ne!(fs::read(place.join("server.jar")).unwrap(), old_jar);
+    let held = backup::book(&folder).saved;
+    assert!(held.len() == 1 && held[0].hold && held[0].manual);
+    assert!(go("26.2").is_err(), "還沒有成功啟動過，不能再換");
+    // 新版把世界改壞了，換回去。
+    fs::write(world.join("內容"), "新版改過").unwrap();
+    go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
+    assert_eq!((config().version.as_str(), config().previous), ("1.21.11", None));
+    assert_eq!(fs::read(place.join("server.jar")).unwrap(), old_jar);
+    assert_eq!(fs::read_to_string(world.join("內容")).unwrap(), "舊版的世界");
+    assert!(go_back(&folder, &Cancel::default(), &|_, _| {}).is_err());
+
+    // 成功啟動之後就不必再留。
+    go("26.1").unwrap();
+    settled(&folder).unwrap();
+    assert!(!place.join("server-1.21.11.jar").exists() && config().previous.is_none());
+    assert!(backup::book(&folder).saved.iter().all(|saved| saved.manual), "備份還在，只是不必留在本機");
+    assert!(!backup::book(&folder).saved.last().unwrap().hold);
 }
