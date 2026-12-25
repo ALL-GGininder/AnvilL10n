@@ -5,7 +5,7 @@ import re
 from collections.abc import Callable, Iterator
 
 from anvill10n.extract import content, mcfunction, syntax, world
-from anvill10n.extract.jsonfile import JsonError, LineIndex, Node, parse
+from anvill10n.extract.jsonfile import JsonError, LineIndex, Node, parse, parse_lang
 from anvill10n.extract.refgraph import COMPARABLE, PAIR_KINDS
 from anvill10n.textcomp import ComponentError
 from anvill10n.textcomp.markup import PLACEHOLDER, TRANSLATE_KEY
@@ -63,7 +63,7 @@ class Source:
         line = LineIndex(self.text)
         offset = 1 if self.text.startswith("\ufeff") else 0
         try:
-            root = parse(self.text[offset:])
+            root = (parse_lang if self.source_type == "lang" else parse)(self.text[offset:])
         except JsonError as error:
             yield self.failure(line(error.position + offset), "syntax_error")
             return

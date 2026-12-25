@@ -13,7 +13,7 @@ from pathlib import Path
 
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.extract import GRAPH, PAIR_FORMS, Extractor, itemmodel, mcfunction, syntax
-from anvill10n.extract.jsonfile import parse
+from anvill10n.extract.jsonfile import parse, parse_lang
 from anvill10n.extract.refgraph import PAIR_KINDS, swap_site
 from anvill10n.extract.world import get_plain, source_type
 from anvill10n.nbt import NbtError, Tag, from_plain, replace_at, to_plain
@@ -445,7 +445,7 @@ class Patcher:
         沒有譯文的鍵也要寫入原文：地圖如果改掉了原版的鍵，而 zh_tw.json 沒有寫，繁體中文
         玩家看到的會是原版的翻譯，不是地圖的內容。
         """
-        english = parse(self._original(file, found).decode("utf-8").removeprefix("\ufeff"))
+        english = parse_lang(self._original(file, found).decode("utf-8").removeprefix("\ufeff"))
         translated = {}
         for record in found:
             key = record.anchor["key"]
@@ -515,7 +515,7 @@ def _add_missing(text: str, entries: dict[str, str], stored: str) -> str:
     """在原有的 zh_tw.json 最後補上缺少的鍵，其餘內容不變。"""
     offset = 1 if text.startswith("\ufeff") else 0
     try:
-        root = parse(text[offset:])
+        root = parse_lang(text[offset:])
     except ComponentError as error:
         raise FileFailed(f"地圖原有的 zh_tw.json 格式錯誤，不能補上譯文：{stored}（{error}）") from error
     if not isinstance(root.value, dict):

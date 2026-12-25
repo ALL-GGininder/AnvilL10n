@@ -14,7 +14,7 @@ from anvill10n.build import leftovers
 from anvill10n.build.patch import FileFailed, Patcher, batch_of, chinese_beside
 from anvill10n.common.files import write_atomic
 from anvill10n.extract import Extractor, itemmodel, mcfunction, world
-from anvill10n.extract.jsonfile import JsonError, LineIndex, parse
+from anvill10n.extract.jsonfile import JsonError, LineIndex, parse, parse_lang
 from anvill10n.extract.packs import Pack
 from anvill10n.extract.refgraph import PAIR_KINDS
 from anvill10n.nbt import NbtError
@@ -29,6 +29,7 @@ REPORT = "l10n/validate_report.json"
 
 _FUNCTION = re.compile(r"data/[^/]+/functions?/.+\.mcfunction")
 _LANG = re.compile(r"assets/([^/]+)/lang/en_us\.json")
+_IN_LANG = re.compile(r"assets/[^/]+/lang/\w+\.json$")
 
 
 @dataclass(frozen=True)
@@ -167,7 +168,7 @@ class _Checker:
         except (ValueError, RecursionError):
             pass
         try:
-            parse(body)
+            (parse_lang if _IN_LANG.search(file) else parse)(body)
         except JsonError as error:
             yield Issue("json", file, LineIndex(body)(error.position), str(error)), "json"
 
@@ -297,8 +298,8 @@ class _Checker:
                     yield issue
             try:
                 text = self.extractor.read(file).removeprefix("\ufeff")
-                english = parse(text).value
-                chinese = parse(path.read_bytes().decode("utf-8").removeprefix("\ufeff")).value
+                english = parse_lang(text).value
+                chinese = parse_lang(path.read_bytes().decode("utf-8").removeprefix("\ufeff")).value
             except (ComponentError, UnicodeDecodeError, OSError):
                 continue  # 前面已經回報
             line = LineIndex(text)
@@ -309,5 +310,5 @@ class _Checker:
                     yield Issue("missing_key", file, line(node.start), f"zh_tw.json 缺少 {entry}")
                 elif isinstance(chinese[entry].value, str) and chinese[entry].value != node.value:  # 照抄的原文不會更糟
                     for problem in guardrail.format_arguments(node.value, chinese[entry].value):
-                        was_there = entry in (parse(existing[1].removeprefix("\ufeff")).value if existing else {})
+                        was_there = entry in (parse_lang(existing[1].removeprefix("\ufeff")).value if existing else {})
                         yield Issue("arguments", file, line(node.start), f"{entry}：{problem}", was_there)

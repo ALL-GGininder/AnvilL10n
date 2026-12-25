@@ -8,7 +8,7 @@ from pathlib import Path
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.extract import content, itemmodel, mcfunction, players, syntax, world
 from anvill10n.extract.fragments import LISTED, Source, skip_reason
-from anvill10n.extract.jsonfile import Node, parse
+from anvill10n.extract.jsonfile import Node, parse, parse_lang
 from anvill10n.extract.packs import Pack, find_packs
 from anvill10n.extract.players import Players
 from anvill10n.extract.refgraph import PAIR_KINDS, ReferenceGraph, swap_site
@@ -430,7 +430,7 @@ class Extractor:
 
     def _keys(self, file: str | None) -> set[str]:
         try:
-            root = parse(self.read(file).removeprefix("\ufeff")) if file else None
+            root = parse_lang(self.read(file).removeprefix("\ufeff")) if file else None
         except (ComponentError, UnicodeDecodeError, FileNotFoundError):
             return set()
         return set(root.value) if root and isinstance(root.value, dict) else set()

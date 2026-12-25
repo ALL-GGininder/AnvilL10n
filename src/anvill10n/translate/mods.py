@@ -24,7 +24,7 @@ from anvill10n.profiles import RELEASES, Release
 from anvill10n.textcomp.markup import plain_markup
 from anvill10n.translate import glossary, guardrail
 from anvill10n.translate.glossary import GLOSSARY, OfficialTerms
-from anvill10n.translate.names import NOT_CHOSEN, SAME_ENGLISH, TERM_SKIPPED
+from anvill10n.translate.names import NOT_CHOSEN, SAME_ENGLISH, TERM_SKIPPED, is_kept
 from anvill10n.translate.progress import Progress
 from anvill10n.translate.state import STATE
 from anvill10n.translate.terms import FIRST, LATER, common_terms
@@ -158,10 +158,13 @@ def _describe(mods: Iterable[Mod], texts: Iterable[Text], chosen: Collection[str
 
 
 def load_mods(workspace: Path) -> dict:
-    """mods.json：include_same、讀取時每個檔案的大小與時間，以及 mods 清單。"""
+    """mods.json：include_same、讀取時每個檔案的大小與時間、mods 清單，以及移除時有勾選的模組（away）。"""
     try:
         content = json.loads(read_shared(workspace / MODS))
-        return {"include_same": bool(content["include_same"]), "stamps": dict(content["stamps"]), "mods": list(content["mods"])}
+        return {
+            "include_same": bool(content["include_same"]), "stamps": dict(content["stamps"]), "mods": list(content["mods"]),
+            "away": list(content.get("away", [])),
+        }  # fmt: skip
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise records.damaged(MODS, error) from error
 
@@ -276,6 +279,7 @@ class ModProject(Progress):
         self.include_same: bool = content["include_same"]
         self.stamps: dict = content["stamps"]
         self.mods: list[dict] = content["mods"]
+        self.away: list[str] = content["away"]
 
     def choose(
         self, official: OfficialTerms | None, ids: Collection[str] | None = None, top: int | None = None,
@@ -410,7 +414,9 @@ class ModProject(Progress):
             records.STRINGS: records.lines(self.found),
             GLOSSARY: glossary.file_of(self.terms.values()),
             STATE: self.state.file(),
-            MODS: records.json_file({"include_same": self.include_same, "stamps": self.stamps, "mods": self.mods}),
+            MODS: records.json_file({
+                "include_same": self.include_same, "stamps": self.stamps, "mods": self.mods, "away": self.away,
+            }),
             records.REVISION: str(self.revision + 1).encode(),
         }
         switch(self.workspace, files | more)
@@ -427,7 +433,7 @@ class ModProject(Progress):
         texts, warnings = survey(found.mods, done)
         old = {record.uid: record for record in self.found if record.kind in MOD_KINDS}
         gone = {record.uid: record for record in _removed(self.workspace)}
-        chosen = {mod["id"] for mod in self.mods if mod["chosen"]}
+        chosen = {mod["id"] for mod in self.mods if mod["chosen"]} | set(self.away)
         states = {text.uid: text.state for text in texts}
         result = dict.fromkeys(("added", "changed", "removed", "restored", "provided", "dropped"), 0)
         is_stale = False
@@ -444,7 +450,7 @@ class ModProject(Progress):
             if (prior := before or back) is not None:
                 kind = _carry(prior, record)
                 result["changed"] += kind == "changed"
-                if back is not None and kind == "same":
+                if record.status == records.TRANSLATED and (back is not None or kind == "recovered"):
                     returned.add(record.uid)
                 if kind != "same":
                     self.state.forget(record.uid)
@@ -454,10 +460,11 @@ class ModProject(Progress):
             if states.get(uid) in (MISSING, SAME):
                 continue
             self.state.forget(uid)
+            if record.status == records.TRANSLATED or is_kept(record) or "past" in record.anchor:
+                gone[uid] = record
             if record.status != records.TRANSLATED:
                 result["dropped"] += 1
                 continue
-            gone[uid] = record
             result["provided" if states.get(uid) in (OWN, COMMUNITY) else "removed"] += 1
 
         self.found = [*(record for record in self.found if record.kind == TERM), *kept]
@@ -466,6 +473,7 @@ class ModProject(Progress):
             self.state.restores += 1
         self.stamps = stamps(found.files)
         self.mods = _describe(found.mods, texts, chosen)
+        self.away = sorted(chosen - {mod["id"] for mod in self.mods})
         self._apply_choice()
         self._agree(returned)
         result["restored"] = len(returned)
@@ -490,13 +498,28 @@ def _term(source: str, count: int, example: str) -> Record:
 
 
 def _carry(prior: Record, record: Record) -> str:
-    """把之前的決定搬到新的紀錄。回傳 same（英文沒變）、changed（譯文要重翻）或 new。"""
+    """把之前的決定搬到新的紀錄。
+
+    回傳 same（英文沒變）、changed（譯文要重翻）、recovered（英文改回來了，用之前的譯文）或 new。
+    """
     before, now = prior.raw_text_joined, record.raw_text_joined
+    past = prior.anchor.get("past")
     if before.strip() != now.strip():
-        if prior.status != records.TRANSLATED:
-            return "new"
-        record.anchor["note"] = f"英文改過了，之前的譯文是：{prior.translation}"
-        return "changed"
+        is_done = prior.status == records.TRANSLATED
+        latest = {
+            "english": before, "translation": prior.translation, "by": prior.by, "confirmed": prior.confirmed,
+        } if is_done else past  # fmt: skip
+        if latest:
+            record.anchor["past"] = latest
+        if past and past["english"].strip() == now.strip():
+            record.status, record.by, record.confirmed = records.TRANSLATED, past["by"], past["confirmed"]
+            record.translation, record.reason = guardrail.normalize(record.markup, past["translation"]), None
+            return "recovered"
+        if latest:
+            record.anchor["note"] = f"英文改過了，之前的譯文是：{latest['translation']}"
+        return "changed" if is_done else "new"
+    if past:
+        record.anchor["past"] = past
     record.separate, record.confirmed, record.by = prior.separate, prior.confirmed, prior.by
     if prior.anchor.get("counted"):
         record.anchor["counted"] = True

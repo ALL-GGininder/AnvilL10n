@@ -9,13 +9,15 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from anvill10n.common.errors import WorkspaceError
-from anvill10n.common.files import long_path, remove_tree, rename, temporary_folder
+from anvill10n.common.files import long_path, read_shared, remove_tree, rename, temporary_folder, write_atomic
 from anvill10n.profiles import PROFILES
-from anvill10n.workspace.layout import BUILT, EXPORTING, MANIFEST, is_usable, locate
+from anvill10n.workspace.layout import BUILT, EXPORTED, EXPORTING, MANIFEST, is_usable, locate
 from anvill10n.workspace.locks import build_lock
 from anvill10n.workspace.manifest import read_manifest
 from anvill10n.workspace.products import damaged, verify_original
 from anvill10n.workspace.sources import CHUNK, sha256_file
+
+MAX_REMEMBERED = 100  # 記得最近匯出的幾個資源包
 
 
 def export(
@@ -24,7 +26,8 @@ def export(
 ) -> Path:  # fmt: skip
     """把成品組成原本的形式（資料夾或 zip）。原圖或成品被改過時不匯出。
 
-    不會覆蓋已存在的東西；replace 為真時（使用者已經同意）可以取代 zip 檔，新的做好才換上。
+    不會覆蓋已存在的東西；replace 為真時（使用者已經同意）可以取代 zip 檔，新的做好才換上。旁邊的資源包
+    是之前匯出的時候也一起換。
     cancelled 變成真時停止，並清掉做到一半的檔案。
     """
     manifest = read_manifest(workspace)
@@ -38,6 +41,8 @@ def export(
     for folder in out.resolve().parents:  # 工作區裡的檔案由程式管理，不能夾帶別的東西
         if (folder / MANIFEST).is_file() and out.resolve().relative_to(folder).parts[0].casefold() != "out":
             raise WorkspaceError(f"不能匯出到工作區裡面，請換一個位置：{out}")
+        if (folder / "level.dat").is_file():
+            raise WorkspaceError(f"不能匯出到世界存檔的資料夾裡面，請換一個位置：{out}")
     parent = long_path(out.parent)
     with build_lock(workspace, wait):
         verify_original(workspace)
@@ -55,23 +60,39 @@ def export(
                 writer.write_zip(result, manifest["files"], source["comment"], writer.added_to_map())
             else:
                 writer.write_folder(result, manifest["files"], writer.added_to_map())
-            packs = []
+            packs, ours = [], _exported(workspace)
             for pack in manifest["packs"]:
                 made, target = building / pack["name"], parent / pack["name"]
                 if target.name.casefold() == out.name.casefold():  # 和地圖同名，放不進同一個資料夾
                     target = target.with_name(f"{target.stem}-資源包{target.suffix}")
                 writer.write_pack(made, pack)
-                if not target.exists():
-                    packs.append((made, target))
-                elif not (made.is_file() and target.is_file() and sha256_file(made) == sha256_file(target)):  # 相同的就留著
+                digest = sha256_file(made) if made.is_file() else None
+                there = sha256_file(target) if target.is_file() else None
+                if digest is not None and digest == there:
+                    continue  # 相同的就留著
+                if target.exists() and not (replace and digest and there in ours):
                     raise WorkspaceError(f"匯出位置已經有東西，請先移走或換一個位置：{out.parent / target.name}")
+                packs.append((made, target, digest if writer.is_changed(pack) else None))
+            if new := [digest for *_, digest in packs if digest]:
+                write_atomic(workspace / EXPORTED, json.dumps([*ours, *new][-MAX_REMEMBERED:]).encode())
             rename(result, parent / out.name, replace=replace)
-            for made, target in packs:
-                rename(made, target)
+            for made, target, _ in packs:
+                rename(made, target, replace=target.is_file())
         finally:
             remove_tree(building)
             (workspace / EXPORTING).unlink(missing_ok=True)
     return out
+
+
+def _exported(workspace: Path) -> list[str]:
+    """之前匯出過的資源包的 SHA-256；只有這些可以取代，才不會蓋掉使用者自己的檔案。
+
+    沒有譯文的和原本的資源包相同，不記，免得取代掉使用者唯一的一份。
+    """
+    try:
+        return [digest for digest in json.loads(read_shared(workspace / EXPORTED)) if isinstance(digest, str)]
+    except (OSError, ValueError, TypeError):
+        return []
 
 
 def export_world(workspace: Path, out: Path, *, original: bool = False) -> None:
@@ -95,7 +116,7 @@ def _write_world(workspace: Path, manifest: dict, out: Path, resource_pack: str,
             {**record, "name": record["name"].removeprefix(root)}
             for record in [*manifest["files"], *writer.added_to_map()]
             if record["name"].startswith(root) and record["name"] != root
-            and record["name"].removeprefix(root) != resource_pack
+            and record["name"].removeprefix(root).lower() != resource_pack
         ]  # fmt: skip
         usable = [record for record in records if all(map(is_usable, record["name"].rstrip("/").split("/")))]
         writer.write_folder(building / "world", usable, [])
@@ -141,6 +162,14 @@ class _Exporter:
         paths = (path for path in (self.built / folder).rglob("*") if path.is_file())
         stored = (path.relative_to(self.built).as_posix() for path in paths)
         return sorted(path for path in stored if path.casefold() not in self.known)
+
+    def is_changed(self, pack: dict) -> bool:
+        """成品有沒有改到這個資源包。"""
+        folder = f"{pack['path'].casefold()}/"
+        return self.built is not None and any(
+            path.relative_to(self.built).as_posix().casefold().startswith(folder)
+            for path in self.built.rglob("*") if path.is_file()
+        )  # fmt: skip
 
     def write_folder(self, out: Path, records: list[dict], added: list[dict]) -> None:
         out.mkdir()

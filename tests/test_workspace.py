@@ -504,3 +504,54 @@ def test_exporting_again_next_to_the_same_resource_pack(tmp_path, workspaces):
     with pytest.raises(WorkspaceError, match="extra.zip"):
         export(path, target, replace=True)
     assert target.read_bytes() == b"old" and (tmp_path / "out/extra.zip").read_bytes() == b"other"
+
+
+def test_exporting_again_after_changing_the_resource_pack(tmp_path, workspaces):
+    """改過資源包的譯文再匯出：之前匯出的可以換掉，原本的和使用者自己的不能。"""
+    source = zip_folder(build("snbt_1_21_8", tmp_path / "source"), tmp_path / "map.zip")
+    pack, name = tmp_path / "extra.zip", "assets/a/lang/zh_tw.json"
+    with zipfile.ZipFile(pack, "w") as file:
+        file.writestr("pack.mcmeta", '{"pack": {"pack_format": 64, "description": ""}}')
+    original = pack.read_bytes()
+    path = scan(source, workspaces, "demo", [pack]).path
+    target, made = tmp_path / "out/map.zip", tmp_path / "out/extra.zip"
+    for text in ("{}", '{"a": "1"}', '{"a": "2"}'):
+        put_product(path, {"map/extra.txt": b"x", f"packs/extra.zip/{name}": text.encode()})
+        export(path, target, replace=True)
+        with zipfile.ZipFile(made) as file:
+            assert file.read(name).decode() == text
+    put_product(path, {"map/extra.txt": b"x", f"packs/extra.zip/{name}": b"{}"})
+    with pytest.raises(WorkspaceError, match="extra.zip"):  # 沒有同意取代
+        target.unlink()
+        export(path, target)
+    made.write_bytes(original)
+    with pytest.raises(WorkspaceError, match="extra.zip"):
+        export(path, target, replace=True)
+    assert made.read_bytes() == original
+
+
+def test_an_unchanged_pack_does_not_allow_replacing_the_original(tmp_path, workspaces):
+    source = zip_folder(build("snbt_1_21_8", tmp_path / "source"), tmp_path / "map.zip")
+    pack = tmp_path / "extra.zip"
+    with zipfile.ZipFile(pack, "w") as file:
+        file.writestr("pack.mcmeta", '{"pack": {"pack_format": 64, "description": ""}}')
+    path = scan(source, workspaces, "demo", [pack]).path
+    put_product(path, {"map/extra.txt": b"x"})
+    export(path, tmp_path / "out/map.zip")
+    copy = tmp_path / "own/extra.zip"
+    copy.parent.mkdir()
+    copy.write_bytes((tmp_path / "out/extra.zip").read_bytes())
+    (tmp_path / "own/map.zip").write_bytes(b"old")
+    put_product(path, {"map/extra.txt": b"x", "packs/extra.zip/new.txt": b"x"})
+    with pytest.raises(WorkspaceError, match="extra.zip"):
+        export(path, tmp_path / "own/map.zip", replace=True)
+    assert copy.read_bytes() == (tmp_path / "out/extra.zip").read_bytes()
+
+
+def test_exporting_into_a_world_is_refused(tmp_path, workspaces):
+    world = build("snbt_1_21_8", tmp_path / "source")
+    path = scan(world, workspaces, "demo").path
+    before = sorted(world.rglob("*"))
+    with pytest.raises(WorkspaceError, match="世界存檔的資料夾裡面"):
+        export(path, world / "datapacks/中文版")
+    assert sorted(world.rglob("*")) == before

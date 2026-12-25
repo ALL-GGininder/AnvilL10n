@@ -11,11 +11,12 @@ import tomllib
 import zipfile
 import zlib
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from anvill10n.common.errors import WorkspaceError
+from anvill10n.extract.jsonfile import COMMENT, QUOTED
 from anvill10n.profiles import RELEASES
 from anvill10n.workspace.layout import is_usable
 
@@ -108,7 +109,9 @@ def _sources(paths: Iterable[Path]) -> tuple[list[Path], Path | None]:
             continue
         if not path.is_dir():
             raise WorkspaceError(f"找不到：{path}")
-        candidates = [path, *(path / name for name in ("mods", ".minecraft/mods", "minecraft/mods"))]
+        # 有的啟動器把遊戲本體的 jar 和 mods 放在同一個資料夾，所以先看裡面有沒有 mods
+        candidates = [path / name for name in ("mods", ".minecraft/mods", "minecraft/mods")]
+        candidates.insert(0 if path.name.lower() == "mods" else len(candidates), path)
         folder = next((c for c in candidates if c.is_dir() and _jars_in(c)), None)
         if folder is None:
             raise WorkspaceError(f"這個資料夾裡沒有模組（.jar）：{path}。請選放模組的 mods 資料夾，或整合包的資料夾")
@@ -219,7 +222,8 @@ class _Reader:
         try:
             content = read_json(data)
         except (ValueError, RecursionError) as error:  # 一層包一層的壞檔會超過 Python 的上限
-            self.warnings.add(f"{label} {'是空的' if not data.strip() else f'格式錯誤（{error}）'}，已略過")
+            where = f"第 {error.lineno} 行" if isinstance(error, json.JSONDecodeError) else "巢狀太深"
+            self.warnings.add(f"{label} {'是空的' if not data.strip() else f'格式錯誤（{where}）'}，已略過")
             return None
         if not isinstance(content, dict):
             self.warnings.add(f"{label} 不是語言檔的格式，已略過")
@@ -251,23 +255,23 @@ def _read(archive: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> bytes:
 
 
 def read_json(data: bytes):
-    """遊戲讀得懂的寫法比標準寬：可以有 BOM、註解；作者也常多寫結尾的逗號。"""
-    text = data.decode("utf-8-sig")
+    """遊戲讀得懂的寫法比標準寬：可以有 BOM、註解；作者也常多寫結尾的逗號。
+
+    不是 UTF-8 的位元組換成「�」，和 Java 讀檔時相同，不必因此放棄整個檔案。
+    """
+    text = data.decode("utf-8-sig", "replace")
     try:
         return json.loads(text, strict=False)
     except ValueError:
         return json.loads(_plain_json(text), strict=False)
 
 
-# 沒有結尾的引號與註解一直吃到底，壞檔才不會每個引號都從頭找一次
-_STRING = r'"(?:[^"\\\n]|\\.)*+(?:"|(?=\n)|\Z|\\)'
-_COMMENT = re.compile(rf"{_STRING}|//[^\n]*|/\*.*?(?:\*/|\Z)|#[^\n]*", re.DOTALL)
-_COMMA = re.compile(rf"{_STRING}|,(?=\s*+[}}\]])", re.DOTALL)
+_COMMA = re.compile(rf"{QUOTED}|,(?=\s*+[}}\]])", re.DOTALL)
 
 
 def _plain_json(text: str) -> str:
     """拿掉註解和結尾多餘的逗號；字串裡面的不動。"""
-    for part in (_COMMENT, _COMMA):
+    for part in (COMMENT, _COMMA):
         text = part.sub(lambda match: match[0] if match[0].startswith('"') else " ", text)
     return text
 
@@ -344,17 +348,19 @@ def read_mods(paths: Iterable[Path], notify: Callable[[int, int], None] = lambda
     return Found(mods, _game_version(instance), name, len(jars), files, reader.warnings.all())
 
 
-def _kubejs(reader: _Reader, assets: Path) -> Iterator[Path]:
+def _kubejs_files(assets: Path) -> list[Path]:
+    return [
+        path for path in sorted(assets.glob("*/lang/*.json"))
+        if _LANG.fullmatch(path.relative_to(assets.parent).as_posix()) and path.is_file()
+    ]  # fmt: skip
+
+
+def _kubejs(reader: _Reader, assets: Path) -> list[Path]:
     """整合包自己加的文字。資源包的位置在模組上面，所以蓋過模組的。"""
-    if not assets.is_dir():
-        return []
     texts: dict[str, dict[str, dict[str, str]]] = defaultdict(dict)
-    found = []
-    for path in sorted(assets.glob("*/lang/*.json")):
+    found = _kubejs_files(assets)
+    for path in found:
         match = _LANG.fullmatch(path.relative_to(assets.parent).as_posix())
-        if not match or match[1] in (".", "..") or not path.is_file():
-            continue
-        found.append(path)
         if path.stat().st_size > MAX_LANG:
             reader.warnings.add(f"{KUBEJS} 的 {match[0]} 太大，已略過")
         elif (content := reader.texts(path.read_bytes(), f"{KUBEJS} 的 {match[0]}")) is not None:
@@ -425,8 +431,11 @@ def stamps(files: Iterable[Path]) -> dict[str, list[int]]:
 def is_outdated(paths: Iterable[str], before: dict[str, list[int]]) -> bool:
     """模組增加、更新或移除過。來源整個不見了（例如隨身碟拔掉）不算，讀不到不代表有改變。"""
     try:
-        jars, _ = _sources([Path(path) for path in paths])
+        jars, instance = _sources([Path(path) for path in paths])
+        added = _kubejs_files(instance / KUBEJS / "assets") if instance else []
     except (WorkspaceError, OSError):
         return False
     known = {path for path in before if path.lower().endswith(".jar")}
-    return {str(path) for path in jars} != known or stamps(Path(path) for path in before) != before
+    if {str(path) for path in jars} != known or len(added) != len(before) - len(known):
+        return True
+    return stamps(Path(path) for path in before) != before

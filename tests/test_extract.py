@@ -324,6 +324,36 @@ def test_several_unreadable_texts_on_one_line(world, run):
     ]  # fmt: skip
 
 
+def test_language_files_may_have_comments(world, tmp_path):
+    """遊戲讀語言檔時接受註解，位置要和檔案相同；其他 JSON 照舊。"""
+    folder = tmp_path / "pack"
+    (folder / "assets/quest/lang").mkdir(parents=True)
+    (folder / "pack.mcmeta").write_bytes(META)
+    text = '{ // "x": 說明\n  "a": "Good // Thing", /* 另一\n  種 */ "b": "Two # Things" # 結尾\n}'
+    (folder / "assets/quest/lang/en_us.json").write_bytes(text.encode())
+    path = scan(world, tmp_path / "workspaces", "demo", [folder]).path
+    found = [r for r in extract(path).records if r.file.startswith("@packs/")]
+    assert {r.anchor.get("key"): (r.raw_text_joined, r.line) for r in found if r.kind == "lang"} == {
+        "a": ("Good // Thing", 2), "b": ("Two # Things", 3),
+    }  # fmt: skip
+    assert all(text[slice(*r.span)] == json.dumps(r.raw_text_joined) for r in found if r.kind == "lang")
+    assert not [r for r in found if r.status == records.UNPARSED]
+    with pytest.raises(ComponentError):
+        jsonfile.parse(text)
+    with pytest.raises(ComponentError):
+        jsonfile.parse_lang('{"a": "b", // 少了右邊')
+
+
+def test_a_resource_pack_with_capital_letters(world, tmp_path):
+    """世界裡的資源包寫成 Resources.zip，Windows 上遊戲一樣找得到。"""
+    [pack] = world.glob("resources.zip")
+    before = extract(scan(world, tmp_path / "one", "demo").path).records
+    pack.rename(world / "Resources.zip")
+    after = extract(scan(world, tmp_path / "two", "demo").path).records
+    count = [sum("resources.zip/" in r.file.lower() for r in found) for found in (before, after)]
+    assert count[0] and count[0] == count[1]
+
+
 def test_bad_resource_packs_are_refused(world, tmp_path):
     (tmp_path / "empty").mkdir()
     for pack in (tmp_path / "missing.zip", tmp_path / "empty"):

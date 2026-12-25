@@ -14,7 +14,7 @@ from anvill10n.profiles import RELEASES
 from anvill10n.translate import mods as projects
 from anvill10n.translate.mods import ModProject
 from anvill10n.translate.progress import Progress
-from anvill10n.translate.names import NOT_CHOSEN, SAME_ENGLISH
+from anvill10n.translate.names import NOT_CHOSEN, SAME_ENGLISH, version_of
 from anvill10n.workspace import lock, read_manifest, records
 
 V1_20 = projects.release_named("1.20.1")
@@ -100,18 +100,21 @@ def test_odd_language_files(tmp_path):
         "numbers": '{"item.numbers.a": "Good Thing", "item.numbers.b": 3, "item.numbers.c": ["x"]}',
     }
     bad = {"empty": "", "broken": '{"item.broken.a": "Bad', "listed": "[1]", "latin": texts.encode("utf-16")}
+    good["accent"] = '{"item.accent.a": "Good Caf\xe9"}'.encode("latin-1")  # Java 讀檔時換成 U+FFFD，其他照常
     jars = {name: jar(name, text) for name, text in (good | bad).items()} | {"damaged": b"PK\x03\x04 not a zip"}
     found = read_mods([write(tmp_path / "mods", **jars)])
     assert {mod.id: mod.english for mod in found.mods} == {
         "comments": {"item.comments.a": "Good // Thing", "item.comments.b": "Two, ]"},
         "comma": {"item.comma.a": "Good Thing"},
         "numbers": {"item.numbers.a": "Good Thing"},
+        "accent": {"item.accent.a": "Good Caf\ufffd"},
     }
     said = "\n".join(found.warnings)
     assert "numbers.jar" in said and "2 筆不是文字" in said
     for name in (*bad, "damaged"):
         assert f"{name}.jar" in said, name
     assert len(found.warnings) == 6
+    assert "broken.jar 的 assets/broken/lang/en_us.json 格式錯誤（第 1 行）" in said and "Expecting" not in said
 
 
 def test_explains_when_there_is_nothing_to_read(tmp_path):
@@ -340,6 +343,78 @@ def test_removing_a_mod_and_putting_it_back(tmp_path):
     assert (result["removed"], result["restored"], result["added"]) == (0, 5, 2)
     assert {key: r.translation for key, r in by_key(path).items() if "gearbox" in key} == before
     assert (path / projects.REMOVED).read_bytes() == b""
+
+
+@pytest.mark.parametrize("between", ["nothing", "another", "translated"])
+def test_going_back_to_an_older_mod_keeps_the_translation(tmp_path, between):
+    """更新之後又換回舊版：英文相同，之前的譯文還能用。中間更新過幾次、重翻過都一樣。"""
+    folder, release = tmp_path / "mods", projects.release_named("1.21.8")
+
+    def update(english):
+        write(folder, a=jar("aa", {"item.aa.gear": english, "item.aa.rod": "Tin Rod"}))
+        return ModProject(path).reload(read_mods([folder]), [folder], release, None)
+
+    def translate(text):
+        progress = Progress(path)
+        progress.edit((gear := by_key(path)["item.aa.gear"]).uid, text, version_of(gear))
+
+    write(folder, a=jar("aa", {"item.aa.gear": "Copper Gear", "item.aa.rod": "Tin Rod"}))
+    path = projects.create(read_mods([folder]), [folder], tmp_path / "root", release)
+    ModProject(path).choose(None, every=True)
+    translate("銅齒輪")
+    assert update("Copper Cog")["changed"] == 1
+    if between == "another":
+        update("Copper Wheel")
+    if between == "translated":
+        translate("銅嵌齒輪")
+    else:
+        assert "銅齒輪" in by_key(path)["item.aa.gear"].reason
+    assert update("Copper Gear")["restored"] == 1
+    gear = by_key(path)["item.aa.gear"]
+    assert (gear.status, gear.translation, gear.by, gear.reason) == (records.TRANSLATED, "銅齒輪", "person", None)
+
+
+def test_a_mod_that_comes_back_is_still_chosen(tmp_path):
+    """jar 只下載到一半時重新讀取，也像是移除過一次；勾選和「不翻譯」都要留著。"""
+    folder, release = tmp_path / "mods", projects.release_named("1.21.8")
+    b = jar("bb", {"item.bb.gear": "Copper Gear", "item.bb.name": "Tin Rod"})
+    write(folder, a=jar("aa", {"item.aa.x": "Zinc Rod"}), b=b, c=jar("cc", {"item.cc.x": "Lead Rod"}))
+    path = projects.create(read_mods([folder]), [folder], tmp_path / "root", release)
+    ModProject(path).choose(None, ["aa", "bb"])
+    Progress(path).set_status([by_key(path)["item.bb.name"].uid], "skip")
+    (folder / "b.jar").write_bytes(b[: len(b) // 2])
+    ModProject(path).reload(read_mods([folder]), [folder], release, None)
+    assert "bb" not in {mod["id"] for mod in ModProject(path).mods}
+    ModProject(path).choose(None, ["aa"])
+    (folder / "b.jar").write_bytes(b)
+    ModProject(path).reload(read_mods([folder]), [folder], release, None)
+    assert {mod["id"] for mod in ModProject(path).mods if mod["chosen"]} == {"aa", "bb"}
+    found = by_key(path)
+    assert (found["item.bb.gear"].status, found["item.bb.name"].status) == (records.PENDING, records.SKIP)
+    assert found["item.bb.name"].reason == records.PERSON_SKIP
+    assert ModProject(path).away == []
+
+
+def test_a_folder_with_the_game_itself(tmp_path):
+    """有的啟動器把遊戲本體的 jar 放在 mods 旁邊。"""
+    write(tmp_path / "1.20.1-Forge", game=jar("minecraft", {"item.minecraft.a": "Stone"}))
+    write(tmp_path / "1.20.1-Forge/mods", a=jar("aa", {"item.aa.gear": "Copper Gear"}))
+    assert [mod.id for mod in read_mods([tmp_path / "1.20.1-Forge"]).mods] == ["aa"]
+
+
+def test_texts_added_to_the_modpack_later_are_noticed(tmp_path):
+    folder = tmp_path / "Pack"
+    write(folder / "mods", a=jar("aa", {"item.aa.gear": "Copper Gear"}))
+    path = projects.create(read_mods([folder]), [folder], tmp_path / "root", projects.release_named("1.21.8"))
+    assert not projects.outdated(path)
+    lang = folder / "kubejs/assets/aa/lang/en_us.json"
+    lang.parent.mkdir(parents=True)
+    lang.write_text('{"item.aa.extra": "Extra Part"}')
+    assert projects.outdated(path)
+    ModProject(path).reload(read_mods([folder]), [folder], projects.release_named("1.21.8"), None)
+    assert not projects.outdated(path)
+    lang.unlink()
+    assert projects.outdated(path)
 
 
 @pytest.mark.parametrize(("mine", "theirs", "expected"), [

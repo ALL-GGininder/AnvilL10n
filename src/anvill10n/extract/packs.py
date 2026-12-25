@@ -29,8 +29,8 @@ def find_packs(texts: Mapping[str, object], profile: Profile, release: Release, 
             prefixes[match[1]] = True
         elif match := re.match(r"(@packs/[^/]+/)pack\.mcmeta$", name):
             prefixes[match[1]] = False
-    if f"{profile.resource_pack}/pack.mcmeta" in texts:
-        prefixes[f"{profile.resource_pack}/"] = False
+        elif name.lower() == f"{profile.resource_pack}/pack.mcmeta" and name.endswith("/pack.mcmeta"):
+            prefixes[name.removesuffix("pack.mcmeta")] = False  # Windows 上大小寫不同，遊戲一樣找得到
 
     packs = []
     for prefix, is_data in sorted(prefixes.items()):

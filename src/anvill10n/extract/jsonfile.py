@@ -13,6 +13,10 @@ _STRING = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
 _LITERAL = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|true|false|null")
 _LINE_END = re.compile(r"\r\n|\n|\r")
 
+# 沒有結尾的引號與註解一直吃到底，壞檔才不會每個引號都從頭找一次
+QUOTED = r'"(?:[^"\\\n]|\\.)*+(?:"|(?=\n)|\Z|\\)'
+COMMENT = re.compile(rf"{QUOTED}|//[^\n]*|/\*.*?(?:\*/|\Z)|#[^\n]*", re.DOTALL)
+
 
 class JsonError(ComponentError):
     """JSON 格式錯誤；position 是出錯的位置。"""
@@ -28,6 +32,14 @@ def parse(text: str) -> Node:
     if end != len(text):
         raise JsonError("後面有多餘的內容", end)
     return node
+
+
+def parse_lang(text: str) -> Node:
+    """語言檔。遊戲讀語言檔時接受註解；位置和原本的內容相同。"""
+    try:
+        return parse(text)
+    except JsonError:
+        return parse(COMMENT.sub(lambda match: match[0] if match[0][0] == '"' else re.sub(r"[^\r\n]", " ", match[0]), text))
 
 
 def _skip(text: str, position: int) -> int:

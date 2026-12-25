@@ -29,6 +29,7 @@ ORIGINAL = "original"
 BUILT = "built"
 NEW, OLD = "built.new", "built.old"  # 做好但還沒換上的成品、正要換掉的成品
 EXPORTING = "exporting.json"  # 正在匯出的暫存資料夾在哪裡，見 locks.py 的 _clear_export
+EXPORTED = "exported.json"  # 匯出過的資源包，見 exporting.py 的 _exported
 RESTORING = "restoring.json"  # 還原到一半的記號，見 build/snapshots.py
 SWITCHING = "switching.json"  # 正在一次換掉好幾個檔案，見 switching.py
 RESTORED = "restored.json"  # 還原的批次；譯文已經換回去，但成品還沒換上
