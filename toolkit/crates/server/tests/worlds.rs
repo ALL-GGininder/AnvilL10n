@@ -321,3 +321,18 @@ fn sizes_can_be_cancelled() {
     cancel.now();
     assert!(size(&setup.files(), &setup.config, "world", &cancel).is_err());
 }
+
+/// 第 7.3 節：讀 30 個世界的清單（不含大小）不到 2 秒。
+#[test]
+fn thirty_worlds_are_listed_quickly() {
+    let setup = Setup::new();
+    for at in 0..30 {
+        setup.world(&format!("世界 {at}"), 4_671);
+        for file in 0..50 {
+            fs::write(setup.files().join(format!("世界 {at}/region/r.{file}.0.mca")), [0; 4096]).unwrap();
+        }
+    }
+    let begin = std::time::Instant::now();
+    assert_eq!(setup.names().len(), 31);
+    assert!(begin.elapsed().as_secs_f32() < 2.0, "{:?}", begin.elapsed());
+}

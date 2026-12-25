@@ -251,7 +251,7 @@ describe.each(STYLES)("從建立到停止，%s 風格（%s）", (theme) => {
       await screen.click("返回");
       await screen.shows("你的伺服器");
       await app.page.eval(`[...document.querySelectorAll("#panel-servers button")].find((b) => b.textContent.includes("我的伺服器")).click()`);
-      await screen.shows("最近發生的事").catch(() => {});
+      await screen.shows("最近的事件");
     }
     await app.page.send("Emulation.clearDeviceMetricsOverride", {});
     writeFileSync(join(folder, "server.json"), JSON.stringify(config));

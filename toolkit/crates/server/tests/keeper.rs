@@ -302,9 +302,11 @@ fn a_new_window_continues_where_the_last_one_stopped() {
         assert_eq!(all.iter().filter(|(_, line)| line.ends_with(&text)).count(), 1, "{text}");
     }
     assert!(server.java().alive());
-    // 編號屬於別次執行時，從頭開始送。
+    // 編號屬於別次執行時，從頭開始送。第 7.3 節：接回來不到 1 秒。
+    let begin = Instant::now();
     let mut window = server.open_after(run + 1, 1_000);
     window.line("Starting");
+    assert!(begin.elapsed() < Duration::from_secs(1), "{:?}", begin.elapsed());
     assert_eq!(window.lines[0].0, 1);
 }
 
