@@ -229,8 +229,14 @@ impl Window {
     }
 
     fn line(&mut self, text: &str) {
-        if !self.lines.iter().any(|(_, line)| line.contains(text)) {
-            self.until(|window, _| window.lines.iter().any(|(_, line)| line.contains(text)));
+        // 看過的不再看，否則行數很多時，慢的是測試自己。
+        let mut seen = 0;
+        let mut found = |window: &Self| {
+            let new = std::mem::replace(&mut seen, window.lines.len());
+            window.lines[new..].iter().any(|(_, line)| line.contains(text))
+        };
+        if !found(self) {
+            self.until(|window, _| found(window));
         }
     }
 
@@ -1781,6 +1787,7 @@ fn leaving_windows_does_not_wait_for_the_cloud() {
     window.ask(|id| Ask::Stop { id }).unwrap();
     server.event(What::Stopped);
     assert_eq!(zips(&cloud), 0, "太快了，沒有測到");
+    window.until(|window, _| window.status.last().is_some_and(|status| status.state == State::Stopping && status.sending));
     assert_eq!(send(&server, WM_QUERYENDSESSION, 0, SOON), Some(1));
     assert!(server.wait() < Duration::from_secs(4));
     assert_eq!((zips(&cloud), server.count(What::CloudFailed)), (0, 0));
@@ -2161,4 +2168,236 @@ fn attack_hasty_and_broken_visitors() {
     let mut other = server.open();
     other.state(State::Running);
     assert_eq!(server.count(What::Stopped), 0);
+}
+
+/// 隊伍在名稱前面加了「[紅] 」：回覆的開頭像玩家打的字，座標還是要查得到，也不能占住後面的指令。
+#[test]
+fn a_death_in_a_team_has_its_place() {
+    use anvilkit_server::deaths::{self, Death};
+    let mut server = Server::new("online:Alex,Steve");
+    server.start();
+    let mut window = server.open();
+    window.players(&["Alex", "Steve"]);
+    window.command("fake place Alex [紅] |{pos: [I; 1, 64, -3], dimension: \"minecraft:overworld\"}").unwrap();
+    window.command("fake log [紅] Alex 摔扁了").unwrap();
+    // 別人說的不算。
+    window.command("fake log [Steve] Alex 的資料：{pos: [I; 9, 9, 9], dimension: \"minecraft:overworld\"}").unwrap();
+    let begin = Instant::now();
+    act(&mut window, Act::Allow { name: name("Eve") }).unwrap();
+    assert!(begin.elapsed() < Duration::from_secs(5), "{:?}", begin.elapsed());
+    let deaths: Vec<Death> = journal::read(&deaths::file(&server.folder));
+    assert_eq!(deaths.iter().map(|death| death.place.as_ref().map(|place| place.x)).collect::<Vec<_>>(), [Some(1)]);
+}
+
+/// 線上的人很多時，名單的那一行很長，不能只看前面。
+#[test]
+fn a_long_player_list_is_complete() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let all: Vec<String> = (0..300).map(|number| format!("Player_{number:09}")).collect();
+    window.command(&format!("fake online {}", all.join(", "))).unwrap();
+    window.command("fake log 歡迎 [紅] Alex 光臨").unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.players.len() > 1));
+    assert_eq!(window.status.last().unwrap().players, all);
+}
+
+/// 切換走的世界一直備份不了，不能讓使用中的世界也重新等一輪。
+#[test]
+fn a_world_that_cannot_be_backed_up_does_not_delay_the_others() {
+    let mut server = Server::new("");
+    server.world(1);
+    let other = server.files().join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("level.dat"), "壞掉").unwrap();
+    server.configure(|config| {
+        config.backup.every = anvilkit_server::folder::Every::Hours;
+        config.backup.number = 10;
+    });
+    let last = journal::now() - 5 * 3_600;
+    backup::change(&server.folder, |book| (book.waiting, book.dirty, book.last) = (vec!["other".into()], true, last)).unwrap();
+    server.start();
+    server.event(What::BackupFailed);
+    server.event(What::Ready);
+    let book = backup::book(&server.folder);
+    assert_eq!((book.last, book.dirty, book.waiting), (last, true, vec!["other".into()]));
+}
+
+/// 還在複製到雲端時當掉又重開：清理半成品時，不能把正在核對的那一份刪掉。
+#[test]
+fn a_restart_does_not_break_the_copy_to_the_cloud() {
+    let mut server = Server::new("");
+    server.world(100);
+    let cloud = server.dir.path().join("雲端");
+    fs::create_dir_all(&cloud).unwrap();
+    server.configure(|config| {
+        config.restart = true;
+        config.backup.to = anvilkit_server::folder::Place::CloudFolder;
+        config.backup.cloud_folder = Some(cloud.clone());
+    });
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    let file = server.event(What::BackedUp);
+    // 複製完、正在核對的那一段。
+    let part = cloud.join(&server.folder.id).join(format!("{file}.part"));
+    let size = backup::book(&server.folder).saved[0].size;
+    let deadline = Instant::now() + SOON;
+    while fs::metadata(&part).map_or(0, |part| part.len()) < size {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    crash(&window);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while zips(&cloud) == 0 && server.count(What::CloudFailed) == 0 {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!((zips(&cloud), server.count(What::CloudFailed)), (1, 0));
+}
+
+/// 清單檔都還沒有時，第一次在遊戲裡做的也要記下來。
+#[test]
+fn the_first_ban_in_the_game_is_recorded() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(1_500));
+    window.command("ban Mallory").unwrap();
+    server.recorded(|done| (done.act, done.who.as_str(), done.here) == (Kind::Ban, "Mallory", false));
+}
+
+/// 解除之後馬上又封鎖：看檔案時兩次都在清單裡，還是不能照舊的期限解除。
+#[test]
+fn a_ban_right_after_a_pardon_is_not_lifted() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    act(&mut window, Act::Ban { name: name("Soon"), reason: String::new(), until: Some(journal::now() + 5) }).unwrap();
+    std::thread::sleep(Duration::from_millis(1_500));
+    window.command("pardon Soon").unwrap();
+    window.command("ban Soon").unwrap();
+    std::thread::sleep(Duration::from_secs(7));
+    assert_eq!(names(&server.lists().banned), ["Soon"], "永久封鎖被解除了");
+    // 在這裡做的還是照期限。
+    act(&mut window, Act::Pardon { name: name("Soon") }).unwrap();
+    act(&mut window, Act::Ban { name: name("Soon"), reason: String::new(), until: Some(journal::now() + 2) }).unwrap();
+    server.recorded(|done| (done.act, done.here, done.time) == (Kind::Pardon, true, done.time));
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(server.lists().banned.is_empty());
+}
+
+/// 一直沒有恢復自動存檔時，別的指令不能排在一長串重送的後面。
+#[test]
+fn repeated_save_on_does_not_hold_up_other_orders() {
+    let mut server = Server::new("");
+    server.world(1);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake mute").unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.wait_for(40, |window, _| window.status.last().is_some_and(|status| status.autosave_off));
+    std::thread::sleep(Duration::from_secs(8));
+    let begin = Instant::now();
+    assert_eq!(window.slow_act(Act::Allow { name: name("Eve") }), None);
+    assert!(begin.elapsed() < Duration::from_secs(12), "{:?}", begin.elapsed());
+}
+
+/// 固定的亂數順序：備份、取消、進出、假冒的訊息、當掉和停止混在一起。不管怎麼排，停止就真的停，
+/// 自動存檔會恢復，有人進來過就會記得備份，紀錄和檔案一致，也沒有半成品。
+#[test]
+fn any_order_of_events_ends_well() {
+    let one = |seed: u64| {
+        let mut server = Server::new("");
+        server.world(10);
+        let other = server.files().join("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("level.dat"), common::level(4_671)).unwrap();
+        let cloud = server.dir.path().join("雲端");
+        fs::create_dir_all(&cloud).unwrap();
+        server.overdue();
+        server.configure(|config| {
+            config.restart = true;
+            config.backup.keep = 100;
+            config.backup.to = anvilkit_server::folder::Place::CloudFolder;
+            config.backup.cloud_folder = Some(cloud.clone());
+        });
+        backup::change(&server.folder, |book| book.waiting = vec!["other".into()]).unwrap();
+        server.start();
+        let mut window = server.open();
+        let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut next = |below: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random % below
+        };
+        // 剛說過要關閉就結束的，不算當掉，也不會重開，所以兩種分開試。
+        let forged = seed % 4 < 2;
+        let (mut crashes, mut done) = (0, vec![]);
+        for id in 1_000..1_040 {
+            let what = next(12);
+            done.push(what);
+            let say = |text: &str| Ask::Command { id, text: text.into() };
+            let ask = match what {
+                0..=2 => Ask::Backup { id },
+                3 => Ask::CancelBackup { id },
+                4 => say("fake join Alex"),
+                5 => say("fake leave Alex"),
+                6 if forged => say("fake log 要關門了"),
+                7 if forged => say("fake log [Alex: 要關門了]"),
+                8 => say("fake pause 150"),
+                9 if !forged && crashes < 2 => {
+                    crashes += 1;
+                    say("fake crash")
+                }
+                10 => Ask::Restart { id },
+                _ => say("fake log 可以存了"),
+            };
+            window.link.send(&ask).unwrap();
+            std::thread::sleep(Duration::from_millis(next(120)));
+            while let Ok(message) = window.told.try_recv() {
+                if let Tell::State(status) = message {
+                    window.status.push(status);
+                }
+            }
+        }
+        // 狀態可能早就好了，不會再送，所以問一次。
+        window.link.send(&Ask::State { id: 1_999 }).unwrap();
+        window.wait_for(20, |window, _| {
+            window.status.last().is_some_and(|status| status.state == State::Running && status.saving.is_none())
+        });
+        window.command("fake join Steve").unwrap();
+        window.until(|window, _| window.status.last().is_some_and(|status| status.players.iter().any(|name| name == "Steve")));
+        // 有時候正在備份就停止。
+        if seed % 2 == 0 {
+            window.link.send(&Ask::Backup { id: 2_000 }).unwrap();
+            std::thread::sleep(Duration::from_millis(next(200)));
+        }
+        let _ = window.ask(|id| Ask::Stop { id });
+        let _ = window.link.send(&Ask::Stop { id: 2_001 });
+        server.wait();
+        let events = server.events();
+        let context = format!("第 {seed} 組 {done:?}：{events:?}");
+        assert_eq!(events.last(), Some(&What::Stopped), "{context}");
+        assert_ne!(server.autosave(), "off", "{context}");
+        assert!(backup::book(&server.folder).dirty, "{context}");
+        let saved = backup::book(&server.folder).saved.len();
+        assert_eq!(server.count(What::BackedUp), saved, "{context}");
+        let files = server.zips();
+        assert!(files.iter().all(|file| file.ends_with(".zip")), "{files:?} {context}");
+        assert!(!server.java_left(), "{context}");
+    };
+    std::thread::scope(|scope| (0..8).for_each(|seed| _ = scope.spawn(move || one(seed))));
+}
+
+impl Server {
+    fn java_left(&self) -> bool {
+        self.folder.run_file().exists() || presence(&self.folder).unwrap() != Presence::Stopped
+    }
 }

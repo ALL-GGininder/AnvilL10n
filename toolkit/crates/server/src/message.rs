@@ -45,6 +45,9 @@ pub struct Status {
     /// 有幾份備份還沒放到雲端。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub not_in_cloud: usize,
+    /// 正在把備份放上雲端。伺服器結束後還在放時，狀態是「關閉中」，再停止一次就不等了。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sending: bool,
     /// 玩家的清單改過幾次；變了就重讀。
     #[serde(default, skip_serializing_if = "is_none")]
     pub lists: u64,

@@ -291,6 +291,9 @@ pub struct Entry {
     /// 封鎖到什麼時候（1970 年起的秒數）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<u64>,
+    /// 什麼時候封鎖的，照檔案裡的寫法。只用來看有沒有重新封鎖過。
+    #[serde(skip)]
+    pub created: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -366,6 +369,7 @@ pub fn read(folder: &Folder, config: &Config) -> Lists {
                 bypass: row.get("bypassesPlayerLimit").and_then(Value::as_bool),
                 reason: text("reason").map(str::to_owned),
                 until,
+                created: text("created").map(str::to_owned),
                 name,
             };
             match file {
@@ -592,6 +596,12 @@ pub fn changes(before: &Lists, after: &Lists) -> Vec<(Kind, String)> {
         let who = |entry: &Entry| if added == Kind::BanIp { String::new() } else { entry.name.clone() };
         found.extend(new.iter().filter(|entry| !has(old, &entry.name)).map(|entry| (added, who(entry))));
         found.extend(old.iter().filter(|entry| !has(new, &entry.name)).map(|entry| (removed, who(entry))));
+        // 兩次之間解除過又重新封鎖：都在清單裡，但是封鎖的時間不同。
+        let again = |entry: &&Entry| {
+            let before = old.iter().find(|other| other.name == entry.name).and_then(|other| other.created.as_ref());
+            before.is_some() && entry.created.is_some() && before != entry.created.as_ref()
+        };
+        found.extend(new.iter().filter(again).flat_map(|entry| [(removed, who(entry)), (added, who(entry))]));
     }
     found
 }
