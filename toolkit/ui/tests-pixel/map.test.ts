@@ -431,10 +431,12 @@ describe.each(STYLES)("有顏色的名稱，%s 風格（%s）", (theme) => {
   test("看得到顏色；打純文字也存得進去，存不了時同一個彈窗說明原因", async () => {
     const { app, screen } = await open("顏色", 'styles="missing"');
     /** 這一列原文和譯文有樣式的每一段：文字與實際畫出來的顏色。 */
-    const colors = () => app.page.eval<[string, string][][]>(`(() => {
-      const row = [...document.querySelectorAll("#panel-map .kit-list .kit-tr")].find((r) => r.children[1]?.textContent === "Harbor Bell");
-      return [1, 2].map((at) => [...row.children[at].querySelectorAll(".kit-styled .t")].map((t) => [t.textContent, getComputedStyle(t).color]));
-    })()`);
+    const find = `[...document.querySelectorAll("#panel-map .kit-list .kit-tr")].find((r) => r.children[1]?.textContent === "Harbor Bell")`;
+    const colors = async () => {
+      // 清單重新載入時，列要晚一點才出現。
+      await screen.wait("「Harbor Bell」這一列", `${find} !== undefined`);
+      return app.page.eval<[string, string][][]>(`[1, 2].map((at) => [...${find}.children[at].querySelectorAll(".kit-styled .t")].map((t) => [t.textContent, getComputedStyle(t).color]))`);
+    };
     const [GOLD, WHITE] = ["rgb(255, 170, 0)", "rgb(255, 255, 255)"];
     try {
       await bring(screen, join(files, "Bell Town.zip"), "Bell Town");

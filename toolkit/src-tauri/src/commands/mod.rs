@@ -14,7 +14,7 @@ pub mod people;
 pub mod realms;
 pub mod server;
 #[cfg(test)]
-mod strange;
+mod strange_tests;
 
 use anvilkit_component::Home;
 use serde::Serialize;
