@@ -20,7 +20,7 @@ fn every_supported_version_is_listed() {
     let mut without = vec![];
     for known in VERSIONS.iter().filter(|known| mojang.supported().contains(&known.version)) {
         let version = known.version;
-        let loader = cores::fabric_loader(version).unwrap();
+        let loader = cores::fabric_loader(version, &Cancel::default()).unwrap();
         if !papers.iter().any(|other| other == version) {
             without.push(version);
             println!("{version}：Fabric {loader}，沒有 Paper");
