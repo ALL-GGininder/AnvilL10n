@@ -425,3 +425,92 @@ fn repro_data11_an_interrupted_upgrade_can_be_continued() {
     fs::rename(place.join("server.jar"), place.join("server-1.21.11.jar")).unwrap();
     upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).map_err(|e| e.to_string()).unwrap();
 }
+
+/// 匯入的資料夾裡已經有別的 `server.jar`，換版本不能蓋掉它。
+#[test]
+fn repro_new_upgrading_keeps_other_jars() {
+    let (dir, home) = home();
+    for (at, theirs) in ["server.jar", "server-1.21.11.jar"].into_iter().enumerate() {
+        let old = dir.path().join(format!("匯入 {at}"));
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("minecraft_server.jar"), common::jar("1.21.11", LANG)).unwrap();
+        let mine = common::zip(&[("使用者自己的", b"x")]);
+        fs::write(old.join(theirs), &mine).unwrap();
+        let folder = adopt(&home, "甲", &old).unwrap();
+        assert_eq!(folder.config().unwrap().jar.as_deref(), Some("minecraft_server.jar"));
+        let _ = upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {});
+        let there = snapshot(&old).values().any(|(bytes, _)| *bytes == mine);
+        assert!(there, "使用者的 {theirs} 被蓋掉了：{:?}", snapshot_names(&old));
+    }
+}
+
+/// 還沒有世界時換了版本，新版產生世界之後才失敗：換回去時不能留著舊版打不開的世界。
+#[test]
+fn repro_new_going_back_does_not_leave_a_newer_world() {
+    let (_dir, home) = home();
+    let folder = make(&home, &wish("甲", "1.21.11")).unwrap();
+    let world = files(&folder).join("world");
+    upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
+    fs::create_dir_all(&world).unwrap();
+    fs::write(world.join("level.dat"), common::level(9_999)).unwrap();
+    go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
+    let found = check(&home, &folder, &folder.config().unwrap());
+    println!("{found:?}");
+    assert!(!world.join("level.dat").exists(), "1.21.11 打不開這個世界");
+}
+
+/// 選了自己已經有的空資料夾：取消時不能刪掉它，以及這段時間放進去的東西。
+#[test]
+fn repro_new_cancelling_keeps_the_chosen_folder() {
+    let (dir, home) = home();
+    let place = dir.path().join("使用者的");
+    fs::create_dir_all(&place).unwrap();
+    let (cancel, wish) = (Cancel::default(), Wish { files: Some(place.clone()), ..wish("甲", "1.21.11") });
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let stop = |step| {
+        if step == Step::Settings {
+            fs::write(place.join("重要.txt"), "x").unwrap();
+            cancel.now();
+        }
+    };
+    assert!(create(&home, &wish, &cancel, &stop).is_err());
+    assert!(place.is_dir() && place.join("重要.txt").is_file());
+}
+
+/// 建立到一半突然中斷，留下的 `new-` 資料夾（可能有幾百 MB）之後要清掉。
+#[test]
+fn repro_new_a_half_made_server_is_cleaned_up() {
+    let (_dir, home) = home();
+    let half = Servers::new(&home).path().join("new-s1/files");
+    fs::create_dir_all(&half).unwrap();
+    fs::write(half.join("server.jar"), "x").unwrap();
+    make(&home, &wish("甲", "1.21.11")).unwrap();
+    assert!(!half.exists());
+}
+
+/// 網站連上了卻不送資料時，按「取消」要馬上有反應。
+#[test]
+fn repro_new_cancelling_a_stalled_download_is_quick() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/a.jar", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let mut held = vec![];
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.read(&mut [0; 1024]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf");
+            held.push(stream);
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let (cancel, to) = (Cancel::default(), dir.path().join("a.jar"));
+    let (send, done) = std::sync::mpsc::channel();
+    let mine = cancel.clone();
+    std::thread::spawn(move || {
+        let remote = anvilkit_server::fetch::Remote { url, size: 100, sum: anvilkit_server::fetch::Sum::Sha1(sha1(b"x")) };
+        let _ = send.send(anvilkit_server::fetch::fetch(&remote, &to, &mine, &|_| {}).is_err());
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    cancel.now();
+    assert!(done.recv_timeout(Duration::from_secs(5)).is_ok(), "取消之後 5 秒還沒有停");
+}

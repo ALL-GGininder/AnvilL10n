@@ -423,3 +423,104 @@ fn repro_data6_power_loss_during_a_restore_keeps_a_world() {
     let left: Vec<_> = fs::read_dir(setup.files()).unwrap().flatten().map(|e| e.file_name()).collect();
     assert!(setup.files().join("world/level.dat").is_file(), "下次啟動會產生全新的世界，只剩 {left:?}");
 }
+
+/// data7：自選的資料夾裡，別人下載到一半的檔案不能刪。
+#[test]
+fn repro_data7_other_unfinished_files_are_kept() {
+    let mut setup = Setup::new();
+    let place = setup.dir.path().join("下載");
+    fs::create_dir_all(&place).unwrap();
+    setup.config.backup.folder = Some(place.clone());
+    fs::write(place.join("setup.zip.part"), "下載中").unwrap();
+    sweep(&setup.folder, &setup.config, &setup.fallback());
+    assert!(place.join("setup.zip.part").is_file());
+}
+
+/// data8：改回本機之後，以前選「留在本機」的自動備份也要照保留的份數刪。
+#[test]
+fn repro_data8_kept_back_copies_count_again_when_local() {
+    let mut setup = Setup::new();
+    setup.config.backup.keep = 2;
+    for _ in 0..4 {
+        setup.save(false);
+    }
+    change(&setup.folder, |book| book.saved.iter_mut().for_each(|saved| saved.stay = true)).unwrap();
+    prune(&setup.folder, &setup.config.backup).unwrap();
+    assert_eq!(setup.count().0, 2);
+}
+
+/// data12：備份了另一個世界，不能把這一個當成也備份過。
+#[test]
+fn repro_data12_each_world_remembers_its_changes() {
+    let setup = Setup::new();
+    setup.write("乙", "乙");
+    change(&setup.folder, |book| book.dirty = true).unwrap();
+    save(&setup.folder, &setup.config, "乙", false, false, &setup.fallback(), &Cancel::default(), NOTHING).unwrap();
+    let book = book(&setup.folder);
+    assert!(book.dirty || book.saved.iter().any(|saved| saved.world == "world"), "world 有改變，卻不會再備份");
+}
+
+/// data14：區塊檔不壓縮，需要的空間是全部的大小。用稀疏檔，而且第一段就取消，不會真的占空間。
+#[test]
+fn repro_data14_region_files_need_their_full_size() {
+    let setup = Setup::new();
+    let region = setup.files().join("world/region/r.9.9.mca");
+    let file = fs::File::create(&region).unwrap();
+    let sparse = std::process::Command::new("fsutil").args(["sparse", "setflag"]).arg(&region).output().unwrap();
+    assert!(sparse.status.success(), "不能做稀疏檔");
+    let free = anvilkit_server::check::free(setup.dir.path()).unwrap();
+    assert!(free > 4 << 30, "磁碟太滿，不能測");
+    file.set_len(free + free / 4).unwrap();
+    drop(file);
+    let cancel = Cancel::default();
+    let error = save(&setup.folder, &setup.config, "world", true, false, &setup.fallback(), &cancel, &|_, _| cancel.now()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull, "放不下卻開始寫");
+}
+
+const CHILD: &str = "ANVILKIT_TEST_CHANGE";
+
+/// data17 用的另一個程序。
+#[test]
+#[ignore = "由 repro_data17 執行"]
+fn data17_child() {
+    let Some(root) = std::env::var_os(CHILD) else { return };
+    let folder = Servers::new(&Home::at(PathBuf::from(root))).folder("a").unwrap();
+    for _ in 0..200 {
+        change(&folder, |book| book.last += 1).unwrap();
+    }
+}
+
+/// data17：視窗和保管程序同時改紀錄，都要留下來。
+#[test]
+fn repro_data17_two_processes_change_the_records() {
+    let setup = Setup::new();
+    let go = || {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "data17_child", "--ignored"])
+            .env(CHILD, setup.dir.path().join("home"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let (mut one, mut two) = (go(), go());
+    let good = [one.wait().unwrap().success(), two.wait().unwrap().success()];
+    assert_eq!((good, book(&setup.folder).last), ([true, true], 400));
+}
+
+/// data18：磁碟沒有接上時，不能當成已經刪掉。
+#[test]
+fn repro_data18_records_stay_while_the_disk_is_away() {
+    let mut setup = Setup::new();
+    let cloud = setup.cloudy();
+    for _ in 0..3 {
+        setup.save(false);
+        setup.settle();
+    }
+    let away = setup.dir.path().join("拔掉了");
+    fs::rename(&cloud, &away).unwrap();
+    setup.config.backup.keep = 1;
+    let _ = prune(&setup.folder, &setup.config.backup);
+    fs::rename(&away, &cloud).unwrap();
+    assert_eq!((setup.count().1, book(&setup.folder).saved.len()), (3, 3));
+}

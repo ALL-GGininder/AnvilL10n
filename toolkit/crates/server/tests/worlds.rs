@@ -346,3 +346,127 @@ fn repro_data16_the_world_in_use_cannot_be_deleted() {
     let result = delete(&setup.folder, &setup.config, "world", &|_| { gone.set(true); Ok(()) });
     assert_eq!((setup.names().len(), result.is_err(), gone.get()), (1, true, false), "{:?}", setup.names());
 }
+
+/// data15：加入世界的途中，另一個視窗啟動伺服器會清掉暫存的資料夾。
+#[test]
+fn repro_data15_starting_during_an_import_is_noticed() {
+    let mut setup = Setup::new();
+    setup.config.backup.folder = Some(setup.dir.path().join("備份"));
+    let zip = setup.dir.path().join("a.zip");
+    let level = common::level(100);
+    fs::write(&zip, common::zip(&[("a/region/r.0.0.mca", b"1"), ("a/region/r.0.1.mca", b"2"), ("a/level.dat", &level)])).unwrap();
+    let count = Cell::new(0);
+    let result = import(&setup.folder, &setup.config, &zip, "新", &Cancel::default(), &|_, _| {
+        count.set(count.get() + 1);
+        if count.get() == 2 {
+            sweep(&setup.folder, &setup.config);
+        }
+    });
+    let left = fs::read_dir(setup.files().join("新/region")).map_or(0, Iterator::count);
+    assert!(result.is_err() || left == 2, "說加入成功，區塊檔卻只剩 {left} 個");
+}
+
+/// data19：切換才剛開始就失敗，圖示要是現在的。
+#[test]
+fn repro_data19_the_icon_is_the_current_one() {
+    let setup = Setup::new();
+    setup.world("B", 4_671);
+    setup.switch("B");
+    setup.switch("world");
+    fs::write(setup.files().join("server-icon.png"), "圖三").unwrap();
+    let stop = |stage| if stage == Stage::Marked { Err(io::Error::other("中斷")) } else { Ok(()) };
+    assert!(switch(&setup.folder, &setup.config, "B", &stop).is_err());
+    assert_eq!(setup.icon().as_deref(), Some("圖三"));
+}
+
+/// 「甲_nether」在 Paper 是「甲」的地獄，不能另外當成一個世界。
+#[test]
+fn repro_new_a_world_cannot_be_named_like_a_side() {
+    let mut setup = Setup::new();
+    setup.config.core = Core::Paper;
+    for name in ["world_nether", "World_the_end"] {
+        assert!(setup.create(name, &[]).is_err(), "{name}");
+    }
+}
+
+/// 同上：刪掉「B」時，不能連使用者另外加入的「B_nether」一起刪。
+#[test]
+fn repro_new_deleting_a_world_keeps_the_others() {
+    let mut setup = Setup::new();
+    setup.world("B", 4_671);
+    let from = setup.dir.path().join("另一個");
+    fs::create_dir_all(&from).unwrap();
+    fs::write(from.join("level.dat"), common::level(100)).unwrap();
+    let added = setup.import(&from, "B_nether").is_ok();
+    setup.config.core = Core::Paper;
+    delete(&setup.folder, &setup.config, "B", &|path| fs::remove_dir_all(path)).unwrap();
+    assert!(!added || setup.files().join("B_nether/level.dat").is_file(), "另一個世界也被刪了");
+}
+
+/// 伺服器自己要用的名稱，還沒有那個資料夾時也不能當成世界。
+#[test]
+fn repro_new_names_the_server_uses_are_refused() {
+    let setup = Setup::new();
+    let taken: Vec<&str> = ["logs", "mods", "plugins", "config", "libraries", "ops.json", "eula.txt"].into_iter().filter(|name| setup.create(name, &[]).is_ok()).collect();
+    assert!(taken.is_empty(), "{taken:?}");
+}
+
+/// 從唯讀的檔案（例如光碟）複製的世界，伺服器要寫得進去。
+#[test]
+fn repro_new_an_imported_world_is_writable() {
+    let setup = Setup::new();
+    let from = setup.dir.path().join("唯讀");
+    fs::create_dir_all(from.join("region")).unwrap();
+    fs::write(from.join("level.dat"), common::level(100)).unwrap();
+    let region = from.join("region/r.0.0.mca");
+    fs::write(&region, "x").unwrap();
+    let mut mode = fs::metadata(&region).unwrap().permissions();
+    mode.set_readonly(true);
+    fs::set_permissions(&region, mode).unwrap();
+    setup.import(&from, "新").unwrap();
+    let opened = fs::OpenOptions::new().write(true).open(setup.files().join("新/region/r.0.0.mca"));
+    assert!(opened.is_ok(), "{opened:?}");
+}
+
+const DEEP: &str = "ANVILKIT_TEST_DEEP";
+
+/// 下一個測試用的另一個程序：卡住時才停得掉。
+#[test]
+#[ignore = "由 repro_new_a_very_deep_zip_is_refused 執行"]
+fn deep_child() {
+    let Some(zip) = std::env::var_os(DEEP) else { return };
+    let setup = Setup::new();
+    let _ = setup.import(Path::new(&zip), "新");
+}
+
+/// 幾千層資料夾的 zip（檔案只有幾 KB）只能是錯誤：不能當掉，也不能卡住。
+#[test]
+fn repro_new_a_very_deep_zip_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let zip = dir.path().join("a.zip");
+    let level = common::level(100);
+    let deep = format!("w/{}x", "a/".repeat(3_000));
+    fs::write(&zip, common::zip(&[("w/level.dat", &level), (&deep, b"x")])).unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "deep_child", "--ignored"])
+        .env(DEEP, &zip)
+        .env("TMP", dir.path())
+        .env("TEMP", dir.path())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let begin = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait().unwrap() {
+            Some(status) => break Some(status),
+            None if begin.elapsed().as_secs() >= 5 => break None,
+            None => std::thread::sleep(std::time::Duration::from_millis(50)),
+        }
+    };
+    if status.is_none() {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    println!("{:?} {status:?}", begin.elapsed());
+    assert!(status.is_some_and(|status| status.success()), "5 秒還沒有做完，或整個程式當掉了：{status:?}");
+}
