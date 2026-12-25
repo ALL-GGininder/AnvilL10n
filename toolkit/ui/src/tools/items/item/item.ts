@@ -17,6 +17,8 @@ const FIRST_ITEM = "iron_sword";
 const FORMS: Form[] = ["command", "argument", "stack_snbt"];
 
 export interface ItemPage extends Page {
+  /** 譯名和圖示來自哪個遊戲版本。 */
+  source(): string;
   /** 借給其他畫面設定一個物品。`done` 收到設定好的物品，取消時是 `null`；之後恢復原來編輯的內容。 */
   lend(item: Item, title: string, done: (item: Item | null) => void): void;
 }
@@ -217,7 +219,10 @@ export async function itemPage(shell: Shell): Promise<ItemPage> {
     footer: bottom.nodes,
   });
   draw();
-  return { node, reload: () => void reload(), focus: () => (lent ? search.input : kinds).focus({ preventScroll: true }), lend };
+  return {
+    node, lend, reload: () => void reload(), source: () => pictures(draft.catalog),
+    focus: () => (lent ? search.input : kinds).focus({ preventScroll: true }),
+  };
 }
 
 /** 「亂碼」樣式：遊戲會一直換字，這裡換成一次固定的。 */

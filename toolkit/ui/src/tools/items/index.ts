@@ -1,8 +1,8 @@
 // 物品產生器：物品、村民商人、生怪磚三個畫面，共用同一個版本。
-import { versions } from "../../api";
+import { itemCatalog, versions } from "../../api";
 import * as kit from "../../kit";
 import { itemPage } from "./item/item";
-import { type Kind, type Page, type Shell, reasonOf } from "./shared/shell";
+import { type Kind, type Page, type Shell, pictures, reasonOf } from "./shared/shell";
 import { spawnerPage } from "./entities/spawner";
 import { villagerPage } from "./entities/villager";
 
@@ -40,6 +40,13 @@ async function start(panel: HTMLElement): Promise<void> {
   }, true);
 
   const reload = () => pages.forEach((page) => page.reload());
+  /** 使用者可能剛在啟動器裝好這個版本，切回來時看一次；譯名已經是這個版本的，就不會有更合適的。 */
+  const look = async () => {
+    const [wanted, before] = [version, first.source()];
+    if (!panel.isConnected || before === wanted) return;
+    const found = await itemCatalog(wanted).then(pictures, () => before);
+    if (found !== before && wanted === version && first.source() === before) dispatchEvent(new Event("gamechange"));
+  };
   const show = (kind: Kind) => {
     // 第一次切過去才準備。
     if (!pages.has(kind)) {
@@ -77,4 +84,5 @@ async function start(panel: HTMLElement): Promise<void> {
   pages.set("item", first);
   panel.append(first.node);
   addEventListener("gamechange", reload);
+  addEventListener("focus", () => void look());
 }

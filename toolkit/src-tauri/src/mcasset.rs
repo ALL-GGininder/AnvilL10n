@@ -7,7 +7,7 @@
 
 use std::sync::Mutex;
 
-use anvilkit_core::game::{GameError, Jar};
+use anvilkit_core::game::{Game, GameError, Jar};
 use tauri::http::{Request, Response, StatusCode, header};
 use tauri::{Manager, Runtime, UriSchemeContext, UriSchemeResponder};
 
@@ -22,6 +22,8 @@ pub struct Assets(Mutex<Option<Open>>);
 struct Open {
     requested: String,
     jar: Jar,
+    /// 要的是 `latest` 時，開啟當時裝了哪些版本；指定版本的不會變，所以是空的。
+    installed: Vec<String>,
 }
 
 impl Assets {
@@ -37,18 +39,28 @@ impl Assets {
         if !name.starts_with("assets/") {
             return Err(missing());
         }
+        self.read_from(theme::game, version, name)
+    }
+
+    fn read_from(
+        &self,
+        game: impl Fn() -> Result<Game, GameError>,
+        version: &str,
+        name: &str,
+    ) -> Result<Vec<u8>, GameError> {
+        let installed = if version == "latest" { game()?.installed() } else { Vec::new() };
         // 前一次讀取當掉時，內容可以直接丟掉重開。
         let mut open = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if open.as_ref().is_none_or(|o| o.requested != version) {
+        if open.as_ref().is_none_or(|o| o.requested != version || o.installed != installed) {
             *open = None;
-            let game = theme::game()?;
+            let game = game()?;
             let jar = if version == "latest" {
                 let latest = game.latest_release().ok_or_else(|| GameError::NoVersion("任何正式版".into()))?;
                 game.jar(&latest.id)?
             } else {
                 game.jar(version)?
             };
-            *open = Some(Open { requested: version.into(), jar });
+            *open = Some(Open { requested: version.into(), jar, installed });
         }
         open.as_mut().expect("上面剛開啟").jar.read(name)
     }
@@ -87,5 +99,26 @@ fn content_type(path: &str) -> &'static str {
         Some("css") => "text/css; charset=utf-8",
         Some("ttf") => "font/ttf",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::fake_game::{TEXTURE, install};
+
+    use super::*;
+
+    #[test]
+    fn latest_follows_a_newly_installed_version() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), "1.21.4", "2024-12-03", "蘋果");
+        let assets = Assets::default();
+        let read = |version| {
+            let found = assets.read_from(|| Game::open(dir.path()), version, TEXTURE).unwrap();
+            String::from_utf8(found).unwrap()
+        };
+        assert_eq!([read("latest"), read("latest")], ["1.21.4", "1.21.4"]);
+        install(dir.path(), "26.1", "2026-03-24", "蘋果");
+        assert_eq!([read("latest"), read("1.21.4"), read("latest")], ["26.1", "1.21.4", "26.1"]);
     }
 }

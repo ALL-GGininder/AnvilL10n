@@ -9,23 +9,26 @@ const LATEST: &str = "26.4.1";
 
 /// 自編的遊戲資料夾：一個正式版，語言檔只有幾個名稱。
 fn game(root: &Path) {
-    const HASH: &str = "0123456789abcdef0123456789abcdef01234567";
-    let version = root.join("versions/98.2");
+    install(root, "98.2", "2030-01-01", "0123456789abcdef0123456789abcdef01234567", "鐵劍");
+}
+
+fn install(root: &Path, id: &str, date: &str, hash: &str, sword: &str) {
+    let version = root.join("versions").join(id);
     let write = |path: PathBuf, text: String| {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    let info = json!({"type": "release", "releaseTime": "2030-01-01T00:00:00+00:00", "assetIndex": {"id": "9"}});
-    write(version.join("98.2.json"), info.to_string());
-    write(version.join("98.2.jar"), String::new());
-    let index = json!({"objects": {"minecraft/lang/zh_tw.json": {"hash": HASH}}});
-    write(root.join("assets/indexes/9.json"), index.to_string());
+    let info = json!({"type": "release", "releaseTime": format!("{date}T00:00:00+00:00"), "assetIndex": {"id": id}});
+    write(version.join(format!("{id}.json")), info.to_string());
+    write(version.join(format!("{id}.jar")), String::new());
+    let index = json!({"objects": {"minecraft/lang/zh_tw.json": {"hash": hash}}});
+    write(root.join(format!("assets/indexes/{id}.json")), index.to_string());
     let lang = json!({
-        "item.minecraft.iron_sword": "鐵劍",
+        "item.minecraft.iron_sword": sword,
         "item.minecraft.diamond_sword": "鑽石劍",
         "enchantment.minecraft.sharpness": "鋒利",
     });
-    write(root.join("assets/objects/01").join(HASH), lang.to_string());
+    write(root.join("assets/objects").join(&hash[..2]).join(hash), lang.to_string());
 }
 
 fn with_game() -> (tempfile::TempDir, Items) {
@@ -77,6 +80,21 @@ fn codes(built: &Value) -> Vec<(&str, &str)> {
 }
 
 // ── search_items ──
+
+#[test]
+fn a_game_version_installed_later_is_used_without_restarting() {
+    let (dir, items) = with_game();
+    let sword = |items: &Items| {
+        let found = good(items, "describe_item", json!({"id": "iron_sword", "version": LATEST}));
+        found["name"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(sword(&items), "鐵劍");
+    install(dir.path(), LATEST, "2026-09-01", "fedcba9876543210fedcba9876543210fedcba98", "目標版本的鐵劍");
+    assert_eq!(sword(&items), "目標版本的鐵劍");
+    // 遊戲資料夾不見了，讀過的還是能用。
+    fs::remove_dir_all(dir.path().join("versions")).unwrap();
+    assert_eq!(sword(&items), "目標版本的鐵劍");
+}
 
 #[test]
 fn search_accepts_chinese_and_english() {

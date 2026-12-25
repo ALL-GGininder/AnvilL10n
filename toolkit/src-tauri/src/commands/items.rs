@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use anvilkit_core::data::{VERSIONS, VersionInfo};
 use anvilkit_core::describe::{Description, NotFound};
+use anvilkit_core::game::Game;
 use anvilkit_core::look::{Look, look};
-use anvilkit_core::search::{Hit, Names};
+use anvilkit_core::search::{Hit, Kept, Names};
 use anvilkit_core::tooltip::{Catalog, CatalogAttribute, CatalogEnchantment, Tooltip, catalog, tooltip};
 use anvilkit_component::Home;
 use anvilkit_core::{BuildOptions, Built, FieldError, Item, ParseError, Parsed};
@@ -24,20 +25,26 @@ pub struct Translations(Mutex<Option<Known>>);
 struct Known {
     game: PathBuf,
     version: String,
-    names: Arc<Names>,
+    kept: Kept,
 }
 
 impl Translations {
     /// 失敗時是給人看的原因。只記成功的，所以使用者中途裝好遊戲或換資料夾，下一次就會用到。
     pub fn load(&self, version: &str) -> Result<Arc<Names>, String> {
-        let game = theme::game().map_err(|e| e.to_string())?;
+        self.load_from(&theme::game().map_err(|e| e.to_string())?, version)
+    }
+
+    fn load_from(&self, game: &Game, version: &str) -> Result<Arc<Names>, String> {
         // 前一次讀取當掉時，內容可以直接丟掉重讀。
         let mut known = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(known) = known.as_ref().filter(|k| k.version == version && k.game == game.root()) {
-            return Ok(known.names.clone());
+        if let Some(known) =
+            known.as_ref().filter(|k| k.version == version && k.game == game.root() && k.kept.is_current(game))
+        {
+            return Ok(known.kept.names.clone());
         }
-        let names = Arc::new(Names::load(&game, version).map_err(|e| e.to_string())?);
-        *known = Some(Known { game: game.root().into(), version: version.into(), names: names.clone() });
+        let kept = Kept::load(game, version).map_err(|e| e.to_string())?;
+        let names = kept.names.clone();
+        *known = Some(Known { game: game.root().into(), version: version.into(), kept });
         Ok(names)
     }
 }
@@ -225,4 +232,58 @@ pub fn preview_item(
         Err(errors) => (None, errors),
     };
     Ok(Preview { built, errors, tooltip })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::fake_game::{add_language, install};
+
+    use super::*;
+
+    /// 物品名稱與它來自哪個版本。
+    fn apple(translations: &Translations, game: &Game, version: &str) -> (String, String) {
+        let names = translations.load_from(game, version).unwrap();
+        (names.item("apple").unwrap().to_owned(), names.version.clone())
+    }
+
+    #[test]
+    fn a_game_version_installed_later_is_used_without_restarting() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), "1.20.1", "2023-06-12", "蘋果（1.20.1）");
+        let game = Game::open(dir.path()).unwrap();
+        let translations = Translations::default();
+        let named = |version| apple(&translations, &game, version);
+        assert_eq!(named("1.21.8"), ("蘋果（1.20.1）".into(), "1.20.1".into()));
+
+        // 不是目標版本，但比較新。
+        install(dir.path(), "1.21.4", "2024-12-03", "蘋果（1.21.4）");
+        assert_eq!(named("1.21.8"), ("蘋果（1.21.4）".into(), "1.21.4".into()));
+
+        // 目標版本比已經裝的舊也要換過去。
+        install(dir.path(), "26.1", "2026-03-24", "蘋果（26.1）");
+        assert_eq!(named("1.21.8").1, "26.1");
+        install(dir.path(), "1.21.8", "2025-07-17", "蘋果（1.21.8）");
+        assert_eq!(named("1.21.8"), ("蘋果（1.21.8）".into(), "1.21.8".into()));
+
+        // 已經是目標版本，再裝別的也不必重讀。
+        let before = translations.load_from(&game, "1.21.8").unwrap();
+        install(dir.path(), "26.2", "2026-06-16", "蘋果（26.2）");
+        assert!(Arc::ptr_eq(&before, &translations.load_from(&game, "1.21.8").unwrap()));
+    }
+
+    #[test]
+    fn a_version_still_downloading_is_used_once_its_language_file_arrives() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), "1.20.1", "2023-06-12", "舊的");
+        install(dir.path(), "1.21.8", "2025-07-17", "新的");
+        let index = dir.path().join("assets/indexes/1.21.8.json");
+        std::fs::remove_file(&index).unwrap();
+        let game = Game::open(dir.path()).unwrap();
+        let translations = Translations::default();
+        assert_eq!(apple(&translations, &game, "1.21.8").1, "1.20.1");
+        let before = translations.load_from(&game, "1.21.8").unwrap();
+        assert!(Arc::ptr_eq(&before, &translations.load_from(&game, "1.21.8").unwrap()), "沒有改變時不必重讀");
+        add_language(dir.path(), "1.21.8", "新的");
+        assert_eq!(apple(&translations, &game, "1.21.8"), ("新的".into(), "1.21.8".into()));
+    }
 }

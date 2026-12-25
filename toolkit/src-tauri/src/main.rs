@@ -4,6 +4,8 @@
 
 mod closing;
 mod commands;
+#[cfg(test)]
+mod fake_game;
 mod gui;
 mod mcasset;
 mod theme;

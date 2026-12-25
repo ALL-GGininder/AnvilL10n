@@ -124,6 +124,19 @@ impl Game {
         &self.root
     }
 
+    /// 有 jar 的版本名稱，照名稱排。不讀描述檔所以很快，用來看有沒有裝了新的版本。
+    pub fn installed(&self) -> Vec<String> {
+        let mut found: Vec<String> = fs::read_dir(self.root.join("versions"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| self.jar_path(name).is_file())
+            .collect();
+        found.sort();
+        found
+    }
+
     /// 已安裝的版本，新的在前。描述檔損壞或沒有 jar 的跳過。
     pub fn versions(&self) -> Vec<Installed> {
         let mut found: Vec<Installed> = fs::read_dir(self.root.join("versions"))
@@ -308,6 +321,15 @@ mod tests {
         let ids: Vec<_> = game.versions().into_iter().map(|v| v.id).collect();
         assert_eq!(ids, ["99w01a", "98.2", "98.1"]);
         assert_eq!(game.latest_release().unwrap().id, "98.2");
+    }
+
+    #[test]
+    fn a_new_version_shows_up_in_the_installed_list() {
+        let (dir, game) = fake();
+        fs::create_dir_all(dir.path().join("versions/98.3")).unwrap(); // 啟動器剛開始下載，還沒有 jar
+        assert_eq!(game.installed(), ["98.1", "98.2", "99w01a"]);
+        install(dir.path(), "98.3", "release", "2030-09-01T00:00:00+00:00");
+        assert_eq!(game.installed(), ["98.1", "98.2", "98.3", "99w01a"]);
     }
 
     #[test]

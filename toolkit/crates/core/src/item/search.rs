@@ -3,6 +3,7 @@
 //! 中文名稱從使用者的遊戲讀取，不包進程式（計畫 G11）；讀不到時只能用英文 ID。
 
 use std::fmt;
+use std::sync::Arc;
 
 use serde::Serialize;
 
@@ -65,6 +66,33 @@ impl Names {
 
     fn get(&self, kind: &str, id: &str) -> Option<&str> {
         self.lang.get(&format!("{kind}.minecraft.{}", short_id(id))).map(String::as_str)
+    }
+}
+
+/// 讀過的譯名。語言檔有好幾 MB，不能每次都讀；但使用者可能中途裝好更合適的版本，不必重開就要用到。
+#[derive(Debug, Clone)]
+pub struct Kept {
+    pub names: Arc<Names>,
+    version: String,
+    /// 讀的時候裝了哪些版本。
+    installed: Vec<String>,
+}
+
+impl Kept {
+    pub fn load(game: &Game, version: &str) -> Result<Self, GameError> {
+        // 先記下裝了哪些：讀到一半又裝了別的，下一次會再讀。
+        let installed = game.installed();
+        Ok(Self { names: Arc::new(Names::load(game, version)?), version: version.into(), installed })
+    }
+
+    /// 還能不能用。已經是目標版本的譯名，就不會有更合適的。
+    pub fn is_current(&self, game: &Game) -> bool {
+        self.names.version == self.version || {
+            let installed = game.installed();
+            // 啟動器先放 jar 才下載語言檔，所以目標版本裝了卻還沒讀到時，每次都再試一次。
+            installed == self.installed
+                && !(installed.contains(&self.version) && game.lang(&self.version, LANGUAGE).is_ok())
+        }
     }
 }
 

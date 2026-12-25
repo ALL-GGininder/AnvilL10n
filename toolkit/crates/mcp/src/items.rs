@@ -8,7 +8,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use anvilkit_core::data::{Support, VERSIONS, short_id, version_data, version_info};
 use anvilkit_core::game::{Game, GameError};
-use anvilkit_core::search::{Hit, Names, SearchError};
+use anvilkit_core::search::{Hit, Kept, Names, SearchError};
 use anvilkit_core::mobs::{entity_catalog, search_mobs};
 use anvilkit_core::{
     BuildOptions, EntityBuilt, EntityOptions, FieldError, Item, Notice, ParseError, Spawner, Villager, build_item,
@@ -357,7 +357,7 @@ pub struct Items {
     /// 遊戲資料夾；`None` 時自動尋找。
     game: Option<PathBuf>,
     /// 目標版本 → 中文名稱。只記成功的，所以使用者中途裝好遊戲也能用。
-    names: Mutex<HashMap<String, Arc<Names>>>,
+    names: Mutex<HashMap<String, Kept>>,
 }
 
 impl Items {
@@ -366,16 +366,18 @@ impl Items {
     }
 
     fn names(&self, version: &str) -> Result<Arc<Names>, GameError> {
-        let mut known = self.names.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(names) = known.get(version) {
-            return Ok(names.clone());
-        }
         let game = match &self.game {
             Some(folder) => Game::open(folder),
             None => Game::locate(None),
-        }?;
-        let names = Arc::new(Names::load(&game, version)?);
-        known.insert(version.into(), names.clone());
+        };
+        let mut known = self.names.lock().unwrap_or_else(PoisonError::into_inner);
+        // 後來裝了更合適的版本就重讀；遊戲資料夾不見了，讀過的還是能用。
+        if let Some(kept) = known.get(version).filter(|kept| game.as_ref().map_or(true, |game| kept.is_current(game))) {
+            return Ok(kept.names.clone());
+        }
+        let kept = Kept::load(&game?, version)?;
+        let names = kept.names.clone();
+        known.insert(version.into(), kept);
         Ok(names)
     }
 

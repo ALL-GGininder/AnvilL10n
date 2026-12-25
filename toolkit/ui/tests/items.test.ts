@@ -576,6 +576,29 @@ test("版本的資料晚一點才到時，正在打的物品名稱和搜尋結�
   expect(document.querySelector("[role=option]")).not.toBeNull();
 });
 
+test("在啟動器裝好目標版本，切回來就換成新的譯名；沒有改變時不重畫", async () => {
+  let installed = "98.1";
+  const asked: string[] = [];
+  const { body, command } = mount({
+    item_catalog: () => { asked.push("catalog"); return { ...catalog, source: { game: { version: installed } } }; },
+    describe_item: ({ id }) => { asked.push("describe"); return { description: { ...draft().native, id, name: `${installed} 的譯名` }, look: { layers: [], flat: false } }; },
+  });
+  await vi.waitFor(() => expect(command()).toContain("2.0"));
+  const name = () => body.querySelector<HTMLInputElement>("input[role=combobox]")!.value;
+  expect(name()).toBe("98.1 的譯名");
+  const settle = () => new Promise((done) => setTimeout(done, 20));
+  await settle();
+  const back = async () => { asked.length = 0; dispatchEvent(new Event("focus")); await settle(); };
+  await back();
+  expect(asked).toEqual(["catalog"]);
+  installed = "2.0";
+  await back();
+  expect(name()).toBe("2.0 的譯名");
+  // 已經是目標版本的，不會有更合適的，不必再問。
+  await back();
+  expect(asked).toEqual([]);
+});
+
 test("換了物品，原版數值晚一點才到時，附魔清單仍會重新分組", () => {
   const start = draft();
   const { draw, node } = panel(start);
