@@ -415,6 +415,38 @@ describe("只用鍵盤操作", () => {
   });
 });
 
+test("伺服器和世界的名稱很長時會換行，不會把按鈕擠出畫面", async () => {
+  await page.open(`${url}?theme=builtin&page=text`, 1200, 675);
+  // 主程式由這裡的假回答扮演。
+  await page.eval(`(async () => {
+    const name = "很長的伺服器名稱".repeat(8).slice(0, 60);
+    const card = { id: "a", name, version: "1.21.11", core: "vanilla", condition: "stopped", status: null, problem: null };
+    const worlds = [["world", true], [name, false]].map(([name, active]) => ({ name, active, fresh: true, level: null, problem: null }));
+    const answers = { server_list: [card], server_check: [], server_events: { events: [], last: "" }, server_worlds: worlds };
+    window.__TAURI_INTERNALS__ = { invoke: async (name) => answers[name] ?? null, transformCallback: () => 0 };
+    const { servers } = await import("/src/tools/servers/index.ts");
+    app.replaceChildren(kit.tabs([servers]));
+  })()`);
+  const click = async (words: string) => {
+    await expect.poll(() => page.eval(`(() => { const found = [...document.querySelectorAll("button")].filter((node) => node.textContent.startsWith("${words}")).at(-1); found?.click(); return !!found; })()`)).toBe(true);
+    await page.settle();
+  };
+  /** 最後一顆這個名稱的按鈕，中間按不按得到。 */
+  const reachable = (words: string) => page.eval<boolean>(`(() => {
+    const node = [...document.querySelectorAll("button")].filter((node) => node.textContent === "${words}").at(-1);
+    if (!node) return false;
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  })()`);
+  await click("很長");
+  await expect.poll(() => reachable("啟動")).toBe(true);
+  await click("世界");
+  await expect.poll(() => reachable("切換過去")).toBe(true);
+  expect(await reachable("刪除")).toBe(true);
+  await click("刪除");
+  expect(await page.eval(`document.querySelector("dialog .kit-row .t").getBoundingClientRect().right <= document.querySelector(".kit-dialog-box").getBoundingClientRect().right`)).toBe(true);
+});
+
 test("內建字型沒有的字改用系統字型，不會是方框", async () => {
   await page.open(`${url}?theme=builtin&page=text`);
   await page.eval(`document.querySelector("#app").append(Object.assign(kit.text("鑰匙 ไทย 😀 한"), { id: "odd" }))`);

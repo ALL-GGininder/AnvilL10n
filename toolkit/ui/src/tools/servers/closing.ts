@@ -27,7 +27,8 @@ export async function askBeforeClosing(leave: () => void, stay: () => void): Pro
     problem.replaceChildren(...kit.message(kind, words).childNodes);
   };
   const stop = async () => {
-    kit.setActions(box, []);
+    // 伺服器可能一直停不下來，要能回去看原因。
+    kit.setActions(box, [kit.button("先不關閉", () => box.close())]);
     say("info", "正在存檔並停止伺服器…");
     try {
       for (const { id } of running) {

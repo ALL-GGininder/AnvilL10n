@@ -49,7 +49,7 @@ export async function sendDialog(command: string, version: string): Promise<void
   const box = kit.dialog({
     title: "送到伺服器",
     body: [
-      ...(same.length > 1 ? [kit.dropdown(same.map(({ id, name }) => ({ value: id, label: name })), card.id, (id) => { card = same.find((one) => one.id === id)!; drawPlayers(); }, "伺服器：")] : [kit.text(card.name)]),
+      ...(same.length > 1 ? [kit.dropdown(same.map(({ id, name }) => ({ value: id, label: name })), card.id, (id) => { card = same.find((one) => one.id === id)!; drawPlayers(); }, "伺服器：")] : [kit.text(card.name, "normal", { wrap: true })]),
       who,
       ...(kind === "setblock" ? [kit.message("warning", "會蓋掉玩家旁邊的方塊，位置和指令寫的相同。")] : []),
       ...(kind === "summon" ? [kit.text("會出現在玩家旁邊。", "soft")] : []),
