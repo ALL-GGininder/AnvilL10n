@@ -129,6 +129,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "anvilkit-server"
+version = "3.0.2"
+dependencies = [
+ "anvilkit-component",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+ "zip",
+]
+
+[[package]]
 name = "anvilkit-theme"
 version = "3.0.2"
 dependencies = [

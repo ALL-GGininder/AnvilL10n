@@ -1,0 +1,103 @@
+//! 視窗這一邊：啟動保管程序、連上它，以及判斷沒有保管程序時的狀態。
+
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, BufReader, Write};
+use std::path::Path;
+use std::process::Command;
+use std::sync::mpsc::{Receiver, sync_channel};
+use std::thread::{self, sleep};
+use std::time::{Duration, Instant};
+
+use crate::folder::{Folder, read_json};
+use crate::journal;
+use crate::keeper::{Happened, Running, What};
+use crate::message::{Ask, PROTOCOL, Tell, encode};
+use crate::pipe::{self, Stream, read_line};
+use crate::process::{Identity, detach};
+
+/// 保管程序在不在。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    Stopped,
+    /// 有保管程序，可以連上去。
+    Kept,
+    /// Java 還在，保管程序不見了。
+    Lost(Identity),
+}
+
+pub fn presence(folder: &Folder) -> io::Result<Presence> {
+    let Some(_lock) = folder.lock()? else { return Ok(Presence::Kept) };
+    // 讀不懂的 `run.json` 認不出是哪個程序，不能亂結束別的程式。
+    match read_json::<Running>(&folder.run_file()) {
+        Ok(Some(running)) if running.java.alive() => Ok(Presence::Lost(running.java)),
+        Ok(None) => Ok(Presence::Stopped),
+        _ => {
+            let _ = fs::remove_file(folder.run_file());
+            Ok(Presence::Stopped)
+        }
+    }
+}
+
+/// 用 `exe` 啟動保管程序，等到連得上或它說不能啟動。`args` 後面會接編號。
+pub fn start(folder: &Folder, exe: &Path, args: &[OsString], limit: Duration) -> Result<(), String> {
+    let before = journal::read::<Happened>(&folder.events()).len();
+    let mut child = detach(Command::new(exe).args(args).arg(&folder.id))
+        .map_err(|e| format!("不能啟動背景程序（{e}）。"))?;
+    let begin = Instant::now();
+    loop {
+        if Stream::connect(&pipe::name(&folder.id), Duration::ZERO).is_ok() {
+            return Ok(());
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            let events = journal::read::<Happened>(&folder.events());
+            let refused = events.iter().skip(before).rfind(|event| event.what == What::Refused);
+            return match refused {
+                Some(event) => Err(event.detail.clone()),
+                // 啟動了，但伺服器馬上就結束；原因在事件和主控台。
+                None if status.success() => Ok(()),
+                None => Err("這個伺服器已經在執行，或不能使用它的資料夾。".into()),
+            };
+        }
+        if begin.elapsed() > limit {
+            return Err("背景程序太久沒有回應。".into());
+        }
+        sleep(Duration::from_millis(30));
+    }
+}
+
+/// 連上保管程序的一個視窗。
+#[derive(Clone)]
+pub struct Link(Stream);
+
+impl Link {
+    /// `run`、`after` 是上次收到哪裡，第一次都是 0。
+    pub fn open(folder: &Folder, run: u64, after: u64, limit: Duration) -> io::Result<(Self, Receiver<Tell>)> {
+        let stream = Stream::connect(&pipe::name(&folder.id), limit)?;
+        let link = Self(stream.clone());
+        let app = env!("CARGO_PKG_VERSION").into();
+        link.send(&Ask::Hello { protocol: PROTOCOL, app, run, after })?;
+        let (tell, told) = sync_channel(256);
+        thread::spawn(move || {
+            let mut input = BufReader::new(&stream);
+            while let Ok(Some(line)) = read_line(&mut input) {
+                // 新版的保管程序可能送出看不懂的訊息，跳過就好。
+                if let Ok(message) = serde_json::from_str(&line)
+                    && tell.send(message).is_err()
+                {
+                    break;
+                }
+            }
+            stream.close();
+        });
+        Ok((link, told))
+    }
+
+    pub fn send(&self, ask: &Ask) -> io::Result<()> {
+        (&self.0).write_all(encode(ask).as_bytes())
+    }
+
+    pub fn close(&self) {
+        self.0.close();
+    }
+}

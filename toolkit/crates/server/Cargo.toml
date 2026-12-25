@@ -1,0 +1,36 @@
+[package]
+name = "anvilkit-server"
+description = "在背景管理 Minecraft 伺服器：保管程序、主控台、設定、備份與玩家"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anvilkit-component.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+windows-sys = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+  "Win32_System_Threading",
+] }
+
+[[bin]]
+name = "test-keeper"
+path = "tests/bin/keeper.rs"
+test = false
+
+[[bin]]
+name = "fake-server"
+path = "tests/bin/fake_server.rs"
+test = false
+
+[dev-dependencies]
+tempfile.workspace = true

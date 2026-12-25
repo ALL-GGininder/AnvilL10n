@@ -1,0 +1,492 @@
+//! 保管程序的驗收（更新計畫 v6.1 的 P6-T1）。用假伺服器，不需要 Java 和網路。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use anvilkit_component::{HOME_ENV, Home};
+use anvilkit_server::folder::{Config, Folder, Servers, read_json};
+use anvilkit_server::journal;
+use anvilkit_server::keeper::{Happened, JAVA_ENV, PATIENCE_ENV, Running, What};
+use anvilkit_server::link::{Link, Presence, presence};
+use anvilkit_server::message::{Ask, State, Status, Tell, encode};
+use anvilkit_server::pipe::{self, Stream};
+use anvilkit_server::process::Identity;
+
+const SOON: Duration = Duration::from_secs(10);
+/// 自編的句子：和官方的不同，程式只能靠鍵認出來。
+const LANG: &str = r#"{"commands.stop.stopping":"要關門了","multiplayer.player.joined":"歡迎 %s 光臨",
+    "multiplayer.player.joined.renamed":"歡迎 %s（以前叫 %s）光臨","multiplayer.player.left":"%s 回家了"}"#;
+
+struct Server {
+    folder: Folder,
+    keeper: Option<Child>,
+    dir: tempfile::TempDir,
+}
+
+impl Server {
+    fn new(mode: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        // 測試同時執行，管道的名稱不能相同。
+        let unique = dir.path().file_name().unwrap().to_string_lossy().to_lowercase().replace('.', "");
+        let folder = Servers::new(&Home::at(dir.path())).folder(&format!("t{unique}")).unwrap();
+        let config = Config::new("測試", "1.21.11");
+        folder.save(&config).unwrap();
+        let files = folder.files(&config);
+        fs::create_dir_all(&files).unwrap();
+        fs::write(files.join("eula.txt"), "#自編的測試檔\neula=true\n").unwrap();
+        fs::write(files.join("fake.txt"), mode).unwrap();
+        fs::write(folder.lang_file(), LANG).unwrap();
+        Self { folder, keeper: None, dir }
+    }
+
+    fn files(&self) -> PathBuf {
+        self.folder.path().join("files")
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_test-keeper"));
+        command
+            .arg(&self.folder.id)
+            .env(HOME_ENV, self.dir.path())
+            .env(JAVA_ENV, env!("CARGO_BIN_EXE_fake-server"))
+            .env(PATIENCE_ENV, "500")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn start(&mut self) {
+        self.keeper = Some(self.command().spawn().unwrap());
+    }
+
+    fn open(&self) -> Window {
+        self.open_after(0, 0)
+    }
+
+    fn open_after(&self, run: u64, after: u64) -> Window {
+        let (link, told) = Link::open(&self.folder, run, after, SOON).unwrap();
+        Window { link, told, run: 0, lines: vec![], status: vec![], asked: 0 }
+    }
+
+    fn java(&self) -> Identity {
+        read_json::<Running>(&self.folder.run_file()).unwrap().unwrap().java
+    }
+
+    fn events(&self) -> Vec<What> {
+        journal::read::<Happened>(&self.folder.events()).into_iter().map(|event| event.what).collect()
+    }
+
+    /// 等保管程序自己結束，傳回花了多久。
+    fn wait(&mut self) -> Duration {
+        let begin = Instant::now();
+        let keeper = self.keeper.as_mut().unwrap();
+        while keeper.try_wait().unwrap().is_none() {
+            assert!(begin.elapsed() < SOON, "保管程序沒有結束");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        begin.elapsed()
+    }
+}
+
+impl Drop for Server {
+    /// 只結束這個測試開的程序。
+    fn drop(&mut self) {
+        if let Ok(Some(running)) = read_json::<Running>(&self.folder.run_file()) {
+            let _ = running.java.end();
+        }
+        if let Some(keeper) = &mut self.keeper {
+            let _ = keeper.kill();
+            let _ = keeper.wait();
+        }
+    }
+}
+
+struct Window {
+    link: Link,
+    told: Receiver<Tell>,
+    run: u64,
+    lines: Vec<(u64, String)>,
+    status: Vec<Status>,
+    asked: u64,
+}
+
+impl Window {
+    /// 收到符合的為止。
+    fn until(&mut self, mut done: impl FnMut(&Self, &Tell) -> bool) -> Tell {
+        let deadline = Instant::now() + SOON;
+        loop {
+            let message = self.told.recv_timeout(deadline.saturating_duration_since(Instant::now())).unwrap_or_else(|e| {
+                panic!("{e}；最後的狀態 {:?}，最後一行 {:?}", self.status.last(), self.lines.last())
+            });
+            match &message {
+                Tell::Hello { run, .. } => self.run = *run,
+                Tell::State(status) => self.status.push(status.clone()),
+                Tell::Lines { lines } => self.lines.extend(lines.iter().map(|line| (line.number, line.text.clone()))),
+                Tell::Answer { .. } => {}
+            }
+            if done(self, &message) {
+                return message;
+            }
+        }
+    }
+
+    fn state(&mut self, state: State) {
+        if self.status.last().is_none_or(|status| status.state != state) {
+            self.until(|_, message| matches!(message, Tell::State(status) if status.state == state));
+        }
+    }
+
+    fn players(&mut self, players: &[&str]) {
+        if self.status.last().is_none_or(|status| status.players != players) {
+            self.until(|_, message| matches!(message, Tell::State(status) if status.players == players));
+        }
+    }
+
+    fn line(&mut self, text: &str) {
+        if !self.lines.iter().any(|(_, line)| line.contains(text)) {
+            self.until(|window, _| window.lines.iter().any(|(_, line)| line.contains(text)));
+        }
+    }
+
+    fn ask(&mut self, make: impl FnOnce(u64) -> Ask) -> Result<(), String> {
+        self.asked += 1;
+        let asked = self.asked;
+        self.link.send(&make(asked)).unwrap();
+        match self.until(|_, message| matches!(message, Tell::Answer { id, .. } if *id == asked)) {
+            Tell::Answer { error: Some(reason), .. } => Err(reason),
+            _ => Ok(()),
+        }
+    }
+
+    fn command(&mut self, text: &str) -> Result<(), String> {
+        self.ask(|id| Ask::Command { id, text: text.into() })
+    }
+}
+
+fn ran(files: &Path) -> bool {
+    files.join("ran.txt").exists()
+}
+
+/// 第 1 條。
+#[test]
+fn starts_runs_and_stops_in_order() {
+    let mut server = Server::new("slow");
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Kept);
+    window.command("hello 中文 😀").unwrap();
+    window.line("收到：hello 中文 😀");
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    let mut states: Vec<State> = window.status.iter().map(|status| status.state).collect();
+    states.dedup();
+    assert_eq!(states, [State::Starting, State::Running, State::Stopping]);
+    assert!(server.wait() < Duration::from_secs(5));
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert_eq!(server.events(), [What::Started, What::Ready, What::Stopped]);
+    assert!(!server.folder.run_file().exists());
+}
+
+/// 第 2 條：視窗不見之後伺服器還在，重新連上時主控台沒有少行，也沒有重複。
+#[test]
+fn a_new_window_continues_where_the_last_one_stopped() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let run = window.run;
+    let mut all = std::mem::take(&mut window.lines);
+    for round in 0..50 {
+        let text = format!("round {round}");
+        window.link.send(&Ask::Command { id: 900, text: text.clone() }).unwrap();
+        if round % 2 == 0 {
+            window.line(&format!("收到：{text}"));
+            all.append(&mut window.lines);
+        }
+        // 單數的那幾次不等輸出就離開，由下一個視窗接著收。
+        window.link.close();
+        window = server.open_after(run, all.last().unwrap().0);
+        if round % 2 == 1 {
+            window.line(&format!("收到：{text}"));
+            all.append(&mut window.lines);
+        }
+    }
+    assert!(all.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1), "{all:?}");
+    for round in 0..50 {
+        let text = format!("收到：round {round}");
+        assert_eq!(all.iter().filter(|(_, line)| line.ends_with(&text)).count(), 1, "{text}");
+    }
+    assert!(server.java().alive());
+    // 編號屬於別次執行時，從頭開始送。
+    let mut window = server.open_after(run + 1, 1_000);
+    window.line("Starting");
+    assert_eq!(window.lines[0].0, 1);
+}
+
+/// 第 3 條。完整的 100 次用環境變數開。
+#[test]
+fn starting_twice_gives_one_server() {
+    let rounds = std::env::var("ANVILKIT_ROUNDS").ok().and_then(|text| text.parse().ok()).unwrap_or(5);
+    for _ in 0..rounds {
+        let mut server = Server::new("");
+        let both = [server.command().spawn().unwrap(), server.command().spawn().unwrap()];
+        let mut window = server.open();
+        window.state(State::Running);
+        let deadline = Instant::now() + SOON;
+        let [mut first, mut second] = both;
+        let loser = loop {
+            match (first.try_wait().unwrap(), second.try_wait().unwrap()) {
+                (Some(_), Some(_)) => panic!("兩個都結束了"),
+                (Some(status), None) => break (status, first, second),
+                (None, Some(status)) => break (status, second, first),
+                _ => assert!(Instant::now() < deadline, "兩個都在執行"),
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let (status, loser, winner) = loser;
+        server.keeper = Some(winner);
+        assert!(!status.success());
+        let reason = String::from_utf8(loser.wait_with_output().unwrap().stderr).unwrap();
+        assert!(reason.contains("已經在執行"), "{reason}");
+        assert_eq!(server.events().iter().filter(|what| **what == What::Started).count(), 1);
+        window.ask(|id| Ask::Stop { id }).unwrap();
+        server.wait();
+    }
+}
+
+/// 第 4 條。
+#[test]
+fn two_windows_see_the_same_server() {
+    let mut server = Server::new("");
+    server.start();
+    let (mut one, mut two) = (server.open(), server.open());
+    one.state(State::Running);
+    two.state(State::Running);
+    let send = |link: &Link, who: &str| {
+        for number in 0..200 {
+            link.send(&Ask::Command { id: number, text: format!("{who} {number} 完") }).unwrap();
+        }
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| send(&one.link, "甲"));
+        scope.spawn(|| send(&two.link, "乙"));
+    });
+    for window in [&mut one, &mut two] {
+        window.line("收到：甲 199 完");
+        window.line("收到：乙 199 完");
+    }
+    let texts = |window: &Window| window.lines.iter().map(|(_, line)| line.clone()).collect::<Vec<_>>();
+    let (left, right) = (texts(&one), texts(&two));
+    let shorter = left.len().min(right.len());
+    assert_eq!(left[..shorter], right[..shorter]);
+    for who in ["甲", "乙"] {
+        let mine: Vec<&String> = left.iter().filter(|line| line.contains(&format!("收到：{who}"))).collect();
+        assert_eq!(mine.len(), 200);
+        for (number, line) in mine.iter().enumerate() {
+            assert!(line.ends_with(&format!("收到：{who} {number} 完")), "{line}");
+        }
+    }
+    one.ask(|id| Ask::Stop { id }).unwrap();
+    two.state(State::Stopping);
+    server.wait();
+}
+
+/// 第 5 條：保管程序不見了，Java 還在。
+#[test]
+fn a_lost_server_is_recognised() {
+    let mut server = Server::new("");
+    server.start();
+    server.open().state(State::Running);
+    let java = server.java();
+    let keeper = server.keeper.as_mut().unwrap();
+    keeper.kill().unwrap();
+    keeper.wait().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(java.alive(), "Java 不會跟著結束");
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Lost(java));
+
+    // 編號換成別的程式時，不能當成是它，也不能結束它。
+    let other = Identity { started: java.started + 1, ..java };
+    anvilkit_server::folder::write_json(&server.folder.run_file(), &Running { java: other }).unwrap();
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert!(java.alive());
+    assert!(java.end().unwrap());
+    // 讀不懂時也不能亂結束。
+    fs::write(server.folder.run_file(), "壞掉").unwrap();
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+}
+
+/// 第 6 條。測試時把 60 秒縮短成 0.5 秒。
+#[test]
+fn a_stuck_server_is_ended_only_after_confirmation() {
+    let mut server = Server::new("deaf");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    assert!(window.ask(|id| Ask::Kill { id, sure: true }).is_err(), "還沒有要求停止");
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    assert!(window.ask(|id| Ask::Kill { id, sure: true }).is_err(), "還沒有等夠久");
+    window.until(|_, message| matches!(message, Tell::State(status) if status.stuck));
+    assert!(window.ask(|id| Ask::Kill { id, sure: false }).is_err(), "沒有確認");
+    assert!(server.java().alive());
+    window.ask(|id| Ask::Kill { id, sure: true }).unwrap();
+    server.wait();
+    assert_eq!(server.events().last(), Some(&What::Killed));
+}
+
+/// 第 7 條。
+#[test]
+fn another_protocol_can_only_look_and_stop() {
+    let mut server = Server::new("");
+    server.start();
+    server.open().state(State::Running);
+    let window = server.open();
+    window.link.close();
+    let stream = Stream::connect(&pipe::name(&server.folder.id), SOON).unwrap();
+    use std::io::Write;
+    (&stream).write_all(b"{\"do\":\"hello\",\"protocol\":99,\"app\":\"9.0.0\",\"mood\":\"new\"}\n").unwrap();
+    let mut input = std::io::BufReader::new(&stream);
+    let mut next = || serde_json::from_str::<Tell>(&pipe::read_line(&mut input).unwrap().unwrap()).unwrap();
+    assert!(matches!(next(), Tell::Hello { protocol: 1, .. }));
+    assert!(matches!(next(), Tell::State(status) if status.state == State::Running));
+    let send = |ask: &Ask| (&stream).write_all(encode(ask).as_bytes()).unwrap();
+    send(&Ask::Command { id: 1, text: "hello".into() });
+    assert!(matches!(next(), Tell::Answer { id: 1, error: Some(reason) } if reason.contains("另一個版本")));
+    send(&Ask::State { id: 2 });
+    assert!(matches!(next(), Tell::State(_)));
+    assert!(matches!(next(), Tell::Answer { id: 2, error: None }));
+    send(&Ask::Stop { id: 3 });
+    server.wait();
+    assert_eq!(server.events().last(), Some(&What::Stopped));
+    window.told.try_iter().for_each(drop);
+}
+
+/// 第 8 條的一部分：大量輸出不會卡住伺服器，也不會少掉最後的內容。
+#[test]
+fn a_flood_does_not_block_the_server() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    // 這個視窗從來不收。
+    let silent = Stream::connect(&pipe::name(&server.folder.id), SOON).unwrap();
+    use std::io::Write;
+    (&silent).write_all(b"{\"do\":\"hello\",\"protocol\":1,\"app\":\"\"}\n").unwrap();
+    let begin = Instant::now();
+    window.link.send(&Ask::Command { id: 900, text: "fake flood 100000".into() }).unwrap();
+    window.link.send(&Ask::Command { id: 901, text: "after".into() }).unwrap();
+    window.line("收到：after");
+    assert!(begin.elapsed() < SOON);
+    assert_eq!(window.status.last().unwrap().state, State::Running);
+}
+
+/// 第 9 條。
+#[test]
+fn broken_messages_do_not_hurt_the_keeper() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    for bad in ["a\nstop", "a\rstop", "\n", "", "   ", "a\0b", "a\u{1b}[31m", "a\u{85}b"] {
+        assert!(window.command(bad).is_err(), "{bad:?}");
+    }
+    let long = [vec![b'x'; pipe::LONGEST + 10], vec![b'\n']].concat();
+    let mut noise = vec![0u8; 5_000];
+    let mut seed = 7u32;
+    for byte in &mut noise {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        *byte = (seed >> 16) as u8;
+    }
+    let hello = encode(&Ask::Hello { protocol: 1, app: String::new(), run: 0, after: 0 }).into_bytes();
+    let twice = [hello.clone(), hello.clone()].concat();
+    for bad in [&b"not json\n"[..], b"{}\n", b"[]\n", b"\n", b"{\"do\":\"stop\",\"id\":1}\n", &twice, &long, &noise] {
+        use std::io::Write;
+        let stream = Stream::connect(&pipe::name(&server.folder.id), SOON).unwrap();
+        // 對方可能已經先關掉了。
+        let _ = (&stream).write_all(bad);
+        let _ = (&stream).write_all(b"\n");
+        let mut input = std::io::BufReader::new(&stream);
+        while let Ok(Some(_)) = pipe::read_line(&mut input) {}
+    }
+    window.command("still here").unwrap();
+    window.line("收到：still here");
+    assert_eq!(window.status.last().unwrap().state, State::Running, "沒打招呼就說的 stop 不算");
+}
+
+/// 第 10 條：玩家說出系統訊息，不會改變狀態或玩家清單。原版和 Paper 各一次。
+#[test]
+fn chat_cannot_pretend_to_be_the_server() {
+    for paper in [false, true] {
+        let mut server = Server::new(if paper { "paper" } else { "" });
+        if paper {
+            let mut config = server.folder.config().unwrap();
+            config.core = anvilkit_server::console::Core::Paper;
+            server.folder.save(&config).unwrap();
+        }
+        server.start();
+        let mut window = server.open();
+        window.state(State::Running);
+        window.command("fake join Alex").unwrap();
+        window.players(&["Alex"]);
+        let lang: std::collections::HashMap<String, String> = serde_json::from_str(LANG).unwrap();
+        let before = window.status.len();
+        for sentence in lang.values().map(|text| text.replace("%s", "Alex")).chain(["Done (1s)!".into()]) {
+            for said in ["<Alex> ", "[Not Secure] <Alex> ", "[Alex] ", "* Alex ", "[Not Secure] [Server] "] {
+                window.command(&format!("fake log {said}{sentence}")).unwrap();
+            }
+            // 句子後面多了字也不算。
+            window.command(&format!("fake log {sentence} 再見")).unwrap();
+        }
+        // 不合法的名稱。
+        window.command("fake join a b").unwrap();
+        window.command("fake join <Alex>").unwrap();
+        window.command("end of chat").unwrap();
+        window.line("收到：end of chat");
+        assert_eq!(window.status.len(), before, "{:?}", window.status);
+        window.command("fake leave Alex").unwrap();
+        window.players(&[]);
+        window.command("stop").unwrap();
+        server.wait();
+        assert_eq!(server.events().last(), Some(&What::Stopped));
+    }
+}
+
+/// P6-U1 第 2 條：沒有同意 EULA 就不會執行 Java。
+#[test]
+fn java_never_runs_without_the_eula() {
+    for text in [None, Some(""), Some("eula=false\n"), Some("#eula=true\n"), Some("eula=truely\n"), Some("eula\n")] {
+        let mut server = Server::new("");
+        let file = server.files().join("eula.txt");
+        match text {
+            Some(text) => fs::write(&file, text).unwrap(),
+            None => fs::remove_file(&file).unwrap(),
+        }
+        server.start();
+        server.wait();
+        assert!(!ran(&server.files()), "{text:?}");
+        assert_eq!(server.events(), [What::Refused]);
+        assert_eq!(fs::read_to_string(&file).ok().as_deref(), text, "不能代為修改");
+    }
+}
+
+/// P6-U1 第 7 條的一部分：自己當掉和啟動失敗分得開，也不會自動重開。
+#[test]
+fn crashes_are_recorded() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.link.send(&Ask::Command { id: 900, text: "fake crash".into() }).unwrap();
+    server.wait();
+    let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
+    assert_eq!((last.what, last.detail.as_str()), (What::Crashed, "結束代碼 7"));
+
+    let mut server = Server::new("fail");
+    server.start();
+    server.wait();
+    assert_eq!(server.events(), [What::Started, What::Failed]);
+}

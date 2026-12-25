@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/theme", "crates/mcp", "crates/component", "crates/agent", "crates/fake-component", "crates/accept", "src-tauri"]
+members = ["crates/core", "crates/theme", "crates/mcp", "crates/component", "crates/agent", "crates/fake-component", "crates/server", "crates/accept", "src-tauri"]
 
 [workspace.package]
 version = "3.0.2"
@@ -15,6 +15,7 @@ anvilkit-core = { path = "crates/core" }
 anvilkit-mcp = { path = "crates/mcp" }
 anvilkit-agent = { path = "crates/agent" }
 anvilkit-component = { path = "crates/component" }
+anvilkit-server = { path = "crates/server" }
 anvilkit-theme = { path = "crates/theme" }
 fake-component = { path = "crates/fake-component" }
 png = "=0.18.1"

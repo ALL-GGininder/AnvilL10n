@@ -30,6 +30,12 @@ fn main() -> ExitCode {
         ["mcp", "items"] => anvilkit_mcp::run_items(),
         ["mcp", "map", ref options @ ..] => anvilkit_mcp::run_translator(Kind::Map, options),
         ["mcp", "mods", ref options @ ..] => anvilkit_mcp::run_translator(Kind::Mods, options),
+        // 在背景管理一個伺服器，由視窗啟動。原因寫在伺服器的事件裡，這裡沒有人看得到。
+        #[cfg(feature = "servers")]
+        ["server", "run", id] => {
+            let done = anvilkit_server::keeper::run(&anvilkit_component::Home::locate(), id);
+            return if done.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        }
         // 把檔案拖到圖示上，或用「開啟檔案」選了這個程式。
         [path, ..] if path != "mcp" => {
             gui::alert(&format!(

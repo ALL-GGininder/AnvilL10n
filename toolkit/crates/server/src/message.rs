@@ -1,0 +1,102 @@
+//! 視窗和保管程序之間的訊息，一行一個 JSON（計畫 4.3）。
+//!
+//! 保管程序可能是舊版的 AnvilKit 開的。協定不同時只能看狀態和停止，
+//! 所以 `state`、`stop` 和 [`Status`] 的格式以後都不能改，只能增加欄位。
+
+use serde::{Deserialize, Serialize};
+
+use crate::console::Level;
+
+pub const PROTOCOL: u32 = 1;
+
+/// 保管程序知道的狀態。「停止」「失去控制」和「在外面開啟」由視窗判斷，那時沒有保管程序。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Starting,
+    Running,
+    Stopping,
+    /// 以後的版本才有的狀態。
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Status {
+    pub state: State,
+    /// 這個狀態從什麼時候開始（1970 年起的秒數）。
+    pub since: u64,
+    /// 關閉太久了，可以強制結束。
+    #[serde(default)]
+    pub stuck: bool,
+    #[serde(default)]
+    pub players: Vec<String>,
+}
+
+/// 主控台的一行。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shown {
+    /// 從 1 開始，一直增加。
+    pub number: u64,
+    /// 拆不開的行沒有等級，例如錯誤訊息的第二行以後。
+    pub level: Option<Level>,
+    pub text: String,
+}
+
+/// 視窗送出的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Ask {
+    /// 第一則一定是這個。`run` 和 `after` 是上次收到哪一次執行的第幾行。
+    Hello {
+        protocol: u32,
+        app: String,
+        #[serde(default)]
+        run: u64,
+        #[serde(default)]
+        after: u64,
+    },
+    State { id: u64 },
+    Stop { id: u64 },
+    Command { id: u64, text: String },
+    /// 強制結束 Java。`sure` 是使用者確認過了。
+    Kill { id: u64, sure: bool },
+}
+
+/// 保管程序送出的。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum Tell {
+    /// `run` 每次啟動都不同；主控台的編號只在同一次裡有意義。
+    Hello { protocol: u32, app: String, run: u64 },
+    State(Status),
+    Lines { lines: Vec<Shown> },
+    /// `error` 是沒有做到的原因。
+    Answer { id: u64, #[serde(default)] error: Option<String> },
+}
+
+pub fn encode(message: &impl Serialize) -> String {
+    let mut text = serde_json::to_string(message).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 舊版的保管程序和新版的視窗都要看得懂。這裡的文字不能改。
+    #[test]
+    fn state_and_stop_never_change() {
+        assert_eq!(encode(&Ask::Stop { id: 3 }), "{\"do\":\"stop\",\"id\":3}\n");
+        assert_eq!(encode(&Ask::State { id: 4 }), "{\"do\":\"state\",\"id\":4}\n");
+        let status = Status { state: State::Running, since: 5, stuck: false, players: vec!["Alex".into()] };
+        let text = r#"{"is":"state","state":"running","since":5,"stuck":false,"players":["Alex"]}"#;
+        assert_eq!(encode(&Tell::State(status.clone())).trim_end(), text);
+        assert_eq!(serde_json::from_str::<Tell>(text).unwrap(), Tell::State(status));
+        // 以後增加的欄位和狀態。
+        let newer = r#"{"is":"state","state":"napping","since":5,"mood":"good"}"#;
+        let Tell::State(status) = serde_json::from_str(newer).unwrap() else { panic!() };
+        assert_eq!(status.state, State::Unknown);
+    }
+}

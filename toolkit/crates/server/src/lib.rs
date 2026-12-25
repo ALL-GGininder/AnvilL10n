@@ -1,0 +1,25 @@
+//! 伺服器管理（更新計畫 v6.1，P6）。
+//!
+//! | 檔案 | 內容 |
+//! |---|---|
+//! | `folder.rs` | 一個伺服器的資料夾與 `server.json` |
+//! | `console.rs` | 拆解主控台的一行 |
+//! | `phrases.rs` | 用遊戲語言檔的句子比對主控台的內容 |
+//! | `lang.rs` | 從 `server.jar` 讀語言檔 |
+//! | `pipe.rs` | 視窗和保管程序之間的具名管道 |
+//! | `process.rs` | 認出、啟動和結束別的程序 |
+//! | `message.rs` | 視窗和保管程序之間的訊息 |
+//! | `journal.rs` | 一行一筆的紀錄，例如事件 |
+//! | `keeper.rs` | 保管程序：啟動 Java，收主控台、送指令 |
+//! | `link.rs` | 視窗這一邊：啟動保管程序並連上它 |
+
+pub mod console;
+pub mod folder;
+pub mod journal;
+pub mod keeper;
+pub mod lang;
+pub mod link;
+pub mod message;
+pub mod phrases;
+pub mod pipe;
+pub mod process;

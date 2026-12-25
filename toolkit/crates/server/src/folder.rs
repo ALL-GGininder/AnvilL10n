@@ -1,0 +1,350 @@
+//! 一個伺服器的資料夾：`%LOCALAPPDATA%\AnvilKit\servers\<編號>`（計畫 4.4）。
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use anvilkit_component::Home;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
+
+use crate::console::Core;
+
+/// `server.json` 的格式。
+const FORMAT: u64 = 1;
+const SHARING_VIOLATION: i32 = 32;
+
+/// 備份存到哪裡。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    #[default]
+    Local,
+    Google,
+    CloudFolder,
+}
+
+/// 多久備份一次。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Every {
+    #[default]
+    Off,
+    Hours,
+    Day,
+    Week,
+    Month,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BackupPlan {
+    pub every: Every,
+    /// 每 N 小時、星期幾（0 是星期日）或幾號；依 `every` 而定。
+    pub number: u32,
+    /// 幾點幾分，例如 `04:00`。
+    pub at: String,
+    /// 留幾份自動備份。
+    pub keep: u32,
+    /// 本機的備份資料夾；`None` 是預設的位置。
+    pub folder: Option<PathBuf>,
+    pub to: Place,
+    pub cloud_folder: Option<PathBuf>,
+}
+
+impl Default for BackupPlan {
+    fn default() -> Self {
+        Self {
+            every: Every::Day,
+            number: 1,
+            at: "04:00".into(),
+            keep: 10,
+            folder: None,
+            to: Place::Local,
+            cloud_folder: None,
+        }
+    }
+}
+
+/// `server.json`。`None` 是使用預設值。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Config {
+    pub format: u64,
+    pub core: Core,
+    pub name: String,
+    pub version: String,
+    /// 伺服器檔案的位置；`None` 是資料夾裡的 `files`。
+    #[serde(default)]
+    pub folder: Option<PathBuf>,
+    #[serde(default)]
+    pub java: Option<PathBuf>,
+    pub memory_mb: u32,
+    #[serde(default)]
+    pub backup: BackupPlan,
+    /// 不認得的欄位照樣留著。
+    #[serde(flatten)]
+    pub other: Map<String, Value>,
+}
+
+impl Config {
+    pub fn new(name: &str, version: &str) -> Self {
+        Self {
+            format: FORMAT,
+            core: Core::Vanilla,
+            name: name.into(),
+            version: version.into(),
+            folder: None,
+            java: None,
+            memory_mb: 2048,
+            backup: BackupPlan::default(),
+            other: Map::new(),
+        }
+    }
+}
+
+/// 設定檔不能用的原因。這種伺服器只列出來，不啟動也不修改。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unusable {
+    /// 新版的 AnvilKit 做的。
+    Newer,
+    Broken(String),
+}
+
+impl std::fmt::Display for Unusable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Newer => write!(f, "這個伺服器是新版的 AnvilKit 建立的，請更新 AnvilKit。"),
+            Self::Broken(reason) => write!(f, "讀不懂這個伺服器的設定（{reason}）。"),
+        }
+    }
+}
+
+impl std::error::Error for Unusable {}
+
+fn parse(text: &[u8]) -> Result<Config, Unusable> {
+    let value: Value = serde_json::from_slice(text).map_err(|e| Unusable::Broken(e.to_string()))?;
+    // 先看格式和種類，才分得出是比較新，還是真的壞了。
+    match value["format"].as_u64() {
+        Some(FORMAT) => {}
+        Some(format) if format > FORMAT => return Err(Unusable::Newer),
+        _ => return Err(Unusable::Broken("沒有 format".into())),
+    }
+    if value["core"].is_string() && serde_json::from_value::<Core>(value["core"].clone()).is_err() {
+        return Err(Unusable::Newer);
+    }
+    serde_json::from_value(value).map_err(|e| Unusable::Broken(e.to_string()))
+}
+
+/// 全部的伺服器。
+#[derive(Debug, Clone)]
+pub struct Servers(PathBuf);
+
+impl Servers {
+    pub fn new(home: &Home) -> Self {
+        Self(home.path().join("servers"))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// 編號只能是小寫英數字和 `-`，才不會跑到別的資料夾，也能直接當管道的名稱。
+    pub fn folder(&self, id: &str) -> Option<Folder> {
+        let valid = (1..=40).contains(&id.len())
+            && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && !id.starts_with('-');
+        valid.then(|| Folder { id: id.into(), path: self.0.join(id) })
+    }
+
+    /// 有 `server.json` 的資料夾，照編號排。沒有開過這個功能時是空的，也不建立資料夾。
+    pub fn list(&self) -> Vec<Folder> {
+        let mut found: Vec<Folder> = fs::read_dir(&self.0)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| self.folder(entry.file_name().to_str()?))
+            .filter(|folder| folder.config_file().is_file())
+            .collect();
+        found.sort_by(|a, b| a.id.cmp(&b.id));
+        found
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Folder {
+    pub id: String,
+    path: PathBuf,
+}
+
+impl Folder {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn config_file(&self) -> PathBuf {
+        self.path.join("server.json")
+    }
+
+    pub fn config(&self) -> Result<Config, Unusable> {
+        let text = fs::read(self.config_file()).map_err(|e| Unusable::Broken(e.to_string()))?;
+        parse(&text)
+    }
+
+    /// 寫入設定。現在的檔案讀不懂時不蓋掉。
+    pub fn save(&self, config: &Config) -> io::Result<()> {
+        if self.config_file().exists() {
+            self.config().map_err(io::Error::other)?;
+        }
+        write_json(&self.config_file(), config)
+    }
+
+    /// 伺服器本身的檔案。
+    pub fn files(&self, config: &Config) -> PathBuf {
+        config.folder.clone().unwrap_or_else(|| self.path.join("files"))
+    }
+
+    pub fn run_file(&self) -> PathBuf {
+        self.path.join("run.json")
+    }
+
+    pub fn events(&self) -> PathBuf {
+        self.path.join("events.jsonl")
+    }
+
+    /// 從 `server.jar` 讀出來的英文語言檔；換版本時要刪掉。
+    pub fn lang_file(&self) -> PathBuf {
+        self.path.join("lang.json")
+    }
+
+    /// 保管程序獨占這個檔案；已經有另一個時是 `None`。程序不管怎麼結束，Windows 都會放開。
+    pub fn lock(&self) -> io::Result<Option<File>> {
+        fs::create_dir_all(&self.path)?;
+        let file = self.path.join("run.lock");
+        match OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(file) {
+            Ok(file) => Ok(Some(file)),
+            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// 先寫暫存檔再換名，中途當掉時舊的還在。
+pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut part = path.as_os_str().to_owned();
+    part.push(".part");
+    let part = PathBuf::from(part);
+    let written = File::create(&part).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    written.and_then(|()| fs::rename(&part, path)).inspect_err(|_| _ = fs::remove_file(&part))
+}
+
+pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
+    let mut text = serde_json::to_vec_pretty(value)?;
+    text.push(b'\n');
+    write_file(path, &text)
+}
+
+/// 沒有這個檔案時是 `None`。
+pub fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match fs::read(path) {
+        Ok(text) => Ok(Some(serde_json::from_slice(&text)?)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn servers() -> (tempfile::TempDir, Servers) {
+        let dir = tempfile::tempdir().unwrap();
+        let servers = Servers::new(&Home::at(dir.path()));
+        (dir, servers)
+    }
+
+    #[test]
+    fn ids_stay_inside_the_folder() {
+        let (_dir, servers) = servers();
+        for bad in ["", "..", "a/b", r"a\b", "A", "a b", "中文", "-a", &"a".repeat(41)] {
+            assert!(servers.folder(bad).is_none(), "{bad}");
+        }
+        assert!(servers.folder("weekend-2").is_some());
+        assert!(servers.list().is_empty());
+        assert!(!servers.path().exists(), "只看清單不建立資料夾");
+    }
+
+    #[test]
+    fn unknown_fields_survive() {
+        let (_dir, servers) = servers();
+        let folder = servers.folder("a").unwrap();
+        let mut config = Config::new("週末生存", "1.21.11");
+        config.other.insert("later".into(), Value::from(3));
+        folder.save(&config).unwrap();
+        assert_eq!(folder.config().unwrap(), config);
+        assert_eq!(servers.list().len(), 1);
+        assert_eq!(folder.files(&config), folder.path().join("files"));
+    }
+
+    #[test]
+    fn the_example_in_the_plan_is_readable() {
+        let text = r#"{ "format": 1, "core": "vanilla", "name": "週末生存", "version": "1.21.11", "folder": null,
+            "java": null, "memory_mb": 4096, "backup": { "every": "day", "at": "04:00", "keep": 10, "folder": null,
+            "to": "local", "cloud_folder": null } }"#;
+        let config = parse(text.as_bytes()).unwrap();
+        assert_eq!((config.memory_mb, config.backup), (4096, BackupPlan::default()));
+    }
+
+    /// P6-U1 第 14 條：不認得的只列出來，也不蓋掉。
+    #[test]
+    fn newer_or_broken_settings_are_not_touched() {
+        let (_dir, servers) = servers();
+        let folder = servers.folder("a").unwrap();
+        fs::create_dir_all(folder.path()).unwrap();
+        for (text, newer) in [
+            (r#"{"format":2}"#, true),
+            (r#"{"format":1,"core":"forge","name":"a","version":"1","memory_mb":1}"#, true),
+            (r#"{"format":1,"core":"vanilla"}"#, false),
+            ("{}", false),
+            ("", false),
+        ] {
+            fs::write(folder.config_file(), text).unwrap();
+            assert_eq!(folder.config().unwrap_err() == Unusable::Newer, newer, "{text}");
+            assert!(folder.save(&Config::new("b", "1")).is_err());
+            assert_eq!(fs::read_to_string(folder.config_file()).unwrap(), text);
+            assert_eq!(servers.list().len(), 1);
+        }
+    }
+
+    #[test]
+    fn only_one_keeper_at_a_time() {
+        let (_dir, servers) = servers();
+        let folder = servers.folder("a").unwrap();
+        let first = folder.lock().unwrap();
+        assert!(first.is_some());
+        assert!(folder.lock().unwrap().is_none());
+        drop(first);
+        assert!(folder.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_old_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.json");
+        write_file(&path, b"old").unwrap();
+        // 別的程式開著、不准改名時換不掉。
+        let held = OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        assert!(write_file(&path, b"new").is_err());
+        drop(held);
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "暫存檔要清掉");
+        write_file(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+}
