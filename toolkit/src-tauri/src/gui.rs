@@ -167,6 +167,16 @@ pub fn run() -> Result<(), String> {
             commands::hosting::server_upgrade,
             #[cfg(feature = "servers")]
             commands::hosting::server_go_back,
+            #[cfg(feature = "servers")]
+            commands::people::server_players,
+            #[cfg(feature = "servers")]
+            commands::people::server_player_act,
+            #[cfg(feature = "servers")]
+            commands::people::server_player_forget,
+            #[cfg(feature = "servers")]
+            commands::people::server_history,
+            #[cfg(feature = "servers")]
+            commands::people::server_repair,
         ])
         .setup(|app| {
             closing::watch();

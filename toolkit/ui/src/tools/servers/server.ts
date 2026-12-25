@@ -7,6 +7,7 @@ import { consoleSection } from "./console";
 import { failed } from "./desk";
 import { type Live, live as connect } from "./live";
 import { overviewSection } from "./overview";
+import { playersSection } from "./players";
 import { settingsSection } from "./settings";
 import { CORES, stateOf } from "./words";
 
@@ -40,6 +41,7 @@ const SECTIONS: { id: string; title: string; make(context: Context): Section }[]
   { id: "overview", title: "總覽", make: overviewSection },
   { id: "console", title: "主控台", make: consoleSection },
   { id: "settings", title: "設定", make: settingsSection },
+  { id: "players", title: "玩家", make: playersSection },
   { id: "backups", title: "備份", make: backupsSection },
 ];
 

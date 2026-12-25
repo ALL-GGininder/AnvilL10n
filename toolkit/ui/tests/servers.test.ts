@@ -3,7 +3,7 @@
 // 背景程序由假的後端扮演；真的程序在 crates/server 的測試裡。
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { BackupPlan, ServerBackup, ServerCard, ServerEvent, ServerField, ServerHeard, ServerProblem, ServerStatus } from "../src/api";
+import type { BackupPlan, ServerBackup, ServerCard, ServerEvent, ServerField, ServerHeard, ServerPlayers, ServerProblem, ServerStatus } from "../src/api";
 import { tabs } from "../src/kit";
 import { servers } from "../src/tools/servers";
 import { askBeforeClosing } from "../src/tools/servers/closing";
@@ -12,7 +12,7 @@ import { problemText } from "../src/tools/servers/words";
 interface Fake { card: ServerCard; problems: ServerProblem[]; events: ServerEvent[]; last: string }
 let world: {
   servers: Map<string, Fake>; lan: string | null; calls: { name: string; args: any }[];
-  values: Record<string, string>; running: Record<string, string>; plan: BackupPlan; saved: ServerBackup[];
+  values: Record<string, string>; running: Record<string, string>; plan: BackupPlan; saved: ServerBackup[]; players: ServerPlayers;
   answers: Record<string, (args: any) => unknown>; out: { send(heard: ServerHeard): void; run: string; after: number }[];
 };
 const called = (name: string) => world.calls.filter((call) => call.name === name);
@@ -49,6 +49,10 @@ const COMMANDS: Record<string, (args: any) => unknown> = {
   server_backups: () => ({ plan: world.plan, folder: "D:\\備份", synced: false, world: "world", saved: world.saved, previous: null }),
   server_backup_plan: ({ plan }) => { world.plan = plan; },
   server_newer: () => ["26.4.1", "26.4"],
+  server_players: () => structuredClone(world.players),
+  server_player_act: ({ act }) => !["allow", "op", "ban", "ban_ip"].includes(act.act),
+  server_history: () => [{ time: 1, act: "op", who: "Alex", here: false }, { time: 2, act: "ban_ip", who: "", here: true, problem: "已經封鎖了。" }],
+  server_repair: () => "D:\\原檔",
 };
 const FIELDS: ServerField[] = [
   { key: "online-mode", name: "檢查是不是正版帳號", kind: "bool", danger: true },
@@ -63,6 +67,7 @@ beforeEach(() => {
   world = {
     servers: new Map(), lan: "192.168.0.7", calls: [], answers: {}, out: [], running: {}, saved: [],
     values: { "online-mode": "true", "max-players": "20", difficulty: "easy", "my-key": "1" },
+    players: { allowed: [{ name: "Alex" }], ops: [{ name: "Alex", level: 4, bypass: false }], banned: [{ name: "Rude", reason: "吵", until: 1_800_000_000 }], banned_ips: [{ name: "10.0.0.1" }], broken: [], pending: [], whitelist: true },
     plan: { every: "day", number: 1, at: "04:00", keep: 10, folder: null, to: "local", cloud_folder: null },
   };
   mockIPC((name, args) => {
@@ -486,4 +491,78 @@ test("換遊戲版本：說明回不去，確認之後才做", async () => {
   await press("備份並更換");
   expect(called("server_upgrade")[0].args).toMatchObject({ id: "a", version: "26.4.1" });
   expect(shown()).toContain("備份沒有成功，所以沒有換版本");
+});
+
+const typeName = async (value: string) => {
+  const input = [...document.querySelectorAll<HTMLInputElement>("input")].find((node) => /玩家名稱|IPv4/.test(node.placeholder))!;
+  input.value = value;
+  input.dispatchEvent(new Event("input"));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  await settle();
+  return input;
+};
+
+test("玩家：執行中送給伺服器，沒做到時說明；名稱不對不送出", async () => {
+  add("a", { condition: "kept", status: RUNNING });
+  await open();
+  await enter("a");
+  await status({ players: ["Steve"] });
+  await press("玩家");
+  expect(shown()).toContain("Steve");
+  await press("白名單");
+  for (const bad of ["ab", "@a", "a b c", "-abc", "中文名字"]) expect((await typeName(bad)).getAttribute("aria-invalid"), bad).toBe("true");
+  expect(called("server_ask")).toHaveLength(0);
+  await typeName("Nobody");
+  expect(called("server_ask").at(-1)!.args.ask).toMatchObject({ do: "player", act: { act: "allow", name: "Nobody" } });
+  await told({ told: { is: "answer", id: called("server_ask").at(-1)!.args.ask.id, error: "沒有這位玩家。請確認名稱有沒有打錯。" } });
+  expect(shown()).toContain("沒有這位玩家");
+  // 在遊戲裡改過：清單跟著更新。
+  await press("知道了");
+  world.players.allowed.push({ name: "FromGame" });
+  await status({ players: [], lists: 1 });
+  expect(shown()).toContain("FromGame");
+});
+
+test("玩家：停止時記下來；封鎖 OP、移除最後一位 OP 之前先說明；不支援 IPv6", async () => {
+  add("a");
+  await open();
+  await enter("a");
+  await press("玩家");
+  await press("OP");
+  await press("取消 OP");
+  expect(shown()).toContain("最後一位 OP");
+  expect(called("server_player_act")).toHaveLength(0);
+  await press("取消");
+  await press("封鎖");
+  await typeName("Alex");
+  expect(shown()).toContain("可能就是你自己");
+  await press("封鎖");
+  expect(called("server_player_act").at(-1)!.args.act).toEqual({ act: "ban", name: "Alex", reason: "", until: null });
+  expect(shown()).toContain("下次啟動後套用");
+  await press("封鎖 IP");
+  await typeName("2001:db8::1");
+  expect(shown()).toContain("不支援");
+  expect(called("server_player_act")).toHaveLength(1);
+  await press("紀錄");
+  expect(shown()).toContain("設成 OP Alex　遊戲或主控台");
+  expect(shown()).toContain("沒有做到：已經封鎖了。");
+});
+
+test("玩家：清單檔壞掉時說得出是哪一筆，確認之後才修", async () => {
+  add("a");
+  world.players.broken = [{ file: "whitelist.json", index: 1, who: "Bad", reason: "沒有 UUID，或格式不對" }, { file: "banned-players.json", index: null, who: "", reason: "檔案是空的" }];
+  world.players.pending = [{ act: "op", name: "Steve" }];
+  await open();
+  await enter("a");
+  await press("玩家");
+  expect(shown()).toContain("第 2 筆（Bad）沒有 UUID");
+  expect(shown()).toContain("設成 OP：Steve");
+  await press("把封鎖的玩家換成空的");
+  expect(shown()).toContain("以前封鎖的人都進得來了");
+  expect(called("server_repair")).toHaveLength(0);
+  await press("換成空的");
+  expect(called("server_repair")[0].args).toEqual({ id: "a", file: "banned-players.json", remove: null });
+  await press("移除壞掉的");
+  await press("移除");
+  expect(called("server_repair")[1].args).toEqual({ id: "a", file: "whitelist.json", remove: [1] });
 });

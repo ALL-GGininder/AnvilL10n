@@ -51,11 +51,12 @@ export const TROUBLES: Record<ServerTrouble, string> = {
 const EVENTS: Record<ServerEvent["what"], string> = {
   refused: "沒有啟動", started: "開始啟動", ready: "可以加入了", stopped: "停止了",
   failed: "啟動失敗", crashed: "自己當掉了", killed: "由你強制結束",
-  backed_up: "備份好了", backup_failed: "沒有備份成功", cloud_failed: "備份沒有放上雲端", unknown: "其他",
+  backed_up: "備份好了", backup_failed: "沒有備份成功", cloud_failed: "備份沒有放上雲端",
+  act_failed: "玩家管理沒有做到", unknown: "其他",
 };
 export const eventText = (event: ServerEvent) => EVENTS[event.what] + (event.detail && event.what !== "started" ? `：${event.detail}` : "");
 export const eventTone = (event: ServerEvent): Tone =>
-  ["failed", "crashed", "refused", "backup_failed"].includes(event.what) ? "error" : ["killed", "cloud_failed"].includes(event.what) ? "warning" : "soft";
+  ["failed", "crashed", "refused", "backup_failed", "act_failed"].includes(event.what) ? "error" : ["killed", "cloud_failed"].includes(event.what) ? "warning" : "soft";
 
 export const timeText = (seconds: number) => new Date(seconds * 1000).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 

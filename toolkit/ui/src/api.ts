@@ -425,6 +425,8 @@ export interface ServerStatus {
   autosave_off?: boolean;
   /** 有幾份備份還沒放到雲端。 */
   not_in_cloud?: number;
+  /** 玩家的清單改過幾次；變了就重讀。 */
+  lists?: number;
 }
 /** `kept` 有保管程序；`lost` 是保管程序不見了、Java 還在；`outside` 是世界正被別的程式使用；`unusable` 是設定讀不懂。 */
 export type ServerCondition = "stopped" | "kept" | "lost" | "outside" | "unusable";
@@ -460,11 +462,11 @@ export type ServerTell =
   | { is: "answer"; id: number; error: string | null };
 /** `run` 是這次執行的編號，重新連線時和 `openServer` 的 `after` 一起送回去。 */
 export type ServerHeard = { run: string } | { told: ServerTell } | "gone";
-export type ServerAsk = { do: "state" | "stop" | "backup" | "cancel_backup"; id: number } | { do: "command"; id: number; text: string } | { do: "kill"; id: number; sure: boolean };
+export type ServerAsk = { do: "state" | "stop" | "backup" | "cancel_backup"; id: number } | { do: "command"; id: number; text: string } | { do: "kill"; id: number; sure: boolean } | { do: "player"; id: number; act: PlayerAct };
 export type ServerTrouble = "eula" | "java" | "port" | "memory" | "world_used" | "world_broken" | "world_newer" | "unknown";
 export interface ServerEvent {
   time: number;
-  what: "refused" | "started" | "ready" | "stopped" | "failed" | "crashed" | "killed" | "backed_up" | "backup_failed" | "cloud_failed" | "unknown";
+  what: "refused" | "started" | "ready" | "stopped" | "failed" | "crashed" | "killed" | "backed_up" | "backup_failed" | "cloud_failed" | "act_failed" | "unknown";
   detail?: string;
   trouble?: ServerTrouble;
 }
@@ -561,6 +563,36 @@ export const upgradeServer = (id: string, version: string, progress: Channel<Ser
 export const goBackServer = (id: string, progress: Channel<ServerDoing>) => invoke<void>("server_go_back", { id, progress });
 /** 可以換成哪些新的版本。會連到 Mojang。 */
 export const newerVersions = (id: string) => invoke<string[]>("server_newer", { id });
+
+/** 對玩家做的事。`until` 是 1970 年起的秒數，`null` 是一直封鎖。 */
+export type PlayerAct =
+  | { act: "allow" | "disallow" | "op" | "deop" | "pardon"; name: string }
+  | { act: "ban"; name: string; reason: string; until: number | null }
+  | { act: "ban_ip"; target: string; reason: string }
+  | { act: "pardon_ip"; ip: string }
+  | { act: "kick"; name: string; reason: string }
+  | { act: "gate"; on: boolean }
+  | { act: "level"; name: string; level: number; bypass: boolean };
+export type PlayerActKind = Exclude<PlayerAct["act"], "gate"> | "gate_on" | "gate_off" | "unknown";
+export interface PlayerEntry { name: string; level?: number; bypass?: boolean; reason?: string; until?: number }
+export interface ServerPlayers {
+  allowed: PlayerEntry[]; ops: PlayerEntry[]; banned: PlayerEntry[]; banned_ips: PlayerEntry[];
+  /** 壞掉的項目；`index` 是 `null` 時整個檔案都讀不懂。 */
+  broken: { file: string; index: number | null; who: string; reason: string }[];
+  /** 下次啟動後才會送出的。 */
+  pending: PlayerAct[];
+  whitelist: boolean;
+}
+/** `here` 是在 AnvilKit 做的，否則是在遊戲裡或主控台。 */
+export interface PlayerDone { time: number; act: PlayerActKind; who: string; here: boolean; problem?: string }
+
+export const serverPlayers = (id: string) => invoke<ServerPlayers>("server_players", { id });
+/** 停止時的動作（執行中用 `askServer`）。傳回 `false` 是下次啟動後才套用。 */
+export const actOnPlayer = (id: string, act: PlayerAct) => invoke<boolean>("server_player_act", { id, act });
+export const forgetPlayerAct = (id: string, act: PlayerAct) => invoke<void>("server_player_forget", { id, act });
+export const serverHistory = (id: string) => invoke<PlayerDone[]>("server_history", { id });
+/** 傳回原檔的副本在哪裡。`remove` 是 `null` 時整個檔案換成空的。 */
+export const repairPlayers = (id: string, file: string, remove: number[] | null) => invoke<string>("server_repair", { id, file, remove });
 
 /** 遊戲 jar 裡的檔案，例如 `assetUrl("assets/minecraft/textures/item/apple.png")`。沒有時是 404。 */
 export const assetUrl = (path: string, version = "latest") => `http://mcasset.localhost/${encodeURIComponent(version)}/${path}`;
