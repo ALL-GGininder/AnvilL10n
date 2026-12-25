@@ -95,8 +95,15 @@ impl Server {
 impl Drop for Server {
     /// 只結束這個測試開的程序。
     fn drop(&mut self) {
-        if let Ok(Some(running)) = read_json::<Running>(&self.folder.run_file()) {
-            let _ = running.java.end();
+        // 剛啟動時 `run.json` 可能還沒寫好，所以等到真的停下來為止。
+        for _ in 0..50 {
+            if let Ok(Some(running)) = read_json::<Running>(&self.folder.run_file()) {
+                let _ = running.java.end();
+            }
+            if presence(&self.folder).is_ok_and(|now| now == Presence::Stopped) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
         if let Some(keeper) = &mut self.keeper {
             let _ = keeper.kill();

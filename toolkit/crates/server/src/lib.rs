@@ -8,6 +8,7 @@
 //! | `java.rs` | 找到或下載合適的 Java |
 //! | `console.rs` | 拆解主控台的一行 |
 //! | `phrases.rs` | 用遊戲語言檔的句子比對主控台的內容 |
+//! | `properties.rs` | 讀寫 `server.properties`，沒有改的部分原樣保留 |
 //! | `lang.rs` | 從 `server.jar` 讀語言檔 |
 //! | `pipe.rs` | 視窗和保管程序之間的具名管道 |
 //! | `process.rs` | 認出、啟動和結束別的程序 |
@@ -30,4 +31,5 @@ pub mod mojang;
 pub mod phrases;
 pub mod pipe;
 pub mod process;
+pub mod properties;
 pub mod tray;
