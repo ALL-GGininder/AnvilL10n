@@ -26,6 +26,7 @@
 //! | `schedule.rs` | 什麼時候該自動備份 |
 //! | `settings.rs` | 伺服器設定的欄位表與存檔、圖示 |
 //! | `upgrade.rs` | 換遊戲版本 |
+//! | `worlds.rs` | 一個伺服器裡的多個世界 |
 //! | `unpack.rs` | 安全地解開 zip |
 //! | `tray.rs` | 工作列右下角的圖示，以及登出、關機時先存檔 |
 
@@ -56,3 +57,4 @@ pub mod tray;
 pub mod trouble;
 pub mod unpack;
 pub mod upgrade;
+pub mod worlds;

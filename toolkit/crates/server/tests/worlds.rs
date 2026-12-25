@@ -1,0 +1,273 @@
+//! 多個世界的驗收（更新計畫 v6.1 的 P6-U5）。
+
+mod common;
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use anvilkit_component::Home;
+use anvilkit_server::console::Core;
+use anvilkit_server::fetch::Cancel;
+use anvilkit_server::folder::{Config, Folder, Servers};
+use anvilkit_server::properties::Properties;
+use anvilkit_server::worlds::{self, *};
+
+struct Setup {
+    dir: tempfile::TempDir,
+    folder: Folder,
+    config: Config,
+}
+
+const GO: &dyn Fn(Stage) -> io::Result<()> = &|_| Ok(());
+
+impl Setup {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Servers::new(&Home::at(dir.path().join("home"))).folder("a").unwrap();
+        let config = Config::new("甲", "1.21.11");
+        folder.save(&config).unwrap();
+        let setup = Self { dir, folder, config };
+        setup.world("world", 4_671);
+        fs::write(setup.files().join("server.jar"), common::jar("1.21.11", "{}")).unwrap();
+        fs::write(setup.files().join("server.properties"), "#說明\nlevel-name=world\nmotd=第一個\ngamemode=survival\nserver-port=25565\nmy-key=1\n").unwrap();
+        fs::write(setup.files().join("server-icon.png"), "圖一").unwrap();
+        setup
+    }
+
+    fn files(&self) -> PathBuf {
+        self.folder.files(&self.config)
+    }
+
+    fn world(&self, name: &str, version: i32) {
+        fs::create_dir_all(self.files().join(name).join("region")).unwrap();
+        fs::write(self.files().join(name).join("level.dat"), common::level(version)).unwrap();
+    }
+
+    fn get(&self, key: &str) -> Option<String> {
+        Properties::parse(&fs::read(self.files().join("server.properties")).unwrap()).get(key).map(str::to_owned)
+    }
+
+    fn set(&self, key: &str, value: &str) {
+        let path = self.files().join("server.properties");
+        let mut properties = Properties::parse(&fs::read(&path).unwrap());
+        properties.set(key, value);
+        fs::write(path, properties.to_bytes()).unwrap();
+    }
+
+    fn icon(&self) -> Option<String> {
+        fs::read_to_string(self.files().join("server-icon.png")).ok()
+    }
+
+    fn switch(&self, to: &str) {
+        switch(&self.folder, &self.config, to, GO).unwrap();
+    }
+
+    fn names(&self) -> Vec<String> {
+        list(&self.folder, &self.config).into_iter().map(|world| world.name).collect()
+    }
+
+    fn create(&self, name: &str, settings: &[(&str, &str)]) -> io::Result<()> {
+        create(&self.folder, &self.config, name, settings.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect())
+    }
+
+    fn import(&self, from: &Path, name: &str) -> io::Result<()> {
+        import(&self.folder, &self.config, from, name, &Cancel::default(), &|_, _| {})
+    }
+}
+
+/// 第 1 條：A → B → A 之後，A 的設定和圖示完全相同；共用的設定不受影響。
+#[test]
+fn each_world_keeps_its_own_settings() {
+    let setup = Setup::new();
+    setup.world("第二個", 4_671);
+    let before = fs::read(setup.files().join("server.properties")).unwrap();
+    setup.switch("第二個");
+    assert_eq!((setup.get("level-name"), setup.icon()), (Some("第二個".into()), Some("圖一".into())));
+    setup.set("motd", "第二個的");
+    setup.set("gamemode", "creative");
+    setup.set("server-port", "25570");
+    fs::remove_file(setup.files().join("server-icon.png")).unwrap();
+    setup.switch("world");
+    assert_eq!((setup.get("motd"), setup.get("gamemode"), setup.icon()), (Some("第一個".into()), Some("survival".into()), Some("圖一".into())));
+    assert_eq!(setup.get("server-port"), Some("25570".into()), "連接埠是共用的");
+    setup.set("server-port", "25565");
+    assert_eq!(fs::read(setup.files().join("server.properties")).unwrap(), before);
+    setup.switch("第二個");
+    assert_eq!((setup.get("motd"), setup.get("gamemode"), setup.icon()), (Some("第二個的".into()), Some("creative".into()), None));
+}
+
+/// 第 2 條：每一步失敗，或做到一半被強制結束，不是完全切過去，就是維持原狀。
+#[test]
+fn a_switch_is_all_or_nothing() {
+    for killed in [false, true] {
+        let mut stops = 0;
+        for at in 0.. {
+            let setup = Setup::new();
+            setup.world("B", 4_671);
+            setup.switch("B");
+            setup.set("motd", "B 的");
+            fs::write(setup.files().join("server-icon.png"), "圖二").unwrap();
+            setup.switch("world");
+            let count = Cell::new(0);
+            let step = |_: Stage| {
+                count.set(count.get() + 1);
+                if count.get() <= at {
+                    return Ok(());
+                }
+                if killed {
+                    // 模擬強制結束：把中途的樣子留下來，等一下照樣放回去。
+                    std::panic::panic_any("killed");
+                }
+                Err(io::Error::other("故意的"))
+            };
+            let run = std::panic::AssertUnwindSafe(|| switch(&setup.folder, &setup.config, "B", &step));
+            let done = match std::panic::catch_unwind(run) {
+                Ok(result) => result.is_ok(),
+                Err(_) => {
+                    recover(&setup.folder, &setup.config).unwrap();
+                    false
+                }
+            };
+            let now = (setup.get("level-name").unwrap(), setup.get("motd").unwrap(), setup.icon().unwrap());
+            let (a, b) = (("world".into(), "第一個".into(), "圖一".into()), ("B".into(), "B 的".into(), "圖二".into()));
+            assert!(now == a || now == b, "第 {at} 步：{now:?}");
+            if done {
+                assert_eq!(now, b);
+                break;
+            }
+            stops += 1;
+            // 之後還是能正常切換。
+            setup.switch("world");
+            setup.switch("B");
+            assert_eq!(setup.icon(), Some("圖二".into()));
+        }
+        assert_eq!(stops, 4);
+    }
+}
+
+/// 第 4 條。
+#[test]
+fn names_must_be_real_folders() {
+    let setup = Setup::new();
+    for bad in ["CON", "..", ".", "a/b", "a\\b", "a.", "a ", "", "WORLD", "server.properties", "SERVER.JAR", ".hidden", "a\nb"] {
+        assert!(setup.create(bad, &[]).is_err(), "{bad:?}");
+    }
+    assert_eq!(setup.names(), ["world"]);
+    setup.create("新世界 😀", &[("level-seed", "-5"), ("gamemode", "creative")]).unwrap();
+    assert!(setup.create("新世界 😀", &[]).is_err());
+    assert!(setup.create("x", &[("server-port", "1")]).is_err() && setup.create("y", &[("motd", "a\nb")]).is_err());
+    let all = list(&setup.folder, &setup.config);
+    assert!(all[0].active && !all[0].fresh && all[1].fresh);
+    setup.switch("新世界 😀");
+    assert_eq!((setup.get("level-seed"), setup.get("gamemode"), setup.get("motd")), (Some("-5".into()), Some("creative".into()), Some("第一個".into())));
+}
+
+/// 第 5 條：壞掉的只影響那一列。
+#[test]
+fn a_broken_world_does_not_hide_the_others() {
+    let setup = Setup::new();
+    setup.world("好的", 4_671);
+    setup.world("壞的", 1);
+    let mut seed = 5u32;
+    for _ in 0..200 {
+        let bytes: Vec<u8> = (0..60)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 16) as u8
+            })
+            .collect();
+        fs::write(setup.files().join("壞的/level.dat"), [&[10, 0, 0][..], &bytes].concat()).unwrap();
+        let all = list(&setup.folder, &setup.config);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all.iter().find(|world| world.name == "好的").unwrap().level.as_ref().unwrap().data_version, Some(4_671));
+    }
+    fs::write(setup.files().join("壞的/level.dat"), "x").unwrap();
+    assert!(list(&setup.folder, &setup.config).iter().any(|world| world.problem.is_some()));
+}
+
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+    let (mut all, mut folders) = (BTreeMap::new(), vec![root.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            if entry.path().is_dir() {
+                folders.push(entry.path());
+            } else {
+                all.insert(entry.path(), (fs::read(entry.path()).unwrap(), entry.metadata().unwrap().modified().unwrap()));
+            }
+        }
+    }
+    all
+}
+
+/// 第 6 條：加入之後，原來的完全不變。比伺服器新的不收，也不留下東西。
+#[test]
+fn importing_copies() {
+    let setup = Setup::new();
+    let from = setup.dir.path().join("下載 的地圖");
+    fs::create_dir_all(from.join("地圖/data/空的")).unwrap();
+    fs::write(from.join("地圖/level.dat"), common::level(100)).unwrap();
+    fs::write(from.join("地圖/data/中文.dat"), "x").unwrap();
+    let before = snapshot(&from);
+    // 選外面那一層也找得到。
+    setup.import(&from, "冒險").unwrap();
+    setup.import(&from.join("地圖"), "冒險 2").unwrap();
+    assert_eq!(snapshot(&from), before);
+    assert!(setup.files().join("冒險/data/空的").is_dir());
+    assert!(setup.import(&from, "冒險").is_err(), "同名");
+
+    let zip = setup.dir.path().join("a.zip");
+    let level = common::level(100);
+    for name in ["level.dat", "地圖/level.dat", "外面/裡面/level.dat"] {
+        fs::write(&zip, common::zip(&[(name, &level), ("說明.txt", b"x")])).unwrap();
+        let world = format!("從 {}", name.len());
+        setup.import(&zip, &world).unwrap();
+        assert!(setup.files().join(world).join("level.dat").is_file());
+    }
+    let count = setup.names().len();
+    let new = common::level(9_999);
+    for files in [vec![("level.dat", &new[..])], vec![("a/level.dat", &level[..]), ("b/level.dat", &level[..])], vec![("a", b"x" as &[u8])], vec![("../level.dat", &level[..])]] {
+        fs::write(&zip, common::zip(&files)).unwrap();
+        assert!(setup.import(&zip, "不收").is_err());
+    }
+    assert_eq!(setup.names().len(), count);
+    assert!(fs::read_dir(setup.files()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with('.')), "沒有留下半成品");
+}
+
+/// 第 7 條：正在使用的不能刪；回收失敗時檔案還在。舊版 Paper 的三個資料夾一起。
+#[test]
+fn deleting_goes_through_the_bin() {
+    let mut setup = Setup::new();
+    setup.config.core = Core::Paper;
+    for name in ["B", "B_nether", "B_the_end"] {
+        setup.world(name, 4_671);
+    }
+    assert_eq!(setup.names(), ["world", "B"], "三個資料夾是同一個世界");
+    let failing = |_: &Path| Err(io::Error::other("放不進資源回收筒"));
+    let delete = |name: &str, bin: &dyn Fn(&Path) -> io::Result<()>| worlds::delete(&setup.folder, &setup.config, name, bin);
+    assert!(delete("world", &|_| Ok(())).is_err());
+    assert!(delete("沒有", &|_| Ok(())).is_err());
+    assert!(delete("B", &failing).is_err());
+    assert!(setup.files().join("B/level.dat").is_file());
+    let count = Cell::new(0);
+    delete("B", &|path| {
+        count.set(count.get() + 1);
+        fs::remove_dir_all(path)
+    })
+    .unwrap();
+    assert_eq!((count.get(), setup.names()), (3, vec!["world".to_owned()]));
+}
+
+#[test]
+fn sizes_can_be_cancelled() {
+    let setup = Setup::new();
+    fs::write(setup.files().join("world/region/a"), vec![0; 5_000]).unwrap();
+    let cancel = Cancel::default();
+    let level = common::level(4_671).len() as u64;
+    assert_eq!(size(&setup.files(), &setup.config, "world", &cancel).unwrap(), 5_000 + level);
+    cancel.now();
+    assert!(size(&setup.files(), &setup.config, "world", &cancel).is_err());
+}

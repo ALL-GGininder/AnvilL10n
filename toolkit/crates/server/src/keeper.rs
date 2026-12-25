@@ -30,7 +30,7 @@ use crate::process::{Identity, detach};
 use crate::properties::Properties;
 use crate::tray::{Choice, Tray};
 use crate::trouble::{self, Trouble};
-use crate::{jar, java, lang, schedule, settings, upgrade};
+use crate::{jar, java, lang, schedule, settings, upgrade, worlds};
 
 /// 主控台留多少；更早的看伺服器自己的 `logs/`。
 const LINES: usize = 2_000;
@@ -288,7 +288,7 @@ impl Keeper {
         let mut listener = Listener::bind(&pipe::name(&folder.id))
             .map_err(|e| format!("不能建立和視窗溝通的管道（{e}）。"))?;
         let phrases = phrases(&folder, &folder.jar(&config));
-        backup::sweep(&folder, &config, &backup::fallback());
+        worlds::sweep(&folder, &config);
         catch_up(&folder, &config);
         let waiting_acts = players::before_start(&folder, &config);
 
