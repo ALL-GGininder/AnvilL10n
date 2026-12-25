@@ -719,3 +719,16 @@ fn a_plugin_warning_is_not_a_broken_world() {
     assert_eq!(find(lines), Trouble::Port);
     assert_eq!(find(["[12:00:00 ERROR]: Exception reading .\\world\\level.dat"]), Trouble::WorldBroken);
 }
+
+/// 換種類要好幾分鐘，這段時間選好的 Java 要留著。
+#[test]
+fn a_java_chosen_during_the_change_is_kept() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let folder = setup.make(Core::Vanilla).unwrap();
+    let java = PathBuf::from("C:/選好的/java.exe");
+    let edit = |_| folder.change(|config| config.java = Some(java.clone())).unwrap();
+    SITE.put(LOADER, b"loader");
+    switch_core(&setup.home, &folder, Core::Fabric, None, &Cancel::default(), &edit).unwrap();
+    assert_eq!(folder.config().unwrap().java, Some(java));
+}

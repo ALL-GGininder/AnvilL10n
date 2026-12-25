@@ -854,3 +854,47 @@ fn checking_the_cloud_copy_can_be_cancelled() {
     });
     assert_eq!((left, fs::read_dir(&place).unwrap().count()), (1, 0));
 }
+
+/// 匯入的伺服器可以把世界放在別的地方（`level-name` 是完整的路徑）：備份還是要放在選好的位置，
+/// 雲端也要真的有一份。
+#[test]
+fn a_world_outside_the_server_is_backed_up_in_the_right_place() {
+    let mut setup = Setup::new();
+    let cloud = setup.cloudy();
+    let outside = setup.dir.path().join("外面");
+    setup.write("../../../../外面/world", "在外面");
+    for name in ["../../../../外面/world".to_owned(), outside.join("world").to_string_lossy().replace('\\', "/")] {
+        let world = setup.files().join(&name);
+        assert!(world.join("level.dat").is_file());
+        let saved =
+            save(&setup.folder, &setup.config, &name, true, false, &setup.fallback(), &Cancel::default(), NOTHING)
+                .unwrap();
+        let local = saved.local.unwrap();
+        assert_eq!(local.parent().unwrap(), setup.fallback().join("a"), "{name}");
+        assert_eq!(setup.settle(), (0, None));
+        let sent = book(&setup.folder).saved.last().unwrap().cloud.clone().unwrap();
+        assert_eq!(sent.parent().unwrap(), cloud.join("a"), "{name}");
+        assert_ne!(sent, local);
+    }
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 1, "世界的旁邊不能多出東西");
+}
+
+/// 伺服器的資料夾搬走之後還原：不能在原來的位置另外做一個，再說還原好了。
+#[test]
+fn a_restore_needs_the_server_folder() {
+    let setup = Setup::new();
+    let zip = setup.save(true).local.unwrap();
+    fs::rename(setup.files(), setup.dir.path().join("搬走了")).unwrap();
+    assert!(setup.restore(&zip, GO).is_err());
+    assert!(!setup.files().exists());
+}
+
+/// `level-name=./world` 和 `world` 是同一個位置，照樣可以還原。
+#[test]
+fn a_world_written_with_a_dot_can_be_restored() {
+    let setup = Setup::new();
+    let zip = setup.save(true).local.unwrap();
+    setup.write("world", "第二版");
+    restore(&zip, &setup.files(), "./world", Core::Vanilla, &Cancel::default(), NOTHING, GO).unwrap();
+    assert_eq!(fs::read_to_string(setup.files().join("world/中文 😀.json")).unwrap(), "第一版");
+}

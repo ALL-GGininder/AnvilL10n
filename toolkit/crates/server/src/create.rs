@@ -19,11 +19,11 @@ use crate::backup::retry;
 use crate::check::{free, port_used};
 use crate::console::Core;
 use crate::fetch::{Cancel, FetchError, fetch, matches};
-use crate::folder::{BackupPlan, Config, Folder, SERVER_JAR, Servers, write_file};
+use crate::folder::{BackupPlan, Config, Folder, Place, SERVER_JAR, Servers, write_file};
 use crate::journal::now;
 use crate::mojang::Versions;
 use crate::properties::Properties;
-use crate::{check, cores, jar, java, lang, paper};
+use crate::{backup, check, cores, jar, java, lang, paper};
 
 /// 官方程式產生設定檔通常只要幾秒；第一次要先把函式庫解開。
 const SETTINGS: Duration = Duration::from_secs(180);
@@ -211,6 +211,11 @@ pub fn create(
     let servers = Servers::new(home);
     sweep(&servers);
     let (id, folder) = unused(&servers)?;
+    if wish.backup.to == Place::CloudFolder && backup::overlaps(&folder, &wish.backup, &backup::fallback()) {
+        return Err(CreateError::Failed(
+            "同步資料夾和本機的備份位置是同一個地方，這樣只會有一份。請換一個資料夾。".into(),
+        ));
+    }
     // 開頭是 `new-` 的在清單裡看不到，因為裡面還沒有 `server.json`。
     let making = servers.folder(&format!("new-{id}")).ok_or_else(|| CreateError::Failed("編號不對。".into()))?;
     let _making = Making::new(&servers, &making.id).map_err(failed("不能建立伺服器的資料夾"))?;
