@@ -2,7 +2,7 @@
 //!
 //! 不給 Agent 用：伺服器指令可以刪掉世界，所以 `mcp` 模式沒有任何相同的工具。
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::net::{IpAddr, UdpSocket};
 use std::path::PathBuf;
@@ -159,7 +159,22 @@ pub struct Choices {
     total_mb: u64,
     /// 哪些版本可以設定指令方塊有沒有作用；之後的版本沒有這個欄位。
     command_blocks: Vec<String>,
+    /// 各版本存的世界編號（`DataVersion`），用來比新舊。
+    data_versions: BTreeMap<&'static str, i64>,
 }
+
+/// 只有核對過的版本：除了 1.20.5，都是從官方 `server.jar` 的 `version.json` 讀的。最舊和最新的一定要有。
+const DATA_VERSIONS: [(&str, i64); 9] = [
+    ("1.20.5", 3837),
+    ("1.20.6", 3839),
+    ("1.21.1", 3955),
+    ("1.21.3", 4082),
+    ("1.21.4", 4189),
+    ("1.21.8", 4440),
+    ("1.21.11", 4671),
+    ("26.1", 4786),
+    ("26.4.1", 5141),
+];
 
 /// 按了「建立伺服器」才呼叫：會連到 Mojang 看有哪些版本。
 #[tauri::command(async)]
@@ -168,7 +183,14 @@ pub fn server_choices() -> Reply<Choices> {
     let versions: Vec<String> = list.supported().into_iter().map(str::to_owned).collect();
     let has = |version: &&String| settings::table(version).iter().any(|group| group.fields.iter().any(|field| field.key == "enable-command-block"));
     let command_blocks = versions.iter().filter(has).cloned().collect();
-    Ok(Choices { versions, memory_mb: create::suggested_memory(), total_mb: check::memory(), command_blocks })
+    let data_versions = DATA_VERSIONS.into();
+    Ok(Choices {
+        versions,
+        memory_mb: create::suggested_memory(),
+        total_mb: check::memory(),
+        command_blocks,
+        data_versions,
+    })
 }
 
 #[derive(Deserialize)]
@@ -280,6 +302,7 @@ pub fn server_open(
     run: String,
     after: u64,
     out: Channel<Heard>,
+    app: AppHandle,
     home: State<'_, Home>,
     desk: State<'_, Desk>,
 ) -> Reply<u32> {
@@ -295,8 +318,12 @@ pub fn server_open(
                 other => Heard::Told(other),
             };
             if out.send(heard).is_err() {
-                return;
+                break;
             }
+        }
+        // 自己斷線時介面不會呼叫 `server_leave`，在這裡收掉。
+        if let Some(link) = lock(&app.state::<Desk>().links).remove(&number) {
+            link.close();
         }
         let _ = out.send(Heard::Gone);
     });
@@ -384,4 +411,18 @@ pub fn server_remove(id: String, home: State<'_, Home>) -> Reply<()> {
     let folder = folder(&home, &id)?;
     stopped(&folder)?;
     recycle(folder.path()).map_err(|e| format!("沒有移除，檔案還在（{e}）。"))
+}
+
+#[cfg(test)]
+mod tests {
+    use anvilkit_core::data::VERSIONS;
+
+    use super::*;
+
+    #[test]
+    fn worlds_can_be_compared_with_the_oldest_and_newest_version() {
+        let [oldest, .., newest] = DATA_VERSIONS;
+        assert_eq!((oldest.0, newest.0), (VERSIONS[0].version, VERSIONS[VERSIONS.len() - 1].version));
+        assert!(DATA_VERSIONS.is_sorted_by_key(|(_, number)| *number));
+    }
 }
