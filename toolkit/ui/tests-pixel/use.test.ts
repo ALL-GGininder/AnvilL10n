@@ -283,6 +283,35 @@ describe("只用鍵盤操作", () => {
     await page.key("Escape");
   });
 
+  test("主控台：藏著時有新內容，回來後在最下面，而且繼續跟著；自己往上捲就不跟", async () => {
+    await open("text");
+    await page.eval(`(() => {
+      window.log = kit.logView("主控台");
+      log.style.height = "200px";
+      window.say = (count) => log.addLines(Array.from({ length: count }, (_, at) => ({ text: "第 " + at + " 行", tone: "normal" })));
+      window.end = () => log.scrollHeight - log.scrollTop - log.clientHeight < 8;
+      window.holder = document.createElement("div");
+      holder.append(log);
+      document.body.replaceChildren(holder);
+      say(100);
+    })()`);
+    await settle();
+    expect(await page.eval<boolean>("end() && log.scrollTop > 0")).toBe(true);
+    await page.eval("holder.hidden = true; say(100)");
+    await settle();
+    await page.eval("holder.hidden = false");
+    await settle();
+    expect(await page.eval<boolean>("end()")).toBe(true);
+    await page.eval("say(100)");
+    await settle();
+    expect(await page.eval<boolean>("end()")).toBe(true);
+    await page.eval("log.scrollTop = 50");
+    await settle();
+    await page.eval("say(100)");
+    await settle();
+    expect(await page.eval<number>("Math.round(log.scrollTop)")).toBe(50);
+  });
+
   test("彈窗的內容很長時只捲動中間，字和按鈕都在框裡", async () => {
     await open("text");
     await page.eval(`(() => { const box = kit.dialog({ title: "很長", body: [kit.message("error", "很長的說明，有很多行。\\n".repeat(80)), kit.textField("", () => {}, { label: "欄位" })], actions: [kit.button("取消", () => {}), kit.button("關閉", () => box.close())] }); })()`);

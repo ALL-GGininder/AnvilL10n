@@ -1349,6 +1349,12 @@ test("放棄沒存的設定之後，仍然說明伺服器還在執行", async ()
     expect(notice).not.toHaveBeenCalled();
     await press("放棄並關閉");
     expect(notice).toHaveBeenCalledTimes(1);
+    // 說明還開著時再按一次關閉，也走同一條路。
+    const now = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 1500);
+    dispatchEvent(new Event("appclosing"));
+    await settle();
+    now.mockRestore();
+    expect(notice).toHaveBeenCalledTimes(2);
   } finally { stop(); document.querySelector("dialog")?.close(); }
 });
 
