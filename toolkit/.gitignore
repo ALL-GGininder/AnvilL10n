@@ -1,3 +1,6 @@
 /dist/
 /ui/dist/
 /src-tauri/gen/
+# Google 專案的用戶端代碼，只留在發佈的人的電腦
+/google-client.json
+/client_secret*.json

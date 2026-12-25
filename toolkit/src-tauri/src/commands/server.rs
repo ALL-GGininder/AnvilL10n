@@ -26,6 +26,7 @@ use anvilkit_server::message::{Ask, Status, Tell};
 use anvilkit_server::mojang::Versions;
 use anvilkit_server::properties::Properties;
 use anvilkit_server::settings;
+use anvilkit_server::uploader;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -383,5 +384,8 @@ pub fn server_rename(id: String, name: String, home: State<'_, Home>) -> Reply<(
 pub fn server_remove(id: String, home: State<'_, Home>) -> Reply<()> {
     let folder = folder(&home, &id)?;
     stopped(&folder)?;
+    if !uploader::halt(&folder) {
+        return Err("備份還在上傳，請等一下再試。".into());
+    }
     recycle(folder.path()).map_err(|e| format!("沒有移除，檔案還在（{e}）。"))
 }

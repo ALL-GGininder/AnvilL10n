@@ -333,6 +333,26 @@ fn protected_backups_always_exist_somewhere() {
     assert_eq!(fs::read_to_string(setup.files().join("world/中文 😀.json")).unwrap(), "第一版");
 }
 
+/// 從雲端改回本機之後，保留份數只管本機的，以前放上去的不刪。
+#[test]
+fn going_back_to_local_leaves_the_cloud_alone() {
+    let mut setup = Setup::new();
+    setup.config.backup.keep = 2;
+    setup.cloudy();
+    for _ in 0..2 {
+        setup.save(false);
+    }
+    setup.settle();
+    assert_eq!(setup.count(), (1, 2));
+    setup.config.backup.to = Place::Local;
+    for _ in 0..4 {
+        setup.save(false);
+        setup.settle();
+    }
+    assert_eq!(setup.count(), (2, 2));
+    assert_eq!(book(&setup.folder).saved.len(), 4);
+}
+
 /// 第 15 條：預設的位置不在同步資料夾裡。
 #[test]
 fn the_default_place_is_really_local() {

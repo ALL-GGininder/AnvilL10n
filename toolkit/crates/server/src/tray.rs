@@ -52,7 +52,20 @@ pub enum Choice {
     Leaving,
 }
 
+/// 圖示的選單和關機時說的話。
+#[derive(Clone, Copy)]
+pub struct Words {
+    /// 選單的第二項。
+    pub stop: &'static str,
+    /// 關機時請 Windows 等待的原因和小視窗的文字；`None` 是不必等。
+    pub leaving: Option<(&'static str, &'static str)>,
+}
+
+/// 保管程序的。
+pub const KEEPING: Words = Words { stop: "停止伺服器", leaving: Some(("Minecraft 伺服器正在存檔", "正在存檔，請稍候…")) };
+
 struct Shared {
+    words: Words,
     /// 滑鼠移到圖示上的說明。
     tip: Mutex<String>,
     /// 伺服器已經關好了。
@@ -73,8 +86,9 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 impl Tray {
-    pub fn show(id: &str, tip: &str, tell: impl Fn(Choice) + Send + Sync + 'static) -> io::Result<Self> {
+    pub fn show(id: &str, tip: &str, words: Words, tell: impl Fn(Choice) + Send + Sync + 'static) -> io::Result<Self> {
         let shared = Arc::new(Shared {
+            words,
             tip: Mutex::new(tip.into()),
             done: AtomicBool::new(false),
             taskbar: AtomicU32::new(0),
@@ -204,7 +218,7 @@ unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lpa
     match message {
         FROM_ICON => match lparam as u32 {
             WM_LBUTTONDBLCLK => (shared.tell)(Choice::Open),
-            WM_RBUTTONUP => choose(shared, menu(window)),
+            WM_RBUTTONUP => choose(shared, menu(window, shared.words.stop)),
             _ => {}
         },
         CHOOSE => choose(shared, wparam),
@@ -240,8 +254,8 @@ fn choose(shared: &Shared, choice: usize) {
 }
 
 /// 顯示選單，傳回選了哪一項；0 是沒有選。
-fn menu(window: HWND) -> usize {
-    let (open, stop) = (wide("開啟 AnvilKit"), wide("停止伺服器"));
+fn menu(window: HWND, stop: &str) -> usize {
+    let (open, stop) = (wide("開啟 AnvilKit"), wide(stop));
     // SAFETY: 字串以 0 結尾；選單用完就刪除。
     unsafe {
         let menu = CreatePopupMenu();
@@ -262,7 +276,8 @@ fn menu(window: HWND) -> usize {
 /// 這個程序做完會自己結束，關機就會繼續。
 fn leaving(window: HWND, shared: &Shared, limit: Option<Duration>) -> bool {
     (shared.tell)(Choice::Leaving);
-    let (reason, text, class) = (wide("Minecraft 伺服器正在存檔"), wide("正在存檔，請稍候…"), wide("STATIC"));
+    let Some((reason, text)) = shared.words.leaving else { return true };
+    let (reason, text, class) = (wide(reason), wide(text), wide("STATIC"));
     // SAFETY: 字串以 0 結尾；視窗屬於這個執行緒。
     unsafe {
         ShutdownBlockReasonCreate(window, reason.as_ptr());

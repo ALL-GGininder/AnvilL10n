@@ -12,15 +12,17 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 
 ### 給 `DreamOver9183`：請看更新計畫 v6.1（伺服器管理），回覆 5 個問題
 
-[更新計畫 v6.1](plans/AnvilL10n-更新計畫-v6.1.md)：在 AnvilKit 加「伺服器」分頁，全部在主程式 4.0.0 一次發佈。使用者決定先開工，**現在除了 `P6-U7` 都做完了，在分支 `p6-j1-release`，還沒有合併到 `main`**，結果見 [P6-J1](acceptance/P6/J1.md)。下面 5 題仍然要請你回覆，結果不同時再改。
+[更新計畫 v6.1](plans/AnvilL10n-更新計畫-v6.1.md)：在 AnvilKit 加「伺服器」分頁，全部在主程式 4.0.0 一次發佈。使用者決定先開工，**現在程式都做完了，在分支 `p6-j1-release`，還沒有合併到 `main`**，結果見 [P6-J1](acceptance/P6/J1.md)。下面 5 題仍然要請你回覆，結果不同時再改。
 
-1. **Google 專案由誰負責？**`P6-U7` 要直接上傳到 Google 雲端硬碟。負責的人要用自己的帳號建立專案、放隱私權政策的網頁、申請正式發佈，並長期維護；用戶端代碼不放進 repo。你願意負責嗎？都沒有人時，再決定要等還是拿掉 `P6-U7`；拿掉的話，使用者仍然可以用同步資料夾把備份放到雲端。
+1. **公開網頁**：Google 專案由 `elvischen0226-sudo` 負責，要有公開的首頁和隱私權政策。內容在 `docs/site/`，打算用這個 repo 的 GitHub Pages 放在 `https://all-ggininder.github.io/AnvilL10n/`。你同意開啟 Pages 嗎？
 2. **進遊戲驗收**：流程 A、B 要兩位作者的電腦各走一次，見[計畫第 6.16 節](plans/AnvilL10n-更新計畫-v6.1.md#616-j1-整合與發佈)。你什麼時候方便？
-3. **大小上限**：現在用了 7,076,976 位元組，離 8,000,000 還有約 923,000，`P6-U7` 還沒算進去。P5 會增加或減少多少？
+3. **大小上限**：現在用了 SIZE 位元組，離 8,000,000 還有約 LEFT。P5 會增加或減少多少？
 4. **EULA**：分支上的 `CLAUDE.md` 已經寫成「使用者在畫面上自己按同意，不算代為同意」，AI 助理仍然不能代按。你同意嗎？
 5. **合併**：功能開關已經拿掉，合併到 `main` 之後就不能再出沒有伺服器分頁的 3.x 修正版。什麼時候合併，你有沒有還沒推送的修改？
 
-完成條件：5 個問題都有回覆，第 1 題的結果寫進計畫的 1.2。
+**之後由你發佈主程式時**，先向 `elvischen0226-sudo` 拿 `google-client.json`，沒有它 `npm run release` 會停止，見[開發](開發.md#google-專案)。
+
+完成條件：5 個問題都有回覆。
 
 ### 給 `DreamOver9183`：3.0.1 發佈了，接著談最佳化的分工
 
@@ -34,10 +36,17 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 
 ## 修改記錄
 
+### 2026-12-26｜elvischen0226-sudo｜P6-U7：備份直接上傳到 Google 雲端硬碟（還沒接真的 Google）
+
+- Google 專案由 `elvischen0226-sudo` 負責，建立的步驟和長期要做的事在[開發](開發.md#google-專案)。結果見 [P6-U7](acceptance/P6/U7.md)。
+- 新增 `google.rs`（登入）、`drive.rs`（續傳與核對）、`uploader.rs`（背景程序，`anvilkit.exe server upload <編號>`）、`secret.rs`（DPAPI）。
+- 改到共用的檔案：`component` 的 `download.rs` 改成也能上傳（`Request`、`Reply`），`download`、`download_as` 的用法不變；`pack.mjs` 會讀 `toolkit/google-client.json`，不進版控。
+- `docs/site/` 是要公開的首頁和隱私權政策，**不能搬動或改名**；GitHub Pages 還沒有開。
+- 沒做完：真的 Google 帳號、連結 8 天後能不能上傳。
+
 ### 2026-12-26｜elvischen0226-sudo｜P6 做完，等進遊戲驗收（主程式 4.0.0，還沒發佈）
 
 - 分支 `p6-j1-release`：伺服器管理全部的程式，功能開關已經拿掉。真的伺服器 21 個版本、三種伺服器都測過，結果在 [P6-J1](acceptance/P6/J1.md)。
-- `P6-U7`（直接上傳 Google）沒有開工：還沒有人負責。同步資料夾的做法可以用。
 - 改到共用的檔案：`gui.rs`、`main.rs`、`app/shell.ts`、`api.ts`、`download.rs`（斷線會報錯）、`shared/translate/tab.ts`、`kit.css`（視窗很窄時分頁變窄）。`SIZE_LIMIT` 改成 8,000,000，現在用了 7,076,976。
 - 真伺服器的驗收用 `accept -- server`，要自己同意過 EULA，說明在 [toolkit/README.md](../toolkit/README.md#伺服器管理的驗收)。
 - 沒做完：進遊戲、登出和關機、睡眠、第二個帳號；從正式網址升級要發佈後才能測。

@@ -35,6 +35,11 @@ fn main() -> ExitCode {
             let done = anvilkit_server::keeper::run(&anvilkit_component::Home::locate(), id, true);
             return if done.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
         }
+        // 把備份上傳到 Google，做完就結束。沒有放好的原因也寫在事件裡。
+        ["server", "upload", id] => {
+            let done = anvilkit_server::uploader::run(&anvilkit_component::Home::locate(), id, true);
+            return if done.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+        }
         // 把檔案拖到圖示上，或用「開啟檔案」選了這個程式。
         [path, ..] if path != "mcp" => {
             gui::alert(&format!(

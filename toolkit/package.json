@@ -11,7 +11,7 @@
     "build:ui": "tsc -p ui && vite build ui",
     "check:lock": "node scripts/check-lock.mjs",
     "pack": "node scripts/pack.mjs",
-    "release": "npm run pack && ..\\.venv\\Scripts\\python.exe scripts/release.py",
+    "release": "npm run pack -- --google && ..\\.venv\\Scripts\\python.exe scripts/release.py",
     "gallery": "node scripts/gallery.mjs",
     "test": "tsc -p ui && vitest run --root ui",
     "test:pixels": "vitest run --config ui/pixel.config.ts",

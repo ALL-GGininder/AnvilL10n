@@ -558,11 +558,23 @@ export interface BackupPlan {
 export interface ServerBackup {
   file: string; world: string; version: string; time: number; manual: boolean; size: number;
   local: string | null; cloud: string | null;
+  /** Google 雲端硬碟的檔案編號。 */
+  google?: string | null;
   /** 檔案真的還在本機、在雲端。 */
   here: boolean; there: boolean;
 }
-export interface ServerBackups { plan: BackupPlan; folder: string; synced: boolean; world: string; saved: ServerBackup[]; core: ServerCore; build: number | null; previous: { version: string; core: ServerCore; build: number | null } | null }
-export type ServerDoing = ServerStep | { step: "backup" | "restore" | "import"; done: number; total: number };
+export interface GoogleAccount { email: string; name: string; /** 授權已經失效，要重新連結。 */ revoked: boolean }
+export interface ServerBackups {
+  plan: BackupPlan; folder: string; synced: boolean; world: string; saved: ServerBackup[]; core: ServerCore; build: number | null;
+  previous: { version: string; core: ServerCore; build: number | null } | null;
+  /** `null` 是這一版不能直接上傳到 Google；`account` 是全部的伺服器共用的。 */
+  google: { account: GoogleAccount | null } | null;
+  /** 還沒放到雲端的有幾份、正在上傳哪一份、上次為什麼沒有放好。 */
+  waiting: number;
+  uploading: { file: string; done: number; total: number } | null;
+  trouble: string | null;
+}
+export type ServerDoing = ServerStep | { step: "backup" | "restore" | "import" | "download"; done: number; total: number };
 
 export const serverSettings = (id: string) => invoke<ServerSettings>("server_settings", { id });
 /** 失敗時丟出 `SettingsRefusal`。`stamp` 是 `null` 時不管外面的修改。 */
@@ -581,6 +593,13 @@ export const upgradeServer = (id: string, version: string, testBuild: boolean, p
 export const switchCore = (id: string, core: ServerCore, testBuild: boolean, statistics: boolean, progress: Channel<ServerDoing>) => invoke<void>("server_switch_core", { id, core, testBuild, statistics, progress });
 export const updatePaper = (id: string, progress: Channel<ServerDoing>) => invoke<void>("server_update_paper", { id, progress });
 export const goBackServer = (id: string, progress: Channel<ServerDoing>) => invoke<void>("server_go_back", { id, progress });
+/** 開啟瀏覽器登入，等到使用者同意才回來；用 `cancelServer` 取消，失敗時丟出 `ServerRefusal`。 */
+export const linkGoogle = () => invoke<void>("google_link");
+/** 傳回 `false`：這台電腦的已經刪掉，但沒有向 Google 撤銷成功。 */
+export const unlinkGoogle = () => invoke<boolean>("google_unlink");
+export const showGooglePage = (page: "permissions" | "privacy") => invoke<void>("google_show", { page });
+/** 現在就上傳還沒放上去的，或停下來（下次接著傳）。 */
+export const uploadServer = (id: string, on: boolean) => invoke<void>("server_upload", { id, on });
 /** 可以換成哪些新的版本。會連到 Mojang。 */
 export const newerVersions = (id: string) => invoke<string[]>("server_newer", { id });
 

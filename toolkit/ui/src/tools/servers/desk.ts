@@ -26,6 +26,7 @@ function doingText(doing: ServerDoing): [string, number] {
   switch (doing.step) {
     case "backup": return [`正在備份（${size(doing.done)}／${size(doing.total)}）`, percent];
     case "restore": return [`正在還原（${size(doing.done)}／${size(doing.total)}）`, percent];
+    case "download": return [`正在從 Google 下載（${size(doing.done)}／${size(doing.total)}）`, percent];
     case "import": return [`正在複製（${size(doing.done)}／${size(doing.total)}）`, percent];
     case "jar": return ["正在下載伺服器", percent];
     case "java": return ["正在下載 Java", percent];

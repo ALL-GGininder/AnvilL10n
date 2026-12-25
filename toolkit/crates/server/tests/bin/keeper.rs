@@ -26,6 +26,17 @@ fn main() {
         std::thread::sleep(Duration::from_secs(60));
         return;
     }
+    // 保管程序用自己的執行檔開始上傳。
+    if let [server, upload, id] = &args[..]
+        && server == "server"
+        && upload == "upload"
+    {
+        if let Err(reason) = anvilkit_server::uploader::run(&Home::locate(), id, false) {
+            eprintln!("{reason}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let tray = args.get(1).is_some_and(|arg| arg == "tray");
     if let Err(reason) = anvilkit_server::keeper::run(&Home::locate(), id, tray) {
         eprintln!("{reason}");

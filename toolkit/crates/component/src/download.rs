@@ -1,7 +1,7 @@
-//! 用 Windows 內建的 WinHTTP 下載，會沿用系統的代理伺服器與憑證，也自動跟著轉址。
+//! 用 Windows 內建的 WinHTTP 下載和上傳，會沿用系統的代理伺服器與憑證。
 
 use std::ffi::c_void;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::ptr::{null, null_mut};
 
 use windows_sys::Win32::Networking::WinHttp::*;
@@ -63,81 +63,174 @@ pub fn download(url: &str, out: &mut impl Write, limit: u64, progress: &dyn Fn(u
 pub fn download_as(
     agent: &str, url: &str, out: &mut impl Write, limit: u64, progress: &dyn Fn(u64),
 ) -> io::Result<u64> {
-    let url = wide(url);
-    // SAFETY: 字串都以 0 結尾，而且活得比呼叫久；緩衝區的長度照實傳入；handle 由 Handle 關閉。
-    unsafe {
-        let mut parts = URL_COMPONENTS {
-            dwStructSize: size_of::<URL_COMPONENTS>() as u32,
-            dwHostNameLength: u32::MAX,
-            dwUrlPathLength: u32::MAX,
-            ..Default::default()
-        };
-        check(WinHttpCrackUrl(url.as_ptr(), 0, 0, &mut parts))?;
-        let host = std::slice::from_raw_parts(parts.lpszHostName, parts.dwHostNameLength as usize);
-        let host: Vec<u16> = host.iter().copied().chain([0]).collect();
-        let secure = if parts.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS { WINHTTP_FLAG_SECURE } else { 0 };
-
-        let agent = wide(agent);
-        let session = Handle::new(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0))?;
-        check(WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS))?;
-        let connection = Handle::new(WinHttpConnect(session.0, host.as_ptr(), parts.nPort, 0))?;
-        let get = wide("GET");
-        let request = Handle::new(WinHttpOpenRequest(
-            connection.0,
-            get.as_ptr(),
-            parts.lpszUrlPath,
-            null(),
-            null(),
-            null(),
-            secure,
-        ))?;
-        check(WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0))?;
-        check(WinHttpReceiveResponse(request.0, null_mut()))?;
-
-        let (mut status, mut size) = (0u32, 4u32);
-        check(WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            null(),
-            (&raw mut status).cast(),
-            &mut size,
-            null_mut(),
-        ))?;
-        if status == 404 {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        if status != 200 {
-            return Err(io::Error::other(format!("伺服器回應 {status}")));
-        }
-        // 網站說有多大；沒有說時是 `None`。
-        let (mut length, mut size) = (0u64, 8u32);
-        let told = WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
-            null(),
-            (&raw mut length).cast(),
-            &mut size,
-            null_mut(),
-        );
-        let length = (told != 0).then_some(length);
-        let mut buffer = vec![0u8; 1 << 16];
-        let mut total = 0;
-        loop {
-            let mut read = 0;
-            check(WinHttpReadData(request.0, buffer.as_mut_ptr().cast(), buffer.len() as u32, &mut read))?;
-            if read == 0 {
-                // 中途斷線時 WinHTTP 不會報錯，只是提早結束。
-                if length.is_some_and(|length| total < length) {
-                    return Err(io::Error::other("連線中途斷掉"));
-                }
-                return Ok(total);
-            }
-            total += u64::from(read);
-            if total > limit {
-                return Err(io::Error::other("檔案比預期大"));
-            }
-            out.write_all(&buffer[..read as usize])?;
+    let reply = Request { agent, ..Request::new("GET", url) }.send(&[])?;
+    match reply.status {
+        200 => reply.copy(out, limit, &|total| {
             progress(total);
+            Ok(())
+        }),
+        404 => Err(io::ErrorKind::NotFound.into()),
+        status => Err(io::Error::other(format!("伺服器回應 {status}"))),
+    }
+}
+
+/// 一次 HTTP 要求。
+pub struct Request<'a> {
+    pub agent: &'a str,
+    pub method: &'a str,
+    pub url: &'a str,
+    pub headers: &'a [(&'a str, &'a str)],
+    /// 跟著網站轉到別的網址。帶著憑證的要求不能跟，才不會把憑證送到別的地方。
+    pub follow: bool,
+    /// 送出之後最多等多久才有回應（毫秒）。
+    pub patience_ms: i32,
+}
+
+/// 網站的回應；內容還沒有讀。
+pub struct Reply {
+    pub status: u32,
+    // 照這個順序關掉：要求、連線、工作階段。
+    request: Handle,
+    _connection: Handle,
+    _session: Handle,
+}
+
+impl<'a> Request<'a> {
+    pub fn new(method: &'a str, url: &'a str) -> Self {
+        Self { agent: "AnvilKit", method, url, headers: &[], follow: true, patience_ms: TIMEOUT_MS }
+    }
+
+    pub fn send(&self, body: &[u8]) -> io::Result<Reply> {
+        let length = u32::try_from(body.len()).map_err(io::Error::other)?;
+        self.send_from(&mut &body[..], length, &|_| Ok(()))
+    }
+
+    /// 內容從 `body` 一段一段讀，共 `length` 個位元組。`sent` 收到送出多少，傳回錯誤就停止。
+    pub fn send_from(&self, body: &mut dyn Read, length: u32, sent: &dyn Fn(u64) -> io::Result<()>) -> io::Result<Reply> {
+        // 換行會變成另一個標頭。
+        if self.headers.iter().any(|(name, value)| [name, value].iter().any(|text| text.contains(['\r', '\n']))) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let url = wide(self.url);
+        // SAFETY: 字串都以 0 結尾，而且活得比呼叫久；緩衝區的長度照實傳入；handle 由 Handle 關閉。
+        unsafe {
+            let mut parts = URL_COMPONENTS {
+                dwStructSize: size_of::<URL_COMPONENTS>() as u32,
+                dwHostNameLength: u32::MAX,
+                dwUrlPathLength: u32::MAX,
+                ..Default::default()
+            };
+            check(WinHttpCrackUrl(url.as_ptr(), 0, 0, &mut parts))?;
+            let host = std::slice::from_raw_parts(parts.lpszHostName, parts.dwHostNameLength as usize);
+            let host: Vec<u16> = host.iter().copied().chain([0]).collect();
+            let secure = if parts.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS { WINHTTP_FLAG_SECURE } else { 0 };
+
+            let agent = wide(self.agent);
+            let session = Handle::new(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0))?;
+            check(WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, self.patience_ms))?;
+            let connection = Handle::new(WinHttpConnect(session.0, host.as_ptr(), parts.nPort, 0))?;
+            let method = wide(self.method);
+            let request = Handle::new(WinHttpOpenRequest(
+                connection.0,
+                method.as_ptr(),
+                parts.lpszUrlPath,
+                null(),
+                null(),
+                null(),
+                secure,
+            ))?;
+            if !self.follow {
+                let feature = WINHTTP_DISABLE_REDIRECTS;
+                check(WinHttpSetOption(request.0, WINHTTP_OPTION_DISABLE_FEATURE, (&raw const feature).cast(), 4))?;
+            }
+            for (name, value) in self.headers {
+                let line = wide(&format!("{name}: {value}"));
+                check(WinHttpAddRequestHeaders(request.0, line.as_ptr(), u32::MAX, WINHTTP_ADDREQ_FLAG_ADD))?;
+            }
+            check(WinHttpSendRequest(request.0, null(), 0, null(), 0, length, 0))?;
+            let mut buffer = vec![0u8; if length == 0 { 0 } else { 1 << 16 }];
+            let mut total = 0;
+            while total < length {
+                let room = buffer.len().min((length - total) as usize);
+                let read = body.read(&mut buffer[..room])?;
+                if read == 0 {
+                    return Err(io::ErrorKind::UnexpectedEof.into());
+                }
+                let mut done = 0;
+                while done < read {
+                    let mut wrote = 0;
+                    check(WinHttpWriteData(request.0, buffer[done..read].as_ptr().cast(), (read - done) as u32, &mut wrote))?;
+                    if wrote == 0 {
+                        return Err(io::ErrorKind::WriteZero.into());
+                    }
+                    done += wrote as usize;
+                }
+                total += read as u32;
+                sent(u64::from(total))?;
+            }
+            check(WinHttpReceiveResponse(request.0, null_mut()))?;
+
+            let (mut status, mut size) = (0u32, 4u32);
+            check(WinHttpQueryHeaders(
+                request.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                null(),
+                (&raw mut status).cast(),
+                &mut size,
+                null_mut(),
+            ))?;
+            Ok(Reply { status, request, _connection: connection, _session: session })
+        }
+    }
+}
+
+impl Reply {
+    /// 一個標頭的內容；沒有時是 `None`。
+    pub fn header(&self, name: &str) -> Option<String> {
+        let name = wide(name);
+        let mut buffer = vec![0u16; 4_096];
+        let mut size = (buffer.len() * 2) as u32;
+        // SAFETY: `size` 是緩衝區的位元組數；成功時換成寫了多少，不含最後的 0。
+        let found = unsafe {
+            WinHttpQueryHeaders(self.request.0, WINHTTP_QUERY_CUSTOM, name.as_ptr(), buffer.as_mut_ptr().cast(), &mut size, null_mut())
+        };
+        (found != 0).then(|| String::from_utf16_lossy(&buffer[..size as usize / 2]))
+    }
+
+    /// 把內容寫進 `out`，超過 `limit` 時停止。`progress` 收到累計的位元組，傳回錯誤就停止。
+    pub fn copy(&self, out: &mut impl Write, limit: u64, progress: &dyn Fn(u64) -> io::Result<()>) -> io::Result<u64> {
+        // SAFETY: 只寫入這裡的變數，長度照實傳入。
+        unsafe {
+            // 網站說有多大；沒有說時是 `None`。
+            let (mut length, mut size) = (0u64, 8u32);
+            let told = WinHttpQueryHeaders(
+                self.request.0,
+                WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
+                null(),
+                (&raw mut length).cast(),
+                &mut size,
+                null_mut(),
+            );
+            let length = (told != 0).then_some(length);
+            let mut buffer = vec![0u8; 1 << 16];
+            let mut total = 0;
+            loop {
+                let mut read = 0;
+                check(WinHttpReadData(self.request.0, buffer.as_mut_ptr().cast(), buffer.len() as u32, &mut read))?;
+                if read == 0 {
+                    // 中途斷線時 WinHTTP 不會報錯，只是提早結束。
+                    if length.is_some_and(|length| total < length) {
+                        return Err(io::Error::other("連線中途斷掉"));
+                    }
+                    return Ok(total);
+                }
+                total += u64::from(read);
+                if total > limit {
+                    return Err(io::Error::other("檔案比預期大"));
+                }
+                out.write_all(&buffer[..read as usize])?;
+                progress(total)?;
+            }
         }
     }
 }

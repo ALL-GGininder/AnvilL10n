@@ -1,6 +1,8 @@
 //! 保管程序的驗收（更新計畫 v6.1 的 P6-T1）。用假伺服器，不需要 Java 和網路。
 
 mod common;
+#[path = "common/google.rs"]
+mod google;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -873,6 +875,47 @@ fn automatic_backups_follow_the_plan() {
     assert!(!backup::book(&server.folder).dirty);
     let events = server.events();
     assert_eq!(events[events.len() - 3..], [What::BackedUp, What::Started, What::Ready]);
+}
+
+/// P6-U7 第 5 條：上傳交給另一個程序。伺服器照常停止、重開，上傳繼續做完。
+#[test]
+fn stopping_the_server_does_not_stop_the_upload() {
+    use anvilkit_server::fetch::Cancel;
+    use anvilkit_server::folder::Place;
+    use anvilkit_server::google::{GOOGLE_ENV, Google, LOGIN, link};
+    let mut server = Server::new("");
+    server.world(4);
+    let site = google::FakeGoogle::open();
+    let (home, client) = (Home::at(server.dir.path()), Google::at(&site.url));
+    link(&home, &client, &|url| client.browse(url), &Cancel::default(), LOGIN).unwrap();
+    let mut config = server.folder.config().unwrap();
+    config.backup.to = Place::Google;
+    server.folder.save(&config).unwrap();
+    site.state().slow = Duration::from_millis(150);
+    let begin = |server: &mut Server| {
+        server.keeper = Some(server.command().env(GOOGLE_ENV, &site.url).spawn().unwrap());
+        let mut window = server.open();
+        window.state(State::Running);
+        window
+    };
+    let mut window = begin(&mut server);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    let deadline = Instant::now() + SOON;
+    while site.state().pieces < 2 {
+        assert!(Instant::now() < deadline, "沒有開始上傳");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    assert!(site.zips().is_empty(), "還沒傳完，伺服器就已經停好了");
+    let window = begin(&mut server);
+    let deadline = Instant::now() + SOON * 2;
+    while !backup::book(&server.folder).saved.iter().all(|saved| saved.google.is_some()) {
+        assert!(Instant::now() < deadline, "沒有傳完");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!((site.zips().len(), site.count("POST /upload")), (1, 1), "沒有重傳");
+    drop(window);
 }
 
 fn act(window: &mut Window, act: Act) -> Result<(), String> {

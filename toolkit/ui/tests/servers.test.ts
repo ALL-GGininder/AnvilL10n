@@ -15,7 +15,7 @@ interface Fake { card: ServerCard; problems: ServerProblem[]; events: ServerEven
 let world: {
   servers: Map<string, Fake>; lan: string | null; calls: { name: string; args: any }[];
   values: Record<string, string>; running: Record<string, string>; plan: BackupPlan; saved: ServerBackup[]; players: ServerPlayers; packs: ServerPacks; map: string | null;
-  addons: ServerAddon[]; build: number | null; previous: ServerBackups["previous"];
+  addons: ServerAddon[]; build: number | null; previous: ServerBackups["previous"]; cloud: Partial<ServerBackups>;
   answers: Record<string, (args: any) => unknown>; out: { send(heard: ServerHeard): void; run: string; after: number }[];
 };
 const called = (name: string) => world.calls.filter((call) => call.name === name);
@@ -49,7 +49,7 @@ const COMMANDS: Record<string, (args: any) => unknown> = {
   }),
   server_save_settings: ({ changes }) => { Object.assign(world.values, changes); },
   server_icon: () => new ArrayBuffer(0),
-  server_backups: () => ({ plan: world.plan, folder: "D:\\備份", synced: false, world: "world", saved: world.saved, core: [...world.servers.values()][0].card.core, build: world.build, previous: world.previous }),
+  server_backups: () => ({ plan: world.plan, folder: "D:\\備份", synced: false, world: "world", saved: world.saved, core: [...world.servers.values()][0].card.core, build: world.build, previous: world.previous, google: null, waiting: 0, uploading: null, trouble: null, ...world.cloud }),
   server_paper_versions: () => ["26.4.1", "1.21.11"],
   server_paper_builds: ({ version }) => (version === "26.4.1" ? { stable: null, test: { number: 90, stable: false } } : { stable: { number: 133, stable: true }, test: null }),
   server_paper_newer: () => null,
@@ -91,7 +91,7 @@ beforeEach(() => {
   world = {
     servers: new Map(), lan: "192.168.0.7", calls: [], answers: {}, out: [], running: {}, saved: [],
     values: { "online-mode": "true", "max-players": "20", difficulty: "easy", "my-key": "1" },
-    map: "1.21.11", build: null, previous: null,
+    map: "1.21.11", build: null, previous: null, cloud: {},
     addons: [
       { file: "api.jar", enabled: true, id: "a", name: "自編 模組", version: "1.0", game: ">=1.21", client_only: false, missing: ["fabric-api"], problem: null },
       { file: "b.jar.disabled", enabled: false, id: "b", name: "只給玩家的", version: "", game: "", client_only: true, missing: [], problem: null },
@@ -482,6 +482,103 @@ test("備份：預設在本機；改成雲端時問舊的要不要一起放上�
   // 不知道有沒有上傳完，所以不能說「已上傳」。
   expect(shown()).toContain("不知道那個軟體上傳完了沒有");
   expect(shown()).not.toContain("已上傳");
+});
+
+const choosePlace = async (from: string, to: string) => {
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent === from)!.click();
+  await settle();
+  const option = [...document.querySelectorAll<HTMLElement>("[role=option]")].find((node) => node.textContent?.includes(to));
+  option?.click();
+  await settle();
+  return option !== undefined;
+};
+const ACCOUNT = { email: "someone@example.com", name: "測試", revoked: false };
+
+test("備份：沒有用戶端代碼的版本，沒有登入 Google 的選項", async () => {
+  add("a");
+  await open();
+  await enter("a");
+  await press("備份");
+  expect(await choosePlace("本機", "登入 Google")).toBe(false);
+  expect(shown()).toContain("同步資料夾");
+  expect(world.calls.filter(({ name }) => name.startsWith("google") || name === "server_upload")).toEqual([]);
+});
+
+test("備份：先說明看得到什麼，連結好了才換成 Google；取消時不變", async () => {
+  add("a");
+  world.cloud = { google: { account: null } };
+  world.answers.google_link = () => Promise.reject({ kind: "cancelled" });
+  await open();
+  await enter("a");
+  await press("備份");
+  await choosePlace("本機", "登入 Google");
+  expect(shown()).toContain("只看得到自己放上去的備份");
+  expect(called("google_link")).toHaveLength(0);
+  await press("開啟瀏覽器登入");
+  expect(called("google_link")).toHaveLength(1);
+  expect(called("server_backup_plan")).toHaveLength(0);
+  expect(button("本機")).toBeDefined();
+  expect(document.querySelector("dialog")).toBeNull();
+  world.answers.google_link = () => Promise.reject({ kind: "failed", message: "沒有得到你的同意。" });
+  await choosePlace("本機", "登入 Google");
+  await press("開啟瀏覽器登入");
+  expect(shown()).toContain("沒有得到你的同意");
+  await press("知道了");
+  world.answers.google_link = () => { world.cloud = { google: { account: ACCOUNT } }; return null; };
+  await choosePlace("本機", "登入 Google");
+  await press("開啟瀏覽器登入");
+  expect(called("server_backup_plan").at(-1)!.args).toMatchObject({ bring: true, plan: { to: "google" } });
+  expect(shown()).toContain("someone@example.com 的 Google 雲端硬碟");
+});
+
+test("備份：上傳的進度、沒有放好的原因，以及停下來和再試", async () => {
+  add("a");
+  world.plan.to = "google";
+  world.cloud = { google: { account: ACCOUNT }, waiting: 2, uploading: { file: "w.zip", done: 2e6, total: 5e6 } };
+  await open();
+  await enter("a");
+  await press("備份");
+  expect(shown()).toContain("正在上傳到 Google，40%");
+  expect(shown()).toContain("移到 Google 雲端硬碟的垃圾桶");
+  await press("停止上傳");
+  expect(called("server_upload").at(-1)!.args).toEqual({ id: "a", on: false });
+  world.cloud = { ...world.cloud, uploading: null, trouble: "Google 雲端硬碟的空間不夠" };
+  await press("總覽");
+  await press("備份");
+  expect(shown()).toContain("有 2 份還沒放到 Google（Google 雲端硬碟的空間不夠）");
+  await press("現在上傳");
+  expect(called("server_upload").at(-1)!.args).toEqual({ id: "a", on: true });
+  // 上傳是別的程序在做：隔一下自己更新。
+  world.cloud = { google: { account: ACCOUNT }, waiting: 0 };
+  await vi.waitFor(() => expect(shown()).not.toContain("還沒放到 Google"), 4000);
+});
+
+test("備份：中斷連結要先確認；授權失效時備份留在本機", async () => {
+  add("a");
+  world.plan.to = "google";
+  world.cloud = { google: { account: ACCOUNT } };
+  world.saved = [copy({ here: false, there: true, local: null, google: "id" })];
+  world.answers.google_unlink = () => { world.cloud = { google: { account: null }, waiting: 1 }; return false; };
+  await open();
+  await enter("a");
+  await press("備份");
+  await press("還原");
+  expect(shown()).toContain("這一份只在 Google（5.0 MB），要先下載");
+  await press("取消");
+  await press("中斷連結");
+  expect(shown()).toContain("雲端硬碟裡的備份不會刪除");
+  expect(called("google_unlink")).toHaveLength(0);
+  await press("中斷連結");
+  expect(shown()).toContain("自己移除 AnvilKit");
+  await press("知道了");
+  expect(shown()).toContain("還沒有連結 Google 帳號。備份先留在這台電腦");
+  world.cloud = { google: { account: { ...ACCOUNT, revoked: true } } };
+  await press("總覽");
+  await press("備份");
+  expect(shown()).toContain("Google 的授權已經失效");
+  await press("連結 Google 帳號");
+  await press("開啟瀏覽器登入");
+  expect(called("google_link")).toHaveLength(1);
 });
 
 test("備份：清單標示位置；還原要先停止、先確認", async () => {

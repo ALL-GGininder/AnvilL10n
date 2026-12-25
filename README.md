@@ -70,7 +70,7 @@
 
 ## 隱私
 
-- AnvilKit 不會上傳你的地圖或模組，也沒有帳號。按「安裝」下載元件時會連到 GitHub；建立伺服器時會連到 Mojang、FabricMC 或 PaperMC，見[使用說明](docs/usage.md#隱私)。
+- AnvilKit 不會上傳你的地圖或模組，也不需要帳號。伺服器的備份可以選擇上傳到你自己的 Google 雲端硬碟，要先自己連結。按「安裝」下載元件時會連到 GitHub；建立伺服器時會連到 Mojang、FabricMC 或 PaperMC，見[使用說明](docs/usage.md#隱私)。
 - **接上 Agent 之後，地圖或模組裡的文字會送到它的服務**，例如 Claude Code 會送到 Anthropic。地圖檔案、模組檔案和圖片不會。模組只送出你勾選的。
 - 含有玩家名稱的文字會遮起來，不送給 Agent。程式可能多遮，也可能漏掉，例如只寫在感謝名單裡的名字；範圍見[使用說明](docs/usage.md#有些文字寫著含有玩家名稱)。
 - 不想讓文字離開電腦，就自己翻，或用「匯出表格」在 Excel 裡翻。

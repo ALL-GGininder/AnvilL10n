@@ -30,9 +30,9 @@ use crate::players::{self, Act, Kind, Lists};
 use crate::power::{self, Power};
 use crate::process::{Identity, detach};
 use crate::properties::Properties;
-use crate::tray::{Choice, Tray};
+use crate::tray::{Choice, KEEPING, Tray};
 use crate::trouble::{self, Trouble};
-use crate::{cores, deliver, jar, java, lang, packs, schedule, settings, upgrade, worlds};
+use crate::{cores, deliver, jar, java, lang, packs, schedule, settings, upgrade, uploader, worlds};
 
 /// 主控台留多少；更早的看伺服器自己的 `logs/`。
 const LINES: usize = 2_000;
@@ -271,6 +271,8 @@ struct Keeper {
     /// 正在放上雲端。
     sending: Option<(Cancel, JoinHandle<()>)>,
     not_in_cloud: usize,
+    /// 上次開始上傳到 Google 的時間；沒有放好的，每隔一小時再試。
+    uploaded: Instant,
     autosave_off: bool,
     /// 上次看要不要自動備份，以及上次重送 `save-on` 是什麼時候。
     looked: Instant,
@@ -409,7 +411,7 @@ impl Keeper {
         let chosen = tell.clone();
         let tray = tray.then(|| {
             let tip = tip(&config.name, State::Starting);
-            Tray::show(&folder.id, &tip, move |choice| _ = chosen.send(Event::Chosen(choice))).ok()
+            Tray::show(&folder.id, &tip, KEEPING, move |choice| _ = chosen.send(Event::Chosen(choice))).ok()
         });
         thread::spawn(move || {
             for number in 0.. {
@@ -432,6 +434,7 @@ impl Keeper {
             saving: None,
             sending: None,
             not_in_cloud: 0,
+            uploaded: Instant::now(),
             autosave_off: false,
             looked: Instant::now(),
             dirty: false,
@@ -473,6 +476,7 @@ impl Keeper {
             reason: "",
         };
         keeper.stay_awake();
+        keeper.upload();
         Ok(keeper)
     }
 
@@ -570,6 +574,9 @@ impl Keeper {
         self.watch_lists();
         self.expire();
         self.look_for_places();
+        if self.uploaded.elapsed() > Duration::from_secs(3_600) {
+            self.upload();
+        }
         if self.saving.is_some() {
             self.announce();
         } else if self.state == State::Running {
@@ -1412,7 +1419,17 @@ impl Keeper {
         self.announce();
     }
 
+    /// 選了 Google 時，交給另一個程序上傳，伺服器停止或重開都不影響它。
+    fn upload(&mut self) {
+        self.uploaded = Instant::now();
+        let done = std::env::current_exe().and_then(|exe| uploader::start(&self.folder, &exe));
+        if let Err(e) = done {
+            note(&self.folder, What::CloudFailed, &format!("不能開始上傳（{e}）"));
+        }
+    }
+
     fn settle(&mut self) {
+        self.upload();
         if self.sending.is_some() {
             return;
         }

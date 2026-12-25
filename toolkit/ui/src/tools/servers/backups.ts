@@ -5,6 +5,7 @@ import {
 import * as kit from "../../kit";
 import { changeNodes, fullName } from "./cores";
 import { confirm, failed, job, size } from "./desk";
+import { askToLink, googlePlan, uploadRows } from "./google";
 import type { Context, Section } from "./server";
 import { reasonOf, timeText } from "./words";
 
@@ -39,6 +40,7 @@ export function backupsSection(context: Context): Section {
         }), { disabled: running() }));
     }
     if (status?.autosave_off) rows.push(kit.message("error", "備份之後，沒有收到自動存檔已經恢復的確認。AnvilKit 會一直重試；停止伺服器時照樣會存檔。"));
+    if (view) rows.push(...uploadRows(id, view, () => load()));
     if (status?.not_in_cloud) rows.push(kit.message("warning", `有 ${status.not_in_cloud} 份還沒放到雲端，下次備份或啟動時再試。本機的都留著。`));
     if (status?.saving !== undefined) {
       rows.push(kit.message("info", `正在備份，${status.saving}%。玩家可以繼續玩。`), kit.progress("備份", status.saving),
@@ -68,6 +70,30 @@ export function backupsSection(context: Context): Section {
     if (folder !== null) await change({ ...view!.plan, to: "cloud_folder", cloud_folder: folder });
   };
 
+  const toGoogle = () => change({ ...view!.plan, to: "google" });
+  /** 存到哪裡；沒有用戶端代碼的版本沒有 Google 這一項。 */
+  const places = () => [
+    { value: "local", label: "本機" },
+    ...(view!.google || view!.plan.to === "google" ? [{ value: "google", label: "雲端硬碟（登入 Google）" }] : []),
+    { value: "cloud_folder", label: "雲端硬碟（同步資料夾）" },
+  ];
+  const choosePlace = (to: string) => {
+    const { plan: current, google } = view!;
+    if (to === "local") void change({ ...current, to });
+    else if (to === "google") {
+      if (google?.account && !google.account.revoked) void toGoogle();
+      else {
+        // 還沒連結：先退回原來的選擇，連結好了才換。
+        drawPlan();
+        askToLink(toGoogle);
+      }
+    } else if (current.cloud_folder) void change({ ...current, to: "cloud_folder" });
+    else {
+      drawPlan();
+      void pickCloud();
+    }
+  };
+
   const drawPlan = () => {
     const { plan: current, folder, synced } = view!;
     const set = (next: Partial<BackupPlan>) => void change({ ...current, ...next });
@@ -88,12 +114,11 @@ export function backupsSection(context: Context): Section {
     });
     plan.replaceChildren(
       kit.heading("備份存到哪裡"),
-      kit.dropdown([{ value: "local", label: "本機" }, { value: "cloud_folder", label: "雲端硬碟（同步資料夾）" }], current.to === "local" ? "local" : "cloud_folder",
-        (to) => (to === "local" ? set({ to }) : current.cloud_folder ? set({ to }) : void pickCloud())),
+      kit.dropdown(places(), current.to, choosePlace),
       ...(current.to === "local" ? [
         kit.text(`放在 ${folder}`, "soft", { wrap: true }),
         ...(synced ? [kit.message("warning", "這個資料夾看起來會同步到雲端。只想留在這台電腦的話，請換一個位置。")] : []),
-      ] : [
+      ] : current.to === "google" ? googlePlan(view!, () => load()) : [
         kit.text(`先存在這台電腦，再放進 ${current.cloud_folder}。確認內容相同之後，每個世界在本機只留最新的一份。`, "soft", { wrap: true }),
         kit.message("info", "請用 Google 雲端硬碟電腦版、OneDrive 等軟體的資料夾。AnvilKit 只能確認已經放進資料夾，不知道那個軟體上傳完了沒有。"),
         kit.message("warning", "雲端的帳號出問題，或檔案被刪掉時，就只剩本機最新的那一份。"),
@@ -112,7 +137,7 @@ export function backupsSection(context: Context): Section {
       ...(["day", "week", "month"].includes(every) ? [kit.field("時間", at)] : []),
       ...(every === "off" ? [] : [kit.text("上次備份之後沒有人進來過就跳過。伺服器沒開時錯過的，下次啟動前補做。", "muted", { wrap: true })]),
       number("每個世界留幾份自動備份", current.keep, 1, 1000, "keep"),
-      kit.text("超過時直接刪掉最舊的，不經過資源回收筒。手動備份不會自動刪除。", "muted", { wrap: true }));
+      kit.text(`${current.to === "google" ? "超過時，最舊的會移到 Google 雲端硬碟的垃圾桶。" : "超過時直接刪掉最舊的，不經過資源回收筒。"}手動備份不會自動刪除。`, "muted", { wrap: true }));
   };
 
   const drawList = () => {
@@ -121,16 +146,16 @@ export function backupsSection(context: Context): Section {
       const where = copy.here && copy.there ? "兩邊" : copy.here ? "本機" : copy.there ? "雲端" : "檔案不見了";
       const path = copy.here ? copy.local : copy.there ? copy.cloud : null;
       return kit.row(
-        kit.text(`${timeText(copy.time)}　${copy.world}　${copy.version}　${size(copy.size)}　${copy.manual ? "手動" : "自動"}　在${where}`, path ? "normal" : "error", { wrap: true }), kit.spacer(),
+        kit.text(`${timeText(copy.time)}　${copy.world}　${copy.version}　${size(copy.size)}　${copy.manual ? "手動" : "自動"}　在${where}`, copy.here || copy.there ? "normal" : "error", { wrap: true }), kit.spacer(),
         ...(path ? [kit.button("顯示", () => showInFolder(path).catch((error) => failed("沒有開啟", error)))] : []),
         kit.button("還原", () => confirm("還原這一份備份？", [
           `目前的世界「${world}」會換成 ${timeText(copy.time)} 的樣子。`,
           "現在的世界不會刪掉，會改名留在伺服器的資料夾裡。",
-          ...(copy.here ? [] : [`這一份只在雲端（${size(copy.size)}），可能要先等同步軟體下載。`]),
+          ...(copy.here ? [] : [copy.cloud ? `這一份只在雲端（${size(copy.size)}），可能要先等同步軟體下載。` : `這一份只在 Google（${size(copy.size)}），要先下載。`]),
         ], "還原", async () => {
           if (await job("還原", (progress) => restoreServer(id, copy.file, progress))) kit.toast("還原好了", "可以啟動伺服器看看");
           await load();
-        }), { disabled: !path || running() }));
+        }), { disabled: !(copy.here || copy.there) || running() }));
     }) : [kit.text("還沒有備份", "muted")]),
     ...(running() && saved.length ? [kit.text("要還原的話，請先停止伺服器。", "soft")] : []),
     ...(view!.core === "paper" ? [kit.text("Paper 的備份可能有三個世界資料夾，不能直接當單人世界用。", "muted", { wrap: true })] : []),
@@ -143,7 +168,22 @@ export function backupsSection(context: Context): Section {
       drawNow();
       drawPlan();
       drawList();
+      watch();
     } catch (error) { now.replaceChildren(kit.message("error", reasonOf(error))); }
+  };
+  /** 上傳是別的程序在做，所以隔一下看一次。只更新進度，正在填的欄位不受影響；有變化才整頁重畫。 */
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const watch = () => {
+    clearTimeout(timer);
+    if (view?.plan.to !== "google" || !(view.uploading || view.waiting)) return;
+    timer = setTimeout(async () => {
+      if (!node.isConnected) return;
+      const [before, next] = [view!, await serverBackups(id).catch(() => null)];
+      if (!next || !!next.uploading !== !!before.uploading || next.waiting !== before.waiting) return load();
+      view = next;
+      drawNow();
+      watch();
+    }, 2000);
   };
   let saving = false;
   live.onStatus(() => {
@@ -153,5 +193,5 @@ export function backupsSection(context: Context): Section {
     saving = busy;
   });
   context.onChange(() => void load());
-  return { node, shown: () => void load() };
+  return { node, shown: () => void load(), closed: () => clearTimeout(timer) };
 }

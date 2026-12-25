@@ -9,6 +9,10 @@
 //! | `create.rs` | 建立伺服器、同意 EULA |
 //! | `deaths.rs` | 死亡紀錄 |
 //! | `deliver.rs` | 把物品產生器的指令送進伺服器 |
+//! | `drive.rs` | Google 雲端硬碟裡的檔案：續傳、核對、下載 |
+//! | `google.rs` | 連結 Google 帳號 |
+//! | `secret.rs` | 加密存在這台電腦的憑證、亂數 |
+//! | `uploader.rs` | 上傳備份的背景程序 |
 //! | `folder.rs` | 一個伺服器的資料夾與 `server.json` |
 //! | `fetch.rs` | 下載一個檔案並核對雜湊，可以取消 |
 //! | `mojang.rs` | Mojang 官方清單：`server.jar` 和 Java |
@@ -46,8 +50,10 @@ pub mod cores;
 pub mod create;
 pub mod deaths;
 pub mod deliver;
+pub mod drive;
 pub mod fetch;
 pub mod folder;
+pub mod google;
 pub mod jar;
 pub mod java;
 pub mod journal;
@@ -67,10 +73,12 @@ pub mod power;
 pub mod process;
 pub mod properties;
 pub mod schedule;
+pub mod secret;
 pub mod settings;
 pub mod tray;
 pub mod trouble;
 pub mod unpack;
 pub mod upgrade;
+pub mod uploader;
 pub mod usage;
 pub mod worlds;

@@ -14,11 +14,14 @@ use anvilkit_server::folder::{Awake, BackupPlan, Folder, Place, Servers};
 use anvilkit_server::keeper;
 use anvilkit_server::mojang::Versions;
 use anvilkit_server::settings::{self, Refused, View};
+use anvilkit_server::google::{self, Google};
 use anvilkit_server::upgrade::{self, Progress};
+use anvilkit_server::uploader;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Manager, State};
 
+use super::cloud::{Linked, linked, upload};
 use super::cores::choose;
 use super::server::{Desk, Refusal, Reply, configured, stopped};
 
@@ -120,6 +123,21 @@ pub struct Backups {
     previous: Option<Before>,
     core: Core,
     build: Option<u32>,
+    /// `None` 是這一版不能直接上傳到 Google。
+    google: Option<Linked>,
+    /// 還沒放到雲端的有幾份。
+    waiting: usize,
+    /// 正在上傳到 Google。
+    uploading: Option<Uploading>,
+    /// 上次為什麼沒有放好。
+    trouble: Option<String>,
+}
+
+#[derive(Serialize)]
+struct Uploading {
+    file: String,
+    done: u64,
+    total: u64,
 }
 
 #[derive(Serialize)]
@@ -152,6 +170,7 @@ pub fn server_backups(id: String, home: State<'_, Home>) -> Reply<Backups> {
         })
         .collect();
     saved.sort_by_key(|copy| std::cmp::Reverse(copy.saved.time));
+    let (busy, uploader::Progress { file, done, total, reason }) = uploader::look(&folder);
     Ok(Backups {
         synced: backup::is_synced(&place),
         folder: place,
@@ -160,6 +179,10 @@ pub fn server_backups(id: String, home: State<'_, Home>) -> Reply<Backups> {
         core: config.core,
         build: config.build,
         previous: config.previous.map(|before| Before { version: before.version, core: before.core.unwrap_or(config.core), build: before.build }),
+        google: linked(&home),
+        waiting: uploader::waiting(&folder).len(),
+        uploading: busy.then_some(Uploading { file, done, total }),
+        trouble: reason.filter(|_| !busy),
         plan: config.backup,
     })
 }
@@ -170,6 +193,12 @@ pub fn server_backup_plan(id: String, plan: BackupPlan, bring: bool, home: State
     let (folder, mut config) = configured(&home, &id)?;
     if plan.to == Place::CloudFolder && !plan.cloud_folder.as_ref().is_some_and(|folder| folder.is_dir()) {
         return Err("請先選同步資料夾。".into());
+    }
+    if plan.to == Place::Google && config.backup.to != Place::Google {
+        let account = Google::provided().and_then(|google| google::account(&home, &google));
+        if account.is_none_or(|account| account.revoked) {
+            return Err("請先連結 Google 帳號。".into());
+        }
     }
     if plan.keep == 0 || plan.number > 1_000 {
         return Err("份數和間隔要大於 0。".into());
@@ -183,7 +212,13 @@ pub fn server_backup_plan(id: String, plan: BackupPlan, bring: bool, home: State
         .map_err(|e| format!("沒有存檔（{e}）。"))?;
     }
     config.backup = plan;
-    folder.save(&config).map_err(|e| format!("沒有存檔（{e}）。"))
+    folder.save(&config).map_err(|e| format!("沒有存檔（{e}）。"))?;
+    if config.backup.to == Place::Google {
+        return upload(&folder);
+    }
+    // 不再用 Google 時，正在傳的那一份也停下來。
+    uploader::halt(&folder);
+    Ok(())
 }
 
 /// 做到哪裡。數字是位元組。
@@ -192,6 +227,8 @@ pub fn server_backup_plan(id: String, plan: BackupPlan, bring: bool, home: State
 pub enum Doing {
     Backup { done: u64, total: u64 },
     Restore { done: u64, total: u64 },
+    /// 從 Google 下載要還原的那一份。
+    Download { done: u64, total: u64 },
     /// 複製要加入的世界。
     Import { done: u64, total: u64 },
     #[serde(untagged)]
@@ -236,8 +273,10 @@ pub async fn server_backup(app: AppHandle, id: String, progress: Channel<Doing>)
         let (folder, config) = at_rest(app, &id)?;
         let world = keeper::world(&folder, &config);
         let report = |done, total| _ = progress.send(Doing::Backup { done, total });
-        let saved = backup::offline(&folder, &config, &world, true, false, cancel, &report);
-        Ok(saved.map_err(refused("沒有備份"))?.file)
+        let saved = backup::offline(&folder, &config, &world, true, false, cancel, &report).map_err(refused("沒有備份"))?;
+        // 備份已經做好了；沒有開始上傳時，下次再試。
+        let _ = upload(&folder);
+        Ok(saved.file)
     })
     .await
 }
@@ -248,17 +287,32 @@ pub async fn server_restore(app: AppHandle, id: String, file: String, progress: 
     work(app, move |app, cancel| {
         let (folder, config) = at_rest(app, &id)?;
         let _lock = folder.lock().ok().flatten().ok_or_else(|| Refusal::Failed("請先停止伺服器。".into()))?;
-        let book = backup::book(&folder);
-        let saved = book.saved.iter().find(|saved| saved.file == file);
-        let zip = saved.and_then(|saved| [&saved.local, &saved.cloud].into_iter().flatten().find(|path| path.is_file()));
-        let zip = zip.ok_or_else(|| Refusal::Failed("找不到這一份備份的檔案。".into()))?;
+        // 上傳的程序會刪掉本機舊的備份，還原時不能讓它動。
+        if !uploader::halt(&folder) {
+            return Err(Refusal::Failed("備份還在上傳，請等一下再試。".into()));
+        }
+        let gone = || Refusal::Failed("找不到這一份備份的檔案。".into());
+        let saved = backup::book(&folder).saved.into_iter().find(|saved| saved.file == file).ok_or_else(gone)?;
+        let zip = [&saved.local, &saved.cloud].into_iter().flatten().find(|path| path.is_file()).cloned();
+        let zip = match (zip, &saved.google) {
+            (Some(zip), _) => zip,
+            (None, Some(_)) => {
+                let report = |done, total| _ = progress.send(Doing::Download { done, total });
+                let google = Google::provided().ok_or_else(gone)?;
+                uploader::bring(&app.state::<Home>(), &folder, google, &saved, cancel, &report)?
+            }
+            _ => return Err(gone()),
+        };
         let world = keeper::world(&folder, &config);
         let report = |done, total| _ = progress.send(Doing::Restore { done, total });
-        backup::restore(zip, &folder.files(&config), &world, config.core, cancel, &report, &|_| Ok(()))
-            .map_err(refused("沒有還原，原來的世界還在"))?;
-        // 換回舊的世界也算改變，下次照樣要備份。
-        let _ = backup::change(&folder, |book| book.dirty = true);
-        Ok(())
+        let done = backup::restore(&zip, &folder.files(&config), &world, config.core, cancel, &report, &|_| Ok(()))
+            .map_err(refused("沒有還原，原來的世界還在"));
+        if done.is_ok() {
+            // 換回舊的世界也算改變，下次照樣要備份。
+            let _ = backup::change(&folder, |book| book.dirty = true);
+        }
+        let _ = upload(&folder);
+        done
     })
     .await
 }

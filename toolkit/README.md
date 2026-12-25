@@ -170,7 +170,7 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 1. 先匯出還要的地圖，並從 Agent 的設定拿掉 `anvilkit-items`、`anvilkit-map`、`anvilkit-mods`。
 2. 停止全部的伺服器，再刪除程式的資料夾和 `%LOCALAPPDATA%\AnvilKit`。**地圖、譯文和伺服器的世界也在裡面**（`workspaces/`、`mods/`、`servers/`），刪掉就救不回來；在「設定」換過位置時，它們在你選的資料夾。
 
-環境變數只給開發和測試用：`ANVILKIT_HOME` 換掉 `%LOCALAPPDATA%\AnvilKit`；`ANVILKIT_MINECRAFT` 指定遊戲資料夾；`ANVILKIT_CLAUDE` 指定要執行的 `claude`（自動測試用假的）。`ANVILKIT_LOCK` 見「地圖翻譯元件」，發佈版沒有作用。測試伺服器用的也一樣只編進開發版：`ANVILKIT_JAVA`、`ANVILKIT_MOJANG`、`ANVILKIT_FABRIC`、`ANVILKIT_PAPER`、`ANVILKIT_BACKUPS`、`ANVILKIT_SERVER_PATIENCE`、`ANVILKIT_SERVER_RESTART`、`ANVILKIT_SERVER_POWER`，`npm run pack` 會檢查。
+環境變數只給開發和測試用：`ANVILKIT_HOME` 換掉 `%LOCALAPPDATA%\AnvilKit`；`ANVILKIT_MINECRAFT` 指定遊戲資料夾；`ANVILKIT_CLAUDE` 指定要執行的 `claude`（自動測試用假的）。`ANVILKIT_LOCK` 見「地圖翻譯元件」，發佈版沒有作用。測試伺服器用的也一樣只編進開發版：`ANVILKIT_JAVA`、`ANVILKIT_MOJANG`、`ANVILKIT_FABRIC`、`ANVILKIT_PAPER`、`ANVILKIT_GOOGLE`、`ANVILKIT_BACKUPS`、`ANVILKIT_SERVER_PATIENCE`、`ANVILKIT_SERVER_RESTART`、`ANVILKIT_SERVER_POWER`，`npm run pack` 會檢查。
 
 ## 資料夾與負責的里程碑
 

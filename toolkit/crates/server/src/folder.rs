@@ -4,6 +4,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use anvilkit_component::Home;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -287,12 +289,30 @@ impl Folder {
 
     /// 保管程序獨占這個檔案；已經有另一個時是 `None`。程序不管怎麼結束，Windows 都會放開。
     pub fn lock(&self) -> io::Result<Option<File>> {
-        fs::create_dir_all(&self.path)?;
-        let file = self.path.join("run.lock");
-        match OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(file) {
+        match exclusive(&self.path.join("run.lock"), Duration::ZERO) {
             Ok(file) => Ok(Some(file)),
-            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Ok(None),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
             Err(e) => Err(e),
+        }
+    }
+}
+
+/// 獨占一個檔案，用來輪流：別的程序正占著時等到 `wait`，還是不行就是 `WouldBlock`。
+/// 程序不管怎麼結束，Windows 都會放開。
+pub fn exclusive(path: &Path, wait: Duration) -> io::Result<File> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let deadline = Instant::now() + wait;
+    loop {
+        match OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(path) {
+            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => {
+                if Instant::now() >= deadline {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                sleep(Duration::from_millis(10));
+            }
+            other => return other,
         }
     }
 }

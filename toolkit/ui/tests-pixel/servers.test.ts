@@ -3,7 +3,9 @@
 // Mojang 由本機的假網站扮演，Java 由假伺服器扮演，所以不需要網路，也沒有真的同意任何 EULA。
 import { createHash } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { randomBytes } from "node:crypto";
 import { type Server, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -15,19 +17,24 @@ import { STYLES, cargo, root } from "./host";
 import { Screen, alive, invoke, sleep } from "./screen";
 
 const sha1 = (bytes: Buffer) => createHash("sha1").update(bytes).digest("hex");
-const LANG = { "commands.stop.stopping": "要關門了", "multiplayer.player.joined": "歡迎 %s 光臨", "multiplayer.player.left": "%s 回家了" };
+const LANG = { "commands.stop.stopping": "要關門了", "multiplayer.player.joined": "歡迎 %s 光臨", "multiplayer.player.left": "%s 回家了",
+  "commands.save.disabled": "先不要存", "commands.save.enabled": "可以存了", "commands.save.success": "存好了", "commands.save.failed": "存不了", "commands.save.alreadyOn": "本來就可以存", "commands.save.alreadyOff": "本來就不存",
+};
 
 let base = "";
 let exe = "";
 let site: Server;
 const env: Record<string, string> = {};
+/** 假的 Google；說一句「欄位 內容」，回答雲端裡有哪些 zip 和在不在垃圾桶。 */
+let google: ChildProcess;
+let tell: (line: string) => Promise<[string, boolean][]>;
 /** 假網站被要過哪些檔案。 */
 const asked: string[] = [];
 
 beforeAll(async () => {
   execFileSync("npm run build:ui", { cwd: root, shell: true, stdio: "ignore" });
   cargo("build", "-q", "-p", "anvilkit", "--features", "custom-protocol");
-  cargo("build", "-q", "-p", "anvilkit-server", "--bin", "fake-server");
+  cargo("build", "-q", "-p", "anvilkit-server", "--bin", "fake-server", "--bin", "fake-google");
   const built = join(JSON.parse(cargo("metadata", "--format-version=1", "--no-deps")).target_directory, "debug");
   base = mkdtempSync(join(tmpdir(), "anvilkit 伺服器-"));
   mkdirSync(join(base, "程式"));
@@ -60,11 +67,17 @@ beforeAll(async () => {
   files.set("/versions/26.4.1/builds", Buffer.from(JSON.stringify([build(90, "BETA")])));
   files.set("/versions/1.21.11/builds", Buffer.from(JSON.stringify([build(133, "STABLE")])));
   files.set("/version_manifest_v2.json", Buffer.from(JSON.stringify({ versions })));
+  google = spawn(join(built, "fake-google.exe"), { stdio: ["pipe", "pipe", "inherit"] });
+  const lines = createInterface({ input: google.stdout! })[Symbol.asyncIterator]();
+  const read = async () => (await lines.next()).value as string;
+  env.ANVILKIT_GOOGLE = await read();
+  tell = async (line) => { google.stdin!.write(`${line}\n`); return JSON.parse(await read()); };
   Object.assign(env, { ANVILKIT_MOJANG: url, ANVILKIT_PAPER: url, ANVILKIT_JAVA: join(built, "fake-server.exe") });
 }, 600_000);
 
 afterAll(async () => {
   site?.close();
+  google?.kill();
   for (let left = 20; left > 0; left--, await sleep(250)) {
     try { return rmSync(base, { recursive: true, force: true }); } catch { /* 程序還沒放開檔案 */ }
   }
@@ -270,6 +283,74 @@ describe.each(STYLES)("從建立到停止，%s 風格（%s）", (theme) => {
     await screen.click("總覽");
     await screen.click("啟動");
     await screen.shows("可以加入了，已經執行");
+  });
+
+  test("連結 Google、上傳、從雲端還原、中斷連結", async () => {
+    const [id] = readdirSync(join(home, "servers"));
+    const folder = join(home, "servers", id);
+    const region = join(folder, "files", "world", "region");
+    mkdirSync(region, { recursive: true });
+    const first = randomBytes(1_500_000);
+    writeFileSync(join(region, "r.0.0.mca"), first);
+    const known = await tell("login deny");
+    await screen.click("備份");
+    const choose = async (from: string, to: string) => {
+      await screen.click(from);
+      await app.page.eval(`[...document.querySelectorAll("[role=option]")].find((node) => node.textContent.includes(${JSON.stringify(to)})).click()`);
+      await app.page.settle();
+    };
+    await screen.shows("備份存到哪裡");
+    await choose("本機", "登入 Google");
+    await screen.shows("只看得到自己放上去的備份");
+    await screen.shot("google-ask");
+    await screen.click("開啟瀏覽器登入");
+    await screen.shows("沒有得到你的同意");
+    await screen.click("知道了");
+    await tell("login ok");
+    await choose("本機", "登入 Google");
+    await screen.click("開啟瀏覽器登入");
+    await screen.shows("someone@example.com 的 Google 雲端硬碟");
+    // 關掉說明之後才按得到後面的按鈕。
+    await screen.wait("彈窗關掉", `document.querySelector("dialog") === null`);
+    await tell("slow 1500");
+    await screen.click("馬上備份");
+    await screen.shows("正在上傳到 Google");
+    await screen.shot("google-uploading");
+    await screen.click("停止上傳");
+    await screen.shows("還沒放到 Google");
+    await screen.shot("google-waiting");
+    await tell("slow 0");
+    await screen.click("現在上傳");
+    await screen.shows("在兩邊");
+    writeFileSync(join(region, "r.0.0.mca"), randomBytes(1_500_000));
+    await screen.click("馬上備份");
+    // 新的確認放好之後，本機只留新的那一份。
+    await screen.shows("在雲端", 30_000);
+    // 新放的排在後面。兩種風格的檔名可能相同，所以不能用名稱分。
+    const zips = (await tell("look")).slice(known.length);
+    expect(zips.map(([, trashed]) => trashed)).toEqual([false, false]);
+    await screen.shot("google-list");
+    await app.page.eval(`document.querySelector("#panel-servers [aria-label='備份']")?.scrollTo(0, 1e6)`);
+
+    await screen.click("停止");
+    await until("Java 結束", () => running(home).length === 0);
+    await screen.wait("可以還原", `[...document.querySelectorAll("#panel-servers button")].filter((b) => b.textContent === "還原").every((b) => !b.disabled)`);
+    await app.page.eval(`[...document.querySelectorAll("#panel-servers button")].filter((b) => b.textContent === "還原").at(-1).click()`);
+    await screen.shows("這一份只在 Google");
+    await screen.click("還原");
+    await screen.shows("還原好了");
+    expect(readFileSync(join(region, "r.0.0.mca")).equals(first)).toBe(true);
+    await screen.wait("彈窗關掉", `document.querySelector("dialog") === null`);
+    await screen.click("中斷連結");
+    await screen.shows("雲端硬碟裡的備份不會刪除");
+    await screen.click("中斷連結");
+    await screen.shows("還沒有連結 Google 帳號");
+    await screen.shot("google-unlinked");
+    expect(existsSync(join(home, "google.bin"))).toBe(false);
+    await choose("雲端硬碟（登入 Google）", "本機");
+    await screen.shows("放在 ");
+    await screen.click("啟動");
+    await screen.shows("執行中");
   });
 
   test("沒有說明過時，可以停止伺服器再關閉", async () => {

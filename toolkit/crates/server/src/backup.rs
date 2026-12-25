@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -19,7 +20,7 @@ use zip::{CompressionMethod, ZipWriter};
 use crate::check::free;
 use crate::console::Core;
 use crate::fetch::{Cancel, Sum, matches};
-use crate::folder::{BackupPlan, Config, Folder, Place, part, read_json, write_json};
+use crate::folder::{BackupPlan, Config, Folder, Place, exclusive, part, read_json, write_json};
 use crate::journal::now;
 use crate::schedule::Local;
 use crate::unpack::{self, Entry};
@@ -100,11 +101,12 @@ pub fn book(folder: &Folder) -> Book {
     read_json(&book_file(folder)).ok().flatten().unwrap_or_default()
 }
 
-/// 改紀錄。備份、上傳和記下「有人進來過」在不同的執行緒，一次只讓一個改，才不會互相蓋掉。
-/// 伺服器執行時只有保管程序會改；停止時由視窗改，並獨占 `run.lock`。
+/// 改紀錄。備份、記下「有人進來過」在不同的執行緒，上傳到 Google 在另一個程序，
+/// 一次只讓一個改，才不會互相蓋掉。
 pub fn change<T>(folder: &Folder, action: impl FnOnce(&mut Book) -> T) -> io::Result<T> {
     static TURN: Mutex<()> = Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let _alone = exclusive(&folder.path().join("backups.lock"), Duration::from_secs(10))?;
     let before = book(folder);
     let mut after = before.clone();
     let result = action(&mut after);
@@ -202,7 +204,8 @@ fn cancelled() -> io::Error {
 }
 
 pub fn is_cancelled(error: &io::Error) -> bool {
-    matches!(error.kind(), io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted)
+    // 有系統代碼的是真的斷線，不是使用者取消。
+    error.raw_os_error().is_none() && matches!(error.kind(), io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted)
 }
 
 fn invalid(reason: impl Into<String>) -> io::Error {
@@ -515,10 +518,24 @@ fn retry<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
     action()
 }
 
+/// Google 那一邊，由上傳的程序提供。
+pub trait Remote {
+    /// 雲端那一份還完整嗎；問不到時是 `None`。
+    fn is_whole(&self, id: &str, saved: &Saved) -> Option<bool>;
+    /// 移到垃圾桶；沒有做到是 `false`，下次再試。
+    fn trash(&self, id: &str) -> bool;
+}
+
+/// 沒有連到 Google 時的 [`prune_with`]：已經放到 Google 的先不動，等上傳的程序處理。
+pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
+    prune_with(folder, plan, None)
+}
+
 /// 照保留的份數刪掉舊的。只處理有紀錄的；手動備份永遠至少留一份完整的。
 ///
 /// 選雲端硬碟時：確認放上去之後，本機每個世界只留最新的一份；沒有確認的全部留著。
-pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
+/// 選本機時只刪本機的，以前放到雲端的不動。
+pub fn prune_with(folder: &Folder, plan: &BackupPlan, remote: Option<&dyn Remote>) -> io::Result<()> {
     let book = book(folder);
     let cloudy = plan.to != Place::Local;
     let keep = plan.keep.max(1) as usize;
@@ -532,29 +549,45 @@ pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
     let mut newest = HashMap::new();
     let mut autos = HashMap::<&str, usize>::new();
     // 刪掉了哪一份的哪一邊。刪檔案可能要等，所以先刪完再一次改紀錄。
-    let (mut no_local, mut no_cloud) = (HashSet::new(), HashSet::new());
+    let (mut no_local, mut no_cloud, mut no_google) = (HashSet::new(), HashSet::new(), HashSet::new());
     for (_, saved) in order {
         let first = !newest.contains_key(saved.world.as_str());
         let settled = *newest.entry(saved.world.as_str()).or_insert(saved.in_cloud());
         // 超過份數的自動備份。選雲端時數的是雲端那一份；還沒放上去的不刪。
-        if !saved.manual && !saved.hold && !saved.stay && (!cloudy || saved.in_cloud()) {
+        let counts = if cloudy { saved.in_cloud() } else { saved.local.is_some() };
+        if !saved.manual && !saved.hold && !saved.stay && counts {
             let count = autos.entry(saved.world.as_str()).or_default();
             *count += 1;
             if *count > keep {
-                // Google 的由上傳的那一邊移到垃圾桶，見 `google.rs`。
+                // 先處理 Google 的：沒有移走的話，整筆留到下次。
+                match (&saved.google, remote) {
+                    (Some(id), Some(remote)) if cloudy => {
+                        if !remote.trash(id) {
+                            continue;
+                        }
+                        no_google.insert(saved.file.clone());
+                    }
+                    (Some(_), None) if cloudy => continue,
+                    _ => {}
+                }
                 if saved.local.as_deref().is_none_or(remove) {
                     no_local.insert(saved.file.clone());
                 }
-                if saved.cloud.as_deref().is_none_or(remove) {
+                if cloudy && saved.cloud.as_deref().is_none_or(remove) {
                     no_cloud.insert(saved.file.clone());
                 }
                 continue;
             }
         }
-        if cloudy && settled && !first && saved.in_cloud() && !saved.hold && !saved.stay {
-            // 雲端那一份還在才能刪本機的。Google 的在上傳時已經核對過。
+        if cloudy && settled && !first && saved.in_cloud() && saved.local.is_some() && !saved.hold && !saved.stay {
+            // 雲端那一份還在才能刪本機的。使用者可能自己刪掉了，所以再看一次。
             let whole = |path: &Path| fs::metadata(path).is_ok_and(|file| file.len() == saved.size);
-            let there = saved.google.is_some() || saved.cloud.as_deref().is_some_and(whole);
+            let google = saved.google.as_ref().and_then(|id| remote?.is_whole(id, saved));
+            if google == Some(false) {
+                // 本機的還在，下次重新放上去。
+                no_google.insert(saved.file.clone());
+            }
+            let there = google == Some(true) || saved.cloud.as_deref().is_some_and(whole);
             if there && saved.local.as_deref().is_none_or(remove) {
                 no_local.insert(saved.file.clone());
             }
@@ -567,6 +600,9 @@ pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
             }
             if no_cloud.contains(&saved.file) {
                 saved.cloud = None;
+            }
+            if no_google.contains(&saved.file) {
+                saved.google = None;
             }
         }
         book.saved.retain(|saved| saved.local.is_some() || saved.in_cloud());
