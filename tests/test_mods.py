@@ -13,6 +13,7 @@ from anvill10n.extract.mods import community_texts, read_json, read_mods
 from anvill10n.profiles import RELEASES
 from anvill10n.translate import mods as projects
 from anvill10n.translate.mods import ModProject
+from anvill10n.translate.progress import Progress
 from anvill10n.translate.names import NOT_CHOSEN, SAME_ENGLISH
 from anvill10n.workspace import lock, read_manifest, records
 
@@ -339,6 +340,34 @@ def test_removing_a_mod_and_putting_it_back(tmp_path):
     assert (result["removed"], result["restored"], result["added"]) == (0, 5, 2)
     assert {key: r.translation for key, r in by_key(path).items() if "gearbox" in key} == before
     assert (path / projects.REMOVED).read_bytes() == b""
+
+
+@pytest.mark.parametrize(("mine", "theirs", "expected"), [
+    ("person", "person", "紅銅齒輪"),  # 移除的期間改過的，比較新
+    ("person", "agent", "銅齒輪"),  # 人決定的比 AI 翻的優先
+    ("agent", "agent", "紅銅齒輪"),
+])  # fmt: skip
+def test_the_same_name_agrees_after_putting_a_mod_back(tmp_path, mine, theirs, expected):
+    folder, release = tmp_path / "mods", projects.release_named("1.21.8")
+    write(folder, a=jar("aa", {"item.aa.gear": "Copper Gear"}), b=jar("bb", {"item.bb.gear": "Copper Gear"}))
+    path = projects.create(read_mods([folder]), [folder], tmp_path / "root", release)
+    ModProject(path).choose(None, every=True)
+
+    def decide(text, by):
+        progress = Progress(path)
+        for record in progress.found:
+            if record.kind == "mod_name":
+                record.status, record.translation, record.by = records.TRANSLATED, text, by
+        progress.save()
+
+    decide("銅齒輪", mine)
+    data = (folder / "b.jar").read_bytes()
+    (folder / "b.jar").unlink()
+    ModProject(path).reload(read_mods([folder]), [folder], release, None)
+    decide("紅銅齒輪", theirs)
+    (folder / "b.jar").write_bytes(data)
+    assert ModProject(path).reload(read_mods([folder]), [folder], release, None)["restored"] == 1
+    assert {key: r.translation for key, r in by_key(path).items()} == {"item.aa.gear": expected, "item.bb.gear": expected}
 
 
 def test_a_mod_that_now_has_its_own_chinese(tmp_path):

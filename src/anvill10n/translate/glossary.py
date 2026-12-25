@@ -88,10 +88,18 @@ def _singulars(name: str) -> Iterable[str]:
         yield name[:-1]
 
 
-def official_terms(release: Release) -> OfficialTerms:
-    """讀取本機 Minecraft 的語言檔；沒有同版本時用最接近的版本。"""
+def official_terms(release: Release, known: OfficialTerms | None = None) -> OfficialTerms:
+    """讀取本機 Minecraft 的語言檔；沒有同版本時用最接近的版本。
+
+    known 是上次讀到的：只再試裝了卻還讀不到的更接近的版本（可能正在安裝），都不行就照用。
+    """
     position = RELEASES.index(release)
+    here = installed() if known else ()
     for candidate in sorted(RELEASES, key=lambda r: abs(RELEASES.index(r) - position)):
+        if known and candidate.name == known.version:
+            return known
+        if known and candidate.name not in here:
+            continue
         try:
             english, chinese = _language_files(candidate.name)
         except (OSError, KeyError, ValueError, zipfile.BadZipFile):

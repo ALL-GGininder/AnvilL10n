@@ -338,6 +338,22 @@ class ModProject(Progress):
                 if same := known.get(record.markup):
                     self._accept(record, same.translation, same.by, confirmed=same.confirmed)
 
+    def _agree(self, returned: set[str]) -> None:
+        """裝回來的名稱和現在同名的譯文不同時改成一樣：移除的期間可能改過譯名。
+
+        以現在的為準；只有它是 AI 翻的、裝回來的是人決定的時候相反。
+        """
+        for record in self.found:
+            if record.uid not in returned or record.kind != MOD_NAME or record.status != records.TRANSLATED:
+                continue
+            others = [r for r in self._group(record) if r.status == records.TRANSLATED and r.uid not in returned]
+            if record.separate or all(other.translation == record.translation for other in others):
+                continue
+            keeps = record.by == PERSON and others[0].by != PERSON
+            source, targets = (record, others) if keeps else (others[0], [record])
+            for target in targets:
+                self._accept(target, source.translation, source.by, confirmed=source.confirmed)
+
     def _find_terms(self, official: OfficialTerms | None) -> int:
         """從勾選的模組裡還沒翻的名稱算常用詞。
 
@@ -415,6 +431,7 @@ class ModProject(Progress):
         states = {text.uid: text.state for text in texts}
         result = dict.fromkeys(("added", "changed", "removed", "restored", "provided", "dropped"), 0)
         is_stale = False
+        returned = set()
 
         kept = []
         for text in texts:
@@ -427,7 +444,8 @@ class ModProject(Progress):
             if (prior := before or back) is not None:
                 kind = _carry(prior, record)
                 result["changed"] += kind == "changed"
-                result["restored"] += back is not None and kind == "same"
+                if back is not None and kind == "same":
+                    returned.add(record.uid)
                 if kind != "same":
                     self.state.forget(record.uid)
                     is_stale = True
@@ -449,6 +467,8 @@ class ModProject(Progress):
         self.stamps = stamps(found.files)
         self.mods = _describe(found.mods, texts, chosen)
         self._apply_choice()
+        self._agree(returned)
+        result["restored"] = len(returned)
         result["new_terms"] = self._find_terms(official)
         name = read_manifest(self.workspace)["name"]
         warnings = [*found.warnings, *warnings]

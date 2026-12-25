@@ -182,11 +182,15 @@ def revision(workspace: Path) -> int:
         return int(path.stat().st_mtime)
 
 
+def differs(workspace: Path, name: str, data: bytes) -> bool:
+    path = workspace / name
+    return not path.exists() or read_shared(path) != data
+
+
 def save_versioned(workspace: Path, name: str, data: bytes) -> None:
     """內容有變時才寫入，並把版本編號加 1。"""
-    path = workspace / name
-    if not path.exists() or read_shared(path) != data:
-        write_atomic(path, data)
+    if differs(workspace, name, data):
+        write_atomic(workspace / name, data)
         write_atomic(workspace / REVISION, str(revision(workspace) + 1).encode())
 
 

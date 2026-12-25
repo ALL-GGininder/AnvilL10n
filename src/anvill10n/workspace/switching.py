@@ -1,7 +1,8 @@
 """一次換掉工作區裡的好幾個檔案：要嘛全部換好，要嘛維持原狀。
 
 先把新的內容放在旁邊，再留下記號，最後逐一換上。留下記號之前中斷，等於沒有做過；之後中斷，下次
-鎖住工作區時接著做完。
+鎖住工作區時接著做完。第一個檔案就換不上去（例如正被防毒軟體開著）時當作沒有做過，所以把最大、
+最常被占用的放在最前面。
 """
 
 import json
@@ -22,7 +23,13 @@ def switch(workspace: Path, files: Mapping[str, bytes]) -> None:
     for number, data in enumerate(files.values()):
         (folder / str(number)).write_bytes(data)
     write_atomic(workspace / SWITCHING, json.dumps(list(files)).encode())
-    finish_switch(workspace)
+    try:
+        finish_switch(workspace)
+    except OSError:
+        if all((folder / str(number)).exists() for number in range(len(files))):
+            remove(workspace / SWITCHING)
+            remove_tree(folder)
+        raise
 
 
 def finish_switch(workspace: Path) -> None:

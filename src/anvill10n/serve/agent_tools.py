@@ -1,6 +1,5 @@
 """兩種模式都有的工具，也是 AI 助理能用的全部。"""
 
-import functools
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
@@ -22,19 +21,21 @@ class Translation(TypedDict):
     text: str
 
 
-@functools.lru_cache(maxsize=4)
-def _official(release: Release, installed: tuple[str, ...]) -> glossary.OfficialTerms:
-    """讀過的留著；裝了別的版本就重讀，因為可能有更接近的。找不到時是例外，不會被記住。"""
-    return glossary.official_terms(release)
+_official: dict[tuple[Release, tuple[str, ...]], glossary.OfficialTerms] = {}
 
 
 def official_for(workspace: Path) -> glossary.OfficialTerms | None:
-    """本機遊戲的官方譯名；沒有安裝時不附。"""
+    """本機遊戲的官方譯名；沒有安裝時不附。讀過的留著，裝了別的版本才重讀，因為可能有更接近的。"""
     release = release_for(workspaces.read_manifest(workspace)["data_version"])
+    key = release, glossary.installed()
     try:
-        return _official(release, glossary.installed())
+        found = glossary.official_terms(release, _official.get(key))
     except MinecraftNotFound:
         return None
+    if key not in _official:
+        _official.clear()  # 通常只用得到最近的一份
+    _official[key] = found
+    return found
 
 
 def add_common_tools(tool, service: Service) -> None:

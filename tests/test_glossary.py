@@ -102,6 +102,33 @@ def test_a_version_installed_later_is_found(monkeypatch, tmp_path):
         assert official_for(workspace) is found and not reads
 
 
+def test_a_version_that_is_still_being_installed(monkeypatch, tmp_path):
+    """啟動器先下載主程式，語言檔比較晚；裝到一半時問過，裝好之後也要換成新的。"""
+    (tmp_path / "work/l10n").mkdir(parents=True)
+    (tmp_path / "work/l10n/map.json").write_text(json.dumps({"format": FORMAT, "data_version": 4440}))
+    monkeypatch.setenv("ANVILL10N_MINECRAFT", str(tmp_path / "game"))
+    ready, reads = {"1.20.1"}, []
+
+    def files(version):
+        reads.append(version)
+        if version not in ready:
+            raise FileNotFoundError
+        return {"item.minecraft.a": "A"}, {"item.minecraft.a": version}
+
+    monkeypatch.setattr(glossary, "_language_files", files)
+    for version in ("1.20.1", "1.21.8"):
+        jar = tmp_path / f"game/versions/{version}/{version}.jar"
+        jar.parent.mkdir(parents=True)
+        jar.touch()
+    workspace = tmp_path / "work"
+    first = official_for(workspace)
+    assert first.version == "1.20.1"
+    reads.clear()
+    assert official_for(workspace) is first and reads == ["1.21.8"]  # 只再試還沒裝好的
+    ready.add("1.21.8")
+    assert official_for(workspace).version == "1.21.8"
+
+
 def test_the_estimate_follows_the_official_names():
     """官方譯名會附在每一批裡，換了版本就要重算。"""
     names = [f"Sword {first}{second}" for first in "ABCDEFGHIJ" for second in "abcdefghij"]

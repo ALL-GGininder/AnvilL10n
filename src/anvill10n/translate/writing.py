@@ -25,6 +25,7 @@ from anvill10n.translate.reading import Reading
 from anvill10n.translate.state import STATE, save_state
 from anvill10n.workspace import records
 from anvill10n.workspace.records import AGENT, NAME_KINDS, PERSON, SHARED_KINDS, Record
+from anvill10n.workspace.switching import switch
 
 
 class Groups:
@@ -79,13 +80,21 @@ class Writing(Reading):
         """譯文一定要照用的譯名。模組的常用詞只是參考：同一個英文在不同的詞裡，中文可能不同。"""
         return {} if self.is_mods else glossary.locked(self.terms.values())
 
-    def _save(self, *, texts: bool = True, terms: bool = False) -> None:
+    def _save(self, *, terms: bool = False) -> None:
         if terms:
-            glossary.save(self.workspace, list(self.terms.values()))
-        if texts:
+            self._save_together()
+        else:
             records.save(self.workspace, self.found)
-        save_state(self.workspace, self.state)
+            save_state(self.workspace, self.state)
         self.revision = records.revision(self.workspace)
+
+    def _save_together(self) -> None:
+        """名稱表和譯文一次換掉。只換了名稱表的話，下次就看不出名稱改過，用舊譯名的句子不會重翻。"""
+        files = {records.STRINGS: records.lines(self.found), glossary.GLOSSARY: glossary.file_of(self.terms.values())}
+        files = {name: data for name, data in files.items() if records.differs(self.workspace, name, data)}
+        number = records.revision(self.workspace) + len(files)
+        more = {records.REVISION: str(number).encode()} if files else {}
+        switch(self.workspace, {**files, STATE: self.state.file(), **more})
 
     def identify(self) -> None:
         """讓識別碼固定下來；還沒有存過進度時，每次讀到的都不同。"""
