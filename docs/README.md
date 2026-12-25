@@ -23,6 +23,7 @@
 ## 驗收與測試紀錄
 
 - [acceptance/](acceptance/)：主程式每一版的測試紀錄，檔名是 `v<版本>.md`。
+- [acceptance/P6/](acceptance/P6/)：伺服器管理每個里程碑的驗收，整合的結果在 [J1](acceptance/P6/J1.md)。
 - [acceptance/P5/](acceptance/P5/)：3.0.0 的[功能、記憶體與檔案大小測試報告](acceptance/P5/T0-記憶體與大小.md)，和每個階段的記憶體記錄（CSV）。
 - [acceptance/P3/](acceptance/P3/)：P3 每個里程碑的驗收，還有 1.0.0 的[端對端測試](acceptance/P3/E2E.md)與[執行進度](acceptance/P3/進度.md)。
 

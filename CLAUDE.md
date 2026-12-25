@@ -9,6 +9,7 @@
 - [更新計畫 v3.6](docs/plans/AnvilL10n-更新計畫-v3.6.md) 第 0 節：目前的狀態與待辦
 - [更新計畫 v4.2](docs/plans/AnvilL10n-更新計畫-v4.2.md)：四個新功能，都在 3.0.0 裡，還缺由人操作的驗收
 - [更新計畫 v5.1](docs/plans/AnvilL10n-更新計畫-v5.1.md)：記憶體與檔案佔用最佳化。9 個問題在 3.0.1 修好，最佳化還沒有動工；寫程式之前要先通知另一位作者，見第 7 節
+- [更新計畫 v6.1](docs/plans/AnvilL10n-更新計畫-v6.1.md)：伺服器管理。除了 `P6-U7` 都做完了，等進遊戲驗收，見 [P6-J1](docs/acceptance/P6/J1.md)
 
 說明、註解、畫面訊息和 commit 訊息都用台灣繁體中文，短而直接；識別字用英文。
 
@@ -67,6 +68,7 @@ export PATH="$HOME/.cargo/bin:/d/anvilkit-tools/mingw64/bin:$PATH"
 | :-- | :-- |
 | Python 元件 | `.venv/Scripts/python.exe -m pytest -q` |
 | `toolkit/crates/` | `cargo test --locked -p <crate>`；影響多個 crate 時用 `--workspace` |
+| `toolkit/crates/server/` | `cargo test --locked -p anvilkit-server`；改到送給伺服器的指令或啟動方式時，再用真的伺服器跑 [`accept -- server`](toolkit/README.md#伺服器管理的驗收)：假伺服器測不出真的伺服器的規矩 |
 | `toolkit/ui/` | `npm test`；改到外觀再加 `npm run test:pixels` |
 | `docs/changelog.md` | `.venv/Scripts/python.exe -m pytest -q -n0 tests/test_changelog.py` |
 | `component.lock.json` | `npm run check:lock` 和 `cargo test --locked -p anvilkit-component` |
