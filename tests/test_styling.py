@@ -4,12 +4,12 @@ import re
 import time
 
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from samples import record
 
 from anvill10n.textcomp import Message
-from anvill10n.textcomp.markup import has_marks, split_markup, tags_of, visible_text
+from anvill10n.textcomp.markup import PLACEHOLDER, has_marks, split_markup, tags_of, visible_text
 from anvill10n.textcomp.snbt_codec import loads
 from anvill10n.translate import guardrail
 from anvill10n.translate.styling import restyle, spans
@@ -164,6 +164,7 @@ PART = st.one_of(
 
 
 @settings(max_examples=3000, deadline=None)
+@example([{"text": "111", "color": "red"}, {"text": "%%s", "color": "gold"}], "11")
 @given(st.lists(PART, min_size=1, max_size=5), TEXT)
 def test_the_text_never_changes(parts, text):
     """不論原文和輸入是什麼：除了頭尾的空白，存進去的和打的完全相同；標記合格，再分配一次結果也相同。"""
@@ -180,7 +181,8 @@ def test_the_text_never_changes(parts, text):
     for piece in (piece for piece in pieces if piece.tag is not None and not piece.single):
         old = originals[piece.tag].text
         assert bool(piece.text.strip()) == bool(old.strip())
-        if old.strip() and not any(c.isalnum() for c in re.sub("§.|%s", "", old)):  # 裝飾照原樣
+        # 裝飾照原樣。「%%s」是一個百分號加上字母 s，不是要填入的地方，所以不算裝飾
+        if old.strip() and not any(c.isalnum() for c in re.sub(f"§.|{PLACEHOLDER.pattern}", "", old)):
             assert "".join(piece.text.split()).replace("\ufe0f", "") == "".join(old.split()).replace("\ufe0f", "")
     assert not any("標記" in problem for problem in guardrail.check(name.markup, markup, name.kind))
     name.status, name.translation = records.TRANSLATED, markup

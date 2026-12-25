@@ -19,12 +19,12 @@
 
 ## 下載與開始
 
-1. 到 [v3.0.0 發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v3.0.0)，在 Assets 下載檔名是 `AnvilKit` 開頭的壓縮檔。
+1. 到 [v3.0.1 發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v3.0.1)，在 Assets 下載檔名是 `AnvilKit` 開頭的壓縮檔。
 2. **先解壓縮**，不要直接在壓縮檔裡執行。放在哪個資料夾都可以，但裡面的檔案要放在一起。
 3. 開啟 `anvilkit.exe`。不需要安裝，也不需要系統管理員權限。
 4. 物品產生器馬上就能用。要翻譯地圖或模組時，按上方的「地圖翻譯」或「模組翻譯」，再按「安裝」。程式會從 GitHub 下載翻譯元件，大約 25 MB，兩個工具共用。換新版之後，可能要再按一次「安裝」；地圖和譯文都會留著。
 
-不能下載元件時，自己從[元件的發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.2.0)下載 `anvill10n-component-1.2.0.zip`，不用解壓縮，再按「從本機壓縮檔安裝」。
+不能下載元件時，自己從[元件的發佈頁](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.2.1)下載 `anvill10n-component-1.2.1.zip`，不用解壓縮，再按「從本機壓縮檔安裝」。
 
 接下來看[使用說明](docs/usage.md)，裡面有翻譯地圖和模組的每一步。
 
@@ -59,7 +59,7 @@
 - **生怪磚實際生成沒有測過**。伺服器確認了設定有正確存進去，但生成需要玩家在附近，要進遊戲才看得到。
 - **只在開發用的電腦測過**（共兩台），還沒有在乾淨的電腦試過。
 
-也不能保證整張地圖百分之百變成中文。程式拼接出來的文字、機關會比對的名稱、圖片裡的字等，可能會留下英文；程式會列出找得到的。測試結果在 [v3.0.0.md](docs/acceptance/v3.0.0.md)，元件的完整測試在 [E2E.md](docs/acceptance/P3/E2E.md)。
+也不能保證整張地圖百分之百變成中文。程式拼接出來的文字、機關會比對的名稱、圖片裡的字等，可能會留下英文；程式會列出找得到的。測試結果在 [v3.0.1.md](docs/acceptance/v3.0.1.md)，元件的完整測試在 [E2E.md](docs/acceptance/P3/E2E.md)。
 
 ## 發佈翻譯過的地圖或模組之前
 
