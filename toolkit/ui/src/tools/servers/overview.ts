@@ -7,6 +7,9 @@ import type { Context, Section } from "./server";
 import { usageLine } from "./usage";
 import { TROUBLES, eventText, eventTone, howLong, problemText, reasonOf, timeText } from "./words";
 
+/** 伺服器結束之後才可能寫下的，和它怎麼結束的無關。 */
+const ASIDE = new Set(["backed_up", "backup_failed", "cloud_failed", "act_failed"]);
+
 /** 事件先列幾筆。 */
 const EVENTS = 30;
 
@@ -98,8 +101,8 @@ export function overviewSection(context: Context): Section {
           kit.button("強制結束", () => confirm("強制結束伺服器？", ["還沒存檔的改變會不見，世界也可能壞掉。先看看主控台有沒有在存檔。"], "強制結束", () =>
             live.ask((ask) => ({ do: "kill", id: ask, sure: true })).catch((error) => failed("沒有結束", error)))),
         ] : []),
-        ...(status?.state === "starting" ? [kit.message("info", "正在啟動。第一次要產生世界，可能要一兩分鐘。Windows 詢問防火牆時，要讓同一個網路的朋友加入就選「允許」。")] : []),
-        ...(status?.state === "stopping" ? [kit.message("info", "正在存檔並關閉…")] : []),
+        ...(status?.state === "starting" ? [kit.message("info", status.saving !== undefined ? `上次錯過了自動備份，正在補做（${status.saving}%），做完就會啟動。按「停止」的話就不啟動。` : "正在啟動。第一次要產生世界，可能要一兩分鐘。Windows 詢問防火牆時，要讓同一個網路的朋友加入就選「允許」。")] : []),
+        ...(status?.state === "stopping" ? [kit.message("info", status.sending ? "正在關閉，還要把備份放上雲端。再按一次「停止」就不等雲端，下次啟動時再放。" : "正在存檔並關閉…")] : []),
         ...backupWarnings(status),
         ...(starting ? [] : await address().catch(() => [])),
         ...(starting ? [] : [kit.text(status!.players.length ? `線上 ${status!.players.length} 人：${status!.players.join("、")}` : "現在沒有人在線上", "soft", { wrap: true })]),
@@ -111,8 +114,9 @@ export function overviewSection(context: Context): Section {
     const { events: all, last } = await serverEvents(id).catch(() => ({ events: [], last: "" }));
     if (mine !== turn) return;
     // 「不再自動重開」後面那一筆才是當掉的原因。
-    const gaveUp = all[0]?.what === "gave_up" ? all[0] : null;
-    const latest = all[gaveUp ? 1 : 0];
+    const own = all.filter(({ what }) => !ASIDE.has(what));
+    const gaveUp = own[0]?.what === "gave_up" ? own[0] : null;
+    const latest = own[gaveUp ? 1 : 0];
     const broken = condition === "stopped" && (latest?.what === "failed" || latest?.what === "crashed");
     if (broken) {
       const lines = kit.logView("主控台的最後幾行");

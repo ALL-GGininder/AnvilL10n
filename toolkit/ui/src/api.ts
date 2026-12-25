@@ -427,6 +427,8 @@ export interface ServerStatus {
   lists?: number;
   /** 這次執行記下了幾次死亡；變了就重讀。 */
   deaths?: number;
+  /** 正在放上雲端。伺服器結束後還在放時，狀態是 `stopping`；這時再要求停止就不等了，下次再放。 */
+  sending?: boolean;
   /** 等待重開時：什麼時候會重開（1970 年起的秒數）。 */
   again?: number;
 }

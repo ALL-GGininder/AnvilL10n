@@ -42,6 +42,8 @@ export function settingsSection(context: Context): Section {
   const saveButton = kit.button("存檔", () => save(view.stamp), { tone: "primary" });
   const undoButton = kit.button("復原", () => { changes.clear(); machine = null; void load(); });
   let saving = false;
+  /** 選過幾次「放棄修改」。 */
+  let dropped = 0;
   const update = () => {
     saveButton.disabled = undoButton.disabled = saving || !dirty();
     kit.setText(count, dirty() ? `改了 ${changes.size + (machine ? 1 : 0)} 項，還沒存檔` : "");
@@ -57,7 +59,7 @@ export function settingsSection(context: Context): Section {
     say(null);
     invalid.forEach((mark) => mark(null));
     // 存檔的時候還可以繼續改，所以只拿掉送出去的那些。
-    const [sent, wanted, before] = [new Map(changes), machine, view];
+    const [sent, wanted, before, mine] = [new Map(changes), machine, view, dropped];
     saving = true;
     update();
     try {
@@ -65,21 +67,23 @@ export function settingsSection(context: Context): Section {
         await configureServer(id, wanted);
         // 送出之後又改回原來的，也是一項修改。
         if (machine === wanted) machine = null;
-        else machine ??= machineOf(before);
+        else if (mine === dropped) machine ??= machineOf(before);
         view = { ...view, ...wanted };
       }
       if (sent.size) await saveServerSettings(id, Object.fromEntries(sent), stamp);
       sent.forEach((value, key) => {
         if (changes.get(key) === value) changes.delete(key);
-        else if (!changes.has(key) && !before.secrets.includes(key)) changes.set(key, before.values[key] ?? "");
+        else if (mine === dropped && !changes.has(key) && !before.secrets.includes(key)) changes.set(key, before.values[key] ?? "");
       });
+      // 重讀好之前也可能又改回原來的，要和存好的比。
+      view = { ...view, values: { ...view.values, ...Object.fromEntries(sent) } };
       saving = false;
       await load();
       kit.toast("已經存檔", context.card().condition === "kept" ? "重新啟動伺服器後生效" : "");
     } catch (error) {
       saving = false;
-      // 離開時已經選了放棄修改。
-      if (context.left()) return;
+      // 已經選了放棄修改。
+      if (context.left() || mine !== dropped) return;
       const refusal = error as SettingsRefusal;
       if (refusal.kind === "changed") {
         const box = kit.dialog({
@@ -207,18 +211,23 @@ export function settingsSection(context: Context): Section {
   };
 
   const pictures = icon();
+  let reading = 0;
   const load = async () => {
+    const mine = ++reading;
     void showIcon();
     try {
-      view = await serverSettings(id);
+      const next = await serverSettings(id);
+      if (mine !== reading) return;
+      view = next;
       say(null);
       draw();
-    } catch (error) { say("error", reasonOf(error)); }
+    } catch (error) { if (mine === reading) say("error", reasonOf(error)); }
   };
   const forget = keep({ unsaved: dirty, save: async () => {}, what: "伺服器設定" });
 
-  node.append(kit.row(kit.textField("", (next) => { words = next.toLowerCase(); draw(); }, { label: "搜尋設定", placeholder: "搜尋設定" }), count, undoButton, saveButton), problem, body);
+  node.append(kit.row(kit.textField("", (next) => { words = next.toLowerCase(); if (view) draw(); }, { label: "搜尋設定", placeholder: "搜尋設定" }), count, undoButton, saveButton), problem, body);
   say(null);
+  update();
   void load();
   context.onChange(() => { if (view && !dirty()) void load(); });
   return {
@@ -227,6 +236,7 @@ export function settingsSection(context: Context): Section {
     leaving(go) {
       if (!dirty()) return false;
       confirm("設定還沒存檔", ["離開的話，剛才改的會不見。"], "放棄修改", () => {
+        dropped++;
         changes.clear();
         machine = null;
         void load();

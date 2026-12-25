@@ -1399,6 +1399,42 @@ test("取消後關閉：恢復原狀時出錯就不關，讓使用者看原因",
   expect(shown()).toContain("沒有恢復原狀");
 });
 
+test("加入資料包途中關閉視窗：先問；取消後關閉會取消備份，而且不加入", async () => {
+  packError = null;
+  const events = await packing();
+  dispatchEvent(new Event("appclosing"));
+  await settle();
+  expect(closed(), "還沒加入就關閉了").toBe(false);
+  expect(shown()).toContain("加入資料包");
+  await reply("取消後關閉");
+  expect(asks("cancel_backup")).toHaveLength(1);
+  expect(closed()).toBe(false);
+  events.unshift({ time: 2, what: "backup_failed", detail: "已經取消" });
+  await status({});
+  await wait(300);
+  expect(called("server_pack_add")).toHaveLength(0);
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(closed()).toBe(true);
+});
+
+test("加入資料包時正在複製，關閉視窗也先問，取消的是複製", async () => {
+  const slow = later<unknown>();
+  await page("資料包與資源包");
+  world.answers.pick_path = () => "D:\\新的.zip";
+  world.answers.server_pack_add = () => slow.promise;
+  await press("加入 zip");
+  await press("加入");
+  dispatchEvent(new Event("appclosing"));
+  await settle();
+  expect(closed()).toBe(false);
+  await reply("取消後關閉");
+  expect(called("server_cancel")).toHaveLength(1);
+  slow.failed({ kind: "cancelled" });
+  await settle();
+  expect(document.querySelector("dialog"), shown()).toBeNull();
+  expect(closed()).toBe(true);
+});
+
 test("設定：連按兩下「存檔」只存一次", async () => {
   await page("設定");
   const slow = later<void>();
@@ -1691,4 +1727,261 @@ test("用地圖開伺服器：世界加入了，只是設定沒存時，說明�
   expect(called("server_world_switch")).toHaveLength(1);
   expect(shown()).toContain("磁碟滿了");
   expect(shown()).not.toContain("沒有加入世界");
+});
+
+/** 按最上面那個彈窗裡的按鈕。 */
+const reply = async (label: string) => {
+  const node = [...[...document.querySelectorAll("dialog")].at(-1)!.querySelectorAll("button")].find((node) => node.textContent === label);
+  expect(node, `彈窗裡沒有「${label}」：${shown()}`).toBeDefined();
+  node!.click();
+  await settle();
+};
+/** 每個要求馬上回答做到了；`skip` 的不回答。 */
+const answering = (...skip: string[]) => {
+  world.answers.server_ask = ({ ask }) => { if (!skip.includes(ask.do)) setTimeout(() => world.out.at(-1)!.send({ told: { is: "answer", id: ask.id, error: null } })); };
+};
+const asks = (what: string) => called("server_ask").filter(({ args }) => args.ask.do === what);
+
+test("建立頁填到一半時從地圖頁再開一次：先問，取消的話填過的還在", async () => {
+  await open();
+  enableHosting(() => {});
+  await press("建立伺服器");
+  await type(document.querySelector<HTMLInputElement>("input[type=text]")!, "填到一半");
+  hostMap("D:\\地圖.zip");
+  await settle();
+  expect(field("填到一半"), "填過的內容不見了，也沒有問").toBeDefined();
+  await reply("取消");
+  expect(field("填到一半")).toBeDefined();
+  hostMap("D:\\地圖.zip");
+  await settle();
+  await reply("使用地圖");
+  expect(field("地圖")).toBeDefined();
+  // 地圖自己填的不算，不用問。
+  hostMap("D:\\另一張.zip");
+  await settle();
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(field("另一張")).toBeDefined();
+});
+
+test("資源包：詢問的文字再打開時是原本打的字；自己寫的文字元件照原樣", async () => {
+  world.values["resource-pack"] = "https://example.test/a.zip";
+  world.values["resource-pack-prompt"] = JSON.stringify({ text: "請使用「自編」資源包" });
+  await page("資料包與資源包");
+  expect(field("請使用「自編」資源包"), shown()).toBeDefined();
+  const reopen = async (prompt: string) => {
+    world.values["resource-pack-prompt"] = prompt;
+    await press("總覽");
+    await press("資料包與資源包");
+  };
+  for (const prompt of ['{"text":"紅字","color":"red"}', '{"text":"{\\"text\\":\\"甲\\"}"}', '["甲","乙"]', "沒有包過的"]) {
+    await reopen(prompt);
+    expect(field(prompt), prompt).toBeDefined();
+  }
+});
+
+test("加入資料包：複製途中離開，說明加入了但是沒有啟用", async () => {
+  packError = null;
+  const slow = later<unknown>();
+  const events = await packing();
+  world.answers.server_pack_add = () => slow.promise;
+  events.unshift({ time: 2, what: "backed_up", detail: "這一次.zip" });
+  await status({});
+  await wait(300);
+  expect(called("server_pack_add")).toHaveLength(1);
+  await press("返回");
+  slow.done({ name: "新的.zip", about: "", fits: true, terrain: false, problem: null });
+  await settle();
+  expect(document.querySelector("dialog"), shown()).toBeNull();
+  expect(shown()).toContain("還沒有啟用");
+});
+
+test("離開時還在等回答的要求照樣有結果，「正在備份…」不會一直留著", async () => {
+  answering("backup");
+  await kept("資料包與資源包");
+  world.answers.pick_path = () => "D:\\新的.zip";
+  await press("加入 zip");
+  await press("加入");
+  const [{ args }] = asks("backup");
+  await press("返回");
+  await told({ told: { is: "answer", id: args.ask.id, error: null } });
+  await wait(300);
+  expect(shown()).not.toContain("正在備份…");
+  expect(called("server_pack_add")).toHaveLength(0);
+  expect(called("server_leave")).toHaveLength(1);
+});
+
+test("總覽：當掉之後才寫下的備份和雲端結果，不會蓋掉當掉的說明", async () => {
+  const fake = add("a");
+  fake.last = "最後一行";
+  fake.events = [{ time: 9, what: "cloud_failed", detail: "放不進去" }, { time: 8, what: "backup_failed", detail: "中斷了" }, { time: 7, what: "crashed", detail: "結束代碼 1" }];
+  await open();
+  await enter("a");
+  expect(shown()).toContain("上次自己當掉了（結束代碼 1）");
+  expect(shown()).toContain("最後一行");
+  fake.events = [{ time: 9, what: "cloud_failed", detail: "放不進去" }, { time: 8, what: "gave_up", detail: "試了三次" }, ...fake.events.slice(2)];
+  await press("總覽");
+  expect(shown()).toContain("不再自動重開：試了三次");
+  expect(shown()).toContain("上次自己當掉了（結束代碼 1）");
+  // 之後正常停止過就不說了。
+  fake.events = [{ time: 11, what: "cloud_failed", detail: "放不進去" }, { time: 10, what: "stopped" }, ...fake.events];
+  await press("總覽");
+  expect(shown()).not.toContain("上次自己當掉了");
+});
+
+test("伺服器停好了還在放上雲端：說得出原因，可以再按停止來略過", async () => {
+  await kept("");
+  answering();
+  await status({ state: "stopping" });
+  expect(button("停止")!.disabled).toBe(true);
+  await status({ state: "stopping", sending: true });
+  expect(shown()).toContain("雲端");
+  expect(shown()).not.toContain("正在存檔並關閉");
+  expect(button("停止")!.disabled).toBe(false);
+  await press("停止");
+  expect(asks("stop")).toHaveLength(1);
+});
+
+test("停止再關閉：只剩放上雲端時就關閉視窗，也不取消它", async () => {
+  add("a", { condition: "kept", status: { ...RUNNING, state: "stopping", sending: true } });
+  add("b", { condition: "kept", status: { ...RUNNING } });
+  answering();
+  const leave = vi.fn();
+  await askBeforeClosing(leave, () => {});
+  await reply("停止再關閉");
+  expect(asks("stop")).toHaveLength(1);
+  expect(called("server_open").at(-1)!.args.id).toBe("b");
+  world.servers.get("b")!.card.status = { ...RUNNING, state: "stopping", sending: true };
+  await wait(600);
+  expect(leave).toHaveBeenCalledTimes(1);
+});
+
+test("啟動前補做備份：說明正在備份，而且可以停止", async () => {
+  await kept("");
+  answering();
+  await status({ state: "starting", saving: 40 });
+  expect(shown()).toContain("補做");
+  expect(shown()).toContain("40%");
+  expect(shown()).not.toContain("第一次要產生世界");
+  expect(button("停止")!.disabled).toBe(false);
+  await press("停止");
+  expect(asks("stop")).toHaveLength(1);
+  await press("備份");
+  expect(shown()).not.toContain("玩家可以繼續玩");
+});
+
+test("設定：存檔途中選「放棄修改」，存好之後不會多出一項修改", async () => {
+  await page("設定");
+  const slow = later<void>();
+  world.answers.server_save_settings = ({ changes }) => slow.promise.then(() => { Object.assign(world.values, changes); });
+  await type(field("20"), "30");
+  await press("存檔");
+  await press("主控台");
+  await reply("放棄修改");
+  slow.done();
+  await settle();
+  await press("設定");
+  expect(shown()).not.toContain("還沒存檔");
+  expect(field("30")).toBeDefined();
+});
+
+test("設定：存好之後、重讀之前改回原來的，也會留著", async () => {
+  await page("設定");
+  await type(field("20"), "30");
+  const slow = later<void>();
+  world.answers.server_settings = () => slow.promise.then(() => COMMANDS.server_settings({}));
+  await press("存檔");
+  await type(field("30"), "20");
+  slow.done();
+  await settle();
+  expect(field("20"), "剛才打的不見了").toBeDefined();
+  expect(button("存檔")!.disabled).toBe(false);
+});
+
+test("設定：晚到的舊內容不會蓋掉剛存好的", async () => {
+  await page("設定");
+  const slow = later<void>();
+  const old = COMMANDS.server_settings({});
+  world.answers.server_settings = () => slow.promise.then(() => old);
+  await press("總覽");
+  await press("設定");
+  delete world.answers.server_settings;
+  await type(field("20"), "30");
+  await press("存檔");
+  slow.done();
+  await settle();
+  expect(field("30")).toBeDefined();
+});
+
+test("備份：晚到的舊內容不會把剛存好的設定改回去", async () => {
+  await page("備份");
+  const slow = later<void>();
+  const old = structuredClone(COMMANDS.server_backups({}));
+  world.answers.server_backups = () => slow.promise.then(() => old);
+  await press("總覽");
+  await press("備份");
+  delete world.answers.server_backups;
+  const change = async (from: string, to: string) => { const node = field(from); node.value = to; node.dispatchEvent(new Event("change")); await settle(); };
+  await change("10", "5");
+  slow.done();
+  await settle();
+  expect(field("5")).toBeDefined();
+  await change("04:00", "05:00");
+  expect(world.plan).toMatchObject({ keep: 5, at: "05:00" });
+});
+
+test("建立好之後才換到別的畫面，晚到的清單不會蓋掉它", async () => {
+  await open();
+  enableHosting(() => {});
+  await press("建立伺服器");
+  const slow = later<void>();
+  world.answers.server_list = () => slow.promise.then(() => COMMANDS.server_list({}));
+  await press("建立");
+  hostMap("D:\\地圖.zip");
+  await settle();
+  slow.done();
+  await settle();
+  expect(field("地圖"), shown()).toBeDefined();
+});
+
+test("還在看地圖的版本時不能建立，否則伺服器裡沒有地圖", async () => {
+  const slow = later<void>();
+  world.answers.server_peek = () => slow.promise.then(() => COMMANDS.server_peek({}));
+  await hosting("1.21.11");
+  expect(button("建立")!.disabled).toBe(true);
+  slow.done();
+  await settle();
+  expect(button("建立")!.disabled).toBe(false);
+  world.answers.server_peek = () => Promise.reject("不是世界。");
+  world.answers.pick_path = () => "D:\\壞的.zip";
+  await press("選 zip");
+  document.querySelector("dialog")!.close();
+  expect(button("建立")!.disabled).toBe(false);
+});
+
+test("按了取消，伺服器剛好建立好：不再複製世界", async () => {
+  const slow = later<string>();
+  world.answers.server_create = () => slow.promise;
+  await hosting("1.21.11");
+  await press("建立");
+  await press("取消");
+  add("new");
+  slow.done("new");
+  await settle();
+  expect(called("server_world_import")).toHaveLength(0);
+});
+
+test("設定：讀不到時可以打字搜尋，但是不能存檔", async () => {
+  world.answers.server_settings = () => Promise.reject("讀不到設定檔。");
+  await page("設定");
+  await type(document.querySelector<HTMLInputElement>("input[placeholder=搜尋設定]")!, "人數");
+  expect(shown()).toContain("讀不到設定檔");
+  expect(button("存檔")!.disabled).toBe(true);
+});
+
+test("資源包：清掉之後讀不到設定時說明原因", async () => {
+  world.values["resource-pack"] = "https://example.test/a.zip";
+  await page("資料包與資源包");
+  world.answers.server_settings = () => Promise.reject("讀不到設定檔。");
+  await press("不用資源包");
+  expect(shown()).toContain("讀不到設定檔");
 });

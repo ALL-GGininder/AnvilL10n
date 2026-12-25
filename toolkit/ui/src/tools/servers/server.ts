@@ -109,7 +109,8 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
     start.hidden = kept;
     start.disabled = busy || card.condition !== "stopped";
     stop.hidden = !kept;
-    stop.disabled = !line.connected || status?.state === "stopping";
+    // 只剩放上雲端時，再按一次就是不等了。
+    stop.disabled = !line.connected || (status?.state === "stopping" && !status.sending);
   };
 
   /** 一次只看一次；看的時候又有人要求，看完再看一次。 */

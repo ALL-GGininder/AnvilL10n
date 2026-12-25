@@ -1,8 +1,9 @@
 // 資料包（每個世界各自一份）與伺服器資源包（整個伺服器共用一個網址）。
 import {
-  type CheckedPack, type DataPack, type PackAct, type ServerPacks, type ServerRefusal, addPack, backupServer, checkResourcePack, forgetPack, packLater, pickPath, removePack, saveServerSettings, serverPacks, serverSettings, setResourcePack,
+  type CheckedPack, type DataPack, type PackAct, type ServerPacks, type ServerRefusal, addPack, backupServer, cancelServer, checkResourcePack, forgetPack, packLater, pickPath, removePack, saveServerSettings, serverPacks, serverSettings, setResourcePack,
 } from "../../api";
 import * as kit from "../../kit";
+import { working } from "../shared/unsaved";
 import { backUpRunning, confirm, failed, job } from "./desk";
 import type { Context, Section } from "./server";
 import { reasonOf } from "./words";
@@ -13,6 +14,16 @@ function isComponent(text: string): boolean {
     const value: unknown = JSON.parse(text);
     return typeof value === "string" || (typeof value === "object" && value !== null);
   } catch { return false; }
+}
+
+/** 存檔時包成 `{"text":…}` 的，拆開變回使用者打的字。拆開後又像文字元件的照原樣，再存一次才不會變。 */
+function plain(saved: string): string {
+  try {
+    const value: unknown = JSON.parse(saved);
+    if (typeof value !== "object" || value === null || Object.keys(value).join() !== "text") return saved;
+    const { text } = value as { text: unknown };
+    return typeof text === "string" && !isComponent(text) ? text : saved;
+  } catch { return saved; }
 }
 
 export function packsSection(context: Context): Section {
@@ -85,20 +96,46 @@ export function packsSection(context: Context): Section {
       actions: [kit.button("取消", () => box.close()), kit.button("加入", async () => {
         box.close();
         // 備份沒有成功就不加入。
-        if (first && !(await backUp())) return;
-        // 備份的時候離開了，就不要再改這個伺服器。
-        if (context.left()) return kit.toast("沒有加入資料包", `已經離開「${context.card().name}」`);
-        try {
-          const pack = await addPack(id, path);
-          await load();
-          if (ready() && !(await act({ pack: "enable", name: pack.name }))) return;
-          kit.toast("加入好了", pack.terrain ? "重新啟動後才會生效" : pack.name);
-        } catch (error) { failed("沒有加入", error); }
+        const running = kept();
+        if (first && !running && !(await job("備份", (progress) => backupServer(id, progress)))) return;
+        await put(path, first && running);
       }, { tone: "primary" })],
     });
   };
-  const backUp = async (): Promise<boolean> => {
-    if (!kept()) return job("備份", (progress) => backupServer(id, progress));
+  /** 執行中的先備份，再複製進來並啟用。途中關閉視窗會先問。 */
+  const put = async (path: string, backUpFirst: boolean) => {
+    const name = context.card().name;
+    let [copying, dropped, bad] = [false, false, false];
+    const end = working("加入資料包", () => {
+      dropped = true;
+      if (copying) void cancelServer();
+      else live.ask((ask) => ({ do: "cancel_backup", id: ask })).catch(() => {});
+    });
+    try {
+      if (backUpFirst && !(await backUp(() => dropped))) {
+        bad = !dropped;
+        return;
+      }
+      if (dropped) return;
+      // 備份的時候離開了，就不要再改這個伺服器。
+      if (context.left()) return kit.toast("沒有加入資料包", `已經離開「${name}」`);
+      copying = true;
+      const pack = await addPack(id, path);
+      if (dropped) return;
+      if (context.left() && ready()) return kit.toast("資料包加入了，還沒有啟用", `可以到「${name}」的這一頁啟用`);
+      await load();
+      if (ready() && !(await act({ pack: "enable", name: pack.name }))) {
+        bad = true;
+        return;
+      }
+      kit.toast("加入好了", pack.terrain ? "重新啟動後才會生效" : pack.name);
+    } catch (error) {
+      bad = (error as ServerRefusal).kind !== "cancelled";
+      if (bad) failed("沒有加入", error);
+    } finally { end(bad); }
+  };
+  /** 備份執行中的伺服器。`dropped` 回答是不是自己取消了，那就不用說明。 */
+  const backUp = async (dropped: () => boolean): Promise<boolean> => {
     const done = kit.toastUntil("正在備份…");
     try {
       await backUpRunning(context);
@@ -106,14 +143,16 @@ export function packsSection(context: Context): Section {
     } catch (error) {
       // 離開之後連線就關了，由呼叫的一方說明。
       if (context.left()) return true;
-      failed("沒有備份好，所以沒有加入資料包", error);
+      if (!dropped()) failed("沒有備份好，所以沒有加入資料包", error);
       return false;
     } finally { done(); }
   };
 
   // ---------- 資源包 ----------
   const drawResource = async () => {
-    const { values } = await serverSettings(id);
+    const settings = await serverSettings(id).catch((error) => void resource.replaceChildren(kit.message("error", reasonOf(error))));
+    if (!settings) return;
+    const { values } = settings;
     const now = values["resource-pack"] ?? "";
     let url = now;
     let checked: CheckedPack | null = null;
@@ -148,7 +187,7 @@ export function packsSection(context: Context): Section {
         result.replaceChildren(...((error as ServerRefusal).kind === "cancelled" ? [] : [kit.message("error", reasonOf(error))]));
       } finally { check.disabled = false; }
     });
-    let prompt = values["resource-pack-prompt"] ?? "";
+    let prompt = plain(values["resource-pack-prompt"] ?? "");
     const save = async (changes: Record<string, string>): Promise<boolean> => {
       try {
         await saveServerSettings(id, changes, null);
@@ -190,7 +229,7 @@ export function packsSection(context: Context): Section {
   live.onPacks((names) => { enabled = names; draw(); });
   const update = () => {
     void load();
-    void drawResource().catch((error) => resource.replaceChildren(kit.message("error", reasonOf(error))));
+    void drawResource();
   };
   context.onChange(() => void load());
   let was = ready();
