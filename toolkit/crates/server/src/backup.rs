@@ -573,6 +573,9 @@ pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
     })
 }
 
+/// 舊版 Paper 把地獄和終界放在主世界旁邊的兩個資料夾，三個是同一個世界。
+pub const SIDES: [&str; 2] = ["_nether", "_the_end"];
+
 /// 還原到哪一步。測試用它在每一步注入錯誤。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -590,6 +593,9 @@ pub fn restore(
 ) -> io::Result<()> {
     let (mut archive, entries) = unpack::open(zip)?;
     let from = source(&entries)?;
+    if core != Core::Paper && SIDES.iter().any(|end| entries.iter().any(|entry| entry.path[0] == format!("{from}{end}"))) {
+        return Err(invalid("這是 Paper 的世界，地獄和終界在另外的資料夾，原版和 Fabric 讀不到"));
+    }
     verify(zip, &from, None, cancel)?;
     let total: u64 = entries.iter().map(|entry| entry.size).sum();
     if free(files)? < total + ROOM {

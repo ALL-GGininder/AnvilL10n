@@ -12,6 +12,9 @@ pub struct Site {
     pub files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     #[allow(dead_code)]
     pub asked: Arc<Mutex<Vec<String>>>,
+    /// 每一次連線送來的標頭。
+    #[allow(dead_code)]
+    pub headers: Arc<Mutex<Vec<(String, Vec<String>)>>>,
 }
 
 impl Site {
@@ -20,15 +23,17 @@ impl Site {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let files: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::default();
         let asked: Arc<Mutex<Vec<String>>> = Arc::default();
-        let (mine, heard) = (files.clone(), asked.clone());
+        let headers: Arc<Mutex<Vec<(String, Vec<String>)>>> = Arc::default();
+        let (mine, heard, sent) = (files.clone(), asked.clone(), headers.clone());
         thread::spawn(move || {
             for stream in listener.incoming().map_while(Result::ok) {
-                let (files, asked) = (mine.clone(), heard.clone());
+                let (files, asked, headers) = (mine.clone(), heard.clone(), sent.clone());
                 thread::spawn(move || {
                     let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
                     let first = lines.next().unwrap_or_default();
-                    lines.take_while(|line| !line.is_empty()).for_each(drop);
                     let path = first.split(' ').nth(1).unwrap_or_default().to_owned();
+                    let sent: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
+                    headers.lock().unwrap().push((path.clone(), sent));
                     let body = files.lock().unwrap().get(&path).cloned();
                     asked.lock().unwrap().push(path);
                     let mut out = &stream;
@@ -42,7 +47,7 @@ impl Site {
                 });
             }
         });
-        Self { url, files, asked }
+        Self { url, files, asked, headers }
     }
 
     pub fn put(&self, path: &str, body: &[u8]) -> String {

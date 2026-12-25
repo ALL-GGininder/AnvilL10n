@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use anvilkit_component::{HOME_ENV, Home};
 use anvilkit_server::backup::{self, BACKUPS_ENV};
+use anvilkit_server::console::Core;
 use anvilkit_server::folder::Awake;
 use anvilkit_server::folder::{Config, Folder, Servers, read_json};
 use anvilkit_server::journal;
@@ -46,6 +47,23 @@ const LANG: &str = r#"{"commands.stop.stopping":"要關門了","multiplayer.play
     "commands.give.success.single":"給 %s 個 %s 給 %s","commands.summon.success":"叫來 %s",
     "commands.setblock.success":"放在 %s %s %s","command.context.here":"<--[這裡]"}"#;
 
+/// 主控台的格式和種類有關的，用原版和 Paper 各跑一次（P6-U12 第 3 條）。
+macro_rules! both_consoles {
+    ($($name:ident)*) => {
+        mod vanilla { $(#[test] fn $name() { super::$name("") })* }
+        mod paper { $(#[test] fn $name() { super::$name("paper ") })* }
+    };
+}
+
+both_consoles! {
+    players_are_managed_while_running
+    waiting_changes_are_sent_after_the_start
+    a_crash_does_not_lose_waiting_changes
+    timed_bans_end_by_themselves
+    the_player_list_is_checked_after_the_start
+    deaths_are_recorded_with_their_places
+}
+
 struct Server {
     folder: Folder,
     keeper: Option<Child>,
@@ -58,7 +76,10 @@ impl Server {
         // 測試同時執行，管道的名稱不能相同。
         let unique = dir.path().file_name().unwrap().to_string_lossy().to_lowercase().replace('.', "");
         let folder = Servers::new(&Home::at(dir.path())).folder(&format!("t{unique}")).unwrap();
-        let config = Config::new("測試", "1.21.11");
+        let mut config = Config::new("測試", "1.21.11");
+        if mode.split(' ').any(|word| word == "paper") {
+            config.core = Core::Paper;
+        }
         folder.save(&config).unwrap();
         let files = folder.files(&config);
         fs::create_dir_all(&files).unwrap();
@@ -66,6 +87,12 @@ impl Server {
         fs::write(files.join("fake.txt"), mode).unwrap();
         fs::write(folder.lang_file(), LANG).unwrap();
         fs::write(files.join("server.jar"), common::jar("1.21.11", LANG)).unwrap();
+        // Paper 的 jar 裡沒有版本和語言檔，要從另外放的原版讀。
+        fs::create_dir_all(files.join("cache")).unwrap();
+        fs::write(files.join("cache/mojang_1.21.11.jar"), common::jar("1.21.11", LANG)).unwrap();
+        if config.core == Core::Paper {
+            fs::write(files.join("server.jar"), common::zip(&[("a", b"")])).unwrap();
+        }
         Self { folder, keeper: None, dir }
     }
 
@@ -476,11 +503,6 @@ fn broken_messages_do_not_hurt_the_keeper() {
 fn chat_cannot_pretend_to_be_the_server() {
     for paper in [false, true] {
         let mut server = Server::new(if paper { "paper" } else { "" });
-        if paper {
-            let mut config = server.folder.config().unwrap();
-            config.core = anvilkit_server::console::Core::Paper;
-            server.folder.save(&config).unwrap();
-        }
         server.start();
         let mut window = server.open();
         window.state(State::Running);
@@ -865,9 +887,8 @@ fn names(entries: &[players::Entry]) -> Vec<String> {
 }
 
 /// P6-U4 第 1、4 條：執行中的每一種操作，都等伺服器回覆；在遊戲裡改的 3 秒內看得到，來源不同。
-#[test]
-fn players_are_managed_while_running() {
-    let mut server = Server::new("");
+fn players_are_managed_while_running(core: &str) {
+    let mut server = Server::new(core);
     server.start();
     let mut window = server.open();
     window.state(State::Running);
@@ -908,9 +929,8 @@ fn players_are_managed_while_running() {
 }
 
 /// 第 2 條：停止時記下來的，啟動後依序送出；沒有這位玩家時說明，其他的不受影響。
-#[test]
-fn waiting_changes_are_sent_after_the_start() {
-    let mut server = Server::new("");
+fn waiting_changes_are_sent_after_the_start(core: &str) {
+    let mut server = Server::new(core);
     let config = server.folder.config().unwrap();
     for act in [
         Act::Allow { name: name("Alex") },
@@ -928,20 +948,24 @@ fn waiting_changes_are_sent_after_the_start() {
     let lists = server.lists();
     assert_eq!((names(&lists.allowed), names(&lists.ops), names(&lists.banned)), (vec![name("Alex")], vec![name("Steve")], vec![name("Rude")]));
     assert_eq!(server.history()[0].who, "Rude", "封鎖排在最前面");
-    assert!(players::pending(&server.folder).is_empty());
+    // 紀錄先寫，待辦後改。
+    let deadline = Instant::now() + SOON;
+    while !players::pending(&server.folder).is_empty() {
+        assert!(Instant::now() < deadline, "待辦沒有清掉");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// 第 2 條的後半：還沒有結果就當掉，下次啟動不會少做。
-#[test]
-fn a_crash_does_not_lose_waiting_changes() {
-    let mut server = Server::new("");
+fn a_crash_does_not_lose_waiting_changes(core: &str) {
+    let mut server = Server::new(core);
     let config = server.folder.config().unwrap();
     players::offline(&server.folder, &config, &Act::Op { name: name("Alex") }).unwrap();
-    fs::write(server.files().join("fake.txt"), "fail:x").unwrap();
+    fs::write(server.files().join("fake.txt"), format!("{core}fail:x")).unwrap();
     server.start();
     server.wait();
     assert_eq!(players::pending(&server.folder).len(), 1);
-    fs::write(server.files().join("fake.txt"), "").unwrap();
+    fs::write(server.files().join("fake.txt"), core).unwrap();
     server.start();
     server.open().state(State::Running);
     server.recorded(|done| done.who == "Alex" && done.problem.is_empty());
@@ -949,9 +973,8 @@ fn a_crash_does_not_lose_waiting_changes() {
 }
 
 /// 第 5 條：到期自動解除，視窗關著也一樣；停止後期限寫進遊戲的檔案，再啟動接得上。
-#[test]
-fn timed_bans_end_by_themselves() {
-    let mut server = Server::new("");
+fn timed_bans_end_by_themselves(core: &str) {
+    let mut server = Server::new(core);
     server.start();
     let mut window = server.open();
     window.state(State::Running);
@@ -976,9 +999,8 @@ fn timed_bans_end_by_themselves() {
 }
 
 /// 啟動後用 `list` 核對誰在線上。
-#[test]
-fn the_player_list_is_checked_after_the_start() {
-    let mut server = Server::new("online:Alex,Steve");
+fn the_player_list_is_checked_after_the_start(core: &str) {
+    let mut server = Server::new(&format!("{core}online:Alex,Steve"));
     server.start();
     let mut window = server.open();
     window.players(&["Alex", "Steve"]);
@@ -987,10 +1009,9 @@ fn the_player_list_is_checked_after_the_start() {
 }
 
 /// P6-U6 第 2、3 條：座標不會配錯；查不到就留空；聊天假裝的不算。
-#[test]
-fn deaths_are_recorded_with_their_places() {
+fn deaths_are_recorded_with_their_places(core: &str) {
     use anvilkit_server::deaths::{self, Death};
-    let mut server = Server::new("online:Alex,Steve,Gone");
+    let mut server = Server::new(&format!("{core}online:Alex,Steve,Gone"));
     server.start();
     let mut window = server.open();
     window.players(&["Alex", "Steve", "Gone"]);

@@ -1,4 +1,4 @@
-//! Fabric 的驗收（更新計畫 v6.1 的 P6-U11）。用假的官方網站、假伺服器和自編的模組。
+//! Fabric 和 Paper 的驗收（更新計畫 v6.1 的 P6-U11、P6-U12）。用假的官方網站、假伺服器和自編的模組。
 
 mod common;
 #[path = "common/site.rs"]
@@ -20,7 +20,8 @@ use anvilkit_server::fetch::Cancel;
 use anvilkit_server::folder::{BackupPlan, Config, Folder, Servers};
 use anvilkit_server::java::JAVA_ENV;
 use anvilkit_server::mojang::MOJANG_ENV;
-use anvilkit_server::upgrade::{go_back, settled, switch_core, upgrade};
+use anvilkit_server::paper::{self, AGENT, PAPER_ENV};
+use anvilkit_server::upgrade::{go_back, settled, switch_core, update_paper, upgrade};
 use sha1::{Digest, Sha1};
 use site::Site;
 
@@ -33,6 +34,11 @@ fn sha1(bytes: &[u8]) -> String {
 
 fn sha256(bytes: &[u8]) -> String {
     <sha2::Sha256 as sha2::Digest>::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 假的 Paper：和真的一樣，裡面沒有遊戲的語言檔。
+fn paper_jar(build: u32) -> Vec<u8> {
+    common::zip(&[("version.json", b"{}"), ("build", build.to_string().as_bytes())])
 }
 
 /// 全部的測試共用一個網站，同時扮演 Mojang 和 Fabric。
@@ -64,6 +70,16 @@ static SITE: LazyLock<Site> = LazyLock::new(|| {
         });
         site.put(&format!("/meta/{version}/0.20.1/server/json"), profile.to_string().as_bytes());
     }
+    // 1.21.11 有穩定版，也有更新的測試版；26.1 只有測試版；其他的沒有 Paper。
+    let build = |id: u32, channel: &str, url: Option<&str>| {
+        let bytes = paper_jar(id);
+        let url = url.map_or_else(|| site.put(&format!("/paper-{id}.jar"), &bytes), str::to_owned);
+        serde_json::json!({"id": id, "channel": channel, "downloads": {"server:default": {"checksums": {"sha256": sha256(&bytes)}, "size": bytes.len(), "url": url}}})
+    };
+    let builds = serde_json::json!([build(12, "BETA", None), build(11, "STABLE", None), build(13, "STABLE", Some("https://example.com/paper-13.jar")), build(10, "STABLE", None)]);
+    site.put("/versions/1.21.11/builds", builds.to_string().as_bytes());
+    site.put("/versions/26.1/builds", serde_json::json!([build(5, "ALPHA", None)]).to_string().as_bytes());
+    site.put("/versions", br#"{"versions":[{"version":{"id":"26.1"}},{"version":{"id":"26.1-rc1"}},{"version":{"id":"1.21.11"}},{"version":{"id":"1.8.8"}}]}"#);
     site.put("/version_manifest_v2.json", serde_json::json!({ "versions": list }).to_string().as_bytes());
     site.put("/maven/org/ow2/asm/asm/9.10.1/asm-9.10.1.jar", b"asm");
     site.put(LOADER, b"loader");
@@ -72,6 +88,7 @@ static SITE: LazyLock<Site> = LazyLock::new(|| {
     unsafe {
         std::env::set_var(MOJANG_ENV, &site.url);
         std::env::set_var(FABRIC_ENV, &site.url);
+        std::env::set_var(PAPER_ENV, &site.url);
         std::env::set_var(JAVA_ENV, env!("CARGO_BIN_EXE_fake-server"));
         std::env::set_var(BACKUPS_ENV, tempfile::tempdir().unwrap().keep());
     }
@@ -95,7 +112,11 @@ impl Setup {
     }
 
     fn make(&self, core: Core) -> Result<Folder, CreateError> {
-        let wish = Wish { core, test_build: false, statistics: false, name: "甲".into(), version: "1.21.11".into(), memory_mb: 2_048, files: None, backup: BackupPlan::default() };
+        self.make_as(core, "1.21.11", false, false)
+    }
+
+    fn make_as(&self, core: Core, version: &str, test_build: bool, statistics: bool) -> Result<Folder, CreateError> {
+        let wish = Wish { core, test_build, statistics, name: "甲".into(), version: version.into(), memory_mb: 2_048, files: None, backup: BackupPlan::default() };
         create(&self.home, &wish, &Cancel::default(), &|_| {})
     }
 }
@@ -301,5 +322,192 @@ fn a_fabric_server_is_imported_untouched() {
         let config = folder.config().unwrap();
         assert_eq!((config.core, config.jar.as_deref().unwrap_or("server.jar")), (Core::Fabric, jar));
         assert!(arguments(&folder).unwrap().contains(&format!("-Dfabric.gameJarPath={jar}")));
+    }
+}
+
+/// P6-U12 第 1 條：沒有這個版本、只有測試版、有穩定版。沒有勾選就拿不到測試版。
+#[test]
+fn test_builds_are_only_used_when_asked() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    assert_eq!(paper::versions().unwrap(), ["26.1", "1.21.11"], "只列我們支援的正式版");
+    let numbers = |game: &str| paper::builds(game).map(|all| (all.stable.map(|build| build.number), all.test.map(|build| build.number)));
+    // 13 的網址不是官方的，不能用。
+    assert_eq!(numbers("1.21.11").unwrap(), (Some(11), Some(12)));
+    assert_eq!(numbers("26.1").unwrap(), (None, Some(5)));
+    assert!(numbers("1.21.2").unwrap_err().to_string().contains("沒有 Paper"));
+    assert!(numbers("../fabric").is_err());
+
+    let build = |folder: &Folder| folder.config().map(|config| (config.core, config.build, config.test_build)).unwrap();
+    assert_eq!(build(&setup.make(Core::Paper).unwrap()), (Core::Paper, Some(11), false));
+    assert_eq!(build(&setup.make_as(Core::Paper, "1.21.11", true, false).unwrap()), (Core::Paper, Some(12), true));
+    let count = Servers::new(&setup.home).list().len();
+    assert!(setup.make_as(Core::Paper, "26.1", false, false).unwrap_err().to_string().contains("還沒有穩定版"));
+    assert_eq!(Servers::new(&setup.home).list().len(), count);
+    assert_eq!(build(&setup.make_as(Core::Paper, "26.1", true, false).unwrap()), (Core::Paper, Some(5), true));
+}
+
+/// 第 1、2、5 條：檔案不對就不能用；統計的選擇在第一次啟動之前就寫好；匯入時不帶進略過 EULA 的參數。
+#[test]
+fn paper_is_installed_and_imported() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    for bad in [&b"changed"[..], b"!404", b"!cut"] {
+        SITE.put("/paper-11.jar", bad);
+        assert!(setup.make(Core::Paper).is_err());
+        assert!(Servers::new(&setup.home).list().is_empty());
+    }
+    SITE.put("/paper-11.jar", &paper_jar(11));
+    let folder = setup.make(Core::Paper).unwrap();
+    let files = folder.files(&folder.config().unwrap());
+    assert!(!files.join("ran.txt").exists(), "還沒有啟動過");
+    let statistics = |files: &Path| fs::read_to_string(files.join("plugins/bStats/config.yml")).ok();
+    assert_eq!(statistics(&files).as_deref(), Some("enabled: false\n"));
+    let other = setup.make_as(Core::Paper, "1.21.11", false, true).unwrap();
+    assert_eq!(statistics(&other.files(&other.config().unwrap())), None, "選開啟時不改");
+    // 已經有設定檔時只改那一行。
+    fs::write(files.join("plugins/bStats/config.yml"), "# 說明\nenabled: true\nserverUuid: a\n").unwrap();
+    paper::stop_statistics(&files).unwrap();
+    assert_eq!(statistics(&files).unwrap(), "# 說明\nenabled: false\nserverUuid: a\n");
+    // 語言檔是從原版的 jar 讀的。
+    assert_eq!(fs::read_to_string(folder.lang_file()).unwrap(), LANG);
+
+    // 匯入：啟動檔裡略過 EULA 的參數不會用到，也不動原來的檔案。
+    let place = setup.dir.path().join("現有的");
+    fs::create_dir_all(place.join("cache")).unwrap();
+    fs::write(place.join("paper-1.21.11-10.jar"), paper_jar(10)).unwrap();
+    fs::write(place.join("start.bat"), "java -Dcom.mojang.eula.agree=true -jar paper-1.21.11-10.jar").unwrap();
+    assert!(adopt(&setup.home, "乙", &place).is_err(), "沒有啟動過的認不出來");
+    fs::write(place.join("cache/mojang_1.21.11.jar"), common::jar("1.21.11", LANG)).unwrap();
+    let before = files_of(&place);
+    let adopted = adopt(&setup.home, "乙", &place).unwrap();
+    assert_eq!(files_of(&place), before);
+    let config = adopted.config().unwrap();
+    assert_eq!((config.core, config.build, config.jar.as_deref(), config.version.as_str()), (Core::Paper, Some(10), Some("paper-1.21.11-10.jar"), "1.21.11"));
+    assert!(arguments(&adopted).unwrap().iter().all(|arg| !arg.to_lowercase().contains("eula")));
+    // 改過的 Paper 不收。
+    let place = setup.dir.path().join("改過的");
+    fs::create_dir_all(place.join("cache")).unwrap();
+    fs::write(place.join("server.jar"), paper_jar(99)).unwrap();
+    fs::write(place.join("cache/mojang_1.21.11.jar"), common::jar("1.21.11", LANG)).unwrap();
+    assert!(adopt(&setup.home, "丙", &place).is_err());
+}
+
+/// 第 6 條：向 PaperMC 表明的身分只有程式名稱、版本和公開網址；其他標頭也沒有使用者的資料。
+#[test]
+fn paper_only_learns_which_program_asks() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    SITE.headers.lock().unwrap().clear();
+    setup.make(Core::Paper).unwrap();
+    let all = SITE.headers.lock().unwrap().clone();
+    let user = std::env::var("USERNAME").unwrap_or_default().to_lowercase();
+    let mut paper = 0;
+    for (path, headers) in &all {
+        let agent = headers.iter().find_map(|line| line.strip_prefix("User-Agent: ")).unwrap();
+        let from_paper = path.starts_with("/versions/") || path.starts_with("/paper-");
+        paper += usize::from(from_paper);
+        assert_eq!(agent, if from_paper { AGENT } else { "AnvilKit" }, "{path}");
+        for line in headers {
+            let name = line.split(':').next().unwrap();
+            assert!(["User-Agent", "Host", "Connection", "Accept-Encoding", "Cache-Control", "Pragma"].contains(&name), "{line}");
+            assert!(user.is_empty() || !line.to_lowercase().contains(&user), "{line}");
+        }
+    }
+    assert_eq!(paper, 2, "清單和檔案各一次：{all:?}");
+    assert_eq!(AGENT, format!("AnvilKit/{} (https://github.com/ALL-GGininder/AnvilL10n)", env!("CARGO_PKG_VERSION")));
+}
+
+/// 第 4、7 條：換成 Paper 和更新 Paper，沒有備份就不換；啟動不了可以換回舊的；不能從 Paper 換成別的。
+#[test]
+fn paper_replaces_only_after_a_backup() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let folder = setup.make(Core::Vanilla).unwrap();
+    let config = || folder.config().unwrap();
+    let files = folder.files(&config());
+    let world = put_world(&folder);
+    let jar = || fs::read(files.join("server.jar")).unwrap();
+    let official = jar();
+    let stable = || paper::builds("1.21.11").unwrap().stable;
+    let switch = |to, build| switch_core(&setup.home, &folder, to, build, &Cancel::default(), &|_| {});
+    assert!(switch(Core::Paper, None).is_err(), "沒有選版本");
+    fs::write(world.join("level.dat"), "壞掉").unwrap();
+    assert!(switch(Core::Paper, stable()).unwrap_err().to_string().contains("備份沒有成功"));
+    fs::write(world.join("level.dat"), common::level(1)).unwrap();
+    SITE.put("/paper-11.jar", b"changed");
+    assert!(switch(Core::Paper, stable()).is_err());
+    SITE.put("/paper-11.jar", &paper_jar(11));
+    assert_eq!((config().core, jar() == official), (Core::Vanilla, true));
+    assert!(!files.join("server-new.jar").exists());
+
+    switch(Core::Paper, stable()).unwrap();
+    assert_eq!((config().core, config().build, jar() == paper_jar(11)), (Core::Paper, Some(11), true));
+    // Paper 把地獄和終界搬出去了，然後啟動失敗：回到原版，世界和換之前相同。
+    for end in ["_nether", "_the_end"] {
+        fs::create_dir_all(files.join(format!("world{end}"))).unwrap();
+        fs::write(files.join(format!("world{end}/level.dat")), common::level(1)).unwrap();
+    }
+    fs::write(world.join("paper-world.yml"), "x").unwrap();
+    go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
+    assert_eq!((config().core, config().build, jar() == official), (Core::Vanilla, None, true));
+    assert!(!world.join("paper-world.yml").exists() && !files.join("world_nether").exists() && !files.join("world_the_end").exists());
+
+    switch(Core::Paper, stable()).unwrap();
+    settled(&folder).unwrap();
+    assert!(switch(Core::Vanilla, None).unwrap_err().to_string().contains("備份"));
+    // 更新：只能往新的；備份含三個資料夾。
+    let builds = paper::builds("1.21.11").unwrap();
+    assert!(paper::newer(&config(), &builds).is_none(), "測試版不主動提");
+    let update = |build| update_paper(&setup.home, &folder, build, &Cancel::default(), &|_| {});
+    assert!(update(builds.stable.unwrap()).is_err(), "同一版");
+    fs::create_dir_all(files.join("world_nether")).unwrap();
+    fs::write(files.join("world_nether/level.dat"), common::level(1)).unwrap();
+    fs::write(files.join("world_nether/門"), "舊的").unwrap();
+    let test = builds.test.unwrap();
+    fs::write(world.join("level.dat"), "壞掉").unwrap();
+    assert!(update(test.clone()).is_err());
+    assert_eq!((config().build, jar() == paper_jar(11)), (Some(11), true));
+    fs::write(world.join("level.dat"), common::level(1)).unwrap();
+    update(test).unwrap();
+    assert_eq!((config().build, config().test_build, jar() == paper_jar(12)), (Some(12), true, true));
+    fs::write(files.join("world_nether/門"), "新的").unwrap();
+    go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
+    assert_eq!((config().build, config().test_build, jar() == paper_jar(11)), (Some(11), false, true));
+    assert_eq!(fs::read_to_string(files.join("world_nether/門")).unwrap(), "舊的");
+}
+
+/// 第 8 條。
+#[test]
+fn every_kind_of_plugin_is_described() {
+    let setup = Setup::new();
+    let folder = Servers::new(&setup.home).folder("a").unwrap();
+    let mut config = Config::new("甲", "1.21.11");
+    config.core = Core::Paper;
+    folder.save(&config).unwrap();
+    let place = folder.files(&config).join("plugins");
+    // Paper 自己放的資料夾不算外掛。
+    fs::create_dir_all(place.join("bStats")).unwrap();
+    let plugin = |yml: &str| common::zip(&[("plugin.yml", yml.as_bytes())]);
+    for (name, bytes) in [
+        ("好的.jar", plugin("name: 好的\nversion: '1.0' # 說明\napi-version: \"1.21\"\ndepend: [前置, \"缺的\"]\ncommands:\n  name: x\n")),
+        ("前置.jar", plugin("version: 2\nname: 前置\ndepend:\n  - 好的\n  - 別的\nmain: a\n")),
+        ("新的.jar", common::zip(&[("paper-plugin.yml", b"name: New\n"), ("plugin.yml", b"name: Old\n")])),
+        ("模組.jar", fabric_mod("{}")),
+        ("代理.jar", common::zip(&[("bungee.yml", b"")])),
+        ("沒有.jar", common::zip(&[("a", b"")])),
+        ("沒有名稱.jar", plugin("version: 1\n")),
+        ("壞的.jar", b"x".to_vec()),
+    ] {
+        fs::write(place.join(name), bytes).unwrap();
+    }
+    let all = mods(&folder);
+    assert_eq!(all.len(), 8);
+    let good = &all["好的.jar"];
+    assert_eq!((good.name.as_str(), good.version.as_str(), good.game.as_str(), &good.missing[..]), ("好的", "1.0", "1.21 以上", &["缺的".to_owned()][..]));
+    assert_eq!((all["前置.jar"].name.as_str(), &all["前置.jar"].missing[..]), ("前置", &["別的".to_owned()][..]));
+    assert_eq!(all["新的.jar"].name, "New");
+    for (name, reason) in [("模組.jar", "Fabric 的模組"), ("代理.jar", "代理伺服器"), ("沒有.jar", "不是 Paper 外掛"), ("沒有名稱.jar", "沒有 name"), ("壞的.jar", "檔案壞了")] {
+        assert!(all[name].problem.as_ref().unwrap().contains(reason), "{name}：{:?}", all[name].problem);
     }
 }

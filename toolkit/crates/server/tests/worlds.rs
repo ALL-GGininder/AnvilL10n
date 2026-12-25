@@ -256,14 +256,55 @@ fn deleting_goes_through_the_bin() {
     assert!(delete("world", &|_| Ok(())).is_err());
     assert!(delete("沒有", &|_| Ok(())).is_err());
     assert!(delete("B", &failing).is_err());
-    assert!(setup.files().join("B/level.dat").is_file());
+    let all = |there: bool| ["B", "B_nether", "B_the_end"].iter().all(|name| setup.files().join(name).join("level.dat").is_file() == there);
+    assert!(all(true), "回收失敗時三個都還在");
+    // 其中一個正被使用，搬不動：三個都維持原狀。
+    let busy = fs::File::open(setup.files().join("B_the_end/level.dat")).unwrap();
+    assert!(delete("B", &|_| Ok(())).is_err() && all(true));
+    drop(busy);
     let count = Cell::new(0);
     delete("B", &|path| {
         count.set(count.get() + 1);
         fs::remove_dir_all(path)
     })
     .unwrap();
-    assert_eq!((count.get(), setup.names()), (3, vec!["world".to_owned()]));
+    assert_eq!((count.get(), setup.names(), all(false)), (1, vec!["world".to_owned()], true));
+}
+
+/// P6-U12 第 4 條：加入 Paper 的世界時三個資料夾一起；其他種類讀不到，說明後拒絕。
+#[test]
+fn a_paper_world_is_three_folders() {
+    let mut setup = Setup::new();
+    let from = setup.dir.path().join("別的伺服器");
+    let mut parts: Vec<(String, Vec<u8>)> = vec![];
+    for name in ["家", "家_nether", "家_the_end"] {
+        fs::create_dir_all(from.join(name)).unwrap();
+        fs::write(from.join(name).join("level.dat"), common::level(100)).unwrap();
+        fs::write(from.join(name).join("id"), name).unwrap();
+        parts.extend([(format!("外/{name}/level.dat"), common::level(100)), (format!("外/{name}/id"), name.into())]);
+    }
+    let zip = setup.dir.path().join("a.zip");
+    let parts: Vec<(&str, &[u8])> = parts.iter().map(|(name, bytes)| (name.as_str(), &bytes[..])).collect();
+    fs::write(&zip, common::zip(&parts)).unwrap();
+    for source in [&from, &from.join("家"), &zip] {
+        let error = setup.import(source, "新家").unwrap_err().to_string();
+        assert!(error.contains("Paper"), "{error}");
+    }
+    setup.config.core = Core::Paper;
+    for (at, source) in [&from, &from.join("家"), &zip].into_iter().enumerate() {
+        let name = format!("新家{at}");
+        setup.import(source, &name).unwrap();
+        for end in ["", "_nether", "_the_end"] {
+            assert_eq!(fs::read_to_string(setup.files().join(format!("{name}{end}/id"))).unwrap(), format!("家{end}"));
+        }
+    }
+    assert_eq!(peek(&zip).unwrap().level.data_version, Some(100));
+    assert_eq!(setup.names(), ["world", "新家0", "新家1", "新家2"]);
+    // 取消或失敗時不留下任何一個。
+    let cancel = Cancel::default();
+    cancel.now();
+    assert!(import(&setup.folder, &setup.config, &from, "不要", &cancel, &|_, _| {}).is_err());
+    assert!(fs::read_dir(setup.files()).unwrap().flatten().all(|entry| !entry.file_name().to_string_lossy().contains("不要")));
 }
 
 #[test]
