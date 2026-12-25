@@ -44,7 +44,6 @@ pub fn run() -> Result<(), String> {
     let webview: PathBuf = home.webview();
     let exe = std::env::current_exe().map_err(|e| format!("找不到主程式的位置（{e}）。請重新開啟。"))?;
     let builder = tauri::Builder::default();
-    #[cfg(feature = "servers")]
     let builder = builder.manage(commands::server::Desk::default());
     builder
         .manage(mcasset::Assets::default())
@@ -107,129 +106,67 @@ pub fn run() -> Result<(), String> {
             commands::map::agent_setup,
             commands::map::agent_copied,
             commands::map::test_connection,
-            #[cfg(feature = "servers")]
             commands::server::server_list,
-            #[cfg(feature = "servers")]
             commands::server::server_choices,
-            #[cfg(feature = "servers")]
             commands::server::server_create,
-            #[cfg(feature = "servers")]
             commands::server::server_cancel,
-            #[cfg(feature = "servers")]
             commands::server::server_adopt,
-            #[cfg(feature = "servers")]
             commands::server::server_accept_eula,
-            #[cfg(feature = "servers")]
             commands::server::server_show_eula,
-            #[cfg(feature = "servers")]
             commands::server::server_check,
-            #[cfg(feature = "servers")]
             commands::server::server_start,
-            #[cfg(feature = "servers")]
             commands::server::server_open,
-            #[cfg(feature = "servers")]
             commands::server::server_ask,
-            #[cfg(feature = "servers")]
             commands::server::server_leave,
-            #[cfg(feature = "servers")]
             commands::server::server_end_lost,
-            #[cfg(feature = "servers")]
             commands::server::server_events,
-            #[cfg(feature = "servers")]
             commands::server::server_place,
-            #[cfg(feature = "servers")]
             commands::server::server_rename,
-            #[cfg(feature = "servers")]
             commands::server::server_remove,
-            #[cfg(feature = "servers")]
             commands::hosting::server_settings,
-            #[cfg(feature = "servers")]
             commands::hosting::server_save_settings,
-            #[cfg(feature = "servers")]
             commands::hosting::server_configure,
-            #[cfg(feature = "servers")]
             commands::hosting::server_icon,
-            #[cfg(feature = "servers")]
             commands::hosting::server_picture,
-            #[cfg(feature = "servers")]
             commands::hosting::server_set_icon,
-            #[cfg(feature = "servers")]
             commands::hosting::server_backups,
-            #[cfg(feature = "servers")]
             commands::hosting::server_backup_plan,
-            #[cfg(feature = "servers")]
             commands::hosting::server_backup,
-            #[cfg(feature = "servers")]
             commands::hosting::server_restore,
-            #[cfg(feature = "servers")]
             commands::hosting::server_newer,
-            #[cfg(feature = "servers")]
             commands::hosting::server_upgrade,
-            #[cfg(feature = "servers")]
             commands::hosting::server_go_back,
-            #[cfg(feature = "servers")]
             commands::people::server_players,
-            #[cfg(feature = "servers")]
             commands::people::server_player_act,
-            #[cfg(feature = "servers")]
             commands::people::server_player_forget,
-            #[cfg(feature = "servers")]
             commands::people::server_history,
-            #[cfg(feature = "servers")]
             commands::people::server_repair,
-            #[cfg(feature = "servers")]
             commands::realms::server_worlds,
-            #[cfg(feature = "servers")]
             commands::realms::server_world_size,
-            #[cfg(feature = "servers")]
             commands::realms::server_world_switch,
-            #[cfg(feature = "servers")]
             commands::realms::server_world_create,
-            #[cfg(feature = "servers")]
             commands::realms::server_world_import,
-            #[cfg(feature = "servers")]
             commands::realms::server_world_delete,
-            #[cfg(feature = "servers")]
             commands::realms::server_deaths,
-            #[cfg(feature = "servers")]
             commands::realms::server_usage,
-            #[cfg(feature = "servers")]
             commands::packs::server_packs,
-            #[cfg(feature = "servers")]
             commands::packs::server_pack_add,
-            #[cfg(feature = "servers")]
             commands::packs::server_pack_later,
-            #[cfg(feature = "servers")]
             commands::packs::server_pack_remove,
-            #[cfg(feature = "servers")]
             commands::packs::server_check_resource,
-            #[cfg(feature = "servers")]
             commands::packs::server_set_resource,
-            #[cfg(feature = "servers")]
             commands::packs::server_peek,
-            #[cfg(feature = "servers")]
             commands::cores::server_paper_versions,
-            #[cfg(feature = "servers")]
             commands::cores::server_paper_builds,
-            #[cfg(feature = "servers")]
             commands::cores::server_paper_newer,
-            #[cfg(feature = "servers")]
             commands::cores::server_switch_core,
-            #[cfg(feature = "servers")]
             commands::cores::server_update_paper,
-            #[cfg(feature = "servers")]
             commands::cores::server_addons,
-            #[cfg(feature = "servers")]
             commands::cores::server_addon_add,
-            #[cfg(feature = "servers")]
             commands::cores::server_addon_toggle,
-            #[cfg(feature = "servers")]
             commands::cores::server_addon_remove,
-            #[cfg(feature = "servers")]
             commands::cores::server_show_page,
-            #[cfg(feature = "servers")]
             commands::cores::server_paper_files,
-            #[cfg(feature = "servers")]
             commands::cores::server_open_paper_file,
         ])
         .setup(|app| {

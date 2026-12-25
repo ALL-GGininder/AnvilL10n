@@ -1,7 +1,7 @@
 // 只有地圖翻譯才有的彈窗：建立、檢查、匯出。
 import { showInFolder } from "../../api";
 import * as kit from "../../kit";
-import { canHost, hostMap } from "../servers/host";
+import { hostMap } from "../servers/host";
 import type { Built, Checked, Exported, Leftover, Problems } from "../shared/translate/component";
 import type { Desk } from "../shared/translate/dialogs";
 
@@ -93,7 +93,8 @@ function showExported(desk: Desk, { path, not_built }: Exported): void {
     body: [
       kit.message("done", path),
       ...(not_built > 0 ? [kit.message("warning", `建立之後又有 ${not_built} 筆譯文改變，不在這一份裡。需要時請重新建立再匯出。`)] : []),
+      kit.text("按「開伺服器」，可以用這張地圖建立伺服器，和朋友一起玩。", "soft", { wrap: true }),
     ],
-    actions: [...(canHost() ? [kit.button("用這張地圖開伺服器", () => { box.close(); hostMap(path); })] : []), kit.button("在資料夾中顯示", () => void showInFolder(path).catch((error) => desk.failed("不能顯示", error))), kit.button("關閉", () => box.close())],
+    actions: [kit.button("開伺服器", () => { box.close(); hostMap(path); }), kit.button("在資料夾中顯示", () => void showInFolder(path).catch((error) => desk.failed("不能顯示", error))), kit.button("關閉", () => box.close())],
   });
 }

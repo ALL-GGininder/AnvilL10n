@@ -26,7 +26,7 @@ const asked: string[] = [];
 
 beforeAll(async () => {
   execFileSync("npm run build:ui", { cwd: root, shell: true, stdio: "ignore" });
-  cargo("build", "-q", "-p", "anvilkit", "--features", "custom-protocol,servers");
+  cargo("build", "-q", "-p", "anvilkit", "--features", "custom-protocol");
   cargo("build", "-q", "-p", "anvilkit-server", "--bin", "fake-server");
   const built = join(JSON.parse(cargo("metadata", "--format-version=1", "--no-deps")).target_directory, "debug");
   base = mkdtempSync(join(tmpdir(), "anvilkit 伺服器-"));
@@ -273,11 +273,3 @@ describe.each(STYLES)("從建立到停止，%s 風格（%s）", (theme) => {
     expect(events.at(-1)).toBe("stopped");
   });
 });
-
-test("沒有開這個功能的建置看不到分頁，也不能在背景執行", () => {
-  cargo("build", "-q", "-p", "anvilkit", "--features", "custom-protocol");
-  const built = join(JSON.parse(cargo("metadata", "--format-version=1", "--no-deps")).target_directory, "debug/anvilkit.exe");
-  const bytes = readFileSync(built);
-  expect(bytes.includes("server_accept_eula")).toBe(false);
-  expect(bytes.includes("anvilkit-server-")).toBe(false);
-}, 600_000);

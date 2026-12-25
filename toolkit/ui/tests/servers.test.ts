@@ -7,7 +7,7 @@ import type { BackupPlan, ServerAddon, ServerBackup, ServerBackups, ServerCard, 
 import { tabs } from "../src/kit";
 import { servers } from "../src/tools/servers";
 import { askBeforeClosing } from "../src/tools/servers/closing";
-import { canHost, enableHosting, hostMap } from "../src/tools/servers/host";
+import { enableHosting, hostMap } from "../src/tools/servers/host";
 import { sendDialog } from "../src/tools/servers/send";
 import { problemText } from "../src/tools/servers/words";
 
@@ -769,7 +769,6 @@ const hosting = async (map: string | null) => {
 };
 
 test("用翻譯好的地圖開伺服器：先填好，常用設定預設都不勾，勾了哪些只改哪些", async () => {
-  expect(canHost()).toBe(false);
   await hosting("1.21.8");
   expect(document.querySelector<HTMLInputElement>("input[type=text]")!.value).toBe("冒險地圖-中文");
   expect(shown()).toContain("1.21.8");

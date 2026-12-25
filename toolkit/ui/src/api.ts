@@ -82,8 +82,6 @@ export interface AppInfo {
   game: { found: { version: string } } | { missing: { reason: string } };
   /** 設定檔有讀不懂的地方時的說明。 */
   settings_problem?: string | null;
-  /** 有沒有伺服器管理；做完之前的發佈版沒有。 */
-  servers?: boolean;
 }
 
 export const appInfo = () => invoke<AppInfo>("app_info");

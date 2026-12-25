@@ -1,7 +1,6 @@
 // 物品、村民商人、生怪磚三個畫面共用的部分：切換、版本選單、指令列、搜尋欄。
 import { type Catalog, type Found, type Item, type VersionInfo, describeItem, describeMob, searchItems, searchMobs } from "../../../api";
 import * as kit from "../../../kit";
-import { canHost } from "../../servers/host";
 import { sendDialog } from "../../servers/send";
 import { notesDialog } from "./dialogs";
 import type { Note } from "./draft";
@@ -110,7 +109,7 @@ export function output(shell: Shell, clear: HTMLElement, ready: () => Promise<vo
     send.disabled = !/^\/?(give|summon|setblock) /.test(text);
   };
   return {
-    nodes: [said, kit.row(clear, command, ...(canHost() ? [send] : []), copy)],
+    nodes: [said, kit.row(clear, command, send, copy)],
     show(text, all) {
       write(text);
       const [first] = all;
