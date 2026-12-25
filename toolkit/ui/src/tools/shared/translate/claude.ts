@@ -237,7 +237,7 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
 
   // ---------- 畫面 ----------
 
-  // 翻譯時每交回一批就更新一次。按鈕要一直是同一顆，剛好按著或焦點在上面時才不會不見。
+  // 翻譯時每交回一批就更新一次。按鈕和裡面的字要一直是同一個，剛好按著或焦點在上面時才有反應。
   const halt = kit.button("停止", () => stop());
   const running = kit.row(kit.el("div"), kit.spacer(), halt);
   let drawn = "";
@@ -253,7 +253,8 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
     if (active) {
       const what = `Claude 正在翻${words[active.task]}，已交回 ${active.accepted} 筆`;
       running.firstElementChild!.replaceWith(kit.message("info", active.retrying ? `${what}。服務忙碌，正在等待重試…` : `${what}。`));
-      kit.setText(halt.querySelector<HTMLElement>(".t")!, stopping ? "停止中…" : "停止");
+      const label = stopping ? "停止中…" : "停止";
+      if (halt.textContent !== label) kit.setText(halt.querySelector<HTMLElement>(".t")!, label);
       halt.disabled = stopping;
       if (running.parentElement !== node) node.replaceChildren(running);
       return;

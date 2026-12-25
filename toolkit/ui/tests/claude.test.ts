@@ -106,11 +106,14 @@ test("翻譯時每交回一批，「停止」都是同一顆按鈕，焦點不�
   state = running;
   await show();
   const halt = button("停止");
+  const inside = halt.querySelector(".t")!.firstChild;
   halt.focus();
   state = { ...running, active: { ...running.active!, accepted: running.active!.accepted + 40 } };
   await wait(1100);
   expect(row!.textContent).toContain(`已交回 ${running.active!.accepted + 40} 筆`);
   expect([button("停止"), document.activeElement]).toEqual([halt, halt]);
+  // 按下的當時指著的是裡面的字，換掉的話放開時就不算按了。
+  expect(halt.querySelector(".t")!.firstChild).toBe(inside);
   halt.click();
   await wait();
   expect(called("agent_stop")).toHaveLength(1);
