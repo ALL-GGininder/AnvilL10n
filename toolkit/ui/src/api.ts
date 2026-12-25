@@ -142,7 +142,7 @@ export interface Catalog {
   enchantments: Enchantment[];
   attributes: { id: string; name: string }[];
   /** 譯名與圖示來自哪個遊戲版本。`missing` 時不能用中文搜尋；`game` 是有沒有找到遊戲。 */
-  source: { game: { version: string } } | { missing: { reason: string; game: boolean } };
+  source: { game: { version: string; /** 圖示能不能也用這個版本；它的檔案可能還沒下載完。 */ pictures: boolean } } | { missing: { reason: string; game: boolean } };
 }
 
 export interface Found { total: number; approximate: boolean; items: { id: string; name: string | null; look: Look }[] }
@@ -406,4 +406,4 @@ export const closeTerminal = () => invoke<void>("terminal_close");
 export const testConnection = (server: "map" | "mods" | "items") => invoke<{ ok: boolean; message: string }>("test_connection", { server });
 
 /** 遊戲 jar 裡的檔案，例如 `assetUrl("assets/minecraft/textures/item/apple.png")`。沒有時是 404。 */
-export const assetUrl = (path: string, version = "latest") => `http://mcasset.localhost/${version}/${path}`;
+export const assetUrl = (path: string, version = "latest") => `http://mcasset.localhost/${encodeURIComponent(version)}/${path}`;

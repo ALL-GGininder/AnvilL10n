@@ -63,8 +63,9 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
   const lore = loreEditor((lines) => change({ lore: lines }));
 
   const holder = () => kit.stack();
-  /** 滑桿的範圍和原版數值跟著物品變，所以換物品時重做。 */
+  /** 滑桿的範圍和原版數值跟著物品變，所以換物品時重做。攻擊的兩條還會跟著屬性變，所以分開。 */
   const sliders = holder();
+  const durability = holder();
   /** 整組屬性寫在「其他元件」裡（匯入的原文，或整組移除），這裡的欄位都沒有作用。 */
   const overridden = () => Object.keys(item().extra ?? {}).some((id) => short(id) === "attribute_modifiers");
   const drawSliders = () => {
@@ -73,11 +74,12 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
       // 同一條屬性已經在下面改過時，滑桿顯示的會是錯的數字，再拉也會衝突。
       (item().attributes ?? []).some((a) => short(a.id ?? "") === `base_${key}`) ? kit.text(`${label}：在下面的「屬性加成」設定`, "muted", { wrap: true }) : kit.slider(label, item().base_stats?.[key], (value) => change({ base_stats: { ...item().base_stats, [key]: value } }),
         { min: 0, max, step, fallback: base?.[key] });
-    const durability = native()?.max_damage;
-    sliders.replaceChildren(
-      ...(overridden() ? [] : [stat("攻擊傷害", "attack_damage", 20, 0.5), stat("攻擊速度", "attack_speed", 4, 0.1)]),
-      kit.slider("耐久上限", item().max_damage, whole("max_damage", 1, (max_damage) => change({ max_damage })),
-        { min: 1, max: Math.max(1000, (durability ?? 0) * 2), fallback: durability }));
+    sliders.replaceChildren(...(overridden() ? [] : [stat("攻擊傷害", "attack_damage", 20, 0.5), stat("攻擊速度", "attack_speed", 4, 0.1)]));
+  };
+  const drawDurability = () => {
+    const own = native()?.max_damage;
+    durability.replaceChildren(kit.slider("耐久上限", item().max_damage, whole("max_damage", 1, (max_damage) => change({ max_damage })),
+      { min: 1, max: Math.max(1000, (own ?? 0) * 2), fallback: own }));
   };
   const unbreakable = kit.checkbox("無法破壞", false, (on) => change({ unbreakable: on }));
 
@@ -244,7 +246,7 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
 
   return {
     nodes: [
-      kit.field("名稱", name), kit.field("敘述", lore), sliders, unbreakable,
+      kit.field("名稱", name), kit.field("敘述", lore), sliders, durability, unbreakable,
       kit.columns(kit.field("數量", count), kit.field("損耗", damage), kit.field("堆疊上限", stack)),
       heading("屬性加成"), attributes,
       heading("外觀與說明框"), glint, ...hides,
@@ -260,6 +262,7 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
       name.setText(now.custom_name);
       lore.setLines(now.lore ?? []);
       drawSliders();
+      drawDurability();
       unbreakable.setChecked(now.unbreakable ?? false);
       count.setNumber(now.count ?? 1);
       damage.setNumber(now.damage);
@@ -277,7 +280,7 @@ export function itemForm(read: () => Draft, change: (changes: Partial<Item>) => 
       const reason = (prefix: string) => errors.find(({ field }) => field === prefix || field.startsWith(`${prefix}.`))?.message ?? null;
       for (const [prefix, control] of fields) control.setInvalid(reason(prefix));
       lore.setInvalid((item().lore ?? []).map((_, i) => reason(`lore.${i}`)));
-      sliders.lastElementChild?.classList.toggle("kit-invalid", reason("max_damage") !== null);
+      durability.lastElementChild?.classList.toggle("kit-invalid", reason("max_damage") !== null);
     },
   };
 }

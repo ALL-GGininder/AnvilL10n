@@ -21,6 +21,8 @@ const MAX_QUERY: usize = 100;
 pub struct Names {
     /// 名稱來自哪一個已安裝的版本，不一定是指令的目標版本。
     pub version: String,
+    /// 這個版本的 jar 能不能讀。不能時（例如還沒下載完）圖示要用別的版本。
+    pub has_pictures: bool,
     lang: Lang,
 }
 
@@ -28,21 +30,40 @@ impl Names {
     /// 優先用目標版本的語言檔；沒有安裝時改用已安裝的其他正式版，新的在前。
     /// 都沒有時回報第一個失敗的原因。
     pub fn load(game: &Game, version: &str) -> Result<Self, GameError> {
-        let mut installed: Vec<String> = game.versions().into_iter().filter(|v| v.release).map(|v| v.id).collect();
+        Ok(Self::choose(game, version)?.0)
+    }
+
+    /// 也回傳更合適、但是現在讀不到的版本；可能正在下載。
+    ///
+    /// 圖示和名稱用同一個版本，所以 jar 也要能讀。每個版本的 jar 都讀不到時，至少還有名稱。
+    fn choose(game: &Game, version: &str) -> Result<(Self, Vec<String>), GameError> {
+        let found = game.versions();
+        // 描述檔也可能還沒下載完。
+        let mut missed: Vec<String> =
+            game.installed().into_iter().filter(|id| found.iter().all(|version| version.id != *id)).collect();
+        let mut installed: Vec<String> = found.into_iter().filter(|v| v.release).map(|v| v.id).collect();
         // 排序是穩定的，其他版本仍然是新的在前。
         installed.sort_by_key(|id| id != version);
-        let mut first = None;
+        let (mut first, mut spare) = (None, None);
         for id in installed {
-            match game.lang(&id, LANGUAGE) {
-                Ok(lang) => return Ok(Self { version: id, lang }),
-                Err(error) => first = first.or(Some(error)),
+            let has_pictures = game.jar(&id).is_ok();
+            if has_pictures || spare.is_none() {
+                match game.lang(&id, LANGUAGE) {
+                    Ok(lang) if has_pictures => return Ok((Self { version: id, has_pictures, lang }, missed)),
+                    Ok(lang) => spare = Some(Self { version: id.clone(), has_pictures, lang }),
+                    Err(error) => first = first.or(Some(error)),
+                }
             }
+            missed.push(id);
         }
-        Err(first.unwrap_or_else(|| GameError::NoVersion("任何正式版".into())))
+        match spare {
+            Some(names) => Ok((names, missed)),
+            None => Err(first.unwrap_or_else(|| GameError::NoVersion("任何正式版".into()))),
+        }
     }
 
     pub fn from_lang(version: &str, lang: Lang) -> Self {
-        Self { version: version.into(), lang }
+        Self { version: version.into(), has_pictures: true, lang }
     }
 
     /// 物品的顯示名稱。先查 `item.minecraft.<id>`，再查 `block.minecraft.<id>`。
@@ -76,23 +97,24 @@ pub struct Kept {
     version: String,
     /// 讀的時候裝了哪些版本。
     installed: Vec<String>,
+    /// 更合適、但是當時讀不到的版本。
+    missed: Vec<String>,
 }
 
 impl Kept {
     pub fn load(game: &Game, version: &str) -> Result<Self, GameError> {
         // 先記下裝了哪些：讀到一半又裝了別的，下一次會再讀。
         let installed = game.installed();
-        Ok(Self { names: Arc::new(Names::load(game, version)?), version: version.into(), installed })
+        let (names, missed) = Names::choose(game, version)?;
+        Ok(Self { names: Arc::new(names), version: version.into(), installed, missed })
     }
 
-    /// 還能不能用。已經是目標版本的譯名，就不會有更合適的。
+    /// 還能不能用。已經是目標版本而且都讀得到，就不會有更合適的。
     pub fn is_current(&self, game: &Game) -> bool {
-        self.names.version == self.version || {
-            let installed = game.installed();
-            // 啟動器先放 jar 才下載語言檔，所以目標版本裝了卻還沒讀到時，每次都再試一次。
-            installed == self.installed
-                && !(installed.contains(&self.version) && game.lang(&self.version, LANGUAGE).is_ok())
-        }
+        // 啟動器一個一個檔案下載，所以更合適的版本裝了卻還讀不到時，每次都再試一次。
+        let is_ready = |id: &String| game.jar(id).is_ok() && game.lang(id, LANGUAGE).is_ok();
+        (self.names.version == self.version && self.names.has_pictures)
+            || (game.installed() == self.installed && !self.missed.iter().any(is_ready))
     }
 }
 

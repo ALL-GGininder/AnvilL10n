@@ -456,6 +456,33 @@ fn copied_game_data_is_cleaned_up() {
     // 物品的匯入保留原本的 `minecraft:` 與否，所以比對指令。
     assert_eq!(villager_of(&parsed.value, "26.4.1").command, villager_of(&expected, "26.4.1").command);
     assert_eq!(parsed.warnings.iter().map(|n| n.code.as_str()).collect::<Vec<_>>(), ["runtime"]);
+    assert!(parsed.warnings[0].message.ends_with("：Pos、Motion、UUID、Brain、Air、uses。"), "{:?}", parsed.warnings);
+}
+
+#[test]
+fn data_written_on_purpose_is_kept() {
+    // 沒有 UUID 的不是從遊戲複製的，內容都是自己寫的。
+    let extra = [("Fire", "200s"), ("Air", "300s"), ("Motion", "[0.0d,1.0d,0.0d]"), ("AbsorptionAmount", "4f")];
+    let extra: std::collections::BTreeMap<String, String> = extra.map(|(key, value)| (key.to_owned(), value.to_owned())).into();
+    let villager = Villager { extra: extra.clone(), ..shop() };
+    let parsed = parse_villager(&villager_of(&villager, "26.4.1").command, "26.4.1").unwrap();
+    assert_eq!((&parsed.value.extra, parsed.warnings.len()), (&extra, 0));
+    let spawner = cage(vec![Mob { extra: extra.clone(), ..mob("zombie") }]);
+    let parsed = parse_spawner(&spawner_of(&spawner, "26.4.1").command, "26.4.1").unwrap();
+    assert_eq!((&parsed.value.mobs[0].extra, parsed.warnings.len()), (&extra, 0));
+}
+
+#[test]
+fn numbers_the_game_keeps_in_single_precision_come_back_the_same() {
+    for health in [100.1, 200.3, 223.8, 1023.7] {
+        for version in ["1.20.5", "1.21.4", "26.4.1"] {
+            let spawner = cage(vec![Mob { health: Some(health), ..mob("zombie") }]);
+            let parsed = parse_spawner(&spawner_of(&spawner, version).command, version).unwrap().value;
+            assert_eq!(parsed.mobs, spawner.mobs, "{version}");
+        }
+    }
+    let turned = Villager { facing: Some(359.9), ..shop() };
+    assert_eq!(parse_villager(&villager_of(&turned, "26.4.1").command, "26.4.1").unwrap().value.facing, Some(359.9));
 }
 
 #[test]

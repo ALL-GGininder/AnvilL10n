@@ -60,11 +60,12 @@ export function flyout(label: string, ...items: HTMLElement[]): FlyoutControl {
   arrow.setAttribute("aria-controls", content.id);
   const node = el("div", { className: "kit-flyout" }, arrow, content);
   const set = reveal(node, arrow, content);
+  // 要比按鈕自己的動作早：先把焦點還給箭頭，按鈕打開的彈窗關閉之後，焦點才有地方回去。
   content.addEventListener("click", (event) => {
     // 往右打開的選單自己會說什麼時候選好了。
     const target = event.target as Element;
     if (target.closest("button") && !target.closest(".kit-side")) set(false);
-  });
+  }, true);
   content.addEventListener(PICKED, () => set(false));
   return Object.assign(node, { setLabel(next: string) { arrow.ariaLabel = next; } });
 }

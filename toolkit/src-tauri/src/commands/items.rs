@@ -51,7 +51,7 @@ impl Translations {
 
 /// 物品的貼圖。和譯名用同一個遊戲版本，沒有譯名時用最新的。
 pub fn appearance(assets: &Assets, names: Option<&Names>, id: &str) -> Look {
-    let version = names.map_or("latest", |names| &names.version);
+    let version = names.filter(|names| names.has_pictures).map_or("latest", |names| &names.version);
     look(id, |path| assets.read(&format!("{version}/{path}")).ok())
 }
 
@@ -82,8 +82,10 @@ pub struct CatalogReply {
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Source {
+    /// `pictures` 是圖示能不能也用這個版本；它的 jar 可能壞了，或還沒下載完。
     Game {
         version: String,
+        pictures: bool,
     },
     /// 不能用中文搜尋的原因和下一步。`game` 是有沒有找到遊戲。
     Missing {
@@ -102,7 +104,7 @@ pub fn item_catalog(version: String, translations: State<'_, Translations>) -> R
     let Catalog { enchantments, attributes } =
         catalog(&version, names.as_deref().ok()).ok_or_else(|| unsupported(&version))?;
     let source = match names {
-        Ok(names) => Source::Game { version: names.version.clone() },
+        Ok(names) => Source::Game { version: names.version.clone(), pictures: names.has_pictures },
         Err(reason) => Source::Missing { reason, game: theme::game().is_ok() },
     };
     Ok(CatalogReply { enchantments, attributes, source })
@@ -269,6 +271,55 @@ mod tests {
         let before = translations.load_from(&game, "1.21.8").unwrap();
         install(dir.path(), "26.2", "2026-06-16", "蘋果（26.2）");
         assert!(Arc::ptr_eq(&before, &translations.load_from(&game, "1.21.8").unwrap()));
+    }
+
+    #[test]
+    fn a_version_whose_jar_cannot_be_read_waits_until_it_can() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), "1.20.1", "2023-06-12", "舊的");
+        install(dir.path(), "1.21.4", "2024-12-03", "中間的");
+        install(dir.path(), "1.21.8", "2025-07-17", "新的");
+        let game = Game::open(dir.path()).unwrap();
+        let translations = Translations::default();
+        let path = |id: &str| dir.path().join(format!("versions/{id}/{id}.jar"));
+        let jars = ["1.20.1", "1.21.4", "1.21.8"].map(|id| (path(id), std::fs::read(path(id)).unwrap()));
+        // 寫到一半、0 位元組：圖示和名稱都先用讀得到的版本。
+        std::fs::write(&jars[2].0, &jars[2].1[..jars[2].1.len() / 2]).unwrap();
+        std::fs::write(&jars[1].0, b"").unwrap();
+        assert_eq!(apple(&translations, &game, "1.21.8").1, "1.20.1");
+        // 不是目標版本，但是比較新的先好了，也要換過去。
+        std::fs::write(&jars[1].0, &jars[1].1).unwrap();
+        assert_eq!(apple(&translations, &game, "1.21.8").1, "1.21.4");
+        std::fs::write(&jars[2].0, &jars[2].1).unwrap();
+        assert_eq!(apple(&translations, &game, "1.21.8"), ("新的".into(), "1.21.8".into()));
+
+        // 每個 jar 都不能讀時，至少還有名稱；好了之後圖示也換回來。
+        let translations = Translations::default();
+        for (path, _) in &jars {
+            std::fs::write(path, b"").unwrap();
+        }
+        let names = translations.load_from(&game, "1.21.8").unwrap();
+        assert_eq!((names.version.as_str(), names.has_pictures), ("1.21.8", false));
+        std::fs::write(&jars[2].0, &jars[2].1).unwrap();
+        assert!(translations.load_from(&game, "1.21.8").unwrap().has_pictures);
+    }
+
+    #[test]
+    fn a_newer_version_that_is_not_the_target_is_used_once_it_is_complete() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), "1.20.1", "2023-06-12", "舊的");
+        install(dir.path(), "1.21.4", "2024-12-03", "中間的");
+        std::fs::remove_file(dir.path().join("assets/indexes/1.21.4.json")).unwrap();
+        let info = dir.path().join("versions/1.21.4/1.21.4.json");
+        let descriptor = std::fs::read(&info).unwrap();
+        std::fs::remove_file(&info).unwrap();
+        let game = Game::open(dir.path()).unwrap();
+        let translations = Translations::default();
+        assert_eq!(apple(&translations, &game, "1.21.8").1, "1.20.1");
+        std::fs::write(&info, descriptor).unwrap();
+        assert_eq!(apple(&translations, &game, "1.21.8").1, "1.20.1");
+        add_language(dir.path(), "1.21.4", "中間的");
+        assert_eq!(apple(&translations, &game, "1.21.8").1, "1.21.4");
     }
 
     #[test]

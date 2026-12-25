@@ -73,7 +73,7 @@ pub fn handle<R: Runtime>(context: UriSchemeContext<'_, R>, request: Request<Vec
         let path = request.uri().path();
         let found = match path.strip_prefix("/theme/") {
             Some(name) => app.state::<Themes>().read(name).ok_or_else(|| GameError::NoFile(path.into())),
-            None => app.state::<Assets>().read(path),
+            None => app.state::<Assets>().read(&decoded(path)),
         };
         let (status, kind, body) = match found {
             Ok(bytes) => (StatusCode::OK, content_type(path), bytes),
@@ -92,6 +92,25 @@ pub fn handle<R: Runtime>(context: UriSchemeContext<'_, R>, request: Request<Vec
     });
 }
 
+/// 還原網址裡的 `%XX`。版本資料夾的名稱可以有空白、中文或 `#`。
+fn decoded(path: &str) -> String {
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+    while let [first, tail @ ..] = rest {
+        let code = match tail {
+            [a, b, ..] if *first == b'%' => hex(*a).zip(hex(*b)).map(|(a, b)| a * 16 + b),
+            _ => None,
+        };
+        bytes.push(code.unwrap_or(*first));
+        rest = if code.is_some() { &tail[2..] } else { tail };
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn hex(letter: u8) -> Option<u8> {
+    char::from(letter).to_digit(16).map(|digit| digit as u8)
+}
+
 fn content_type(path: &str) -> &'static str {
     match path.rsplit_once('.').map(|(_, extension)| extension) {
         Some("png") => "image/png",
@@ -107,6 +126,23 @@ mod tests {
     use crate::fake_game::{TEXTURE, install};
 
     use super::*;
+
+    #[test]
+    fn folder_names_with_any_letters_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        for id in ["1.21.8 整合包", "a#b", "100%", "a+b"] {
+            install(dir.path(), id, "2025-07-17", "蘋果");
+        }
+        let assets = Assets::default();
+        for (written, id) in [("1.21.8%20%E6%95%B4%E5%90%88%E5%8C%85", "1.21.8 整合包"), ("a%23b", "a#b"), ("100%25", "100%"), ("a%2Bb", "a+b")] {
+            let path = decoded(&format!("/{written}/{TEXTURE}"));
+            let (version, name) = path.trim_start_matches('/').split_once('/').unwrap();
+            assert_eq!(assets.read_from(|| Game::open(dir.path()), version, name).unwrap(), id.as_bytes());
+        }
+        assert_eq!([decoded("/%"), decoded("/%2"), decoded("/%zz"), decoded("/%+1")], ["/%", "/%2", "/%zz", "/%+1"]);
+        // 還原之後也不能跑到別的資料夾。
+        assert!(assets.read_from(|| Game::open(dir.path()), &decoded("..%5Csecret"), TEXTURE).is_err());
+    }
 
     #[test]
     fn latest_follows_a_newly_installed_version() {

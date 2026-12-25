@@ -23,7 +23,7 @@ use crate::Home;
 const FORMAT: u32 = 1;
 /// 檔名最多幾個字。
 const LONGEST: usize = 80;
-/// 超過這個大小的不讀；正常的存檔只有幾 KB。
+/// 超過這個大小的不讀，也不存；正常的存檔只有幾 KB。
 const LARGEST: u64 = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -278,9 +278,11 @@ impl Library {
         static NUMBER: AtomicU32 = AtomicU32::new(0);
         let folder = self.folder(kind);
         let path = folder.join(format!(".{}-{}.tmp", std::process::id(), NUMBER.fetch_add(1, Ordering::Relaxed)));
-        let written = fs::create_dir_all(&folder)
-            .and_then(|()| Ok(serde_json::to_vec_pretty(saved)?))
-            .and_then(|text| fs::write(&path, text));
+        let text = serde_json::to_vec_pretty(saved).map_err(|e| LibraryError::failed(format!("沒有存檔（{e}）。")))?;
+        if text.len() as u64 > LARGEST {
+            return Err(LibraryError::failed("內容超過 1 MB，存了會打不開，所以沒有存檔。這麼長的指令遊戲也不能用，請減少內容。"));
+        }
+        let written = fs::create_dir_all(&folder).and_then(|()| fs::write(&path, text));
         written.map_err(|e| {
             let _ = fs::remove_file(&path);
             LibraryError::failed(format!("沒有存檔（{e}）。"))
@@ -486,6 +488,17 @@ mod tests {
         assert_eq!(library.rename(Kind::Item, "Sword", "Sword. ", false).unwrap(), "Sword");
         assert_eq!(library.load(Kind::Item, "Sword").unwrap().draft.name, "Sword. ");
         assert_eq!(files(&library, Kind::Item), ["Sword.json"]);
+    }
+
+    #[test]
+    fn what_cannot_be_opened_later_is_not_saved() {
+        let (_dir, library) = library();
+        library.save(Kind::Item, item("劍", "stone"), false).unwrap();
+        let huge = Draft { value: json!({"id": "stone", "lore": [{"text": "長".repeat(LARGEST as usize / 3)}]}), ..item("劍", "stone") };
+        let LibraryError::Failed { message } = library.save(Kind::Item, huge, true).unwrap_err() else { panic!() };
+        assert!(message.contains("1 MB"), "{message}");
+        assert_eq!(library.load(Kind::Item, "劍").unwrap().draft, item("劍", "stone"), "原來的還在");
+        assert_eq!(fs::read_dir(library.folder(Kind::Item)).unwrap().count(), 1, "沒有留下暫存檔");
     }
 
     #[test]

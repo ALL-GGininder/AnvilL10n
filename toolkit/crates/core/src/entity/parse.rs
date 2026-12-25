@@ -1,6 +1,7 @@
 //! 指令 → 村民商人或生怪磚的中介格式。
 //!
-//! 有對應欄位的 NBT 讀進欄位，其他的原樣放進 `extra`；`data get` 印出來的執行中資料（座標、UUID 等）略過。
+//! 有對應欄位的 NBT 讀進欄位，其他的原樣放進 `extra`。從 `data get` 複製的內容有 `UUID`，這時才略過執行中的
+//! 資料（座標、著火時間等）；自己寫在指令裡的都是刻意設定的，要留著。
 
 use std::collections::BTreeMap;
 
@@ -118,7 +119,10 @@ struct Parser<'a> {
     /// 位元組位置和說明。
     issues: Vec<(usize, String)>,
     notes: Vec<Notice>,
-    skipped: bool,
+    /// 略過的執行中資料。
+    skipped: Vec<String>,
+    /// 正在讀的生物是從遊戲複製來的。
+    copied: bool,
 }
 
 type Extra = BTreeMap<String, String>;
@@ -131,7 +135,7 @@ impl<'a> Parser<'a> {
         if length > MAX_INPUT {
             return fail(format!("內容有 {length} 個字元，太長了；最多 {MAX_INPUT}。請確認貼上的是一條指令。"));
         }
-        Ok(Self { target, src, issues: vec![], notes: vec![], skipped: false })
+        Ok(Self { target, src, issues: vec![], notes: vec![], skipped: vec![], copied: false })
     }
 
     fn issue(&mut self, at: usize, message: impl Into<String>) {
@@ -157,8 +161,12 @@ impl<'a> Parser<'a> {
     }
 
     fn finish<T>(mut self, head: Head, value: T) -> Result<ParsedEntity<T>, ParseError> {
-        if self.skipped {
-            self.note("", "runtime", "略過了座標、UUID 等執行中的資料，這些不必寫進指令。");
+        if !self.skipped.is_empty() {
+            /// 列得太多反而看不到重點。
+            const SHOWN: usize = 8;
+            let shown = self.skipped.iter().take(SHOWN).map(String::as_str).collect::<Vec<_>>().join("、");
+            let more = if self.skipped.len() > SHOWN { format!(" 等 {} 項", self.skipped.len()) } else { String::new() };
+            self.note("", "runtime", format!("略過了遊戲執行中才有的資料，這些不必寫進指令：{shown}{more}。"));
         }
         if self.issues.is_empty() {
             Ok(ParsedEntity { value, position: head.position, selector: head.selector, warnings: self.notes })
@@ -386,10 +394,16 @@ impl<'a> Parser<'a> {
     }
 
     fn keep(&mut self, key: &str, node: &Node, extra: &mut Extra) {
-        if RUNTIME.contains(&key) || (USUALLY_ZERO.contains(&key) && node.number() == Some(0.0)) {
-            self.skipped = true;
+        if (self.copied && RUNTIME.contains(&key)) || (USUALLY_ZERO.contains(&key) && node.number() == Some(0.0)) {
+            self.skip(key);
         } else {
             extra.insert(key.into(), self.raw(node));
+        }
+    }
+
+    fn skip(&mut self, key: &str) {
+        if !self.skipped.iter().any(|known| known == key) {
+            self.skipped.push(key.into());
         }
     }
 
@@ -406,6 +420,7 @@ impl<'a> Parser<'a> {
     // ---------- 村民商人 ----------
 
     fn villager(&mut self, node: &Node, out: &mut Villager) {
+        self.copied = node.get("UUID").is_some();
         for (key, value) in self.entries(node) {
             match key {
                 "id" => match value.str().map(short_id) {
@@ -480,7 +495,11 @@ impl<'a> Parser<'a> {
                     "rewardExp" => trade.no_reward = !self.flag(value),
                     "priceMultiplier" => trade.price_multiplier = self.number(value).unwrap_or(0.0),
                     // 已經交易的次數與價錢的變動，重新召喚時要從頭算。
-                    "uses" | "demand" | "specialPrice" => self.skipped |= value.number() != Some(0.0),
+                    "uses" | "demand" | "specialPrice" => {
+                        if value.number() != Some(0.0) {
+                            self.skip(key);
+                        }
+                    }
                     _ => self.note(&path, "ignored", format!("交易的「{key}」沒有對應的設定，已略過。")),
                 }
             }
@@ -506,7 +525,7 @@ impl<'a> Parser<'a> {
                 "RequiredPlayerRange" => out.player_range = self.number(value).map_or(16, |range| (range as i32).max(-1)),
                 "SpawnData" => first = Some(value),
                 "SpawnPotentials" => potentials = self.list(value),
-                "x" | "y" | "z" | "keepPacked" | "components" => self.skipped = true,
+                "x" | "y" | "z" | "keepPacked" | "components" => self.skip(key),
                 _ => self.keep(key, value, &mut out.extra),
             }
         }
@@ -585,6 +604,7 @@ impl<'a> Parser<'a> {
 
     fn mob(&mut self, node: &Node, weight: u32, path: &str) -> Mob {
         let mut mob = Mob { weight, ..Mob::default() };
+        self.copied = node.get("UUID").is_some();
         match node.get("id") {
             Some(id) => mob.id = self.known(Kind::Mob, id).unwrap_or_default(),
             None => self.issue(node.start, "這個生物少了 id。"),

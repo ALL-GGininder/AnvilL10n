@@ -362,11 +362,13 @@ pub(crate) fn tidy(value: f64) -> f64 {
 
 /// 遊戲用單精度記錄的數字，還原成短的寫法：−2.4000000953674316 → −2.4。
 pub(crate) fn shorten(value: f64) -> f64 {
+    /// 單精度在 1,024（屬性的上限）附近的誤差；更大的數字縮短之後會差太多。
+    const ERROR: f64 = 1e-4;
     let single = value as f32;
-    if f64::from(single) != value {
+    if f64::from(single) != value || value.fract() == 0.0 {
         return value;
     }
-    single.to_string().parse().ok().filter(|&short| close(short, value)).unwrap_or(value)
+    single.to_string().parse().ok().filter(|&short: &f64| (short - value).abs() <= ERROR).unwrap_or(value)
 }
 
 /// 錯誤訊息裡的 ID，太長時只留開頭。
@@ -458,6 +460,10 @@ mod tests {
         assert_eq!(shorten(0.10000000149011612), 0.1);
         assert_eq!(shorten(-2.4), -2.4);
         assert_eq!(shorten(123456792.0), 123456792.0);
+        for short in [100.1_f32, 223.8, 359.9, 1023.7] {
+            assert_eq!(shorten(f64::from(short)).to_string(), short.to_string());
+        }
+        assert_eq!(shorten(1234567.875), 1234567.875);
         assert_eq!(tidy(1.6 - 4.0), -2.4);
         assert_eq!(tidy(1e300), 1e300);
     }

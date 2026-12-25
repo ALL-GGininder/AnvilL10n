@@ -31,8 +31,8 @@ export interface Page {
 
 export const short = (id: string) => id.replace(/^minecraft:/, "");
 export const reasonOf = (error: unknown): string => (typeof error === "string" ? error : (error as { message?: string } | null)?.message ?? String(error));
-/** 圖示來自哪個遊戲版本；沒有譯名時用最新的正式版。 */
-export const pictures = ({ source }: Catalog): string => ("game" in source ? source.game.version : "latest");
+/** 圖示來自哪個遊戲版本；沒有譯名，或那個版本的圖讀不到時用最新的正式版。 */
+export const pictures = ({ source }: Catalog): string => ("game" in source && source.game.pictures ? source.game.version : "latest");
 /** 大版本：`1.21.4` 是 `1.21`，`26.4.1` 是 `26`。 */
 const major = (version: string) => /^(1\.\d+|\d+)/.exec(version)![0];
 

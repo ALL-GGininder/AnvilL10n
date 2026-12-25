@@ -21,7 +21,7 @@ afterEach(clearMocks);
 const enchantment = (id: string, name: string, exclusive: string[] = []): Enchantment => ({ id, name, max_level: 5, curse: false, exclusive });
 const catalog: Catalog = {
   enchantments: [enchantment("sharpness", "測試鋒利", ["smite"]), enchantment("smite", "測試剋星", ["sharpness"]), enchantment("unbreaking", "測試耐久")],
-  attributes: [{ id: "max_health", name: "測試生命" }], source: { game: { version: "98.1" } },
+  attributes: [{ id: "max_health", name: "測試生命" }], source: { game: { version: "98.1", pictures: true } },
 };
 const draft = (item: Partial<Item> = {}): Draft => ({
   item: { id: "iron_sword", ...item }, version: "1.0", selector: "@p", form: "command", catalog,
@@ -537,6 +537,40 @@ test("耐久上限打小數時也說明原因", async () => {
   press(typing, "Enter");
   await vi.waitFor(() => expect(saidIn(body)).toContain("耐久上限：要填整數"));
   expect(command()).toBe("");
+  // 改別的欄位時，這一條要留在原來的樣子，否則看起來是好的，指令卻一直是空白。
+  button("新增屬性").click();
+  button("套用").click();
+  expect(input(body, "耐久上限").closest(".kit-invalid")).not.toBeNull();
+  press(input(body, "耐久上限"), "Enter");
+  const again = body.querySelector<HTMLInputElement>(".kit-typing [role=spinbutton]")!;
+  type(again, "15");
+  press(again, "Enter");
+  await vi.waitFor(() => expect(command()).toContain("15"));
+});
+
+test("從箭頭選單打開彈窗之前，焦點先回到箭頭，關閉後才有地方回去；存檔的清單讀好就能用鍵盤選", async () => {
+  const { answers } = saves({ name: "舊的", version: "1.0", form: "argument", value: { id: "stone" } });
+  const { body, command } = mount(answers);
+  await vi.waitFor(() => expect(command()).toContain("iron_sword"));
+  const arrow = body.querySelector<HTMLButtonElement>(".kit-flyout-arrow")!;
+  // 彈窗關閉時，瀏覽器把焦點還給打開當時的元素；測試環境沒有這個功能，所以只看打開當時。
+  let from: Element | null = null;
+  const { showModal } = HTMLDialogElement.prototype;
+  const watched = vi.spyOn(HTMLDialogElement.prototype, "showModal").mockImplementation(function (this: HTMLDialogElement) {
+    from = document.activeElement;
+    showModal.call(this);
+  });
+  for (const name of ["匯入指令", "存檔", "開啟存檔"]) {
+    arrow.click();
+    const chosen = button(name);
+    chosen.focus();
+    chosen.click();
+    expect([name, chosen.closest<HTMLElement>(".kit-flyout-content")!.hidden]).toEqual([name, true]);
+    if (name === "開啟存檔") await vi.waitFor(() => expect(document.activeElement!.textContent).toContain("舊的"));
+    expect([name, from]).toEqual([name, arrow]);
+    document.querySelector("dialog")!.close();
+  }
+  watched.mockRestore();
 });
 
 test("剛換版本就複製：等新的指令，不會複製到舊的", async () => {
@@ -578,9 +612,10 @@ test("版本的資料晚一點才到時，正在打的物品名稱和搜尋結�
 
 test("在啟動器裝好目標版本，切回來就換成新的譯名；沒有改變時不重畫", async () => {
   let installed = "98.1";
+  let pictures = true;
   const asked: string[] = [];
   const { body, command } = mount({
-    item_catalog: () => { asked.push("catalog"); return { ...catalog, source: { game: { version: installed } } }; },
+    item_catalog: () => { asked.push("catalog"); return { ...catalog, source: { game: { version: installed, pictures } } }; },
     describe_item: ({ id }) => { asked.push("describe"); return { description: { ...draft().native, id, name: `${installed} 的譯名` }, look: { layers: [], flat: false } }; },
   });
   await vi.waitFor(() => expect(command()).toContain("2.0"));
@@ -591,9 +626,13 @@ test("在啟動器裝好目標版本，切回來就換成新的譯名；沒有�
   const back = async () => { asked.length = 0; dispatchEvent(new Event("focus")); await settle(); };
   await back();
   expect(asked).toEqual(["catalog"]);
-  installed = "2.0";
+  // 名稱有了，但是圖還讀不到：先用別的圖，之後要再看一次。
+  [installed, pictures] = ["2.0", false];
   await back();
   expect(name()).toBe("2.0 的譯名");
+  pictures = true;
+  await back();
+  expect(asked).toContain("describe");
   // 已經是目標版本的，不會有更合適的，不必再問。
   await back();
   expect(asked).toEqual([]);

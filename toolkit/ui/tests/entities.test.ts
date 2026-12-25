@@ -15,7 +15,7 @@ afterEach(clearMocks);
 
 const catalog: Catalog = {
   enchantments: [{ id: "sharpness", name: "測試鋒利", max_level: 5, curse: false, exclusive: [] }],
-  attributes: [{ id: "max_health", name: "測試生命" }, { id: "movement_speed", name: "測試速度" }, { id: "scale", name: "測試大小" }], source: { game: { version: "98.1" } },
+  attributes: [{ id: "max_health", name: "測試生命" }, { id: "movement_speed", name: "測試速度" }, { id: "scale", name: "測試大小" }], source: { game: { version: "98.1", pictures: true } },
 };
 const LOOK = { layers: [], flat: false };
 const NAMES: Record<string, string> = { emerald: "綠寶石", bread: "麵包", diamond: "鑽石", bow: "弓", zombie: "殭屍", skeleton: "骷髏", cow: "牛", iron_sword: "鐵劍" };

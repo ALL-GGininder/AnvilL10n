@@ -157,11 +157,14 @@ function listDialog<T>(kind: SaveKind, title: string, action: string, note: stri
     confirmDialog(`刪除「${name}」？`, "會移到資源回收筒，需要時可以從那裡還原。", "刪除", () => void deleteSave(kind, file).catch((error) => failed("沒有刪除", error)).then(() => load()));
   });
   const show = kit.button("在資料夾顯示", () => showInFolder(chosen()!.path).catch((error) => failed("不能開啟資料夾", error)));
+  // 先畫一次：還不能用的按鈕要先關掉，彈窗才不會把焦點放在上面。
+  draw();
   const box: HTMLDialogElement = kit.dialog({
     title, wide: true,
     body: [...(note ? [kit.text(note, "muted", { wrap: true })] : []), list, ...(manage ? [kit.columns(rename, remove, show)] : [])],
     actions: [kit.button("取消", () => box.close()), ok],
   });
-  draw();
-  void load();
+  // 讀好之後焦點移到選取的那一個，可以直接用鍵盤操作；這時已經按了別的就不動。
+  const start = document.activeElement;
+  void load().then(() => { if (rows.length > 0 && document.activeElement === start) (list.children[at] as HTMLElement).focus({ preventScroll: true }); });
 }
