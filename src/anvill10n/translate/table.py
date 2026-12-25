@@ -248,7 +248,7 @@ def import_table(progress: Progress, path: Path, apply: bool, keep_simplified: C
                 since = "匯出之後，這一筆在別處改過" if code else "這一筆已經由人決定過"
                 replaced[entry.main.uid] = f"{since}（{_short(shown)}），會換成表格裡的譯文"
 
-    changes, notices, is_ready = [], [], None
+    changes, notices, is_ready, renamed = [], [], None, []
     # 名稱先套用：全部確認之後，其他文字才能匯入
     for uid in sorted(changed, key=lambda uid: (not entries[uid].is_name, entries[uid].is_variant)):
         first, *others = changed[uid]
@@ -257,7 +257,8 @@ def import_table(progress: Progress, path: Path, apply: bool, keep_simplified: C
             skipped += [line.skipped(f"這幾列是同一段文字，譯文卻不同，都沒有套用：{numbers}") for line in changed[uid]]
             continue
         if not entries[uid].is_name:
-            is_ready = progress.stage() in (TEXT, DONE) if is_ready is None else is_ready
+            if is_ready is None:
+                is_ready, renamed = progress.stage() in (TEXT, DONE), progress.renamed()
             if not is_ready:
                 skipped += [line.skipped("名稱還沒全部確認，先不匯入其他文字；確認名稱之後再匯入一次") for line in changed[uid]]
                 continue
@@ -273,7 +274,7 @@ def import_table(progress: Progress, path: Path, apply: bool, keep_simplified: C
         after = SKIP if record.status == records.SKIP else record.translation
         changes.append({"id": first.id, "before": before[uid] or None, "after": after})
         reasons = [replaced[uid]] if uid in replaced else []
-        if not entries[uid].is_name and record.status == records.TRANSLATED and progress.mark_old_names(record):
+        if not entries[uid].is_name and record.status == records.TRANSLATED and progress.mark_old_names(record, renamed):
             reasons.append("用到改名之前的譯名，標成待人確認")
         reasons += guardrail.notices(record.markup, after)
         notices += [{"id": first.id, "reason": reason} for reason in reasons]

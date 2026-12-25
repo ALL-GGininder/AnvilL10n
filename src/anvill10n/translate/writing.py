@@ -1,6 +1,9 @@
 """決定譯文：寫入一筆、同名的一起改，以及改名後重新檢查用過舊譯名的句子。"""
 
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import replace
+from functools import cached_property
 
 from anvill10n.textcomp.markup import visible_text
 from anvill10n.translate import glossary, guardrail
@@ -24,8 +27,48 @@ from anvill10n.workspace import records
 from anvill10n.workspace.records import AGENT, NAME_KINDS, PERSON, SHARED_KINDS, Record
 
 
+class Groups:
+    """依名稱與內容分好組的紀錄，各組維持原本的順序。
+
+    整合包有好幾萬筆，每決定一筆就掃過全部會慢到逾時。這裡只放不會因為翻譯而改變的內容，
+    狀態與原因由使用的地方檢查。名稱、原文或例外改變之後要重做，見 Writing.regroup。
+    """
+
+    def __init__(self, found: Sequence[Record]) -> None:
+        self.found = found
+        self.names: dict[str, list[Record]] = {}
+        self.shared: dict[tuple[str, str, str], list[Record]] = {}  # 名稱以外，內容相同就共用譯文的
+        self.sources = Counter(map(source_of, found))
+        for record in found:
+            if record.kind in NAME_KINDS:
+                self.names.setdefault(record.name, []).append(record)
+            elif record.kind in SHARED_KINDS:
+                self.shared.setdefault(self.key(record), []).append(record)
+
+    @staticmethod
+    def key(record: Record) -> tuple[str, str, str]:
+        return record.kind, record.name, record.markup
+
+    @cached_property
+    def texts(self) -> list[tuple[str, Record]]:
+        """名稱以外的文字，連同玩家看到的原文。"""
+        return [(visible_text(record.markup), record) for record in self.found if record.kind not in NAME_KINDS]
+
+
 class Writing(Reading):
     """決定一筆譯文，並讓同名的、用到這個名稱的跟著改。"""
+
+    _groups: Groups | None = None
+
+    @property
+    def groups(self) -> Groups:
+        if self._groups is None or self._groups.found is not self.found:
+            self._groups = Groups(self.found)
+        return self._groups
+
+    def regroup(self) -> None:
+        """紀錄的名稱、原文或例外改過之後呼叫；整份換成新的清單時不用。"""
+        self._groups = None
 
     @property
     def names(self) -> dict[str, Name]:
@@ -108,9 +151,8 @@ class Writing(Reading):
         """同名的紀錄；標成例外的只有自己。譯文放不回去的要由人重新決定，所以只和同樣情況的一起處理。"""
         unusable = record.reason in UNUSABLE
         return [
-            r for r in self.found
-            if r.kind in NAME_KINDS and r.name == record.name
-            and (is_translatable(r) or (unusable and r.reason in UNUSABLE))
+            r for r in self.groups.names.get(record.name, ())
+            if (is_translatable(r) or (unusable and r.reason in UNUSABLE))
             and (r.status != records.SKIP or is_kept(r) or record.status == records.SKIP)
         ]  # fmt: skip
 
@@ -119,11 +161,8 @@ class Writing(Reading):
         if record.kind in NAME_KINDS:
             return self._same_name(record)
         if record.kind in SHARED_KINDS:
-            return [
-                r for r in self.found
-                if r.kind == record.kind and r.markup == record.markup and r.name == record.name and is_translatable(r)
-                and r.reason not in (NOT_CHOSEN, SAME_ENGLISH)
-            ]  # fmt: skip
+            same = self.groups.shared.get(Groups.key(record), ())
+            return [r for r in same if is_translatable(r) and r.reason not in (NOT_CHOSEN, SAME_ENGLISH)]
         return [record]
 
     def _spread(self, decided: Record, target: str, by: str) -> None:
@@ -152,7 +191,7 @@ class Writing(Reading):
         # 交還給 Agent 重翻的名稱，舊譯名留在 previous，要到再次確認時才比對
         old = old or (term.target if term.target != target else None) or (None if term.locked else term.previous)
         term.target, term.locked = target, locked
-        term.count = term.count or sum(source_of(r) == source for r in self.found)
+        term.count = term.count or self.groups.sources[source]
         if old and old != target:
             term.previous, term.changed = old, self.revision + 1
             self._revisit(source, old, target)
@@ -165,12 +204,11 @@ class Writing(Reading):
     def _revisit(self, source: str, old: str, new: str) -> None:
         if self.is_mods:
             return  # 常用詞只是參考，改了也不影響已經翻好的
+        texts = [(text, r) for text, r in self.groups.texts if source in text and r.status == records.TRANSLATED]
         # 和提交時的檢查一致，只看已確認的名詞；還沒決定的候選詞（例如 Amber Key Shop）不能蓋住 Amber Key
-        decided = {*glossary.locked(self.terms.values()), source}
-        for record in self.found:
-            if record.kind in NAME_KINDS or record.status != records.TRANSLATED:
-                continue
-            used = mentioned(decided, visible_text(record.markup))
+        decided = {*glossary.locked(self.terms.values()), source} if texts else ()
+        for text, record in texts:
+            used = mentioned(decided, text)
             if source not in used:
                 continue
             shown = visible_text(record.translation)

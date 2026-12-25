@@ -19,7 +19,7 @@ from anvill10n.common.errors import WorkspaceError
 from anvill10n.textcomp.markup import MarkupError, split_markup, tags_of, visible_text
 from anvill10n.translate import glossary, guardrail
 from anvill10n.translate.chunking import Task, chunk, load_calls
-from anvill10n.translate.glossary import OfficialTerms, mentioned
+from anvill10n.translate.glossary import OfficialTerms, Term, mentioned
 from anvill10n.translate.names import (
     UNUSABLE,
     WAITS,
@@ -300,9 +300,15 @@ class Progress(Writing):
             self.set_term(source_of(record), source_of(record), locked=True, old=old)
         return []
 
-    def mark_old_names(self, record: Record) -> bool:
-        """人填的譯文如果用到改名之前的譯名，標成待人確認；回傳有沒有用到。"""
+    def renamed(self) -> list[Term]:
+        """改過譯名、而且譯文一定要照用的名稱。"""
+        return [term for term in map(self.terms.get, self.enforced) if term.previous]
+
+    def mark_old_names(self, record: Record, renamed: Iterable[Term]) -> bool:
+        """人填的譯文如果用到改名之前的譯名，標成待人確認；回傳有沒有用到。renamed 是 renamed() 的結果。"""
         shown = visible_text(record.translation)
+        if not any(term.previous in shown for term in renamed):
+            return False  # 多半是這樣；下面要比對全部的名稱，筆數多時很慢
         terms = map(self.terms.get, mentioned(self.enforced, visible_text(record.markup)))
         if not any(t.previous and t.previous in shown and uses_old_name(shown, t.previous, t.target) for t in terms):
             return False
@@ -387,8 +393,9 @@ class Progress(Writing):
         changed = [record for record in chosen.values() if self._applies(record, action)]
         names = {record.name: self._decided(record) for record in changed if record.kind in NAME_KINDS}
         if action == "confirm":
+            known = self.names  # 確認一個名稱不會改變其他名稱，整理一次就好
             for key in names:
-                if (name := self.names.get(key)) and name.is_complete and name.target:
+                if (name := known.get(key)) and name.is_complete and name.target:
                     self._settle(name)
         for record in changed:
             if action == "confirm":
@@ -427,6 +434,7 @@ class Progress(Writing):
         ]  # fmt: skip
         for record in shown:
             records.show(record, hidden[record.uid])
+        self.regroup()
         return len(shown)
 
     def _set_separate(self, record: Record, separate: bool) -> bool:
@@ -434,6 +442,7 @@ class Progress(Writing):
             if record.separate == separate:
                 return False
             record.separate = separate
+            self.regroup()
             others = (r for r in self._group(record) if r is not record and r.status == records.TRANSLATED)
             if not separate and (same := next(others, None)):
                 self._accept(record, same.translation, same.by, confirmed=same.confirmed)
@@ -445,6 +454,7 @@ class Progress(Writing):
         if record.separate == separate:
             return False
         record.separate, record.confirmed = separate, False
+        self.regroup()
         if not separate and (target := self._decided_elsewhere(record)) and not self._adapt(record, target, AGENT):
             self._reopen(record)
         return True
