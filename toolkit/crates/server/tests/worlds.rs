@@ -336,3 +336,13 @@ fn thirty_worlds_are_listed_quickly() {
     assert_eq!(setup.names().len(), 31);
     assert!(begin.elapsed().as_secs_f32() < 2.0, "{:?}", begin.elapsed());
 }
+
+/// data16：只差大小寫的是同一個世界。
+#[test]
+fn repro_data16_the_world_in_use_cannot_be_deleted() {
+    let setup = Setup::new();
+    setup.set("level-name", "World");
+    let gone = Cell::new(false);
+    let result = delete(&setup.folder, &setup.config, "world", &|_| { gone.set(true); Ok(()) });
+    assert_eq!((setup.names().len(), result.is_err(), gone.get()), (1, true, false), "{:?}", setup.names());
+}

@@ -384,3 +384,44 @@ fn changing_the_version_can_be_undone() {
     assert!(backup::book(&folder).saved.iter().all(|saved| saved.manual), "備份還在，只是不必留在本機");
     assert!(!backup::book(&folder).saved.last().unwrap().hold);
 }
+
+/// data9、data10、data11：換版本做到一半，或換過世界之後，都要換得回去。
+fn upgraded(home: &Home) -> (Folder, PathBuf) {
+    let folder = make(home, &wish("甲", "1.21.11")).unwrap();
+    let place = files(&folder);
+    fs::create_dir_all(place.join("world")).unwrap();
+    fs::write(place.join("world/level.dat"), common::level(1)).unwrap();
+    fs::write(place.join("world/內容"), "甲世界").unwrap();
+    (folder, place)
+}
+
+#[test]
+fn repro_data9_going_back_restores_the_right_world() {
+    let (_dir, home) = home();
+    let (folder, place) = upgraded(&home);
+    upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
+    fs::create_dir_all(place.join("other")).unwrap();
+    fs::write(place.join("other/level.dat"), common::level(1)).unwrap();
+    fs::write(place.join("other/內容"), "乙世界").unwrap();
+    let text = fs::read_to_string(place.join("server.properties")).unwrap().replace("level-name=world", "level-name=other");
+    fs::write(place.join("server.properties"), text).unwrap();
+    let _ = go_back(&folder, &Cancel::default(), &|_, _| {});
+    assert_eq!(fs::read_to_string(place.join("other/內容")).unwrap(), "乙世界");
+}
+
+#[test]
+fn repro_data10_going_back_can_be_continued() {
+    let (_dir, home) = home();
+    let (folder, place) = upgraded(&home);
+    upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
+    fs::remove_file(place.join("server.jar")).unwrap();
+    go_back(&folder, &Cancel::default(), &|_, _| {}).map_err(|e| e.to_string()).unwrap();
+}
+
+#[test]
+fn repro_data11_an_interrupted_upgrade_can_be_continued() {
+    let (_dir, home) = home();
+    let (folder, place) = upgraded(&home);
+    fs::rename(place.join("server.jar"), place.join("server-1.21.11.jar")).unwrap();
+    upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).map_err(|e| e.to_string()).unwrap();
+}

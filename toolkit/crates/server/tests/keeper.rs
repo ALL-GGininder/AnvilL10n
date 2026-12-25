@@ -46,7 +46,8 @@ const LANG: &str = r#"{"commands.stop.stopping":"要關門了","multiplayer.play
     "commands.datapack.disable.failed":"%s 沒有開","commands.datapack.unknown":"不認得 %s",
     "commands.give.success.single":"給 %s 個 %s 給 %s","commands.summon.success":"叫來 %s",
     "commands.setblock.success":"放在 %s %s %s","command.context.here":"<--[這裡]",
-    "commands.difficulty.success":"難度換成 %s","commands.difficulty.failure":"本來就是 %s"}"#;
+    "commands.difficulty.success":"難度換成 %s","commands.difficulty.failure":"本來就是 %s",
+    "chat.type.admin":"[%s: %s]"}"#;
 
 /// 主控台的格式和種類有關的，用原版和 Paper 各跑一次（P6-U12 第 3 條）。
 macro_rules! both_consoles {
@@ -739,7 +740,7 @@ impl Server {
 
     /// 等到這種事件出現，傳回說明。
     fn event(&self, what: What) -> String {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(90);
         loop {
             if let Some(event) = journal::read::<Happened>(&self.folder.events()).into_iter().rfind(|event| event.what == what) {
                 return event.detail;
@@ -1445,4 +1446,188 @@ fn hours_of_output_do_not_add_up() {
     assert_eq!(server.count(What::BackupFailed), 0);
     window.ask(|id| Ask::Stop { id }).unwrap();
     server.wait();
+}
+
+impl Window {
+    /// 和 `until` 相同，但是等久一點。
+    fn wait_for(&mut self, seconds: u64, mut done: impl FnMut(&Self, &Tell) -> bool) -> Tell {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        loop {
+            let message = self.told.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("等不到");
+            match &message {
+                Tell::State(status) => self.status.push(status.clone()),
+                Tell::Lines { lines } => self.lines.extend(lines.iter().map(|line| (line.number, line.text.clone()))),
+                _ => {}
+            }
+            if done(self, &message) { return message; }
+        }
+    }
+
+    fn slow_act(&mut self, act: Act) -> Option<String> {
+        self.asked += 1;
+        let asked = self.asked;
+        self.link.send(&Ask::Player { id: asked, act }).unwrap();
+        match self.wait_for(30, |_, message| matches!(message, Tell::Answer { id, .. } if *id == asked)) {
+            Tell::Answer { error, .. } => error,
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn repro_keeper1_joining_during_a_backup_counts() {
+    let mut server = Server::new("");
+    server.world(150);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    window.command("fake join Alex").unwrap();
+    window.players(&["Alex"]);
+    assert!(window.status.last().unwrap().saving.is_some(), "太快了，沒有測到");
+    server.event(What::BackedUp);
+    window.idle();
+    assert!(backup::book(&server.folder).dirty, "之後不會再自動備份");
+}
+
+#[test]
+fn repro_keeper2_stopping_from_the_game_is_not_a_crash() {
+    let mut server = Server::new("");
+    server.configure(|config| config.restart = true);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake log [Alex: 要關門了]").unwrap();
+    crash(&window);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!((server.count(What::Started), server.count(What::Crashed)), (1, 0), "{:?}", server.events());
+}
+
+#[test]
+fn repro_keeper3_a_crash_while_copying_to_the_cloud_restarts_at_once() {
+    let mut server = Server::new("");
+    server.world(150);
+    let cloud = server.dir.path().join("雲端");
+    fs::create_dir_all(&cloud).unwrap();
+    server.configure(|config| {
+        config.restart = true;
+        config.backup.to = anvilkit_server::folder::Place::CloudFolder;
+        config.backup.cloud_folder = Some(cloud.clone());
+    });
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    server.event(What::BackedUp);
+    let begin = Instant::now();
+    crash(&window);
+    window.wait_for(60, |_, message| matches!(message, Tell::State(status) if status.state == State::Waiting));
+    let took = begin.elapsed();
+    assert!(took < Duration::from_millis(700), "{took:?} 之後才發現當掉");
+}
+
+#[test]
+fn repro_keeper5_a_late_reply_is_not_for_the_next_order() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(500));
+    window.command("fake pause 11000").unwrap();
+    assert!(window.slow_act(Act::Allow { name: name("Alex") }).is_some());
+    let second = window.slow_act(Act::Allow { name: name("Nobody") });
+    assert!(second.is_some(), "沒有這個人，卻回報成功");
+}
+
+#[test]
+fn repro_keeper6_save_on_is_not_piled_up() {
+    let mut server = Server::new("");
+    server.world(1);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake mute").unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.wait_for(40, |window, _| window.status.last().is_some_and(|status| status.autosave_off));
+    std::thread::sleep(Duration::from_secs(15));
+    window.command("fake speak").unwrap();
+    window.wait_for(20, |window, _| window.status.last().is_some_and(|status| !status.autosave_off));
+    std::thread::sleep(Duration::from_secs(8));
+    window.drain();
+    let count = window.lines.iter().filter(|(_, line)| line.contains("可以存了")).count();
+    assert!(count <= 2, "送了 {count} 次");
+}
+
+#[test]
+fn repro_keeper7_killing_is_not_offered_right_after_stop() {
+    let mut server = Server::new("");
+    server.world(1);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake mute").unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    window.wait_for(5, |window, _| window.status.last().is_some_and(|status| status.stuck));
+    window.command("fake speak").unwrap();
+    window.command("fake deaf").unwrap();
+    window.wait_for(30, |window, _| window.status.last().is_some_and(|status| status.saving.is_none()));
+    assert!(!window.status.last().unwrap().stuck, "剛送出 stop 就能強制結束");
+}
+
+#[test]
+fn repro_input1_players_in_a_team_are_seen() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake log 歡迎 [紅] Alex 光臨").unwrap();
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert!(backup::book(&server.folder).dirty, "不會自動備份");
+}
+
+#[test]
+fn repro_input2a_a_later_ban_is_not_lifted() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    act(&mut window, Act::Ban { name: name("Soon"), reason: String::new(), until: Some(journal::now() + 5) }).unwrap();
+    window.command("pardon Soon").unwrap();
+    std::thread::sleep(Duration::from_millis(1_500));
+    window.command("ban Soon").unwrap();
+    std::thread::sleep(Duration::from_secs(7));
+    assert_eq!(names(&server.lists().banned), ["Soon"], "永久封鎖被解除了");
+}
+
+#[test]
+fn repro_input2b_an_ended_ban_is_forgotten() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    act(&mut window, Act::Ban { name: name("Soon"), reason: String::new(), until: Some(journal::now() + 3) }).unwrap();
+    window.command("pardon Soon").unwrap();
+    std::thread::sleep(Duration::from_secs(6));
+    let failed = server.history().iter().filter(|done| done.act == Kind::Pardon && !done.problem.is_empty()).count();
+    assert_eq!(failed, 0, "記了失敗，而且每 30 秒再記一次");
+}
+
+#[test]
+fn repro_input4_chat_does_not_answer_for_the_server() {
+    let mut server = Server::new("");
+    server.world(1);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(500));
+    window.command("fake mute").unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    window.command("fake log <Alex> 哈<--[這裡]").unwrap();
+    std::thread::sleep(Duration::from_secs(2));
+    window.command("fake log <Alex> 哈<--[這裡]").unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(server.count(What::BackupFailed), 0, "{:?}", server.event(What::BackupFailed));
 }

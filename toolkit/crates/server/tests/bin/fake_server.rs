@@ -192,6 +192,7 @@ fn main() {
             }
             ["list"] => fake.say("commands.list.players", &["1", "20", &online]),
             ["fake", "online", names] => online = names.into(),
+            ["fake", "pause", ms] => sleep(Duration::from_millis(ms.parse().unwrap_or(0))),
             ["fake", "mute"] => mute = true,
             ["fake", "speak"] => mute = false,
             ["fake", "broken"] => broken = true,

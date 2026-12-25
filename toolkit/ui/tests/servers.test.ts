@@ -988,3 +988,84 @@ test("模組不相容：說得出是哪一個", async () => {
   expect(shown()).toContain("模組或外掛不相容");
   expect(shown()).toContain("requires any version of b");
 });
+
+const kept = async (tab: string) => {
+  const { card } = add("a");
+  card.condition = "kept";
+  card.status = { ...RUNNING };
+  await open();
+  await enter("a");
+  await status({});
+  if (tab) await press(tab);
+  return card;
+};
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms)).then(settle);
+
+test("repro ui1：備份失敗就不加入資料包", async () => {
+  await kept("資料包與資源包");
+  world.answers.pick_path = () => "D:\\新的.zip";
+  await press("加入 zip");
+  await press("加入");
+  const asked = called("server_ask").find(({ args }) => args.ask.do === "backup")!;
+  await told({ told: { is: "answer", id: asked.args.ask.id, error: null } } as unknown as ServerHeard);
+  await status({ saving: 10 });
+  await wait(400);
+  world.servers.get("a")!.events.unshift({ time: 9_999_999_999, what: "backup_failed", detail: "放備份的磁碟空間不夠" } as ServerEvent);
+  await status({});
+  await wait(400);
+  expect(called("server_ask").some(({ args }) => args.ask.do === "backup")).toBe(true);
+  expect(called("server_pack_add")).toHaveLength(0);
+});
+
+test("repro ui2：按「用這張地圖開伺服器」之前，沒存的設定要先問", async () => {
+  add("a");
+  await open();
+  enableHosting(() => {});
+  await enter("a");
+  await press("設定");
+  const field = [...document.querySelectorAll<HTMLInputElement>("input")].find((input) => input.value === "20")!;
+  field.value = "33";
+  field.dispatchEvent(new Event("input"));
+  await settle();
+  hostMap("D:\\地圖.zip");
+  await settle();
+  expect(document.querySelector("dialog") !== null || [...document.querySelectorAll<HTMLInputElement>("input")].some((input) => input.value === "33"), "修改不見了，也沒有問").toBe(true);
+});
+
+test("repro ui3：在資料包頁啟動，完成後按鈕要能按", async () => {
+  add("a");
+  await open();
+  await enter("a");
+  await press("資料包與資源包");
+  await press("啟動");
+  await status({ state: "starting" });
+  await status({ state: "running" });
+  await settle();
+  expect(called("server_ask").some(({ args }) => args.ask.do === "packs"), "沒有問啟用了哪些").toBe(true);
+});
+
+test("repro ui4：總覽要有自動存檔和雲端的警告", async () => {
+  await kept("");
+  await status({ autosave_off: true, not_in_cloud: 2 });
+  const page = [...document.querySelectorAll<HTMLElement>("[role=tabpanel], .kit-page")].filter((node) => !node.closest("[hidden]")).map((node) => node.textContent).join();
+  expect(page + shown()).toContain("自動存檔");
+});
+
+test("repro ui5：取消選同步資料夾之後，選單要回到本機", async () => {
+  add("a");
+  await open();
+  await enter("a");
+  await press("備份");
+  world.answers.pick_path = () => null;
+  await press("本機");
+  [...document.querySelectorAll<HTMLElement>("[role=option]")].find((node) => node.textContent?.startsWith("雲端硬碟"))!.click();
+  await settle();
+  expect(world.plan.to).toBe("local");
+  expect(button("雲端硬碟（同步資料夾）"), "選單顯示雲端，實際是本機").toBeUndefined();
+});
+
+test("repro ui6：世界比支援的都新時不能建立", async () => {
+  await hosting("99.1");
+  expect(shown()).not.toContain("會升級到");
+  expect(button("建立")!.disabled).toBe(true);
+});

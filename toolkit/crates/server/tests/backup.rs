@@ -346,3 +346,80 @@ fn the_default_place_is_really_local() {
     assert_eq!(place(None), profile.join("AnvilKit 備份"));
     assert!(is_synced(Path::new(r"G:\我的雲端硬碟\備份")) && !is_synced(Path::new(r"D:\OneDriveBackup\x")));
 }
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap().flatten() {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() { copy_tree(&entry.path(), &target) } else { _ = fs::copy(entry.path(), target).unwrap() }
+    }
+}
+
+/// data1：改回本機之後，雲端的不刪。
+#[test]
+fn repro_data1_cloud_copies_stay_after_going_local() {
+    let mut setup = Setup::new();
+    setup.cloudy();
+    setup.config.backup.keep = 2;
+    for _ in 0..2 { setup.save(false); setup.settle(); }
+    assert_eq!(setup.count().1, 2);
+    setup.config.backup.to = Place::Local;
+    for _ in 0..3 { setup.save(false); setup.settle(); }
+    assert_eq!(setup.count().1, 2, "雲端的被刪了");
+}
+
+/// data2：讀不懂的紀錄不能被空的蓋掉。
+#[test]
+fn repro_data2_unreadable_records_are_not_replaced() {
+    let setup = Setup::new();
+    setup.save(true);
+    let file = setup.folder.path().join("backups.json");
+    let text = fs::read_to_string(&file).unwrap().replace("vanilla", "forge");
+    fs::write(&file, &text).unwrap();
+    let _ = change(&setup.folder, |book| book.dirty = true);
+    let kept = fs::read_dir(setup.folder.path()).unwrap().flatten().any(|e| fs::read_to_string(e.path()).is_ok_and(|now| now == text));
+    assert!(kept, "原來的紀錄不見了：{}", fs::read_to_string(&file).unwrap());
+}
+
+/// data4：時鐘調過之後，剛做好的不能馬上刪掉。
+#[test]
+fn repro_data4_the_new_one_survives_a_clock_change() {
+    let mut setup = Setup::new();
+    setup.config.backup.keep = 2;
+    for _ in 0..2 { setup.save(false); }
+    change(&setup.folder, |book| book.saved.iter_mut().for_each(|saved| saved.time += 86_400)).unwrap();
+    let new = setup.save(false);
+    prune(&setup.folder, &setup.config.backup).unwrap();
+    assert!(new.local.unwrap().is_file(), "最新的一份被刪了");
+}
+
+/// data5：兩個伺服器用同一個自選的資料夾。
+#[test]
+fn repro_data5_two_servers_share_a_folder() {
+    let (mut one, mut two) = (Setup::new(), Setup::new());
+    let place = one.dir.path().join("一起用");
+    for (first, setup) in [(7u64, &mut one), (9, &mut two)] {
+        setup.config.backup.folder = Some(place.clone());
+        let mut seed = first;
+        let bytes: Vec<u8> = (0..4 << 20).flat_map(|_| { seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1); seed.to_le_bytes() }).collect();
+        fs::write(setup.files().join("world/region/r.1.0.mca"), bytes).unwrap();
+    }
+    let go = |setup: &Setup| save(&setup.folder, &setup.config, "world", false, false, &setup.fallback(), &Cancel::default(), NOTHING).map(|saved| saved.file);
+    let (a, b) = std::thread::scope(|s| { let a = s.spawn(|| go(&one)); let b = s.spawn(|| go(&two)); (a.join().unwrap(), b.join().unwrap()) });
+    println!("{a:?} {b:?} {:?}", fs::read_dir(&place).unwrap().flatten().map(|e| (e.file_name(), e.metadata().unwrap().len())).collect::<Vec<_>>());
+    assert!(a.is_ok() && b.is_ok(), "{a:?} {b:?}");
+}
+
+/// data6：還原在兩次改名之間斷電。
+#[test]
+fn repro_data6_power_loss_during_a_restore_keeps_a_world() {
+    let setup = Setup::new();
+    let zip = setup.save(true).local.unwrap();
+    let image = setup.dir.path().join("斷電");
+    setup.restore(&zip, &|stage| { if stage == Stage::MovedAway(0) { copy_tree(&setup.files(), &image) } Ok(()) }).unwrap();
+    fs::remove_dir_all(setup.files()).unwrap();
+    fs::rename(&image, setup.files()).unwrap();
+    sweep(&setup.folder, &setup.config, &setup.fallback());
+    let left: Vec<_> = fs::read_dir(setup.files()).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert!(setup.files().join("world/level.dat").is_file(), "下次啟動會產生全新的世界，只剩 {left:?}");
+}
