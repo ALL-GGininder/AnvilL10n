@@ -117,12 +117,15 @@ pub fn run() -> Result<(), String> {
                 .data_directory(webview)
                 .additional_browser_args(BROWSER_ARGS)
                 .build();
-            if let Err(error) = window {
-                // 從這裡回傳錯誤時 Tauri 會直接當掉，所以自己說明、自己結束。
-                alert(&format!(
-                    "視窗開不起來：{error}\n\n請重新開啟；一直失敗時，請重新安裝 Microsoft Edge WebView2 Runtime。"
-                ));
-                std::process::exit(1);
+            match window {
+                Ok(window) => closing::forward(&window),
+                Err(error) => {
+                    // 從這裡回傳錯誤時 Tauri 會直接當掉，所以自己說明、自己結束。
+                    alert(&format!(
+                        "視窗開不起來：{error}\n\n請重新開啟；一直失敗時，請重新安裝 Microsoft Edge WebView2 Runtime。"
+                    ));
+                    std::process::exit(1);
+                }
             }
             Ok(())
         })
