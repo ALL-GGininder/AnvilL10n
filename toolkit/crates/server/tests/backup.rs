@@ -767,3 +767,27 @@ fn the_cloud_folder_cannot_be_the_local_one() {
     (setup.config.backup.folder, setup.config.backup.cloud_folder) = (Some(place.clone()), Some(place));
     assert!(overlaps(&setup));
 }
+
+/// 核對雲端的那一份要讀完整個檔案，這時也能取消，而且不留下半成品。
+#[test]
+fn checking_the_cloud_copy_can_be_cancelled() {
+    let mut setup = Setup::new();
+    let cloud = setup.cloudy();
+    fs::write(setup.files().join("world/big.dat"), vec![7u8; 80 << 20]).unwrap();
+    let saved = setup.save(false);
+    let place = cloud.join("a");
+    let part = place.join(format!("{}.part", saved.file));
+    let cancel = Cancel::default();
+    let left = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            // 複製完、開始核對了才取消。
+            while fs::metadata(&part).map_or(0, |part| part.len()) < saved.size {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            cancel.now();
+        });
+        send(&setup.folder, &setup.config.backup, &cancel).0
+    });
+    assert_eq!((left, fs::read_dir(&place).unwrap().count()), (1, 0));
+}

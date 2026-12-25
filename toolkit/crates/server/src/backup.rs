@@ -22,7 +22,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::check::free;
 use crate::console::Core;
-use crate::fetch::{Cancel, Sum, matches};
+use crate::fetch::Cancel;
 use crate::folder::{BackupPlan, Config, Folder, Place, part, read_json, write_json};
 use crate::journal::now;
 use crate::keeper::{What, note, world as in_use};
@@ -610,8 +610,8 @@ pub fn send(folder: &Folder, plan: &BackupPlan, cancel: &Cancel) -> (usize, Opti
 }
 
 fn copy(from: &Path, to: &Path, saved: &Saved, cancel: &Cancel) -> io::Result<PathBuf> {
-    let sum = Sum::Sha256(saved.sha256.clone());
-    if matches(to, &sum).unwrap_or(false) {
+    let same = |path: &Path| Ok::<_, io::Error>(sha256(path, cancel)? == saved.sha256);
+    if same(to).unwrap_or(false) {
         return Ok(to.into());
     }
     if let Some(parent) = to.parent() {
@@ -635,15 +635,14 @@ fn copy(from: &Path, to: &Path, saved: &Saved, cancel: &Cancel) -> io::Result<Pa
         }
     }
     out.sync_all()?;
+    // 核對完才關：開著的時候別人不能刪，重開伺服器時清理半成品才不會刪到它。
+    if !same(&unfinished.0)? {
+        return Err(invalid("放進同步資料夾之後內容不同"));
+    }
     drop(out);
     // 同步軟體可能正占著檔案，試幾次。
-    retry(|| {
-        if !matches(&unfinished.0, &sum)? {
-            return Err(invalid("放進同步資料夾之後內容不同"));
-        }
-        fs::rename(&unfinished.0, to)
-    })?;
-    if !matches(to, &sum)? {
+    retry(|| fs::rename(&unfinished.0, to))?;
+    if !same(to)? {
         return Err(invalid("放進同步資料夾之後內容不同"));
     }
     Ok(to.into())
