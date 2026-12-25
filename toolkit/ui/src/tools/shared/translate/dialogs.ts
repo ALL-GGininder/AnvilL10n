@@ -31,10 +31,10 @@ export function createDesk(kind: Kind, panel: HTMLElement, showJob: (label: stri
   function tell(title: string, body: kit.Child[], calm: boolean): void {
     const box: HTMLDialogElement = kit.dialog({ title, body, calm, actions: [kit.button("關閉", () => box.close())] });
   }
-  /** 說明一件事，只有「關閉」。 */
-  const notice = (title: string, ...body: kit.Child[]): void => tell(title, body, false);
+  /** 說明一件事，只有「關閉」。常常是等了一陣子才有的結果，使用者可能已經在做別的，所以都要經過 `later`。 */
+  const notice = (title: string, ...body: kit.Child[]): void => later(title, () => tell(title, body, true));
 
-  const failed = (title: string, error: unknown): void => later(title, () => tell(title, [kit.message("error", reason(error))], true));
+  const failed = (title: string, error: unknown): void => notice(title, kit.message("error", reason(error)));
 
   /** 只能用在目前這張地圖的彈窗，和裡面還沒存檔的譯文。 */
   const bound = new Map<HTMLDialogElement, () => Unsaved | null>();
@@ -332,7 +332,7 @@ export function createDesk(kind: Kind, panel: HTMLElement, showJob: (label: stri
   }
 
   return {
-    kind, words, call, later, tell, notice, failed, boundDialog, closeDialogs, dialogsUnsaved, movedDialog, ask, runningJob, runJob,
+    kind, words, call, later, notice, failed, boundDialog, closeDialogs, dialogsUnsaved, movedDialog, ask, runningJob, runJob,
     conflictDialog, rejectedDialog, snapshotsDialog, exportTable, importTable,
   };
 }

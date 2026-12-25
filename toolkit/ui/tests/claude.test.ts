@@ -3,6 +3,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { AgentCheck, AgentRefusal, AgentState } from "../src/api";
 import { type ClaudeControl, claudeRow } from "../src/tools/shared/translate/claude";
+import { createDesk } from "../src/tools/shared/translate/dialogs";
 import shared from "./agent.json";
 
 /** 只記下寫了什麼的終端機；真的 xterm 要有畫布，在 tests-pixel 測。 */
@@ -61,7 +62,7 @@ afterEach(() => {
 const wait = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 const changed = vi.fn();
 const show = async (stage: Parameters<ClaudeControl["setStage"]>[0] = "names") => {
-  row = claudeRow({ kind: "map", workspace: "first", onChange: changed });
+  row = claudeRow({ kind: "map", workspace: "first", onChange: changed, say: createDesk("map", document.body, () => {}).notice });
   document.body.append(row);
   row.setStage(stage);
   await wait(5);
@@ -99,6 +100,36 @@ test("第一次先說明文字送到哪裡：記下來才開始，記不下來�
   await wait();
   expect(box()).toBeUndefined();
   expect(called("agent_start").at(-1)!.args).toEqual({ kind: "map", task: "names", model: null, allowApiKey: false });
+});
+
+test("翻譯時每交回一批，「停止」都是同一顆按鈕，焦點不會不見", async () => {
+  state = running;
+  await show();
+  const halt = button("停止");
+  halt.focus();
+  state = { ...running, active: { ...running.active!, accepted: running.active!.accepted + 40 } };
+  await wait(1100);
+  expect(row!.textContent).toContain(`已交回 ${running.active!.accepted + 40} 筆`);
+  expect([button("停止"), document.activeElement]).toEqual([halt, halt]);
+  halt.click();
+  await wait();
+  expect(called("agent_stop")).toHaveLength(1);
+});
+
+test("停下來的說明不打斷正在打的字，改完這一筆才顯示", async () => {
+  await show();
+  const area = document.createElement("textarea");
+  const editor = document.createElement("div");
+  editor.className = "kit-tr";
+  editor.append(area);
+  document.body.append(editor);
+  area.focus();
+  state = report(++serial, { kind: "no_progress" });
+  await wait(2500);
+  expect([box(), document.activeElement]).toEqual([undefined, area]);
+  editor.remove();
+  await wait(2500);
+  expect(box()!.textContent).toContain("沒有翻成");
 });
 
 test("另外收費時要先同意；取消就不開始", async () => {

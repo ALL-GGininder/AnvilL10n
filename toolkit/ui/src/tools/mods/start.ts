@@ -61,7 +61,8 @@ export const choosePage = (desk: Desk, workspaces: Workspace[], onOpen: () => vo
   const inspect = async (paths: string[]) => {
     try {
       const found = await runJob("看看模組", () => call("inspect_mods", { paths }));
-      if (!isLeft()) importDialog(desk, paths, found, (version, pack) => void bring(paths, version, pack));
+      // 等的時候可能已經打開別的專案，或切到地圖分頁去打字。
+      desk.later("讀取模組", () => { if (!isLeft()) importDialog(desk, paths, found, (version, pack) => void bring(paths, version, pack)); });
     } catch (error) {
       failed("不能讀取這些模組", error);
     }
@@ -93,7 +94,7 @@ function importDialog(desk: Desk, paths: string[], found: Inspected, onImport: (
   const pack = communityPack();
   const ok = kit.button("讀取", () => { box.close(); onImport(version, pack.path()); }, { tone: "primary", disabled: version === "" });
   const box: HTMLDialogElement = desk.boundDialog({
-    title: "讀取模組",
+    title: "讀取模組", calm: true,
     body: [
       kit.text(paths.length === 1 ? paths[0] : `${paths.length} 個模組檔案`, "soft", { wrap: true }),
       kit.message("info", `${found.mods} 個模組，缺 ${found.missing} 筆繁體中文。讀取之後再選要翻哪幾個。`),

@@ -389,7 +389,7 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
     if (rest) notice(`還有${words.names}沒確認`, kit.message("warning", `確認了 ${confirmed} 個。${rest}`));
     else kit.toast(`${words.names}已確認`, "Agent 可以繼續翻其他文字了。");
   });
-  const claude = claudeRow({ kind: desk.kind, workspace: map.name, onChange: onAccepted });
+  const claude = claudeRow({ kind: desk.kind, workspace: map.name, onChange: onAccepted, say: notice });
   const drawProgress = (now: Progress) => {
     const { stage, counts, person, names } = now;
     claude.setStage(stage);

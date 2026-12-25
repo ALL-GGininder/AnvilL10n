@@ -38,6 +38,8 @@ export interface ClaudeOptions {
   workspace: string;
   /** 交回了譯文或停下來了，畫面可以馬上更新。 */
   onChange(): void;
+  /** 說明一件事；使用者正在打字時要等他改完才顯示。 */
+  say(title: string, ...body: kit.Child[]): void;
 }
 
 /** 看過的結果；換了畫面再回來時，不必再說一次。 */
@@ -46,14 +48,9 @@ const told: Record<Kind, number> = { map: 0, mods: 0 };
 const isRefusal = (error: unknown): error is AgentRefusal => typeof error === "object" && error !== null && "kind" in error;
 const said = (error: unknown): string => (isRefusal(error) && error.kind === "other" ? error.message : String(error));
 
-function say(title: string, ...body: kit.Child[]): void {
-  // 不是使用者剛按出來的，正在打的字和 Enter 不能進到彈窗裡。
-  const box: HTMLDialogElement = kit.dialog({ title, body, calm: true, actions: [kit.button("關閉", () => box.close())] });
-}
-
 export function claudeRow(options: ClaudeOptions): ClaudeControl {
   const node = kit.el("div", { className: "claude-row" }) as HTMLDivElement;
-  const { kind } = options;
+  const { kind, say } = options;
   const words = WORDS[kind];
   let stage: Stage | undefined;
   let check: AgentCheck | null = null;
@@ -240,6 +237,9 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
 
   // ---------- 畫面 ----------
 
+  // 翻譯時每交回一批就更新一次。按鈕要一直是同一顆，剛好按著或焦點在上面時才不會不見。
+  const halt = kit.button("停止", () => stop());
+  const running = kit.row(kit.el("div"), kit.spacer(), halt);
   let drawn = "";
   const draw = () => {
     const active = now?.active?.kind === kind ? now.active : null;
@@ -252,9 +252,10 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
     if (node.hidden) return;
     if (active) {
       const what = `Claude 正在翻${words[active.task]}，已交回 ${active.accepted} 筆`;
-      node.replaceChildren(kit.row(
-        kit.message("info", active.retrying ? `${what}。服務忙碌，正在等待重試…` : `${what}。`), kit.spacer(),
-        kit.button(stopping ? "停止中…" : "停止", stop, { disabled: stopping })));
+      running.firstElementChild!.replaceWith(kit.message("info", active.retrying ? `${what}。服務忙碌，正在等待重試…` : `${what}。`));
+      kit.setText(halt.querySelector<HTMLElement>(".t")!, stopping ? "停止中…" : "停止");
+      halt.disabled = stopping;
+      if (running.parentElement !== node) node.replaceChildren(running);
       return;
     }
     if (!check!.claude) {
