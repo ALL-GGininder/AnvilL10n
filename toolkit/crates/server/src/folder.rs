@@ -90,6 +90,9 @@ pub struct Previous {
     /// 強制做的那一份備份；還沒有世界時是 `None`。
     #[serde(default)]
     pub backup: Option<String>,
+    /// 換之前是哪一種伺服器；沒有換種類時是 `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core: Option<Core>,
 }
 
 /// `server.json`。`None` 是使用預設值。

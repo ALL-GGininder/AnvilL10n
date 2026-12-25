@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime};
 use anvilkit_component::Home;
 use anvilkit_server::backup::{self, BACKUPS_ENV};
 use anvilkit_server::check::{Problem, check};
+use anvilkit_server::console::Core;
 use anvilkit_server::create::{CreateError, Step, Wish, accept_eula, adopt, create};
 use anvilkit_server::fetch::Cancel;
 use anvilkit_server::folder::{BackupPlan, Config, Folder, Servers};
@@ -101,7 +102,7 @@ fn home() -> (tempfile::TempDir, Home) {
 }
 
 fn wish(name: &str, version: &str) -> Wish {
-    Wish { name: name.into(), version: version.into(), memory_mb: 2_048, files: None, backup: BackupPlan::default() }
+    Wish { core: Core::Vanilla, name: name.into(), version: version.into(), memory_mb: 2_048, files: None, backup: BackupPlan::default() }
 }
 
 fn make(home: &Home, wish: &Wish) -> Result<Folder, CreateError> {
@@ -203,7 +204,7 @@ fn failures_leave_nothing_behind() {
         let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
         let (cancel, wish) = (Cancel::default(), wish("a", "1.21.11"));
         let stop = |step| {
-            if at == match step { Step::List => 0, Step::Jar { .. } | Step::Java { .. } => 1, Step::Settings => 2 } {
+            if at == match step { Step::List => 0, Step::Jar { .. } | Step::Java { .. } | Step::Core => 1, Step::Settings => 2 } {
                 cancel.now();
             }
         };

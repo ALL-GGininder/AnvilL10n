@@ -21,7 +21,7 @@ use crate::backup::{self, Saved};
 use crate::console::{Core, Level, parse, plain};
 use crate::deaths::{self, Death, Place, Sentences};
 use crate::fetch::Cancel;
-use crate::folder::{Config, Folder, SERVER_JAR, Servers, write_file, write_json};
+use crate::folder::{Config, Folder, Servers, write_file, write_json};
 use crate::journal::{self, now};
 use crate::message::{Ask, PROTOCOL, Shown, State, Status, Tell, encode};
 use crate::phrases::Phrases;
@@ -32,7 +32,7 @@ use crate::process::{Identity, detach};
 use crate::properties::Properties;
 use crate::tray::{Choice, Tray};
 use crate::trouble::{self, Trouble};
-use crate::{deliver, jar, java, lang, packs, schedule, settings, upgrade, worlds};
+use crate::{cores, deliver, jar, java, lang, packs, schedule, settings, upgrade, worlds};
 
 /// 主控台留多少；更早的看伺服器自己的 `logs/`。
 const LINES: usize = 2_000;
@@ -79,6 +79,9 @@ pub struct Happened {
     /// 啟動失敗的原因。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<Trouble>,
+    /// 模組不相容時，Fabric 說的是哪幾個。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,12 +110,12 @@ pub enum What {
 }
 
 pub fn note(folder: &Folder, what: What, detail: &str) {
-    write(folder, what, detail, None);
+    write(folder, what, detail, None, vec![]);
 }
 
-fn write(folder: &Folder, what: What, detail: &str, trouble: Option<Trouble>) {
+fn write(folder: &Folder, what: What, detail: &str, trouble: Option<Trouble>, mods: Vec<String>) {
     // 寫不進去時（例如磁碟滿了）伺服器照樣要能執行。
-    let _ = journal::append(&folder.events(), &Happened { time: now(), what, detail: detail.into(), trouble });
+    let _ = journal::append(&folder.events(), &Happened { time: now(), what, detail: detail.into(), trouble, mods });
 }
 
 /// 使用者有沒有同意 EULA。只看，不寫。
@@ -342,7 +345,8 @@ fn launch(
         .arg(format!("-Xmx{}M", config.memory_mb))
         // Windows 預設用系統的編碼，中文會變成亂碼。
         .args(["-Dfile.encoding=UTF-8", "-Dstdin.encoding=UTF-8", "-Dstdout.encoding=UTF-8"])
-        .args(["-Dstderr.encoding=UTF-8", "-jar", config.jar.as_deref().unwrap_or(SERVER_JAR), "--nogui"])
+        .arg("-Dstderr.encoding=UTF-8")
+        .args(cores::arguments(folder, config).map_err(|e| format!("不能啟動：{e}。請到「設定」重新安裝。"))?)
         .current_dir(&files)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -811,8 +815,8 @@ impl Keeper {
             What::Crashed => {}
             // 重開的途中啟動失敗：再試也不會好的就停下來，還可能弄壞世界。
             What::Failed if self.tries > 0 => {
-                use Trouble::{Eula, Java, Port, WorldBroken, WorldNewer};
-                if matches!(trouble, Some(Eula | Java | Port | WorldBroken | WorldNewer)) {
+                use Trouble::{Eula, Java, Mods, Port, WorldBroken, WorldNewer};
+                if matches!(trouble, Some(Eula | Java | Mods | Port | WorldBroken | WorldNewer)) {
                     note(&self.folder, What::GaveUp, "這種問題再試也不會好");
                     return None;
                 }
@@ -858,15 +862,21 @@ impl Keeper {
             State::Starting => What::Failed,
             _ => What::Crashed,
         };
-        let mut trouble = None;
+        let (mut trouble, mut mods) = (None, vec![]);
         if matches!(what, What::Failed | What::Crashed) {
             let last: Vec<&str> = self.lines.iter().rev().take(LAST).map(|line| line.text.as_str()).collect();
             let last: Vec<&str> = last.into_iter().rev().collect();
             // 看不出原因時，畫面會附上這幾行。
             let _ = write_file(&self.folder.last_lines(), players::hide_addresses(&last.join("\n")).as_bytes());
-            trouble = (what == What::Failed).then(|| trouble::find(last));
+            if what == What::Failed {
+                let found = trouble::find(last.iter().copied());
+                if found == Trouble::Mods {
+                    mods = trouble::blamed(last);
+                }
+                trouble = Some(found);
+            }
         }
-        write(&self.folder, what, if what == What::Stopped { self.reason } else { &code }, trouble);
+        write(&self.folder, what, if what == What::Stopped { self.reason } else { &code }, trouble, mods);
         let _ = fs::remove_file(self.folder.run_file());
         // 還在等回覆的要求不會有結果了。
         let left = self.waiting.take().map(|(order, _)| order).into_iter().chain(std::mem::take(&mut self.orders));
@@ -1204,7 +1214,7 @@ impl Keeper {
         }
         if self.state == State::Waiting {
             self.again = None;
-            write(&self.folder, What::Stopped, "不要重開", None);
+            note(&self.folder, What::Stopped, "不要重開");
             return Ok(());
         }
         // 先取消備份、恢復自動存檔，再關閉。

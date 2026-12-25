@@ -173,6 +173,7 @@ pub fn server_choices() -> Reply<Choices> {
 
 #[derive(Deserialize)]
 pub struct NewServer {
+    core: Core,
     name: String,
     version: String,
     memory_mb: u32,
@@ -206,8 +207,8 @@ pub async fn server_create(app: AppHandle, wish: NewServer, progress: Channel<St
     let cancel = app.state::<Desk>().begin()?;
     let worker = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let NewServer { name, version, memory_mb, folder, backup } = wish;
-        let wish = Wish { name, version, memory_mb, files: folder, backup };
+        let NewServer { core, name, version, memory_mb, folder, backup } = wish;
+        let wish = Wish { core, name, version, memory_mb, files: folder, backup };
         create::create(&worker.state::<Home>(), &wish, &cancel, &|step| _ = progress.send(step))
     })
     .await;

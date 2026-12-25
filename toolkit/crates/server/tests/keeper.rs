@@ -551,6 +551,7 @@ fn failures_have_a_reason() {
         ("Error_occurred;_Could_not_reserve_enough_space_for_object_heap", Trouble::Memory),
         ("Exception_reading_world/level.dat", Trouble::WorldBroken),
         ("already_locked_(possibly_by_other_Minecraft_instance?)", Trouble::WorldUsed),
+        ("Incompatible_mods_found!", Trouble::Mods),
         ("它壞掉了", Trouble::Unknown),
     ] {
         let mut server = Server::new(&format!("fail:{text}"));
@@ -1141,7 +1142,7 @@ fn only_real_crashes_restart() {
 fn hopeless_failures_are_not_repeated() {
     for (text, again) in [
         ("java.lang.UnsupportedClassVersionError", false), ("FAILED_TO_BIND_TO_PORT", false), ("Exception_reading_level.dat", false),
-        ("You_need_to_agree_to_the_EULA", false), ("java.lang.OutOfMemoryError", true), ("不知道", true),
+        ("You_need_to_agree_to_the_EULA", false), ("Incompatible_mods_found!", false), ("java.lang.OutOfMemoryError", true), ("不知道", true),
     ] {
         let mut server = Server::new("");
         server.configure(|config| config.restart = true);

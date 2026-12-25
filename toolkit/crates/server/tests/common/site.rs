@@ -10,6 +10,7 @@ use std::thread;
 pub struct Site {
     pub url: String,
     pub files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    #[allow(dead_code)]
     pub asked: Arc<Mutex<Vec<String>>>,
 }
 

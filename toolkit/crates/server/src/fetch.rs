@@ -21,6 +21,7 @@ pub enum Sum {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {
     pub url: String,
+    /// 最多多少位元組；官方有寫大小時就是那個數字。
     pub size: u64,
     pub sum: Sum,
 }
@@ -175,7 +176,7 @@ pub fn fetch(remote: &Remote, to: &Path, cancel: &Cancel, progress: &dyn Fn(u64)
         return Err(FetchError::Disk(e));
     }
     cancel.check()?;
-    let size = done.map_err(|e| {
+    done.map_err(|e| {
         let reason = if e.kind() == io::ErrorKind::NotFound { "網站上沒有這個檔案".into() } else { e.to_string() };
         FetchError::Network { what: what(), reason }
     })?;
@@ -183,9 +184,6 @@ pub fn fetch(remote: &Remote, to: &Path, cancel: &Cancel, progress: &dyn Fn(u64)
     let file = out.into_inner().map_err(|e| FetchError::Disk(e.into_error()))?;
     file.sync_all().map_err(FetchError::Disk)?;
     drop(file);
-    if size < remote.size {
-        return Err(FetchError::Network { what: what(), reason: "連線中途斷掉".into() });
-    }
     if !hasher.matches(&remote.sum) {
         return Err(FetchError::Mismatch { what: what() });
     }

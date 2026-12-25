@@ -15,12 +15,13 @@ use anvilkit_component::{CREATE_NO_WINDOW, Home};
 use serde::Serialize;
 
 use crate::check::{free, port_used};
+use crate::console::Core;
 use crate::fetch::{Cancel, FetchError, fetch, matches};
 use crate::folder::{BackupPlan, Config, Folder, Servers, write_file};
 use crate::journal::now;
 use crate::mojang::Versions;
 use crate::properties::Properties;
-use crate::{check, jar, java, lang};
+use crate::{check, cores, jar, java, lang};
 
 /// 官方程式產生設定檔通常只要幾秒；第一次要先把函式庫解開。
 const SETTINGS: Duration = Duration::from_secs(180);
@@ -30,6 +31,7 @@ const ROOM: u64 = 1 << 30;
 /// 使用者填的內容。
 #[derive(Debug, Clone)]
 pub struct Wish {
+    pub core: Core,
     pub name: String,
     pub version: String,
     pub memory_mb: u32,
@@ -45,6 +47,8 @@ pub enum Step {
     List,
     Jar { done: u64, total: u64 },
     Java { done: u64, total: u64 },
+    /// 下載 Fabric 的檔案。
+    Core,
     Settings,
 }
 
@@ -152,6 +156,10 @@ pub fn create(
     let jar = files.join("server.jar");
     let total = server.jar.size;
     fetch(&server.jar, &jar, cancel, &|done| progress(Step::Jar { done, total }))?;
+    if wish.core == Core::Fabric {
+        progress(Step::Core);
+        cores::install_fabric(&making, &wish.version, cancel)?;
+    }
     let java = match java::find(home, &server.java, None) {
         Some(java) => java,
         None => java::install(home, &server.java, cancel, &|done, total| progress(Step::Java { done, total }))?,
@@ -168,6 +176,7 @@ pub fn create(
     write_file(&path, &properties.to_bytes()).map_err(failed("寫不進檔案"))?;
 
     let mut config = Config::new(name, &wish.version);
+    config.core = wish.core;
     config.memory_mb = wish.memory_mb;
     config.folder.clone_from(&wish.files);
     config.backup = wish.backup.clone();
@@ -180,7 +189,7 @@ pub fn create(
 
 /// 匯入現有的伺服器：檔案留在原來的地方，**不搬動、不複製，也不修改**。
 ///
-/// 只接受官方的原版：`jar` 的雜湊要和 Mojang 給的相同。
+/// 遊戲本身要是官方的：`jar` 的雜湊要和 Mojang 給的相同。看得出是 Fabric 的，就當成 Fabric。
 pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateError> {
     let name = check_name(name)?;
     let servers = Servers::new(home);
@@ -194,6 +203,12 @@ pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateErro
         .map(|entry| entry.path())
         .filter(|path| path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("jar")) && path.is_file())
         .collect();
+    // 新的 Fabric 啟動檔把遊戲放在這裡。
+    jars.extend(fs::read_dir(files.join(".fabric/server")).into_iter().flatten().flatten().map(|entry| entry.path()));
+    // Fabric 自己的啟動檔裡沒有 `version.json`，所以只看檔名和資料夾。
+    let fabric = files.join("fabric-server-launch.jar").is_file()
+        || files.join(".fabric").is_dir()
+        || jars.iter().any(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("fabric-server-mc.")));
     // 有好幾個時先看 `server.jar`。
     jars.sort_by_key(|path| path.file_name().is_none_or(|name| name != "server.jar"));
     let found = jars.iter().find_map(|path| jar::about(path).ok().map(|about| (path, about)));
@@ -214,8 +229,14 @@ pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateErro
     let text = lang::read(path).map_err(failed("讀不到遊戲的語言檔"))?;
     write_file(&folder.lang_file(), &text).map_err(failed("寫不進檔案"))?;
     let mut config = Config::new(name, &about.version);
+    if fabric {
+        // 用我們自己核對過的 Loader 啟動，放在 AnvilKit 的資料夾，不改它原來的檔案。
+        cores::install_fabric(&folder, &about.version, &Cancel::default())?;
+        config.core = Core::Fabric;
+    }
     config.folder = Some(files.into());
-    config.jar = path.file_name().and_then(|name| name.to_str()).filter(|name| *name != "server.jar").map(str::to_owned);
+    let inside = path.strip_prefix(files).ok().and_then(|path| path.to_str()).map(|path| path.replace('\\', "/"));
+    config.jar = inside.filter(|name| name != "server.jar");
     config.memory_mb = suggested_memory();
     folder.save(&config).map_err(failed("寫不進檔案"))?;
     unfinished.keep();

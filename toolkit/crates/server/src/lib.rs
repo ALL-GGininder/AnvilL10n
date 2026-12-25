@@ -2,8 +2,10 @@
 //!
 //! | 檔案 | 內容 |
 //! |---|---|
+//! | `addons.rs` | Fabric 的模組、Paper 的外掛 |
 //! | `backup.rs` | 備份、還原、保留份數、同步資料夾 |
 //! | `check.rs` | 啟動前的檢查 |
+//! | `cores.rs` | 各種伺服器要的檔案與啟動參數 |
 //! | `create.rs` | 建立伺服器、同意 EULA |
 //! | `deaths.rs` | 死亡紀錄 |
 //! | `deliver.rs` | 把物品產生器的指令送進伺服器 |
@@ -35,9 +37,11 @@
 //! | `unpack.rs` | 安全地解開 zip |
 //! | `tray.rs` | 工作列右下角的圖示，以及登出、關機時先存檔 |
 
+pub mod addons;
 pub mod backup;
 pub mod check;
 pub mod console;
+pub mod cores;
 pub mod create;
 pub mod deaths;
 pub mod deliver;
