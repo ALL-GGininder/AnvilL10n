@@ -120,7 +120,8 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
     if (!made.has(id)) made.set(id, SECTIONS.find((section) => section.id === id)!.make(context));
     now = id;
     links.forEach(({ id: other, node }) => {
-      node.classList.toggle("kit-on", other === id);
+      // 選到的那一頁用黃字，另外也告訴螢幕閱讀器。
+      node.querySelector(".t")!.className = `t kit-tone-${other === id ? "warning" : "normal"}`;
       if (other === id) node.setAttribute("aria-current", "page");
       else node.removeAttribute("aria-current");
     });

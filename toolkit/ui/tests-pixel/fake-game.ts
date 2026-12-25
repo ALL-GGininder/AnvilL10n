@@ -7,7 +7,7 @@ import { PNG } from "pngjs";
 export const FAKE_VERSION = "98.1";
 
 /** 沒有壓縮的 zip。 */
-function zip(files: Record<string, Buffer>): Buffer {
+export function zip(files: Record<string, Buffer>): Buffer {
   const parts: Buffer[] = [];
   const index: Buffer[] = [];
   let at = 0;

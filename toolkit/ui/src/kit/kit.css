@@ -410,9 +410,10 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-empty { padding: 8g; }
 
 /* 主控台：一行很長，用系統字型比較好讀。 */
-.kit-log { padding: 3g 4g; background: #000a; color: #fff; font: calc(16px * var(--system)) / 1.4 "Cascadia Mono", Consolas, "Microsoft JhengHei UI", monospace; user-select: text; overflow-wrap: anywhere; white-space: pre-wrap; }
+.kit-log { padding: 3g 4g; background: #000a; color: #fff; font: calc(12px * var(--system)) / 1.45 "Cascadia Mono", Consolas, "Microsoft JhengHei UI", monospace; user-select: text; overflow-wrap: anywhere; white-space: pre-wrap; }
 .kit-log-warning { color: #ffff55; }
 .kit-log-error { color: #ff7777; }
-.kit-at-main > .kit-fill { flex: 1; align-self: stretch; min-height: 0; display: flex; flex-direction: column; gap: 4g; padding: 4g 6g; }
+.kit-fill { display: flex; flex-direction: column; gap: 4g; min-height: 0; }
+.kit-at-main > .kit-fill { align-self: stretch; padding: 4g 6g; }
 .kit-fill > * { flex: none; }
-.kit-fill > .kit-scroll { flex: 1; }
+.kit-fill > :is(.kit-scroll, .kit-fill), .kit-at-main > .kit-fill { flex: 1; }

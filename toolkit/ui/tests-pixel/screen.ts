@@ -6,6 +6,8 @@ import type { Browser, Page } from "./browser";
 
 export const sleep = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
 
+type Tab = "map" | "mods" | "servers";
+
 /** 在視窗裡操作，都用畫面上看得到的字找。 */
 export class Screen {
   /** 選擇視窗接下來要回答的路徑，和它被問過什麼。 */
@@ -15,9 +17,9 @@ export class Screen {
   static shots = "";
   #shots = 0;
 
-  constructor(readonly page: Page, readonly tab: "map" | "mods" = "map") {}
+  constructor(readonly page: Page, readonly tab: Tab = "map") {}
 
-  static async open(app: Browser, tab: "map" | "mods" = "map"): Promise<Screen> {
+  static async open(app: Browser, tab: Tab = "map"): Promise<Screen> {
     const screen = new Screen(app.page, tab);
     await screen.wait("視窗開啟", `document.querySelector("[role=tab]") !== null`);
     await app.page.answerIpc("pick_path", ({ options }) => {
