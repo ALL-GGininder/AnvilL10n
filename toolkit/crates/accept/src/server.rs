@@ -115,6 +115,7 @@ pub fn run(args: &[String], report: &mut Report) {
             report.check(&format!("{version} 長指令"), || long_command(&mut window));
             report.check(&format!("{version} 資料包"), || pack_check(&place, &mut window));
             report.check(&format!("{version} 線上備份 {rounds} 次"), || backups_check(&place, &mut window, rounds));
+            report.check(&format!("{version} 用量"), || usage_check(&place));
         }
         report.check(&format!("{version} 關閉"), || place.stop(&mut window));
         if full.contains(&version) {
@@ -258,8 +259,11 @@ impl Place {
     /// 啟動、做一件事、關閉。
     fn session<T>(&self, action: impl FnOnce(&mut Window) -> Fallible<T>) -> Fallible<T> {
         let mut window = self.start()?;
-        let result = action(&mut window)?;
-        self.stop(&mut window)?;
+        let result = action(&mut window);
+        // 沒做到也要關，才不會影響下一項。
+        let stopped = self.stop(&mut window);
+        let result = result?;
+        stopped?;
         Ok(result)
     }
 }
@@ -395,8 +399,9 @@ fn pack_check(place: &Place, window: &mut Window) -> crate::Outcome {
     Ok("加入、啟用、停用、移除都相符".into())
 }
 
+/// 不會往下掉的方塊。
 fn block(at: u32) -> &'static str {
-    ["stone", "dirt", "glass", "sand", "gravel"][at as usize % 5]
+    ["stone", "dirt", "glass", "bricks", "obsidian"][at as usize % 5]
 }
 
 /// P6-T0 第 4 項、P6-U3 第 11 條：一邊改變世界一邊備份，每一份是當時的樣子。
@@ -605,6 +610,25 @@ fn crash_check(place: &Place) -> crate::Outcome {
     config.restart = false;
     place.folder.save(&config)?;
     Ok(format!("{:.0} 秒後可以再加入", took.as_secs_f32()))
+}
+
+/// P6-U6 第 6 條：和 Windows 自己說的（工作管理員用的是同一個來源）相差 10% 以內。
+fn usage_check(place: &Place) -> crate::Outcome {
+    let java = running(place)?;
+    let before = usage::read(java)?;
+    let script = format!(
+        "$p = Get-CimInstance Win32_PerfRawData_PerfProc_Process -Filter 'IDProcess={0}'; $q = Get-Process -Id {0}; \"$($p.WorkingSetPrivate) $([int64]($q.TotalProcessorTime.TotalMilliseconds))\"",
+        java.id
+    );
+    let output = std::process::Command::new("powershell").args(["-NoProfile", "-Command", &script]).output()?;
+    let after = usage::read(java)?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let numbers: Vec<u64> = text.split_whitespace().filter_map(|word| word.parse().ok()).collect();
+    let [memory, cpu] = numbers[..] else { return Err(format!("Windows 沒有回答：{text}").into()) };
+    let near = |ours: u64, theirs: u64| ours.abs_diff(theirs) * 10 <= theirs;
+    ensure!(near(after.memory, memory), "記憶體 {} 和 {memory}", after.memory);
+    ensure!((before.cpu_ms * 9 / 10..=after.cpu_ms * 11 / 10).contains(&cpu), "CPU {}～{} 和 {cpu} 毫秒", before.cpu_ms, after.cpu_ms);
+    Ok(format!("記憶體 {} MB 和 {} MB，CPU 時間 {} 和 {cpu} 毫秒", after.memory / 1_000_000, memory / 1_000_000, after.cpu_ms))
 }
 
 /// P6-T0 第 2 項：保管程序被結束，Java 還在、不會占滿 CPU，也認得出「失去控制」。

@@ -120,7 +120,7 @@ export function playersSection(context: Context): Section {
           await load();
         }), { disabled: context.card().condition !== "stopped" })];
       }),
-      ...(data.pending.length ? [kit.text("下次啟動後套用", "warning"), ...data.pending.map((next) => kit.row(kit.text(actText(next)), kit.spacer(), kit.button("不要了", async () => {
+      ...(data.pending.length ? [kit.heading("下次啟動後套用"), ...data.pending.map((next) => kit.row(kit.text(actText(next)), kit.spacer(), kit.button("不要了", async () => {
         await forgetPlayerAct(id, next).catch((error) => failed("沒有取消", error));
         await load();
       })))] : []));

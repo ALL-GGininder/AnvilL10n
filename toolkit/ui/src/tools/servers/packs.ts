@@ -151,7 +151,7 @@ export function packsSection(context: Context): Section {
     // 遊戲要的是文字元件；一般的文字包成 JSON 才不會讀錯。
     words.input.addEventListener("change", () => void save({ "resource-pack-prompt": prompt && !/^\s*[{["]/.test(prompt) ? JSON.stringify({ text: prompt }) : prompt }));
     resource.replaceChildren(
-      kit.text("伺服器資源包", "warning"),
+      kit.heading("伺服器資源包"),
       kit.text("伺服器只能給玩家一個網址，不會自己傳檔案。請先把資源包放到自己的網路空間，再貼上網址。公開之前，先看地圖或模組的授權。", "soft", { wrap: true }),
       kit.row(field, check), result,
       kit.row(use, ...(now ? [kit.button("不用資源包", async () => {
@@ -179,7 +179,7 @@ export function packsSection(context: Context): Section {
   };
   context.onChange(() => void load());
   return {
-    node: kit.scrollArea("資料包與資源包", kit.text("資料包", "warning"), note, kit.row(kit.button("加入 zip", () => add("open")), kit.button("加入資料夾", () => add("folder"))), list, resource),
+    node: kit.scrollArea("資料包與資源包", kit.heading("資料包"), note, kit.row(kit.button("加入 zip", () => add("open")), kit.button("加入資料夾", () => add("folder"))), list, resource),
     shown: update,
   };
 }

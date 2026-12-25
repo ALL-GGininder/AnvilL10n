@@ -1344,3 +1344,66 @@ fn made_commands_reach_the_player() {
     assert!(nobody.unwrap_err().contains("沒有人在線上"));
     assert!(server.history().iter().any(|done| done.act == Kind::Deliver && done.who == "Alex"));
 }
+
+/// P6-J1 第 1 條：連續執行 8 小時，保管程序的記憶體增加不到 5 MB，主控台與排程正常。平常不跑：
+/// `ANVILKIT_SOAK_HOURS=8 cargo test -p anvilkit-server --test keeper hours -- --ignored --nocapture`。
+#[test]
+#[ignore = "要很久"]
+fn hours_of_output_do_not_add_up() {
+    let hours: f64 = std::env::var("ANVILKIT_SOAK_HOURS").ok().and_then(|hours| hours.parse().ok()).unwrap_or(8.0);
+    let mut server = Server::new("");
+    server.world(8);
+    server.configure(|config| {
+        config.backup.every = anvilkit_server::folder::Every::Hours;
+        config.backup.keep = 3;
+    });
+    server.start();
+    let keeper = Identity::of(server.keeper.as_ref().unwrap()).unwrap();
+    let mut window = server.open();
+    window.state(State::Running);
+    let memory = || anvilkit_server::usage::read(keeper).unwrap().memory;
+    let begin = Instant::now();
+    let (mut first, mut most, mut round, mut reported) = (0, 0, 0u64, 0);
+    while begin.elapsed().as_secs_f64() < hours * 3_600.0 {
+        round += 1;
+        // 每 5 秒 200 行，也有人進出。視窗每一分鐘關掉重開一次。
+        window.command("fake flood 200").unwrap();
+        window.command("fake join Alex").unwrap();
+        window.command("fake leave Alex").unwrap();
+        let mark = format!("end of {round}");
+        window.command(&mark).unwrap();
+        window.line(&format!("收到：{mark}"));
+        let numbers: Vec<u64> = window.lines.iter().map(|(number, _)| *number).collect();
+        assert!(numbers.windows(2).all(|pair| pair[1] == pair[0] + 1), "主控台少了行");
+        let (run, last) = (window.run, *numbers.last().unwrap());
+        window.lines.drain(..window.lines.len() - 1);
+        window.status.drain(..window.status.len() - 1);
+        if round.is_multiple_of(12) {
+            window.link.close();
+            window = server.open_after(run, last);
+            window.state(State::Running);
+        }
+        std::thread::sleep(Duration::from_secs(5));
+        // 暖機 10 分鐘之後的當作起點；時間很短時用十分之一。
+        let warm = (hours * 360.0).min(600.0);
+        if begin.elapsed().as_secs_f64() > warm {
+            if first == 0 {
+                first = memory();
+            }
+            most = most.max(memory());
+        }
+        let minutes = begin.elapsed().as_secs() / 60;
+        if minutes >= reported + 15 {
+            reported = minutes;
+            println!("{minutes} 分鐘：{last} 行，{:.2} MB，{} 份備份", memory() as f64 / 1e6, server.count(What::BackedUp));
+        }
+    }
+    let grown = most.saturating_sub(first);
+    println!("{hours} 小時：起點 {:.2} MB，最多 {:.2} MB，{} 次排定的備份", first as f64 / 1e6, most as f64 / 1e6, server.count(What::BackedUp));
+    assert!(grown < 5_000_000, "增加了 {grown} 位元組");
+    // 第一次有人進來時一次，之後每小時一次。
+    assert!(server.count(What::BackedUp) as f64 >= hours.floor(), "排定的備份少了");
+    assert_eq!(server.count(What::BackupFailed), 0);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+}

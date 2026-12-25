@@ -14,7 +14,7 @@ export function backupsSection(context: Context): Section {
   const now = kit.stack();
   const plan = kit.stack();
   const list = kit.stack();
-  const node = kit.scrollArea("備份", now, plan, kit.text("備份清單", "warning"), list);
+  const node = kit.scrollArea("備份", now, plan, kit.heading("備份清單"), list);
   let view: ServerBackups | null = null;
 
   const running = () => context.card().condition !== "stopped";
@@ -87,7 +87,7 @@ export function backupsSection(context: Context): Section {
       else at.setInvalid("請填 00:00 到 23:59");
     });
     plan.replaceChildren(
-      kit.text("備份存到哪裡", "warning"),
+      kit.heading("備份存到哪裡"),
       kit.dropdown([{ value: "local", label: "本機" }, { value: "cloud_folder", label: "雲端硬碟（同步資料夾）" }], current.to === "local" ? "local" : "cloud_folder",
         (to) => (to === "local" ? set({ to }) : current.cloud_folder ? set({ to }) : void pickCloud())),
       ...(current.to === "local" ? [
@@ -103,7 +103,7 @@ export function backupsSection(context: Context): Section {
         const next = await pickPath({ kind: "folder", title: "選擇放備份的資料夾" }).catch(() => null);
         if (next !== null) set({ folder: next });
       }),
-      kit.text("自動備份", "warning"),
+      kit.heading("自動備份"),
       kit.dropdown([{ value: "off", label: "關閉" }, { value: "hours", label: "每幾小時" }, { value: "day", label: "每天" }, { value: "week", label: "每週" }, { value: "month", label: "每月" }], every,
         (next) => set({ every: next, number: next === "hours" ? 6 : next === "week" ? 0 : 1 })),
       ...(every === "hours" ? [number("隔幾小時", current.number, 1, 1000, "number")] : []),

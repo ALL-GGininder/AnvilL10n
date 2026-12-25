@@ -21,7 +21,10 @@ export function paperChoice(onChange: () => void, asksStatistics = true) {
   const node = kit.stack();
   let builds: PaperBuilds | null = null;
   let [test, statistics, turn] = [false, false, 0];
-  const statisticsBox = () => kit.checkbox("讓 Paper 傳送匿名統計給 bStats（Paper 原本預設會傳）", statistics, (next) => { statistics = next; });
+  const statisticsBox = () => [
+    kit.checkbox("傳送匿名統計給 bStats", statistics, (next) => { statistics = next; }),
+    kit.text("Paper 原本預設會傳，AnvilKit 預設關閉。", "muted", { wrap: true }),
+  ];
   const draw = () => {
     if (!builds) return;
     const { stable, test: newest } = builds;
@@ -31,7 +34,7 @@ export function paperChoice(onChange: () => void, asksStatistics = true) {
         kit.checkbox(`使用測試版（第 ${newest.number} 版）`, test, (next) => { test = next; draw(); onChange(); }),
         ...(test ? [kit.message("warning", "測試版可能弄壞世界，請常常備份。")] : []),
       ] : []),
-      ...(asksStatistics ? [statisticsBox()] : []));
+      ...(asksStatistics ? statisticsBox() : []));
   };
   return {
     node,
@@ -145,7 +148,7 @@ export function changeNodes(context: Context, view: ServerBackups, running: bool
       ...names.map((name) => kit.button(name.split("/").at(-1)!, () => openPaperFile(id, name).catch((error) => failed("沒有開啟", error))))] : [])), () => {});
   }
   return [
-    kit.text("換遊戲版本或種類", "warning"),
+    kit.heading("換遊戲版本或種類"),
     kit.text(`現在是 ${fullName(core, context.card().version, build)}。換之前一定會先備份。世界換到新版之後就回不去，只能用備份。`, "soft", { wrap: true }),
     kit.row(
       kit.button("換成新的版本", upgrade, { disabled: blocked }),

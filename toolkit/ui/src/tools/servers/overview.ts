@@ -15,7 +15,7 @@ export function overviewSection(context: Context): Section {
   const events = kit.stack();
   let visible = true;
   const usage = usageLine(id, () => visible && context.card().condition === "kept");
-  const node = kit.scrollArea("總覽", state, usage.node, kit.text("最近的事件"), events);
+  const node = kit.scrollArea("總覽", state, usage.node, kit.heading("最近的事件"), events);
   let turn = 0;
 
   const eula = () => kit.panel("menu",
@@ -139,7 +139,7 @@ export function overviewSection(context: Context): Section {
   const files = kit.row(
     kit.button("打開資料夾", () => serverPlace(id).then(({ files }) => showInFolder(files)).catch((error) => failed("沒有開啟", error))),
     kit.button("改名", rename), kit.button("移除", remove));
-  node.append(files);
+  node.append(kit.heading("這個伺服器"), files);
 
   live.onStatus(() => void draw());
   context.onChange(() => {

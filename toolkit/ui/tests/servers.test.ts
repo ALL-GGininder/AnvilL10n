@@ -360,7 +360,7 @@ test("關閉視窗前：第一次說明，可以留下、停止再關，或讓�
 
   // 停止再關閉：等真的停了才關。
   expect(await askBeforeClosing(leave, stay)).toBe(true);
-  await press("停止伺服器再關閉");
+  await press("停止再關閉");
   expect(called("server_ask").at(-1)!.args.ask.do).toBe("stop");
   expect(leave).not.toHaveBeenCalled();
   card.condition = "stopped";
@@ -369,7 +369,7 @@ test("關閉視窗前：第一次說明，可以留下、停止再關，或讓�
   document.querySelectorAll("dialog").forEach((node) => node.remove());
   card.condition = "kept";
   expect(await askBeforeClosing(leave, stay)).toBe(true);
-  await press("關閉，讓它繼續");
+  await press("讓它繼續");
   expect(leave).toHaveBeenCalledTimes(2);
   // 說明過就不再問。
   expect(await askBeforeClosing(leave, stay)).toBe(false);
@@ -894,7 +894,7 @@ test("換種類：說明回不去和會消失的東西，確認之後才做；�
   expect(shown()).toContain("之後不能直接換回原版或 Fabric");
   expect(called("server_switch_core")).toHaveLength(0);
   world.answers.server_switch_core = () => Promise.reject({ kind: "failed", message: "備份沒有成功，所以沒有換（x）。" });
-  await tick("讓 Paper 傳送匿名統計");
+  await tick("傳送匿名統計");
   await press("備份並更換");
   expect(called("server_switch_core")[0].args).toMatchObject({ id: "a", core: "paper", testBuild: false, statistics: true });
   expect(shown()).toContain("備份沒有成功，所以沒有換");

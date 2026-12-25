@@ -51,11 +51,16 @@ export class Screen {
 
   /** 按下畫面上的按鈕；有彈窗時只找彈窗裡的。 */
   async click(label: string): Promise<void> {
+    await this.press(label);
+    await this.page.settle();
+  }
+
+  /** 和 `click` 相同，但按下之後視窗會關閉，不能再等它更新。 */
+  async press(label: string): Promise<void> {
     const find = `[...(document.querySelector("dialog") ?? document).querySelectorAll("button")]
       .find((b) => b.querySelector(".t")?.textContent === ${JSON.stringify(label)} && !b.disabled && b.offsetParent !== null)`;
     await this.wait(`按鈕「${label}」`, `${find} !== undefined`);
     await this.page.eval(`${find}.click()`);
-    await this.page.settle();
   }
 
   rows = () => this.page.eval<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll("#panel-${this.tab} .kit-list .kit-tr")]

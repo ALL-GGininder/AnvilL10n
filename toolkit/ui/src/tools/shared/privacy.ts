@@ -2,7 +2,7 @@
 export const PRIVACY = [
   "Agent 會讀到模組或地圖裡的文字，並送到它的服務，例如 Claude Code 會送到 Anthropic。",
   "在這個程式裡按「翻譯名稱」「翻譯常用詞」「翻譯其他文字」或「和 Claude 對話」時，會由你電腦上的 Claude Code 把地圖或模組的文字送到 Anthropic。",
-  "這個工具不會把地圖檔案、模組檔案、圖片或帳號資料交給 Agent，自己也不會上傳任何東西。只有下載翻譯元件時會連線到 GitHub。",
+  "這個工具不會把地圖檔案、模組檔案、圖片或帳號資料交給 Agent，自己也不會上傳任何東西。下載翻譯元件時會連線到 GitHub；建立伺服器時會連線到 Mojang、FabricMC 或 PaperMC。",
   "文字不能外流時，請改用「匯出表格」自己翻。",
 ];
 

@@ -2,7 +2,7 @@
 //
 // Mojang 由本機的假網站扮演，Java 由假伺服器扮演，所以不需要網路，也沒有真的同意任何 EULA。
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, mkdirSync, cpSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { type Server, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -54,8 +54,13 @@ beforeAll(async () => {
     files.set(`/${id}.json`, info);
     return { id, type: "release", url: `${url}/${id}.json`, sha1: sha1(info) };
   });
+  // Paper：26.4.1 只有測試版。
+  const build = (id: number, channel: string) => ({ id, channel, downloads: { "server:default": { checksums: { sha256: "0".repeat(64) }, size: 1, url: `${url}/paper.jar` } } });
+  files.set("/versions", Buffer.from(JSON.stringify({ versions: ["26.4.1", "1.21.11"].map((id) => ({ version: { id } })) })));
+  files.set("/versions/26.4.1/builds", Buffer.from(JSON.stringify([build(90, "BETA")])));
+  files.set("/versions/1.21.11/builds", Buffer.from(JSON.stringify([build(133, "STABLE")])));
   files.set("/version_manifest_v2.json", Buffer.from(JSON.stringify({ versions })));
-  Object.assign(env, { ANVILKIT_MOJANG: url, ANVILKIT_JAVA: join(built, "fake-server.exe") });
+  Object.assign(env, { ANVILKIT_MOJANG: url, ANVILKIT_PAPER: url, ANVILKIT_JAVA: join(built, "fake-server.exe") });
 }, 600_000);
 
 afterAll(async () => {
@@ -151,7 +156,7 @@ describe.each(STYLES)("從建立到停止，%s 風格（%s）", (theme) => {
     const closing = app.close();
     await screen.shows("伺服器還在執行");
     await screen.shot("closing");
-    await screen.click("關閉，讓它繼續");
+    await screen.press("讓它繼續");
     await closing;
     await sleep(500);
     expect(running(home)).toEqual([java]);
@@ -183,11 +188,84 @@ describe.each(STYLES)("從建立到停止，%s 風格（%s）", (theme) => {
     expect(running(home)).toHaveLength(1);
   });
 
+  test("每一頁在一般和最小的視窗都排得下", async () => {
+    await screen.click("停止");
+    await until("Java 結束", () => running(home).length === 0);
+    // 換成 Fabric，每一頁都放一些長的內容。
+    const [id] = readdirSync(join(home, "servers"));
+    const folder = join(home, "servers", id);
+    const files = join(folder, "files");
+    const config = JSON.parse(readFileSync(join(folder, "server.json"), "utf8"));
+    writeFileSync(join(folder, "server.json"), JSON.stringify({ ...config, core: "fabric" }));
+    const level = Buffer.concat([Buffer.from([10, 0, 0, 10, 0, 4]), Buffer.from("Data"), Buffer.from([3, 0, 11]), Buffer.from("DataVersion"), Buffer.from([0, 0, 18, 63, 0, 0])]);
+    for (const name of ["world", "名稱很長很長的第二個世界 Second World With A Long Name"]) {
+      mkdirSync(join(files, name, "datapacks"), { recursive: true });
+      writeFileSync(join(files, name, "level.dat"), level);
+    }
+    const meta = Buffer.from(JSON.stringify({ pack: { description: "自編的資料包，說明寫得很長很長，看看會不會超出視窗的寬度，或是把後面的按鈕擠出去", pack_format: 48 } }));
+    writeFileSync(join(files, "world", "datapacks", "檔名很長很長的資料包 a-very-long-data-pack-name-v1.2.3.zip"), zip({ "pack.mcmeta": meta }));
+    mkdirSync(join(files, "mods"), { recursive: true });
+    const mod = (about: object) => zip({ "fabric.mod.json": Buffer.from(JSON.stringify(about)) });
+    writeFileSync(join(files, "mods", "a-very-long-mod-file-name-1.21.11-fabric-1.2.3+build.456.jar"), mod({ id: "a", name: "名稱很長的自編模組 Made Up Mod With A Long Name", version: "1.2.3+build.456", depends: { minecraft: ">=1.21.11", "fabric-api": "*", "another-library": "*" } }));
+    writeFileSync(join(files, "mods", "client.jar"), mod({ id: "b", name: "只給玩家的", environment: "client" }));
+    writeFileSync(join(files, "mods", "壞的.jar"), "x");
+    const deaths = [{ time: 1_766_000_000, player: "Alex", key: "death.attack.mob", args: ["Alex", "Zombie"], text: "Alex was slain by Zombie", place: { dimension: "minecraft:the_nether", x: -12345, y: 64, z: 29999999 } }];
+    writeFileSync(join(folder, "deaths.jsonl"), deaths.map((one) => JSON.stringify(one)).join("\n") + "\n");
+    writeFileSync(join(files, "whitelist.json"), JSON.stringify([{ uuid: "0-0", name: "Alex" }, { uuid: "0-1", name: "Sixteen_Letters_" }]));
+    await screen.wait("種類變成 Fabric", `[...document.querySelectorAll("#panel-servers button")].some((b) => b.textContent === "模組" && !b.hidden)`);
+
+    const fits = async (what: string) => {
+      const out = await app.page.eval<string[]>(`(() => {
+        const root = document.querySelector("dialog") ?? document.querySelector("#panel-servers");
+        const wide = [...root.querySelectorAll("button, input, .t")].filter((n) => n.offsetParent && n.textContent + (n.value ?? "")).filter((n) => { const r = n.getBoundingClientRect(); return r.width > 0 && (r.left < -1 || r.right > innerWidth + 1); });
+        // 左邊的選單不能蓋住右邊。
+        const left = document.querySelector("#panel-servers .kit-at-left")?.getBoundingClientRect().right ?? 0;
+        const under = document.querySelector("dialog") ? [] : [...document.querySelectorAll("#panel-servers .kit-deck button, #panel-servers .kit-deck .t")].filter((n) => n.offsetParent && n.getBoundingClientRect().width > 0 && n.getBoundingClientRect().left < left - 1);
+        return [...wide, ...under].map((n) => n.textContent || n.value);
+      })()`);
+      expect(out, what).toEqual([]);
+    };
+    const zoom = await app.page.eval<number>("devicePixelRatio");
+    for (const [size, width, height] of [["一般", 1280, 800], ["最小", 960, 540]] as const) {
+      const [w, h] = [Math.ceil(width / zoom), Math.ceil(height / zoom)];
+      await app.page.send("Emulation.setDeviceMetricsOverride", { width: w, height: h, deviceScaleFactor: 0, mobile: false });
+      await screen.wait("視窗大小", `innerWidth === ${w} && innerHeight === ${h}`);
+      for (const page of ["總覽", "主控台", "設定", "玩家", "備份", "世界", "資料包與資源包", "模組", "死亡紀錄"]) {
+        await screen.click(page);
+        await sleep(500);
+        await screen.shot(`${size}-${page}`);
+        await fits(`${size} ${page}`);
+      }
+      await screen.click("備份");
+      await screen.click("換成 Paper");
+      await screen.shows("備份並更換");
+      await sleep(500);
+      await screen.shot(`${size}-換成 Paper`);
+      await fits(`${size} 換成 Paper`);
+      await screen.click("取消");
+      await screen.click("返回");
+      await screen.click("建立伺服器");
+      await screen.shows("遊戲版本");
+      await screen.shot(`${size}-建立`);
+      await fits(`${size} 建立`);
+      await screen.click("返回");
+      await screen.shows("你的伺服器");
+      await app.page.eval(`[...document.querySelectorAll("#panel-servers button")].find((b) => b.textContent.includes("我的伺服器")).click()`);
+      await screen.shows("最近發生的事").catch(() => {});
+    }
+    await app.page.send("Emulation.clearDeviceMetricsOverride", {});
+    writeFileSync(join(folder, "server.json"), JSON.stringify(config));
+    rmSync(join(files, "mods"), { recursive: true });
+    await screen.click("總覽");
+    await screen.click("啟動");
+    await screen.shows("可以加入了，已經執行");
+  });
+
   test("沒有說明過時，可以停止伺服器再關閉", async () => {
     await app.page.eval(`localStorage.removeItem("servers-background-noticed")`);
     const closing = app.close();
     await screen.shows("伺服器還在執行");
-    await screen.click("停止伺服器再關閉");
+    await screen.press("停止再關閉");
     await closing;
     expect(running(home)).toEqual([]);
     const [id] = readdirSync(join(home, "servers"));

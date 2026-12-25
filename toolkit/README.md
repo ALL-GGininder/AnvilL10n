@@ -1,6 +1,6 @@
 # AnvilKit（暫名）
 
-Minecraft Java 版的工具包：物品產生器、地圖翻譯和模組翻譯的圖形介面，以及給 Agent 用的 MCP 入口。兩種翻譯共用一個另外安裝的元件（Python），在主程式裡按「安裝」下載。
+Minecraft Java 版的工具包：物品產生器、地圖翻譯、模組翻譯和伺服器管理的圖形介面，以及給 Agent 用的 MCP 入口。兩種翻譯共用一個另外安裝的元件（Python），在主程式裡按「安裝」下載。
 
 這份文件給開發者；一般使用請看[使用說明](../docs/usage.md)。
 
@@ -49,6 +49,8 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `cargo run -p accept -- T1 --server …` | 用真正的伺服器核對指令，見下方「伺服器驗收」 |
 | `cargo run -p accept -- T4 --server …` | 用真正的伺服器核對村民商人與生怪磚，參數和 T1 相同 |
 | `cargo run -p accept -- T3` | 物品產生器 MCP 的〔機〕驗收，見下方「物品產生器的 MCP」 |
+| `npm run test:app -- servers` | 在真正的視窗裡管理伺服器，用假的 Mojang 和假的伺服器；自己建置 |
+| `cargo run -p accept -- server --run …` | 用真正的伺服器核對伺服器管理，見下方「伺服器管理的驗收」 |
 | `cargo run -p accept -- data …` | 重新產生內附的版本資料，見下方「版本資料」 |
 | `cargo run -p accept -- T0 --claude` | 再加上用 Claude Code 實際呼叫一次；要先登入 `claude`，會用掉一點額度 |
 
@@ -82,6 +84,22 @@ cargo run -p accept -- T1 --server --servers ../cache/servers \
 沒有某一版的 `server.jar` 時，加上 `--game` 就改用官方啟動器裝好的同一版（要啟動過一次）；遊戲本體也包含伺服器，只讀取，不會改動。`T4` 會讀 `<servers>/<版本>/registries.json`（官方資料產生器的 `--reports`），有這個檔案時，兩邊的清單要完全相同。
 
 伺服器只接受本機連線，一次開一個。測試世界在 `server/t1/`（`T4` 也用它），每次重新產生；`server/server.properties` 會被覆寫。`--run` 可以換資料夾，請不要指向平常在用的伺服器。
+
+### 伺服器管理的驗收
+
+用 AnvilKit 自己的程式真的建立、啟動、操作和關閉伺服器：全部 21 個版本都啟動和關閉，三個代表版本另外做玩家、資料包、線上備份與還原、切換世界、換成 Paper、當掉後重開等操作。
+
+```bash
+cargo run -p accept -- server --run ../server [--servers ../cache/servers] [--core fabric|paper] \
+  [--only 1.20.6,1.21.11] [--rounds 20] [--big] [--fresh-java]
+```
+
+- 和 T1 相同，**要先由使用者自己同意 EULA**，`--run` 是放那份 `eula.txt` 的資料夾。程式不建立也不修改它。
+- 第一次執行時，資料夾裡原有的東西會收進 `before-accept/`；之後每個版本開始前都會清掉其他的檔案。**不要指向平常在用的伺服器。**
+- `--rounds` 是備份和還原幾次；`--big` 另外量 2 GB 世界的備份；`--fresh-java` 當作電腦上沒有 Java，從 Mojang 下載。
+- 官方檔案從 Mojang、FabricMC 和 PaperMC 下載。`--servers` 裡有的版本就用那一份。
+
+平常的測試不需要這些：`cargo test -p anvilkit-server` 用假的伺服器（`crates/server/tests/bin/fake_server.rs`）。長時間的穩定性：`ANVILKIT_SOAK_HOURS=8 cargo test -p anvilkit-server --test keeper hours -- --ignored --nocapture`。
 
 ### 物品產生器的 MCP
 
@@ -134,6 +152,8 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `logs/` | 元件的記錄，介面和 Agent 各一份；`agent.log` 是在程式裡叫 Claude Code 翻譯的經過，不含地圖文字。超過 1 MB 換新檔並留一份舊的 |
 | `library/` | 玩家的存檔：`items/`、`villagers/`、`spawners/`，一個 JSON 一份 |
 | `agent/` | 在程式裡啟動 Claude Code 的工作資料夾：`mcp.json` 和 `lock` |
+| `servers/<編號>/` | 一個伺服器：`server.json` 是設定，`files/` 是遊戲的檔案（匯入的在別的地方），`run.json`、`run.lock` 是正在執行的，`events.jsonl` 等是紀錄 |
+| `java/` | 從 Mojang 下載的 Java |
 
 ## 執行
 
@@ -143,13 +163,14 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `anvilkit.exe mcp items` | 物品產生器的 MCP（stdio） |
 | `anvilkit.exe mcp map` | 啟動地圖翻譯元件並轉送（stdio）。`--at <工作區完整路徑>` 固定在一張地圖，`--task names` 或 `text` 只給這個階段的文字；程式自己叫 Claude Code 翻譯時才用 |
 | `anvilkit.exe mcp mods` | 同上，是模組翻譯；和 `mcp map` 各用自己的專案與元件程序，可以同時連線 |
+| `anvilkit.exe server run <編號>` | 伺服器的保管程序：沒有視窗，啟動 Java、收主控台、排程備份，到伺服器停止才結束。由介面啟動，視窗關掉後照樣執行，再用具名管道 `\\.\pipe\anvilkit-server-<編號>` 接回來；管道只給目前的 Windows 使用者 |
 
 不需要安裝，也不寫登錄檔。移除時：
 
 1. 先匯出還要的地圖，並從 Agent 的設定拿掉 `anvilkit-items`、`anvilkit-map`、`anvilkit-mods`。
-2. 刪除程式的資料夾和 `%LOCALAPPDATA%\AnvilKit`。**地圖和譯文也在裡面**（`workspaces/`、`mods/`），刪掉就救不回來；在「設定」換過位置時，它們在你選的資料夾。
+2. 停止全部的伺服器，再刪除程式的資料夾和 `%LOCALAPPDATA%\AnvilKit`。**地圖、譯文和伺服器的世界也在裡面**（`workspaces/`、`mods/`、`servers/`），刪掉就救不回來；在「設定」換過位置時，它們在你選的資料夾。
 
-環境變數只給開發和測試用：`ANVILKIT_HOME` 換掉 `%LOCALAPPDATA%\AnvilKit`；`ANVILKIT_MINECRAFT` 指定遊戲資料夾；`ANVILKIT_CLAUDE` 指定要執行的 `claude`（自動測試用假的）。`ANVILKIT_LOCK` 見「地圖翻譯元件」，發佈版沒有作用。
+環境變數只給開發和測試用：`ANVILKIT_HOME` 換掉 `%LOCALAPPDATA%\AnvilKit`；`ANVILKIT_MINECRAFT` 指定遊戲資料夾；`ANVILKIT_CLAUDE` 指定要執行的 `claude`（自動測試用假的）。`ANVILKIT_LOCK` 見「地圖翻譯元件」，發佈版沒有作用。測試伺服器用的也一樣只編進開發版：`ANVILKIT_JAVA`、`ANVILKIT_MOJANG`、`ANVILKIT_FABRIC`、`ANVILKIT_PAPER`、`ANVILKIT_BACKUPS`、`ANVILKIT_SERVER_PATIENCE`、`ANVILKIT_SERVER_RESTART`、`ANVILKIT_SERVER_POWER`，`npm run pack` 會檢查。
 
 ## 資料夾與負責的里程碑
 

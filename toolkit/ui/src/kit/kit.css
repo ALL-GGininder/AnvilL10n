@@ -310,6 +310,8 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-line-bottom { background-image: var(--u-footer); }
 .kit-panel { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .kit-stack { display: flex; flex-direction: column; gap: 4g; min-width: 0; }
+.kit-heading { display: block; padding-top: 6g; }
+.kit-heading:first-child { padding-top: 0; }
 .kit-row { display: flex; align-items: center; gap: 4g; min-width: 0; }
 .kit-row > .kit-text, .kit-spacer { flex: 1; min-width: 0; }
 .kit-columns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8g; }

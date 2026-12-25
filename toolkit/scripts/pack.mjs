@@ -57,8 +57,9 @@ for (const name of files) {
   const path = join(release, name);
   if (!existsSync(path)) fail(`${release} 裡沒有 ${name}，不能打包。請看上面的建置訊息。`);
   const bytes = readFileSync(path);
-  // 只有開發版可以改用另一份 component.lock.json。
-  if (bytes.includes("ANVILKIT_LOCK")) fail(`${name} 還留著測試用的 ANVILKIT_LOCK，不能散布。請確認建置的是 release 版。`);
+  // 只有開發版可以改用另一份 component.lock.json、假的 Java 和假的官方網站。
+  const left = ["LOCK", "JAVA", "MOJANG", "FABRIC", "PAPER", "BACKUPS", "SERVER_PATIENCE", "SERVER_RESTART", "SERVER_POWER"].map((what) => `ANVILKIT_${what}`).filter((what) => bytes.includes(what));
+  if (left.length) fail(`${name} 還留著測試用的 ${left.join("、")}，不能散布。請確認建置的是 release 版。`);
   if (name === "anvilkit.exe" && !bytes.includes(component.sha256)) fail(`${name} 裡沒有元件的 SHA-256，不是用目前的 component.lock.json 建置的。`);
   for (const encoding of ["utf8", "utf16le"]) {
     if (bytes.includes(Buffer.from(user, encoding))) fail(`${name} 裡有這台電腦的使用者名稱，不能散布。請檢查 pack.mjs 的 remap。`);

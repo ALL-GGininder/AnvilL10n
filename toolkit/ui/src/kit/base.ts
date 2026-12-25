@@ -51,6 +51,13 @@ export function text(content: string, tone: Tone = "normal", options: { wrap?: b
   return setText(node, content);
 }
 
+/** 一段的標題，和上一段隔開。 */
+export function heading(content: string): HTMLSpanElement {
+  const node = text(content, "warning", { wrap: true });
+  node.classList.add("kit-heading");
+  return node;
+}
+
 /** 字串轉成像素字，節點原樣使用。 */
 export const content = (value: Child, tone?: Tone): Node => (typeof value === "string" ? text(value, tone) : value);
 

@@ -154,10 +154,10 @@ export function settingsSection(context: Context): Section {
     };
     body.replaceChildren(
       ...(words ? [] : [
-        kit.text("這台電腦", "warning"), pictures,
+        kit.heading("這台電腦"), pictures,
         kit.field("記憶體（MB）", kit.numberField(memory, (next) => { if (next !== undefined) own({ memory_mb: next }); }, { min: 1024, max: Math.max(1024, view.total_mb - 2048), step: 512, buttons: true })),
         kit.row(kit.text(`Java：${java ?? "自動選擇"}`, "normal", { wrap: true }), kit.button("選別的 Java", pickJava), ...(java ? [kit.button("改回自動", () => { own({ java: null }); draw(); })] : [])),
-        kit.text("執行", "warning"),
+        kit.heading("執行"),
         kit.field("不讓電腦睡眠", kit.dropdown([{ value: "off", label: "關閉" }, { value: "players", label: "有玩家在線時" }, { value: "running", label: "伺服器執行時" }], awake, (next) => own({ awake: next }))),
         kit.text("螢幕照樣會關。闔上筆電、按電源鍵或自己選睡眠時擋不住；用電池時，新型的筆電仍然會睡。", "muted", { wrap: true }),
         kit.checkbox("當掉後自動重開", restart, (next) => own({ restart: next })),
@@ -165,10 +165,10 @@ export function settingsSection(context: Context): Section {
       ]),
       ...view.groups.flatMap((group) => {
         const fields = group.fields.filter(wanted);
-        return fields.length ? [kit.text(group.title, "warning"), ...fields.flatMap(row)] : [];
+        return fields.length ? [kit.heading(group.title), ...fields.flatMap(row)] : [];
       }),
       ...(view.others.filter((key) => key.toLowerCase().includes(words)).length ? [
-        kit.text("其他欄位", "warning"), kit.text("AnvilKit 不認得這些，可能是模組或別的程式加的。", "muted", { wrap: true }),
+        kit.heading("其他欄位"), kit.text("AnvilKit 不認得這些，可能是模組或別的程式加的。", "muted", { wrap: true }),
         ...view.others.filter((key) => key.toLowerCase().includes(words)).flatMap((key) =>
           row({ key, name: key, kind: view.secrets.includes(key) ? "secret" : "text" })),
       ] : []));

@@ -49,8 +49,8 @@ export async function askBeforeClosing(leave: () => void, stay: () => void): Pro
     ],
     actions: [
       kit.button("取消", () => box.close()),
-      kit.button("停止伺服器再關閉", () => void stop()),
-      kit.button("關閉，讓它繼續", () => { answered = true; localStorage.setItem(NOTICED, "1"); leave(); }, { tone: "primary" }),
+      kit.button("停止再關閉", () => void stop()),
+      kit.button("讓它繼續", () => { answered = true; localStorage.setItem(NOTICED, "1"); leave(); }, { tone: "primary" }),
     ],
     onClose: () => {
       closed = true;
