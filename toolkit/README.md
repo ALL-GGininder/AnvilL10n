@@ -181,14 +181,15 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `crates/mcp/` | `items.rs`、`arguments.rs`、`input.rs`、`map.rs`、`link.rs` | T3；後兩個是 J1 |
 | `crates/agent/` | 啟動 Claude Code：背景執行、終端機、登入狀態。`examples/fake_claude.rs` 是測試用的假 Claude Code | P4-U3 |
 | `crates/component/` | 元件的位置、核對、啟動 | J1 |
+| `crates/server/` | 伺服器管理：保管程序、具名管道、下載、備份、世界、玩家、Fabric 與 Paper；各檔案的分工寫在 `src/lib.rs`，假的伺服器在 `tests/bin/` | P6 |
 | `component.lock.json` | 固定的元件版本、網址與雜湊；`scripts/check-lock.mjs` 核對 | J1、J4 |
 | `crates/accept/` | 〔機〕驗收，一個里程碑一個檔案；`cdp.rs` 可以操作 release 版的視窗 | 各里程碑 |
-| `src-tauri/src/commands/` | 介面呼叫的 command；`items.rs` 是 T2，`entities.rs` 是 T4，`map.rs` 由 J1 新增 | T2、T4、J1 |
+| `src-tauri/src/commands/` | 介面呼叫的 command；`items.rs` 是 T2，`entities.rs` 是 T4，`map.rs` 由 J1 新增；`server.rs`、`hosting.rs`、`cores.rs`、`people.rs`、`realms.rs`、`packs.rs` 是 P6 | T2、T4、J1、P6 |
 | `src-tauri/src/mcasset.rs`、`theme.rs` | 提供遊戲 jar 裡的圖片，以及介面的材質與字型 | S1 |
 | `ui/src/kit/` | 介面元件，工具只從這裡取用 | S1 |
 | `ui/gallery/`、`ui/tests-pixel/` | 元件總表；像素、鍵盤、對比與捲動測試 | S1 |
 | `ui/src/app/` | 視窗的外框：分頁、「設定」與「關於」 | S1 |
-| `ui/src/tools/items/`、`map/`、`mods/` | 各工具的畫面；`items/` 再分成 `item/`、`entities/` 與兩者共用的 `shared/` | T2、T4、J1、P4-U5 |
+| `ui/src/tools/items/`、`map/`、`mods/`、`servers/` | 各工具的畫面；`items/` 再分成 `item/`、`entities/` 與兩者共用的 `shared/` | T2、T4、J1、P4-U5、P6 |
 | `ui/src/tools/shared/` | 各工具共用：連接 AI 助理、選遊戲資料夾、隱私說明 | J1 |
 | `ui/src/tools/shared/translate/` | 地圖和模組共用的翻譯畫面：`tab.ts` 決定顯示哪一頁，`screen.ts` 是主要畫面，不同的部分由 `map/work.ts`、`mods/work.ts` 提供。狀態每個分頁一份（`createDesk`） | J1、P4-U5 |
 | `ui/src/api.ts` | 呼叫 Rust 的唯一通道，型別要和 `crates/core` 一致 | 跟著 Rust 一起改 |

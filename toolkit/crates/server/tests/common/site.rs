@@ -6,7 +6,7 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-/// 只在這台電腦開的假網站。內容可以寫成 `!404`、`!cut`（送一半就斷線）。
+/// 只在這台電腦開的假網站。內容可以寫成 `!404`、`!cut`（送一半就斷線）、`!flaky …`（第一次不回答）。
 pub struct Site {
     pub url: String,
     pub files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
@@ -35,14 +35,20 @@ impl Site {
                     let sent: Vec<String> = lines.take_while(|line| !line.is_empty()).collect();
                     headers.lock().unwrap().push((path.clone(), sent));
                     let body = files.lock().unwrap().get(&path).cloned();
+                    let first = !asked.lock().unwrap().contains(&path);
                     asked.lock().unwrap().push(path);
                     let mut out = &stream;
                     let _ = match body.as_deref() {
                         None | Some(b"!404") => out.write_all(b"HTTP/1.1 404 No\r\nContent-Length: 0\r\n\r\n"),
+                        // 第一次不回答就斷線，之後正常。
+                        Some(body) if body.starts_with(b"!flaky ") && first => Ok(()),
                         Some(b"!cut") => out.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhalf"),
-                        Some(body) => out
-                            .write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes())
-                            .and_then(|()| out.write_all(body)),
+                        Some(body) => {
+                            let body = body.strip_prefix(b"!flaky ").unwrap_or(body);
+                            // 送完就關，要先說，下一個要求才不會用到正在關閉的連線。
+                            out.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes())
+                                .and_then(|()| out.write_all(body))
+                        }
                     };
                 });
             }

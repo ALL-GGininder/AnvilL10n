@@ -9,7 +9,7 @@ use std::path::Path;
 use anvilkit_component::download::download_as;
 use serde::{Deserialize, Serialize};
 
-use crate::fetch::{Cancel, FetchError, Remote, Sum, fetch_as};
+use crate::fetch::{Cancel, FetchError, Remote, Sum, fetch_as, network, patient};
 use crate::folder::{Config, Folder, SERVER_JAR};
 use crate::mojang::Versions;
 
@@ -33,12 +33,16 @@ fn base() -> Option<String> {
 
 fn list(path: &str) -> Result<Vec<u8>, FetchError> {
     let url = base().map_or_else(|| format!("{API}{path}"), |base| format!("{base}/versions{path}"));
-    let mut out = Vec::new();
-    match download_as(AGENT, &url, &mut out, LIMIT, &|_| {}) {
-        Ok(_) => Ok(out),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(FetchError::Network { what: "Paper".into(), reason: "這個遊戲版本沒有 Paper".into() }),
-        Err(e) => Err(FetchError::Network { what: "Paper 的清單".into(), reason: e.to_string() }),
-    }
+    patient(&Cancel::default(), || {
+        let mut out = Vec::new();
+        match download_as(AGENT, &url, &mut out, LIMIT, &|_| {}) {
+            Ok(_) => Ok(out),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err((FetchError::Network { what: "Paper".into(), reason: "這個遊戲版本沒有 Paper".into() }, false))
+            }
+            Err(e) => Err(network("Paper 的清單", &e)),
+        }
+    })
 }
 
 fn odd(reason: impl std::fmt::Display) -> FetchError {

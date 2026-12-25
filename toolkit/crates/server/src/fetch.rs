@@ -175,26 +175,50 @@ pub fn fetch_as(
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent).map_err(FetchError::Disk)?;
     }
+    patient(cancel, || once(agent, remote, to, cancel, progress, &what()))
+}
+
+/// 斷線、沒有回應這類一下子就好的失敗，隔一下自己再試；一套 Java 有四百多個檔案，不能為了一個就整個重來。
+/// `action` 傳回的 `true` 是再試可能會好。
+pub fn patient<T>(cancel: &Cancel, mut action: impl FnMut() -> Result<T, (FetchError, bool)>) -> Result<T, FetchError> {
+    for wait in [300, 1_000] {
+        match action() {
+            Err((_, true)) if !cancel.is() => std::thread::sleep(std::time::Duration::from_millis(wait)),
+            done => return done.map_err(|(error, _)| error),
+        }
+    }
+    cancel.check()?;
+    action().map_err(|(error, _)| error)
+}
+
+/// 網路的錯誤，以及再試可不可能會好：網站上沒有的檔案，再試也沒有。
+pub fn network(what: &str, error: &io::Error) -> (FetchError, bool) {
+    let missing = error.kind() == io::ErrorKind::NotFound;
+    let reason = if missing { "網站上沒有這個檔案".into() } else { error.to_string() };
+    (FetchError::Network { what: what.into(), reason }, !missing)
+}
+
+fn once(
+    agent: &str, remote: &Remote, to: &Path, cancel: &Cancel, progress: &dyn Fn(u64), what: &str,
+) -> Result<(), (FetchError, bool)> {
+    let disk = |e| (FetchError::Disk(e), false);
     let part = Part(crate::folder::part(to));
-    let out = BufWriter::new(File::create(&part.0).map_err(FetchError::Disk)?);
+    let out = BufWriter::new(File::create(&part.0).map_err(disk)?);
     let mut out = Checked { out, hasher: Hasher::new(&remote.sum), cancel, disk: None };
     let done = download_as(agent, &remote.url, &mut out, remote.size, progress);
     if let Some(e) = out.disk.take() {
-        return Err(FetchError::Disk(e));
+        return Err(disk(e));
     }
-    cancel.check()?;
-    done.map_err(|e| {
-        let reason = if e.kind() == io::ErrorKind::NotFound { "網站上沒有這個檔案".into() } else { e.to_string() };
-        FetchError::Network { what: what(), reason }
-    })?;
+    cancel.check().map_err(|e| (e, false))?;
+    done.map_err(|e| network(what, &e))?;
     let Checked { out, hasher, .. } = out;
-    let file = out.into_inner().map_err(|e| FetchError::Disk(e.into_error()))?;
-    file.sync_all().map_err(FetchError::Disk)?;
+    let file = out.into_inner().map_err(|e| disk(e.into_error()))?;
+    file.sync_all().map_err(disk)?;
     drop(file);
     if !hasher.matches(&remote.sum) {
-        return Err(FetchError::Mismatch { what: what() });
+        return Err((FetchError::Mismatch { what: what.into() }, false));
     }
-    fs::rename(&part.0, to).map_err(FetchError::Disk)
+    fs::rename(&part.0, to).map_err(disk)
 }
 
 /// 不管怎麼離開，都不留下寫到一半的檔案。
@@ -208,12 +232,11 @@ impl Drop for Part {
 
 /// 下載一小段文字，例如官方的清單。
 pub fn text(url: &str, limit: u64) -> Result<Vec<u8>, FetchError> {
-    let mut out = Vec::new();
-    let what = url.rsplit('/').next().unwrap_or_default().to_owned();
-    match download(url, &mut out, limit, &|_| {}) {
-        Ok(_) => Ok(out),
-        Err(e) => Err(FetchError::Network { what, reason: e.to_string() }),
-    }
+    let what = url.rsplit('/').next().unwrap_or_default();
+    patient(&Cancel::default(), || {
+        let mut out = Vec::new();
+        download(url, &mut out, limit, &|_| {}).map(|_| out).map_err(|e| network(what, &e))
+    })
 }
 
 #[cfg(test)]
@@ -271,5 +294,28 @@ mod tests {
         assert!(matches(&path, &Sum::Sha256(sum256.into())).unwrap());
         assert!(matches(&path, &Sum::Sha1("a9993e364706816aba3e25717850c26c9cd0d89d".into())).unwrap());
         assert!(!matches(&path, &Sum::Sha1(String::new())).unwrap());
+    }
+
+    /// 斷線一次不用使用者重來；網站上沒有的不會一直試。
+    #[test]
+    fn a_short_break_is_tried_again() {
+        let site = Site::open();
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("a.jar");
+        let get = |path: &str| {
+            let remote = Remote { url: format!("{}{path}", site.url), size: 100, sum: Sum::Sha1(sha1(b"body")) };
+            fetch(&remote, &to, &Cancel::default(), &|_| {})
+        };
+        site.put("/a", b"!flaky body");
+        get("/a").unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"body");
+        fs::remove_file(&to).unwrap();
+        assert!(get("/none").unwrap_err().to_string().contains("網站上沒有"));
+        site.put("/cut", b"!cut");
+        assert!(get("/cut").is_err() && !to.exists());
+        let count = |path: &str| site.asked.lock().unwrap().iter().filter(|asked| *asked == path).count();
+        assert_eq!((count("/none"), count("/cut")), (1, 3));
+        site.put("/list", b"!flaky [1]");
+        assert_eq!(text(&format!("{}/list", site.url), 100).unwrap(), b"[1]");
     }
 }
