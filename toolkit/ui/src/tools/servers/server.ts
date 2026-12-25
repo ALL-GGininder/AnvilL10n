@@ -68,7 +68,8 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
   let left = false;
   const listeners: (() => void)[] = [];
   const line = connect(first.id);
-  const title = kit.text(first.name);
+  // 名稱最多 60 個字，太長時換行，才不會把右邊的按鈕擠出畫面。
+  const title = kit.text(first.name, "normal", { wrap: true });
   const state = kit.text("");
   const about = kit.text("", "muted");
   const start = kit.button("啟動", () => void begin(), { tone: "primary" });
@@ -135,6 +136,8 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
     }
   };
   const leave = () => {
+    // 移除要等一下，這時可能已經離開，正在看別的伺服器。
+    if (left) return;
     close();
     onLeave();
   };

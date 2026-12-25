@@ -81,7 +81,7 @@ export function setActions(box: HTMLDialogElement, actions: HTMLElement[]): void
 
 /** 彈窗。開啟後焦點留在裡面，按 Esc 關閉。用回傳的 `close()` 關閉。 */
 export function dialog(options: DialogOptions): HTMLDialogElement {
-  const title = text(options.title);
+  const title = text(options.title, "normal", { wrap: true });
   title.id = newId("title");
   const node = el("dialog", { className: "kit-dialog" },
     el("div", { className: `kit-dialog-box skin${options.wide ? " kit-wide" : ""}` },

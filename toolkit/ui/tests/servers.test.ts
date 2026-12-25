@@ -1985,3 +1985,91 @@ test("資源包：清掉之後讀不到設定時說明原因", async () => {
   await press("不用資源包");
   expect(shown()).toContain("讀不到設定檔");
 });
+
+test("資源包：檢查可以取消；離開這個伺服器也會取消", async () => {
+  await page("資料包與資源包");
+  const slow = later<never>();
+  world.answers.server_check_resource = () => slow.promise;
+  world.answers.server_cancel = () => slow.failed({ kind: "cancelled" });
+  await type(document.querySelector<HTMLInputElement>("input[placeholder^=https]")!, "https://example.test/a.zip");
+  await press("檢查");
+  await press("取消檢查");
+  expect(called("server_cancel")).toHaveLength(1);
+  expect(shown()).not.toContain("正在下載並檢查");
+  expect(button("檢查")!.disabled).toBe(false);
+  expect(button("取消檢查")).toBeUndefined();
+
+  const other = later<never>();
+  world.answers.server_check_resource = () => other.promise;
+  await press("檢查");
+  await press("返回");
+  expect(called("server_cancel"), "還在檢查的話，建立、備份等工作都不能做").toHaveLength(2);
+});
+
+test("資源包：還沒使用的網址和檢查結果，換到別頁再回來還在", async () => {
+  await page("資料包與資源包");
+  await type(document.querySelector<HTMLInputElement>("input[placeholder^=https]")!, "https://example.test/a.zip");
+  await press("檢查");
+  await press("世界");
+  await press("資料包與資源包");
+  expect(document.querySelector<HTMLInputElement>("input[placeholder^=https]")!.value).toBe("https://example.test/a.zip");
+  expect(button("使用這個資源包")!.disabled).toBe(false);
+});
+
+test("資料包：停止時記下來的，啟動後做好了就不再列成「下次啟動後」", async () => {
+  world.packs.pending = [{ pack: "disable", name: "a.zip" }];
+  await page("資料包與資源包");
+  expect(shown()).toContain("下次啟動後停用");
+  await press("啟動");
+  await status({ state: "running" });
+  world.packs.pending = [];
+  await told({ told: { is: "packs", enabled: ["vanilla", "file/b.zip"] } });
+  expect(shown()).not.toContain("下次啟動後停用");
+});
+
+test("移除要等一下時先離開，做完不會把別的伺服器關掉", async () => {
+  const slow = later<void>();
+  world.answers.server_remove = () => slow.promise;
+  add("b");
+  await page("總覽");
+  await press("移除");
+  await press("移除");
+  await press("返回");
+  await enter("b");
+  slow.done();
+  await settle();
+  expect(button("建立伺服器"), "正在看伺服器 b，卻回到清單").toBeUndefined();
+});
+
+test("停止再關閉：伺服器一直停不下來時，有按鈕可以不關了", async () => {
+  add("a", { condition: "kept", status: RUNNING });
+  const [leave, stay] = [vi.fn(), vi.fn()];
+  await askBeforeClosing(leave, stay);
+  await press("停止再關閉");
+  await press("先不關閉");
+  expect(document.querySelector("dialog")).toBeNull();
+  expect([leave.mock.calls.length, stay.mock.calls.length]).toEqual([0, 1]);
+});
+
+test("建立：先選的世界比較慢才看完時，用的是後來選的", async () => {
+  const slow = later<unknown>();
+  const picks = ["D:\\慢的", "D:\\快的"];
+  world.answers.pick_path = () => picks.shift();
+  world.answers.server_peek = ({ path }) => (path === "D:\\慢的" ? slow.promise : COMMANDS.server_peek({}));
+  await open();
+  await press("建立伺服器");
+  await press("選世界資料夾");
+  await press("選世界資料夾");
+  slow.done(COMMANDS.server_peek({}));
+  await settle();
+  expect(shown()).toContain("世界：D:\\快的");
+});
+
+test("建立：世界的名稱太長時，不會把表情符號切成一半", async () => {
+  world.answers.pick_path = () => `D:\\${"a".repeat(59)}😀後面`;
+  await open();
+  await press("建立伺服器");
+  await press("選世界資料夾");
+  await press("建立");
+  expect(called("server_create")[0].args.wish.name).toBe(`${"a".repeat(59)}😀`);
+});

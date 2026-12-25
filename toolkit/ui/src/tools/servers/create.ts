@@ -8,6 +8,9 @@ import { working } from "../shared/unsaved";
 import type { Screen } from "./server";
 import { CORES, reasonOf } from "./words";
 
+/** 伺服器名稱的上限。照字算，表情符號才不會被切成一半。 */
+const shorten = (name: string) => [...name].slice(0, 60).join("");
+
 const megabytes = (bytes: number) => Math.round(bytes / 1e6);
 
 /** 做到哪裡，以及大約百分之幾。 */
@@ -143,13 +146,15 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
   const worldBox = kit.stack();
   /** 還在看選的世界；這時建立的話，伺服器裡不會有它。 */
   let peeking = false;
+  /** 選過幾次世界；先選的比較慢看完時不能蓋掉後來選的。 */
+  let picked = 0;
   const drawWorld = () => {
     const picks = [kit.button("選世界資料夾", () => pickWorld("folder")), kit.button("選 zip", () => pickWorld("open"))];
     if (!world) return worldBox.replaceChildren(kit.row(kit.text(peeking ? "正在看選的世界…" : "世界：新的"), kit.spacer(), ...picks));
     const { path, peek: { level, resources } } = world;
     const old = level.version !== null && !order.includes(level.version) && !tooNew();
     worldBox.replaceChildren(
-      kit.row(kit.text(`世界：${path}`, "normal", { wrap: true }), kit.spacer(), ...picks, kit.button("改用新的", () => { world = null; drawWorld(); ready(); })),
+      kit.row(kit.text(`世界：${path}`, "normal", { wrap: true }), kit.spacer(), ...picks, kit.button("改用新的", () => { picked++; peeking = false; world = null; drawWorld(); ready(); })),
       kit.text("會複製一份，原來的檔案不會改變。", "muted", { wrap: true }),
       ...(level.version === null ? [kit.message("warning", "看不出這個世界是哪個版本存的，請自己選相同的版本。")] : []),
       ...(old ? [kit.message("warning", `這個世界是 ${level.version} 存的，沒有相同的版本可以選。它會升級到 ${version}，地圖的機關可能壞掉。`)] : []),
@@ -161,10 +166,13 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
   };
   const useWorld = async (path: string) => {
     const show = () => { if (!left()) { drawWorld(); ready(); } };
+    const mine = ++picked;
     peeking = true;
     show();
-    const peek = await peekWorld(path).finally(() => { peeking = false; show(); });
-    if (left()) return;
+    const peek = await peekWorld(path)
+      .catch((error) => { if (mine === picked) throw error; return null; })
+      .finally(() => { if (mine === picked) { peeking = false; show(); } });
+    if (left() || mine !== picked || !peek) return;
     world = { path, peek };
     const { version: own } = peek.level;
     // 版本預設和世界相同；沒有相同的，用最接近而且開得了的。都開不了就用最新的，由 `ready` 說明。
@@ -175,7 +183,7 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
     versions.setValue(version);
     changed();
     if (name === "我的伺服器") {
-      name = (path.split(/[\\/]/).filter(Boolean).at(-1) ?? name).replace(/\.zip$/i, "").slice(0, 60);
+      name = shorten((path.split(/[\\/]/).filter(Boolean).at(-1) ?? name).replace(/\.zip$/i, ""));
       nameField.setValue(name);
     }
     drawWorld();
@@ -238,7 +246,7 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
     const cancel = kit.button("取消", stop);
     const waiting = kit.message("info", "做完之後，再用剛才的地圖開另一個伺服器。");
     waiting.hidden = true;
-    panel.replaceChildren(kit.page(kit.text(`正在建立「${name.trim()}」`), label, bar, waiting, cancel));
+    panel.replaceChildren(kit.page(kit.text(`正在建立「${name.trim()}」`, "normal", { wrap: true }), label, bar, waiting, cancel));
     let next: (() => void) | null = null;
     setLeaving((go) => { next = go; waiting.hidden = false; return true; });
     let bad = false;
@@ -312,7 +320,7 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
 export async function adopt(onDone: (id: string) => void): Promise<void> {
   const path = await pickPath({ kind: "folder", title: "選擇現有的伺服器資料夾" }).catch(() => null);
   if (path === null) return;
-  let name = path.split(/[\\/]/).filter(Boolean).at(-1)?.slice(0, 60) ?? "伺服器";
+  let name = shorten(path.split(/[\\/]/).filter(Boolean).at(-1) ?? "伺服器");
   const problem = kit.scrollArea("沒有匯入的原因");
   problem.hidden = true;
   const ok = kit.button("匯入", async () => {

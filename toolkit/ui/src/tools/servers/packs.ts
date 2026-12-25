@@ -149,13 +149,19 @@ export function packsSection(context: Context): Section {
   };
 
   // ---------- 資源包 ----------
+  /** 正在檢查網址。 */
+  let checking = false;
+  /** 填了還沒有使用的網址；這時重讀會把它和檢查的結果清掉。 */
+  let editing = () => false;
   const drawResource = async () => {
+    editing = () => false;
     const settings = await serverSettings(id).catch((error) => void resource.replaceChildren(kit.message("error", reasonOf(error))));
     if (!settings) return;
     const { values } = settings;
     const now = values["resource-pack"] ?? "";
     let url = now;
     let checked: CheckedPack | null = null;
+    editing = () => checking || url !== now;
     const result = kit.stack();
     const use = kit.button("使用這個資源包", async () => {
       try {
@@ -170,10 +176,13 @@ export function packsSection(context: Context): Section {
       checked = null;
       use.disabled = true;
       result.replaceChildren();
+      if (checking) void cancelServer();
     }, { font: "system", label: "資源包的網址", placeholder: "https://… 可以直接下載的網址" });
     const check = kit.button("檢查", async () => {
       check.disabled = true;
-      result.replaceChildren(kit.message("info", "正在下載並檢查…"));
+      checking = true;
+      // 下載可能很久，而且做完之前不能建立、備份等。
+      result.replaceChildren(kit.message("info", "正在下載並檢查…"), kit.button("取消檢查", () => cancelServer()));
       const wanted = url.trim();
       try {
         const found = await checkResourcePack(id, wanted);
@@ -185,7 +194,7 @@ export function packsSection(context: Context): Section {
       } catch (error) {
         if (wanted !== url.trim()) return;
         result.replaceChildren(...((error as ServerRefusal).kind === "cancelled" ? [] : [kit.message("error", reasonOf(error))]));
-      } finally { check.disabled = false; }
+      } finally { checking = check.disabled = false; }
     });
     let prompt = plain(values["resource-pack-prompt"] ?? "");
     const save = async (changes: Record<string, string>): Promise<boolean> => {
@@ -226,10 +235,15 @@ export function packsSection(context: Context): Section {
       if (ready()) await live.ask((ask) => ({ do: "packs", id: ask })).catch(() => {});
     } catch (error) { list.replaceChildren(kit.message("error", reasonOf(error))); }
   };
-  live.onPacks((names) => { enabled = names; draw(); });
+  live.onPacks((names) => {
+    enabled = names;
+    draw();
+    // 停止時記下來的可能剛做好，不能再列成「下次啟動後」。
+    if (data?.pending.length) void serverPacks(id).then((next) => { data = next; draw(); }, () => {});
+  });
   const update = () => {
     void load();
-    void drawResource();
+    if (!editing()) void drawResource();
   };
   context.onChange(() => void load());
   let was = ready();
@@ -242,5 +256,9 @@ export function packsSection(context: Context): Section {
   return {
     node: kit.scrollArea("資料包與資源包", kit.heading("資料包"), note, kit.row(kit.button("加入 zip", () => add("open")), kit.button("加入資料夾", () => add("folder"))), list, resource),
     shown: update,
+    closed: () => {
+      if (checking) void cancelServer();
+      checking = false;
+    },
   };
 }

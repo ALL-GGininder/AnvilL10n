@@ -43,7 +43,7 @@ export function worldsSection(context: Context): Section {
       void worldSize(id, world.name).then((bytes) => { sizes.set(world.name, size(bytes)); kit.setText(amount, size(bytes)); }).catch(() => {});
     }
     return kit.stack(
-      kit.row(kit.text(world.name), ...(world.active ? [kit.text("使用中", "done")] : []), amount, kit.spacer(),
+      kit.row(kit.text(world.name, "normal", { wrap: true }), ...(world.active ? [kit.text("使用中", "done")] : []), amount, kit.spacer(),
         ...(world.active ? [] : [
           kit.button("切換過去", () => change("沒有切換", () => switchWorld(id, world.name), `換成「${world.name}」了`), { disabled: !stopped() }),
           kit.button("刪除", () => confirm(`刪除「${world.name}」？`, [
