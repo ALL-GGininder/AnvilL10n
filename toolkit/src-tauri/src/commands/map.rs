@@ -1,5 +1,6 @@
 //! 地圖翻譯與連接 Agent 的 command（J1）。元件的工具一律經過 `component_call` 轉送，這裡不解讀內容。
 
+use std::io::ErrorKind;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
@@ -198,7 +199,13 @@ pub fn change_settings(
         settings.privacy_read = changes.privacy_read.unwrap_or(settings.privacy_read);
         settings.agent_read = changes.agent_read.unwrap_or(settings.agent_read);
     })
-    .map_err(|e| format!("設定沒有存檔（{e}）。請確認磁碟空間後再試。"))?;
+    .map_err(|e| match e.kind() {
+        // 唯讀、被別的程式開著，或是那個名稱其實是資料夾。
+        ErrorKind::PermissionDenied => {
+            format!("設定沒有存檔（{e}）。請確認 {} 裡的 settings.json 不是唯讀，也沒有被別的程式開著。", home.path().display())
+        }
+        _ => format!("設定沒有存檔（{e}）。請確認磁碟空間後再試。"),
+    })?;
     if game_changed {
         assets.forget();
     }

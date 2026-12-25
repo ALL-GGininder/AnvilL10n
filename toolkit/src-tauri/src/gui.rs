@@ -106,6 +106,7 @@ pub fn run() -> Result<(), String> {
             commands::map::test_connection,
         ])
         .setup(|app| {
+            closing::watch();
             // 清掉上次裝到一半的東西和舊版元件；檔案很多時要花一點時間，不擋住視窗。
             let home = app.state::<Home>().inner().clone();
             tauri::async_runtime::spawn_blocking(move || anvilkit_component::clean(&home, &LOCK));
@@ -118,7 +119,7 @@ pub fn run() -> Result<(), String> {
                 .additional_browser_args(BROWSER_ARGS)
                 .build();
             match window {
-                Ok(window) => closing::forward(&window),
+                Ok(window) => closing::ready(&window),
                 Err(error) => {
                     // 從這裡回傳錯誤時 Tauri 會直接當掉，所以自己說明、自己結束。
                     alert(&format!(

@@ -142,8 +142,10 @@ impl Home {
             fs::copy(&file, self.path().join(BACKUP))?;
         }
         let draft = file.with_extension(format!("{}.tmp", std::process::id()));
-        fs::write(&draft, serde_json::to_vec_pretty(&settings)?)?;
-        fs::rename(&draft, &file)?;
+        let text = serde_json::to_vec_pretty(&settings)?;
+        fs::write(&draft, text).and_then(|()| fs::rename(&draft, &file)).inspect_err(|_| {
+            let _ = fs::remove_file(&draft);
+        })?;
         Ok(settings)
     }
 

@@ -57,11 +57,54 @@ test("存不了的要使用者決定；說明還開著時再關一次，就是�
   expect(document.querySelector("dialog")!.textContent).toContain("還有譯文沒有存檔");
   button("回去處理").click();
   expect(await ask()).toEqual([false]);
+  // 連按兩下的第二下還沒看到說明，不能當成放棄。
+  expect(await ask()).toEqual([false]);
+  expect(document.querySelectorAll("dialog")).toHaveLength(1);
+  const now = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 1500);
   expect(await ask()).toEqual([true]);
+  now.mockRestore();
   button("放棄並關閉").click();
   await vi.waitFor(() => expect(answers).toEqual([true]));
   document.querySelector("dialog")!.close();
   stop();
+});
+
+test("正在存檔時又要求關閉：只存一次，也只說明一次", async () => {
+  let done = () => {};
+  const save = vi.fn(() => new Promise<void>((resolve) => { done = resolve; }));
+  const stop = keep({ unsaved: () => true, save });
+  for (let i = 0; i < 4; i++) dispatchEvent(new Event("appclosing"));
+  await vi.waitFor(() => expect(answers).toEqual([false, false, false, false]));
+  await vi.waitFor(() => expect(save).toHaveBeenCalled());
+  done();
+  await vi.waitFor(() => expect(document.querySelectorAll("dialog")).toHaveLength(1));
+  expect(save).toHaveBeenCalledOnce();
+  button("回去處理").click();
+  expect(document.querySelector("dialog")).toBeNull();
+  stop();
+});
+
+test("存檔一直沒有回應時，也要讓使用者決定", async () => {
+  vi.useFakeTimers();
+  const stop = keep({ unsaved: () => true, save: () => new Promise(() => {}) });
+  dispatchEvent(new Event("appclosing"));
+  await vi.advanceTimersByTimeAsync(6000);
+  vi.useRealTimers();
+  expect(document.querySelector("dialog")!.textContent).toContain("還有譯文沒有存檔");
+  document.querySelector("dialog")!.close();
+  stop();
+});
+
+test("登出或關機：只存檔，不關閉也不問；存檔失敗也要回答", async () => {
+  let unsaved = true;
+  const stops = [keep({ unsaved: () => unsaved, save: async () => { unsaved = false; } })];
+  dispatchEvent(new Event("appending"));
+  await vi.waitFor(() => expect(answers.splice(0)).toEqual([false]));
+  expect([unsaved, document.querySelector("dialog")]).toEqual([false, null]);
+  stops.push(keep({ unsaved: () => true, save: () => Promise.reject(new Error("壞了")) }));
+  dispatchEvent(new Event("appending"));
+  await vi.waitFor(() => expect(answers.splice(0)).toEqual([false]));
+  for (const stop of stops) stop();
 });
 
 test("F5 和 Ctrl+R 不會重新載入畫面", () => {
