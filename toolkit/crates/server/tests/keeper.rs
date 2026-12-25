@@ -9,6 +9,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use anvilkit_component::{HOME_ENV, Home};
+use anvilkit_server::backup::{self, BACKUPS_ENV};
 use anvilkit_server::folder::{Config, Folder, Servers, read_json};
 use anvilkit_server::journal;
 use anvilkit_server::java::JAVA_ENV;
@@ -23,7 +24,9 @@ use anvilkit_server::trouble::Trouble;
 const SOON: Duration = Duration::from_secs(10);
 /// 自編的句子：和官方的不同，程式只能靠鍵認出來。
 const LANG: &str = r#"{"commands.stop.stopping":"要關門了","multiplayer.player.joined":"歡迎 %s 光臨",
-    "multiplayer.player.joined.renamed":"歡迎 %s（以前叫 %s）光臨","multiplayer.player.left":"%s 回家了"}"#;
+    "multiplayer.player.joined.renamed":"歡迎 %s（以前叫 %s）光臨","multiplayer.player.left":"%s 回家了",
+    "commands.save.disabled":"先不要存","commands.save.enabled":"可以存了","commands.save.success":"存好了",
+    "commands.save.failed":"存不了","commands.save.alreadyOn":"本來就可以存","commands.save.alreadyOff":"本來就不存"}"#;
 
 struct Server {
     folder: Folder,
@@ -59,6 +62,7 @@ impl Server {
             .env(HOME_ENV, self.dir.path())
             .env(JAVA_ENV, env!("CARGO_BIN_EXE_fake-server"))
             .env(PATIENCE_ENV, "500")
+            .env(BACKUPS_ENV, self.dir.path().join("備份"))
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         command
@@ -155,6 +159,22 @@ impl Window {
     fn players(&mut self, players: &[&str]) {
         if self.status.last().is_none_or(|status| status.players != players) {
             self.until(|_, message| matches!(message, Tell::State(status) if status.players == players));
+        }
+    }
+
+    /// 等目前的備份結束。
+    fn idle(&mut self) {
+        if self.status.last().is_none_or(|status| status.saving.is_some()) {
+            self.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_none()));
+        }
+    }
+
+    /// 保管程序結束之後，把已經送來的收完。
+    fn drain(&mut self) {
+        while let Ok(message) = self.told.recv_timeout(Duration::from_millis(300)) {
+            if let Tell::Lines { lines } = message {
+                self.lines.extend(lines.into_iter().map(|line| (line.number, line.text)));
+            }
         }
     }
 
@@ -623,4 +643,169 @@ fn the_server_outlives_the_window() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+impl Server {
+    /// 放一個世界；`blobs` 是幾個 1 MB 的檔案，讓備份花一點時間。
+    fn world(&self, blobs: usize) {
+        let world = self.files().join("world");
+        fs::create_dir_all(world.join("region")).unwrap();
+        fs::write(world.join("level.dat"), common::level(4_671)).unwrap();
+        let mut seed = 1u64;
+        for at in 0..blobs {
+            let bytes: Vec<u8> = (0..1 << 17).flat_map(|_| {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                seed.to_le_bytes()
+            }).collect();
+            fs::write(world.join(format!("region/{at}.bin")), bytes).unwrap();
+        }
+    }
+
+    fn zips(&self) -> Vec<String> {
+        let place = self.dir.path().join("備份").join(&self.folder.id);
+        let mut all: Vec<String> = fs::read_dir(place).into_iter().flatten().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
+        all.sort();
+        all
+    }
+
+    fn autosave(&self) -> String {
+        fs::read_to_string(self.files().join("autosave.txt")).unwrap_or_default()
+    }
+
+    /// 等到這種事件出現，傳回說明。
+    fn event(&self, what: What) -> String {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Some(event) = journal::read::<Happened>(&self.folder.events()).into_iter().rfind(|event| event.what == what) {
+                return event.detail;
+            }
+            assert!(Instant::now() < deadline, "等不到 {what:?}：{:?}", self.events());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// P6-U3 第 1 條：成功、失敗、取消、目的地不能用，最後都有恢復自動存檔。
+#[test]
+fn autosave_always_comes_back() {
+    let mut server = Server::new("");
+    server.world(2);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    assert!(window.ask(|id| Ask::Backup { id }).is_err(), "一次只做一份");
+    let file = server.event(What::BackedUp);
+    assert_eq!((server.zips(), server.autosave()), (vec![file], "on".into()));
+    window.idle();
+
+    // 世界不見了：沒有做成，也恢復了。
+    fs::rename(server.files().join("world/level.dat"), server.files().join("world/x")).unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    assert!(server.event(What::BackupFailed).contains("level.dat"));
+    assert_eq!((server.zips().len(), server.autosave()), (1, "on".into()));
+    fs::rename(server.files().join("world/x"), server.files().join("world/level.dat")).unwrap();
+    // 伺服器說存不了。
+    window.command("fake broken").unwrap();
+    window.idle();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.line("存不了");
+    window.idle();
+    assert!(server.event(What::BackupFailed).contains("沒有存檔成功"));
+    assert_eq!((server.zips().len(), server.autosave()), (1, "on".into()));
+}
+
+/// 第 2 條：備份途中停止，先取消、恢復自動存檔，再關閉。取消也一樣。
+#[test]
+fn stopping_during_a_backup_is_orderly() {
+    let mut server = Server::new("");
+    server.world(150);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    window.ask(|id| Ask::CancelBackup { id }).unwrap();
+    window.idle();
+    assert_eq!((server.event(What::BackupFailed), server.autosave(), server.zips().len()), ("取消了".into(), "on".into(), 0));
+
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    assert_eq!(server.events().last(), Some(&What::Stopped));
+    assert_eq!((server.autosave(), server.zips().len()), ("on".into(), 0), "沒有留下 .part");
+    window.drain();
+    let lines: Vec<&str> = window.lines.iter().map(|(_, line)| line.as_str()).collect();
+    let at = |text: &str| lines.iter().rposition(|line| line.contains(text));
+    assert!(at("可以存了") < at("要關門了"), "{lines:?}");
+}
+
+/// 第 3 條的一部分：備份途中伺服器當掉，不留下半成品。
+#[test]
+fn a_crash_during_a_backup_leaves_nothing() {
+    let mut server = Server::new("");
+    server.world(150);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    server.java().end().unwrap();
+    server.wait();
+    assert!(server.zips().is_empty());
+    assert!(server.events().contains(&What::BackupFailed) && server.events().contains(&What::Crashed));
+}
+
+/// 沒有收到確認時持續警告，並一直重送，直到伺服器說恢復了。
+#[test]
+fn an_unconfirmed_save_on_is_repeated() {
+    let mut server = Server::new("");
+    server.world(1);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake mute").unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !window.status.last().unwrap().autosave_off {
+        assert!(Instant::now() < deadline);
+        if let Ok(Tell::State(status)) = window.told.recv_timeout(Duration::from_millis(100)) {
+            window.status.push(status);
+        }
+    }
+    window.command("fake speak").unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| !status.autosave_off));
+}
+
+/// 第 7 條的一部分：有人進來過、時間也到了才備份；錯過的在下次啟動之前補做。
+#[test]
+fn automatic_backups_follow_the_plan() {
+    let mut server = Server::new("");
+    server.world(1);
+    let mut config = server.folder.config().unwrap();
+    config.backup.every = anvilkit_server::folder::Every::Hours;
+    server.folder.save(&config).unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert!(server.zips().is_empty(), "沒有人進來過就不必備份");
+    window.command("fake join Alex").unwrap();
+    server.event(What::BackedUp);
+    assert_eq!(server.zips().len(), 1);
+    window.command("fake leave Alex").unwrap();
+    window.command("fake join Steve").unwrap();
+    window.players(&["Steve"]);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    // 很久以後才再啟動：先補做。
+    assert!(backup::book(&server.folder).dirty);
+    backup::change(&server.folder, |book| book.last -= 7_200).unwrap();
+    server.start();
+    server.open().state(State::Running);
+    assert_eq!(server.zips().len(), 2);
+    assert!(!backup::book(&server.folder).dirty);
+    let events = server.events();
+    assert_eq!(events[events.len() - 3..], [What::BackedUp, What::Started, What::Ready]);
 }

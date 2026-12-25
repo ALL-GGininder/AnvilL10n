@@ -1,0 +1,348 @@
+//! 備份與還原的驗收（更新計畫 v6.1 的 P6-U3）。執行中的備份在 `keeper.rs`。
+
+mod common;
+
+use std::cell::Cell;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::os::windows::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use anvilkit_component::Home;
+use anvilkit_server::backup::*;
+use anvilkit_server::console::Core;
+use anvilkit_server::fetch::Cancel;
+use anvilkit_server::folder::{Config, Folder, Place, Servers};
+
+struct Setup {
+    dir: tempfile::TempDir,
+    folder: Folder,
+    config: Config,
+}
+
+const NOTHING: &dyn Fn(u64, u64) = &|_, _| {};
+const GO: &dyn Fn(Stage) -> io::Result<()> = &|_| Ok(());
+
+impl Setup {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Servers::new(&Home::at(dir.path().join("home"))).folder("a").unwrap();
+        let config = Config::new("甲", "1.21.11");
+        folder.save(&config).unwrap();
+        let setup = Self { dir, folder, config };
+        setup.write("world", "第一版");
+        setup
+    }
+
+    fn files(&self) -> PathBuf {
+        self.folder.files(&self.config)
+    }
+
+    fn fallback(&self) -> PathBuf {
+        self.dir.path().join("備份 資料夾")
+    }
+
+    fn write(&self, world: &str, text: &str) {
+        let world = self.files().join(world);
+        fs::create_dir_all(world.join("region/空的 資料夾")).unwrap();
+        fs::write(world.join("level.dat"), common::level(4_671)).unwrap();
+        fs::write(world.join("session.lock"), "☃").unwrap();
+        fs::write(world.join("region/r.0.0.mca"), text.repeat(1_000)).unwrap();
+        fs::write(world.join("中文 😀.json"), text).unwrap();
+        fs::write(world.join("沒有內容"), "").unwrap();
+    }
+
+    fn save(&self, manual: bool) -> Saved {
+        save(&self.folder, &self.config, "world", manual, false, &self.fallback(), &Cancel::default(), NOTHING).unwrap()
+    }
+
+    fn restore(&self, zip: &Path, step: &dyn Fn(Stage) -> io::Result<()>) -> io::Result<()> {
+        restore(zip, &self.files(), "world", self.config.core, &Cancel::default(), NOTHING, step)
+    }
+
+    /// 選雲端硬碟，用同步資料夾。
+    fn cloudy(&mut self) -> PathBuf {
+        let cloud = self.dir.path().join("雲端");
+        fs::create_dir_all(&cloud).unwrap();
+        self.config.backup.to = Place::CloudFolder;
+        self.config.backup.cloud_folder = Some(cloud.clone());
+        cloud
+    }
+
+    fn settle(&self) -> (usize, Option<String>) {
+        let sent = send(&self.folder, &self.config.backup, &Cancel::default());
+        prune(&self.folder, &self.config.backup).unwrap();
+        sent
+    }
+
+    /// 本機和雲端各有幾份 zip。
+    fn count(&self) -> (usize, usize) {
+        let zips = |place: PathBuf| {
+            fs::read_dir(place).map_or(0, |all| all.flatten().filter(|e| e.path().extension().is_some_and(|kind| kind == "zip")).count())
+        };
+        let cloud = self.config.backup.cloud_folder.as_ref().map_or(0, |cloud| zips(cloud.join("a")));
+        (zips(self.fallback().join("a")), cloud)
+    }
+}
+
+/// 每個檔案的內容；資料夾是 `None`。
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let (mut all, mut folders) = (BTreeMap::new(), vec![root.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            let name = path.strip_prefix(root).unwrap().to_path_buf();
+            if path.is_dir() {
+                all.insert(name, None);
+                folders.push(path);
+            } else if !name.ends_with("session.lock") {
+                all.insert(name, Some(fs::read(&path).unwrap()));
+            }
+        }
+    }
+    all
+}
+
+/// 第 4 條：還原之後每個檔案都相同，含中文檔名和空資料夾；現在的世界改名留著。
+#[test]
+fn everything_comes_back() {
+    let setup = Setup::new();
+    let before = snapshot(&setup.files().join("world"));
+    let saved = setup.save(true);
+    assert!(saved.file.starts_with("world-20") && saved.file.ends_with(".zip"));
+    setup.write("world", "第二版");
+    fs::write(setup.files().join("world/多出來的"), "x").unwrap();
+    let after = snapshot(&setup.files().join("world"));
+    setup.restore(saved.local.as_ref().unwrap(), GO).unwrap();
+    assert_eq!(snapshot(&setup.files().join("world")), before);
+    let old: Vec<PathBuf> = fs::read_dir(setup.files()).unwrap().flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().contains("還原前")).collect();
+    assert_eq!(old.len(), 1);
+    assert_eq!(snapshot(&old[0]), after);
+    // 同一分鐘再做一份，不會蓋掉前一份。
+    assert_ne!(setup.save(false).file, saved.file);
+    assert_eq!(setup.count().0, 2);
+}
+
+/// 第 5 條：每一步失敗，原來的世界都在，也沒有留下半成品。原版和三個資料夾的 Paper 各一次。
+#[test]
+fn a_failed_restore_changes_nothing() {
+    for core in [Core::Vanilla, Core::Paper] {
+        let mut setup = Setup::new();
+        setup.config.core = core;
+        if core == Core::Paper {
+            setup.write("world_nether", "地獄一");
+            setup.write("world_the_end", "終界一");
+        }
+        let saved = setup.save(true);
+        let zip = saved.local.unwrap();
+        for world in ["world", "world_nether", "world_the_end"] {
+            if setup.files().join(world).exists() {
+                setup.write(world, "第二版");
+            }
+        }
+        let before = snapshot(&setup.files());
+        let mut failures = 0;
+        for at in 0.. {
+            let count = Cell::new(0);
+            let step = |_: Stage| {
+                count.set(count.get() + 1);
+                if count.get() == at + 1 { Err(io::Error::other("故意的")) } else { Ok(()) }
+            };
+            if setup.restore(&zip, &step).is_ok() {
+                break;
+            }
+            failures += 1;
+            assert_eq!(snapshot(&setup.files()), before, "{core:?} 第 {at} 步");
+        }
+        assert_eq!(failures, if core == Core::Paper { 8 } else { 4 });
+        let read = |world: &str| fs::read_to_string(setup.files().join(world).join("中文 😀.json")).unwrap();
+        assert_eq!(read("world"), "第一版");
+        if core == Core::Paper {
+            assert_eq!((read("world_nether"), read("world_the_end")), ("地獄一".into(), "終界一".into()));
+        }
+    }
+}
+
+/// 第 6 條。
+#[test]
+fn strange_zips_are_refused() {
+    let setup = Setup::new();
+    let zip = setup.dir.path().join("a.zip");
+    let level = common::level(1);
+    let before = snapshot(setup.dir.path());
+    for files in [
+        vec![("world/level.dat", &level[..]), ("../外面", b"x")],
+        vec![("world/level.dat", &level[..]), ("C:/外面", b"x")],
+        vec![("world/a", b"x")],
+        vec![("level.dat", &level[..])],
+        vec![("甲/level.dat", &level[..]), ("乙/level.dat", &level[..])],
+        vec![("world/level.dat", b"broken")],
+        vec![],
+    ] {
+        fs::write(&zip, common::zip(&files)).unwrap();
+        assert!(setup.restore(&zip, GO).is_err());
+        fs::remove_file(&zip).unwrap();
+        assert_eq!(snapshot(setup.dir.path()), before);
+    }
+    // 內容壞掉的備份：檢查碼不對。
+    let saved = setup.save(true);
+    let path = saved.local.unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    let middle = bytes.len() / 3;
+    bytes[middle] ^= 0xff;
+    fs::write(&path, bytes).unwrap();
+    let before = snapshot(&setup.files());
+    assert!(setup.restore(&path, GO).is_err());
+    assert_eq!(snapshot(&setup.files()), before);
+}
+
+/// 第 3 條：做到一半停下來，看不到壞掉的 zip；下次會清掉 `.part`。
+#[test]
+fn unfinished_backups_are_never_visible() {
+    let setup = Setup::new();
+    let cancel = Cancel::default();
+    let stop = |_: u64, _: u64| cancel.now();
+    let error = save(&setup.folder, &setup.config, "world", false, false, &setup.fallback(), &cancel, &stop).unwrap_err();
+    assert!(is_cancelled(&error));
+    let place = setup.fallback().join("a");
+    assert_eq!(fs::read_dir(&place).unwrap().count(), 0);
+    assert!(book(&setup.folder).saved.is_empty());
+    // 強制結束時來不及清掉的。
+    fs::write(place.join("world-1.zip.part"), "x").unwrap();
+    fs::write(place.join("使用者的.part"), "x").unwrap();
+    let half = setup.files().join(".anvilkit-restore-5/world");
+    fs::create_dir_all(&half).unwrap();
+    sweep(&setup.folder, &setup.config, &setup.fallback());
+    assert!(!place.join("world-1.zip.part").exists() && !half.exists());
+    assert!(place.join("使用者的.part").exists(), "不是我們的不能刪");
+    // 沒有世界、沒有 level.dat 時不會產生備份。
+    let missing = |world: &str| save(&setup.folder, &setup.config, world, false, false, &setup.fallback(), &Cancel::default(), NOTHING);
+    assert!(missing("none").is_err());
+    fs::create_dir_all(setup.files().join("empty")).unwrap();
+    assert!(missing("empty").is_err());
+    assert!(book(&setup.folder).saved.is_empty());
+}
+
+/// 第 8 條。
+#[test]
+fn only_recorded_automatic_backups_are_removed() {
+    let mut setup = Setup::new();
+    setup.config.backup.keep = 3;
+    let manual = setup.save(true);
+    let place = setup.fallback().join("a");
+    let own = place.join("world-20200101-0000.zip");
+    fs::write(&own, "使用者自己放的").unwrap();
+    let autos: Vec<Saved> = (0..6).map(|_| setup.save(false)).collect();
+    setup.write("other", "別的世界");
+    save(&setup.folder, &setup.config, "other", false, false, &setup.fallback(), &Cancel::default(), NOTHING).unwrap();
+    prune(&setup.folder, &setup.config.backup).unwrap();
+    assert!(own.exists() && manual.local.unwrap().exists());
+    let left: Vec<bool> = autos.iter().map(|saved| saved.local.as_ref().unwrap().exists()).collect();
+    assert_eq!(left, [false, false, false, true, true, true]);
+    assert_eq!(book(&setup.folder).saved.len(), 5, "每個世界分開算");
+}
+
+/// 第 15、16 條：確認放上雲端之後，本機才只留最新的一份；有任何問題時一份都不刪。
+#[test]
+fn local_copies_go_only_after_the_cloud_has_them() {
+    let mut setup = Setup::new();
+    // 選本機時完全不碰雲端。
+    let cloud = setup.cloudy();
+    setup.config.backup.to = Place::Local;
+    setup.save(false);
+    setup.save(true);
+    assert_eq!(setup.settle(), (0, None));
+    assert_eq!((setup.count(), fs::read_dir(&cloud).unwrap().count()), ((2, 0), 0));
+
+    setup.config.backup.to = Place::CloudFolder;
+    // 同步資料夾不見了。
+    fs::remove_dir(&cloud).unwrap();
+    let (left, reason) = setup.settle();
+    assert_eq!((left, setup.count()), (2, (2, 0)));
+    assert!(reason.unwrap().contains("找不到同步資料夾") && !cloud.exists());
+    fs::create_dir(&cloud).unwrap();
+    // 放不進去：同名的位置被一個資料夾占著。
+    let first = book(&setup.folder).saved[0].clone();
+    fs::create_dir_all(cloud.join("a").join(&first.file).join("x")).unwrap();
+    assert_eq!((setup.settle().0, setup.count().0), (1, 2));
+    fs::remove_dir_all(cloud.join("a").join(&first.file)).unwrap();
+    assert_eq!(setup.settle(), (0, None));
+    assert_eq!(setup.count(), (1, 2));
+    let book_now = book(&setup.folder);
+    assert!(book_now.saved.iter().all(|saved| saved.cloud.is_some()));
+    assert_eq!(fs::read_dir(cloud.join("a")).unwrap().count(), 2, "沒有留下 .part");
+
+    // 雲端那一份後來不見了：本機最新的還在，舊的在本機已經沒有，不會再刪別的。
+    let latest = setup.save(false);
+    setup.settle();
+    assert_eq!(setup.count(), (1, 3));
+    assert!(latest.local.unwrap().exists());
+    // 內容不符時不算放好。
+    let next = setup.save(false);
+    fs::write(next.local.as_ref().unwrap(), "壞掉").unwrap();
+    assert_eq!(setup.settle().0, 1);
+    assert_eq!(setup.count(), (2, 3));
+}
+
+/// 第 9 條：檔案被占用時再試，已經做好的備份不會不見。
+#[test]
+fn a_busy_file_is_tried_again() {
+    let mut setup = Setup::new();
+    let cloud = setup.cloudy();
+    setup.config.backup.keep = 1;
+    let old = setup.save(false);
+    setup.settle();
+    let held = fs::OpenOptions::new().read(true).share_mode(1).open(cloud.join("a").join(&old.file)).unwrap();
+    let new = setup.save(false);
+    setup.settle();
+    // 舊的刪不掉就先留著紀錄，新的已經放好。
+    let now = book(&setup.folder);
+    assert!(now.saved.iter().any(|saved| saved.file == old.file && saved.cloud.is_some()));
+    assert!(now.saved.iter().any(|saved| saved.file == new.file && saved.cloud.is_some() && saved.local.is_some()));
+    drop(held);
+    prune(&setup.folder, &setup.config.backup).unwrap();
+    assert_eq!(setup.count(), (1, 1));
+}
+
+/// 第 17、18 條：手動的、換版本之前的、選擇不放上去的，任何時候都至少有一份。
+#[test]
+fn protected_backups_always_exist_somewhere() {
+    let mut setup = Setup::new();
+    setup.config.backup.keep = 1;
+    let old = setup.save(false);
+    let hold = save(&setup.folder, &setup.config, "world", true, true, &setup.fallback(), &Cancel::default(), NOTHING).unwrap();
+    let manual = setup.save(true);
+    // 改成雲端，舊的自動備份選擇不放上去。
+    setup.cloudy();
+    change(&setup.folder, |book| book.saved.iter_mut().find(|saved| saved.file == old.file).unwrap().stay = true).unwrap();
+    for _ in 0..3 {
+        setup.save(false);
+        setup.settle();
+    }
+    let find = |file: &str| book(&setup.folder).saved.into_iter().find(|saved| saved.file == file).unwrap();
+    assert!(old.local.as_ref().unwrap().exists() && find(&old.file).cloud.is_none());
+    assert!(hold.local.as_ref().unwrap().exists() && find(&hold.file).cloud.unwrap().exists());
+    assert!(!manual.local.as_ref().unwrap().exists() && find(&manual.file).cloud.unwrap().exists());
+    // 改回本機：雲端的還在清單裡，也能還原。
+    setup.config.backup.to = Place::Local;
+    setup.settle();
+    let cloud = find(&manual.file).cloud.unwrap();
+    setup.write("world", "改過");
+    setup.restore(&cloud, GO).unwrap();
+    assert_eq!(fs::read_to_string(setup.files().join("world/中文 😀.json")).unwrap(), "第一版");
+}
+
+/// 第 15 條：預設的位置不在同步資料夾裡。
+#[test]
+fn the_default_place_is_really_local() {
+    let profile = Path::new(r"C:\Users\someone");
+    let place = |documents: Option<&str>| default_folder(documents.map(PathBuf::from), profile);
+    assert_eq!(place(Some(r"C:\Users\someone\Documents")), Path::new(r"C:\Users\someone\Documents\AnvilKit 備份"));
+    for synced in [r"C:\Users\someone\OneDrive\文件", r"C:\Users\someone\OneDrive - 學校\Documents", r"D:\Dropbox\Documents"] {
+        assert!(is_synced(Path::new(synced)), "{synced}");
+        assert_eq!(place(Some(synced)), profile.join("AnvilKit 備份"));
+    }
+    assert_eq!(place(None), profile.join("AnvilKit 備份"));
+    assert!(is_synced(Path::new(r"G:\我的雲端硬碟\備份")) && !is_synced(Path::new(r"D:\OneDriveBackup\x")));
+}

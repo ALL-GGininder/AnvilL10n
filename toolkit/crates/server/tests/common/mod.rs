@@ -1,4 +1,5 @@
-//! 幾個測試共用的東西。
+//! 幾個測試共用的東西。每個測試只用到一部分。
+#![allow(dead_code)]
 
 use std::io::{Cursor, Write};
 
@@ -20,4 +21,11 @@ pub fn jar(version: &str, lang: &str) -> Vec<u8> {
         r#"{{"id":"{version}","world_version":4671,"java_component":"java-runtime-delta","java_version":21}}"#
     );
     zip(&[("version.json", about.as_bytes()), ("assets/minecraft/lang/en_us.json", lang.as_bytes())])
+}
+
+/// 最小的 `level.dat`：只有世界版本。
+pub fn level(version: i32) -> Vec<u8> {
+    let name = |text: &str| [&(text.len() as u16).to_be_bytes()[..], text.as_bytes()].concat();
+    let version = [&[3][..], &name("DataVersion"), &version.to_be_bytes()].concat();
+    [&[10, 0, 0, 10][..], &name("Data"), &version, &[0, 0]].concat()
 }

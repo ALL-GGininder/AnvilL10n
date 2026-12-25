@@ -10,9 +10,10 @@ use crate::console::Level;
 pub const PROTOCOL: u32 = 1;
 
 /// 保管程序知道的狀態。「停止」「失去控制」和「在外面開啟」由視窗判斷，那時沒有保管程序。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
+    #[default]
     Starting,
     Running,
     Stopping,
@@ -21,7 +22,7 @@ pub enum State {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Status {
     pub state: State,
     /// 這個狀態從什麼時候開始（1970 年起的秒數）。
@@ -31,6 +32,19 @@ pub struct Status {
     pub stuck: bool,
     #[serde(default)]
     pub players: Vec<String>,
+    /// 正在備份，做到百分之幾。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saving: Option<u8>,
+    /// 備份後沒有確認自動存檔已經恢復；要持續警告。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub autosave_off: bool,
+    /// 有幾份備份還沒放到雲端。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub not_in_cloud: usize,
+}
+
+fn is_zero(number: &usize) -> bool {
+    *number == 0
 }
 
 /// 主控台的一行。
@@ -59,6 +73,9 @@ pub enum Ask {
     State { id: u64 },
     Stop { id: u64 },
     Command { id: u64, text: String },
+    /// 馬上備份一次（手動）。開始了就回答；做好了沒有看狀態和事件。
+    Backup { id: u64 },
+    CancelBackup { id: u64 },
     /// 強制結束 Java。`sure` 是使用者確認過了。
     Kill { id: u64, sure: bool },
 }
@@ -90,7 +107,7 @@ mod tests {
     fn state_and_stop_never_change() {
         assert_eq!(encode(&Ask::Stop { id: 3 }), "{\"do\":\"stop\",\"id\":3}\n");
         assert_eq!(encode(&Ask::State { id: 4 }), "{\"do\":\"state\",\"id\":4}\n");
-        let status = Status { state: State::Running, since: 5, stuck: false, players: vec!["Alex".into()] };
+        let status = Status { state: State::Running, since: 5, players: vec!["Alex".into()], ..Status::default() };
         let text = r#"{"is":"state","state":"running","since":5,"stuck":false,"players":["Alex"]}"#;
         assert_eq!(encode(&Tell::State(status.clone())).trim_end(), text);
         assert_eq!(serde_json::from_str::<Tell>(text).unwrap(), Tell::State(status));

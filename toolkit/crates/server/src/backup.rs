@@ -1,0 +1,680 @@
+//! 備份與還原（計畫 6.6）。執行中的伺服器要先由保管程序停下自動存檔，見 `keeper.rs`。
+//!
+//! 每一份先寫成 `.part`，重新開啟檢查過才換成正式的檔名，所以看得到的 zip 一定是完整的。
+//! 自動刪除只刪這裡記錄過的自動備份，使用者自己放的檔案不動。
+
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, File};
+use std::io::{self, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+use crate::check::free;
+use crate::console::Core;
+use crate::fetch::{Cancel, Sum, matches};
+use crate::folder::{BackupPlan, Config, Folder, Place, part, read_json, write_json};
+use crate::journal::now;
+use crate::schedule::Local;
+use crate::unpack::{self, Entry};
+use crate::{level, nbt};
+
+const ABOUT: &str = "anvilkit-backup.json";
+/// 還原時解到這個開頭的資料夾，做完就改名。
+const HALF: &str = ".anvilkit-restore-";
+/// 保留的空間，不把磁碟塞滿。
+const ROOM: u64 = 512 << 20;
+
+/// zip 裡的說明。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct About {
+    pub format: u32,
+    pub world: String,
+    pub version: String,
+    pub core: Core,
+    /// 1970 年起的秒數。
+    pub time: u64,
+    pub manual: bool,
+}
+
+/// 一份備份的紀錄。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Saved {
+    pub file: String,
+    pub world: String,
+    pub version: String,
+    pub core: Core,
+    pub time: u64,
+    /// 手動做的，或換版本之前強制做的；永遠不自動刪除。
+    pub manual: bool,
+    pub size: u64,
+    pub sha256: String,
+    /// 本機的位置；刪掉了是 `None`。
+    #[serde(default)]
+    pub local: Option<PathBuf>,
+    /// 同步資料夾裡的位置，已經核對過內容。
+    #[serde(default)]
+    pub cloud: Option<PathBuf>,
+    /// Google 雲端硬碟的檔案編號，已經核對過內容。
+    #[serde(default)]
+    pub google: Option<String>,
+    /// 換版本之前做的：新版成功啟動之前，本機這一份不刪。
+    #[serde(default)]
+    pub hold: bool,
+    /// 從本機改成雲端時，使用者選擇不放上去的舊備份；一直留在本機。
+    #[serde(default)]
+    pub stay: bool,
+}
+
+impl Saved {
+    fn in_cloud(&self) -> bool {
+        self.cloud.is_some() || self.google.is_some()
+    }
+}
+
+/// `backups.json`。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Book {
+    #[serde(default)]
+    pub saved: Vec<Saved>,
+    /// 上次自動備份排程算過的時間。
+    #[serde(default)]
+    pub last: u64,
+    /// 上次備份之後有玩家進來過，世界可能改變了。
+    #[serde(default)]
+    pub dirty: bool,
+}
+
+fn book_file(folder: &Folder) -> PathBuf {
+    folder.path().join("backups.json")
+}
+
+/// 讀不懂時當成沒有紀錄：只會少刪，不會多刪。
+pub fn book(folder: &Folder) -> Book {
+    read_json(&book_file(folder)).ok().flatten().unwrap_or_default()
+}
+
+/// 改紀錄。備份、上傳和記下「有人進來過」在不同的執行緒，一次只讓一個改，才不會互相蓋掉。
+/// 伺服器執行時只有保管程序會改；停止時由視窗改，並獨占 `run.lock`。
+pub fn change<T>(folder: &Folder, action: impl FnOnce(&mut Book) -> T) -> io::Result<T> {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+    let before = book(folder);
+    let mut after = before.clone();
+    let result = action(&mut after);
+    if after != before {
+        write_json(&book_file(folder), &after)?;
+    }
+    Ok(result)
+}
+
+/// 這些資料夾是不是由同步軟體管理。只看名稱，所以是「可能」。
+pub fn is_synced(path: &Path) -> bool {
+    let by_variable = ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .any(|root| !root.is_empty() && path.starts_with(root));
+    by_variable
+        || path.components().any(|part| {
+            let part = part.as_os_str().to_string_lossy().to_lowercase();
+            ["onedrive", "dropbox", "google drive", "google 雲端硬碟", "my drive", "我的雲端硬碟", "icloud drive"]
+                .iter()
+                .any(|name| part == *name || part.starts_with(&format!("{name} - ")))
+        })
+}
+
+/// 預設的備份資料夾：「文件」裡。「文件」被 OneDrive 等同步時，改放使用者資料夾，選「本機」才真的只在本機。
+pub fn default_folder(documents: Option<PathBuf>, profile: &Path) -> PathBuf {
+    let name = "AnvilKit 備份";
+    match documents.filter(|documents| !is_synced(documents)) {
+        Some(documents) => documents.join(name),
+        None => profile.join(name),
+    }
+}
+
+/// 測試與開發用：換掉預設的備份資料夾。發佈版沒有。
+#[cfg(debug_assertions)]
+pub const BACKUPS_ENV: &str = "ANVILKIT_BACKUPS";
+
+/// 這位使用者的預設備份資料夾。
+pub fn fallback() -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(folder) = std::env::var_os(BACKUPS_ENV) {
+        return folder.into();
+    }
+    let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default());
+    default_folder(documents(), &profile)
+}
+
+fn documents() -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let mut path = std::ptr::null_mut();
+    // SAFETY: 成功時是系統給的、以 0 結尾的字串；不管成不成功都要還。
+    unsafe {
+        let code = SHGetKnownFolderPath(&FOLDERID_Documents, 0, std::ptr::null_mut(), &mut path);
+        let found = (code == 0 && !path.is_null()).then(|| {
+            let length = (0..).take_while(|at| *path.add(*at) != 0).count();
+            std::ffi::OsString::from_wide(std::slice::from_raw_parts(path, length)).into()
+        });
+        CoTaskMemFree(path.cast());
+        found
+    }
+}
+
+/// 沒有壓縮效果的檔案直接存，省時間。區塊檔裡面已經壓縮過。
+fn options(name: &str, size: u64) -> SimpleFileOptions {
+    let packed = [".mca", ".mcc", ".dat", ".png", ".zip", ".jar", ".gz"].iter().any(|end| name.ends_with(end));
+    let method = if packed { CompressionMethod::Stored } else { CompressionMethod::Deflated };
+    SimpleFileOptions::default().compression_method(method).large_file(size > u64::from(u32::MAX) - (1 << 20))
+}
+
+/// 一邊寫一邊算雜湊。zip 會回頭改寫檔頭，所以只能在寫完之後算；這裡只負責檢查取消。
+struct Out<'a> {
+    file: File,
+    cancel: &'a Cancel,
+}
+
+impl Write for Out<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.cancel.is() { Err(cancelled()) } else { self.file.write(bytes) }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl Seek for Out<'_> {
+    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
+/// `Interrupted` 會被標準函式庫當成「再試一次」，所以用別的種類。
+fn cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, "已經取消")
+}
+
+pub fn is_cancelled(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted)
+}
+
+fn invalid(reason: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason.into())
+}
+
+/// 資料夾裡全部的檔案和資料夾，照名稱排。
+fn walk(root: &Path) -> io::Result<Vec<(PathBuf, u64, bool)>> {
+    let (mut all, mut folders) = (vec![], vec![root.to_path_buf()]);
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            // 連結可能指到世界外面，不跟過去。
+            if kind.is_symlink() {
+                return Err(invalid(format!("世界裡有連結「{}」，不能備份", entry.file_name().to_string_lossy())));
+            }
+            let size = if kind.is_dir() { 0 } else { entry.metadata()?.len() };
+            all.push((entry.path(), size, kind.is_dir()));
+            if kind.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    all.sort();
+    Ok(all)
+}
+
+/// 把世界（一個或三個資料夾）壓成 `to`，並重新開啟檢查。`progress` 收到（做好的, 全部）的位元組。
+/// 傳回大小和 SHA-256。
+pub fn pack(
+    folders: &[PathBuf], about: &About, to: &Path, cancel: &Cancel, progress: &dyn Fn(u64, u64),
+) -> io::Result<(u64, String)> {
+    let mut all = Vec::new();
+    for folder in folders {
+        let name = folder.file_name().ok_or_else(|| invalid("世界沒有名稱"))?.to_string_lossy().into_owned();
+        all.push((folder.clone(), name.clone(), 0, true));
+        for (path, size, is_folder) in walk(folder)? {
+            let rest = path.strip_prefix(folder).map_err(io::Error::other)?;
+            let rest: Vec<_> = rest.iter().map(|part| part.to_string_lossy()).collect();
+            let rest = rest.join("/");
+            // 伺服器一直鎖著它，內容也沒有意義。
+            if rest != "session.lock" {
+                all.push((path, format!("{name}/{rest}"), size, is_folder));
+            }
+        }
+    }
+    let total: u64 = all.iter().map(|(_, _, size, _)| size).sum();
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+        if free(parent).is_ok_and(|free| free < total / 2 + ROOM) {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+    }
+    let unfinished = Unfinished(part(to));
+    let out = Out { file: File::options().read(true).write(true).create(true).truncate(true).open(&unfinished.0)?, cancel };
+    let mut zip = ZipWriter::new(out);
+    zip.start_file(ABOUT, SimpleFileOptions::default())?;
+    zip.write_all(&serde_json::to_vec_pretty(about)?)?;
+    let mut done = 0;
+    let mut buffer = vec![0; 1 << 18];
+    for (path, name, size, is_folder) in &all {
+        if *is_folder {
+            zip.add_directory(format!("{name}/"), SimpleFileOptions::default())?;
+            continue;
+        }
+        zip.start_file(name.as_str(), options(name, *size))?;
+        let mut file = File::open(path)?;
+        loop {
+            if cancel.is() {
+                return Err(cancelled());
+            }
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            zip.write_all(&buffer[..read])?;
+            done += read as u64;
+            progress(done.min(total), total);
+        }
+    }
+    zip.finish()?.file.sync_all()?;
+    let files = all.iter().filter(|(.., is_folder)| !is_folder).count();
+    let world = folders[0].file_name().unwrap_or_default().to_string_lossy();
+    verify(&unfinished.0, &world, Some(files), cancel)?;
+    let sum = sha256(&unfinished.0, cancel)?;
+    let size = fs::metadata(&unfinished.0)?.len();
+    // 同名的是以前的備份，不能蓋掉。
+    if to.exists() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(&unfinished.0, to)?;
+    Ok((size, sum))
+}
+
+/// 寫到一半的檔案；換成正式的名稱之後，這裡就刪不到東西了。
+struct Unfinished(PathBuf);
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+pub fn sha256(path: &Path, cancel: &Cancel) -> io::Result<String> {
+    let mut hasher = Sha256::new();
+    let mut file = File::open(path)?;
+    let mut buffer = vec![0; 1 << 18];
+    loop {
+        if cancel.is() {
+            return Err(cancelled());
+        }
+        match file.read(&mut buffer)? {
+            0 => return Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()),
+            read => hasher.update(&buffer[..read]),
+        }
+    }
+}
+
+/// 讀得完、檢查碼都對、有 `level.dat` 而且看得懂。
+fn verify(path: &Path, world: &str, files: Option<usize>, cancel: &Cancel) -> io::Result<()> {
+    let (mut zip, entries) = unpack::open(path)?;
+    let mut buffer = vec![0; 1 << 18];
+    let (mut seen, mut level) = (0, false);
+    for Entry { index, path, folder, .. } in &entries {
+        if *folder {
+            continue;
+        }
+        let mut file = zip.by_index(*index)?;
+        if path.len() == 2 && path[0] == world && path[1] == "level.dat" {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            nbt::read(&bytes)?;
+            level = true;
+        } else {
+            // 讀到最後時，zip 會核對檢查碼。
+            loop {
+                if cancel.is() {
+                    return Err(cancelled());
+                }
+                if file.read(&mut buffer)? == 0 {
+                    break;
+                }
+            }
+        }
+        seen += usize::from(path.len() > 1);
+    }
+    if !level {
+        return Err(invalid("裡面沒有 level.dat"));
+    }
+    if files.is_some_and(|files| files != seen) {
+        return Err(invalid("備份裡的檔案數量不對"));
+    }
+    Ok(())
+}
+
+/// 一個世界是哪幾個資料夾：原版一個；1.21.11 以前的 Paper 有三個，要一起處理。
+pub fn folders(files: &Path, core: Core, world: &str) -> Vec<PathBuf> {
+    let mut all = vec![files.join(world)];
+    if core == Core::Paper {
+        all.extend(["_nether", "_the_end"].map(|end| files.join(format!("{world}{end}"))).into_iter().filter(|path| path.is_dir()));
+    }
+    all
+}
+
+/// 這個伺服器的本機備份資料夾。
+pub fn local_folder(folder: &Folder, plan: &BackupPlan, fallback: &Path) -> PathBuf {
+    plan.folder.clone().unwrap_or_else(|| fallback.join(&folder.id))
+}
+
+/// 做一份備份並記下來。世界要已經停下寫入。`fallback` 是預設的備份資料夾。
+#[allow(clippy::too_many_arguments)]
+pub fn save(
+    folder: &Folder, config: &Config, world: &str, manual: bool, hold: bool, fallback: &Path, cancel: &Cancel,
+    progress: &dyn Fn(u64, u64),
+) -> io::Result<Saved> {
+    let time = now();
+    let into = local_folder(folder, &config.backup, fallback);
+    let known = book(folder);
+    let stamp = Local::at(time).map(|local| local.stamp()).unwrap_or_else(|| time.to_string());
+    let file = (1..1_000)
+        .map(|number| if number == 1 { format!("{world}-{stamp}.zip") } else { format!("{world}-{stamp}-{number}.zip") })
+        // 本機的刪掉之後，雲端還有同名的，所以紀錄裡有的也不能用。
+        .find(|name| !into.join(name).exists() && !known.saved.iter().any(|saved| saved.file == *name))
+        .ok_or(io::ErrorKind::AlreadyExists)?;
+    let about = About { format: 1, world: world.into(), version: config.version.clone(), core: config.core, time, manual };
+    let to = into.join(&file);
+    let (size, sha256) = pack(&folders(&folder.files(config), config.core, world), &about, &to, cancel, progress)?;
+    let About { world, version, core, .. } = about;
+    let saved = Saved {
+        file, world, version, core, time, manual, size, sha256,
+        local: Some(to), cloud: None, google: None, hold, stay: false,
+    };
+    change(folder, |book| {
+        book.saved.push(saved.clone());
+        // 排程從最近一次備份重新算，手動的也算。
+        book.last = book.last.max(time);
+        book.dirty = false;
+    })?;
+    Ok(saved)
+}
+
+/// 伺服器停止時的備份，包括放上雲端和刪掉舊的。獨占 `run.lock`，做的時候伺服器不能啟動。
+pub fn offline(
+    folder: &Folder, config: &Config, world: &str, manual: bool, hold: bool, cancel: &Cancel,
+    progress: &dyn Fn(u64, u64),
+) -> io::Result<Saved> {
+    let Some(_lock) = folder.lock()? else { return Err(io::Error::other("伺服器正在執行")) };
+    let saved = save(folder, config, world, manual, hold, &fallback(), cancel, progress)?;
+    // 備份已經做好了；放不上去時下次再試，不算失敗。
+    send(folder, &config.backup, cancel);
+    let _ = prune(folder, &config.backup);
+    Ok(saved)
+}
+
+/// 清掉上次當掉時留下的 `.part` 和還原到一半的資料夾。只處理這裡會產生的名稱。
+pub fn sweep(folder: &Folder, config: &Config, fallback: &Path) {
+    let clear = |place: &Path, wanted: &dyn Fn(&str) -> bool| {
+        for entry in fs::read_dir(place).into_iter().flatten().flatten() {
+            if entry.file_name().to_str().is_some_and(wanted) {
+                let path = entry.path();
+                let _ = if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) };
+            }
+        }
+    };
+    let half = |name: &str| name.ends_with(".zip.part");
+    clear(&local_folder(folder, &config.backup, fallback), &half);
+    if let Some(cloud) = &config.backup.cloud_folder {
+        clear(&cloud.join(&folder.id), &half);
+    }
+    clear(&folder.files(config), &|name| name.starts_with(HALF));
+}
+
+/// 把還沒放上去的備份放進同步資料夾，並重新讀一次核對。傳回還有幾份沒放好，以及最後的原因。
+pub fn send(folder: &Folder, plan: &BackupPlan, cancel: &Cancel) -> (usize, Option<String>) {
+    let Some(cloud) = plan.cloud_folder.as_ref().filter(|_| plan.to == Place::CloudFolder) else { return (0, None) };
+    let into = cloud.join(&folder.id);
+    let (mut left, mut reason) = (0, None);
+    let waiting: Vec<Saved> = book(folder).saved.into_iter().filter(|saved| !saved.in_cloud() && !saved.stay).collect();
+    for saved in waiting {
+        let done = saved.local.as_ref().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)).and_then(|from| {
+            // 整個同步資料夾不見了（磁碟拔掉、改了位置）時，不能自己建一個新的。
+            if !cloud.is_dir() {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "找不到同步資料夾"));
+            }
+            copy(from, &into.join(&saved.file), &saved, cancel)
+        });
+        match done {
+            Ok(to) => {
+                let entry = |book: &mut Book| book.saved.iter_mut().find(|entry| entry.file == saved.file).map(|entry| entry.cloud = Some(to));
+                if let Err(e) = change(folder, entry) {
+                    left += 1;
+                    reason = Some(e.to_string());
+                }
+            }
+            Err(e) => {
+                left += 1;
+                reason = Some(e.to_string());
+            }
+        }
+    }
+    (left, reason)
+}
+
+fn copy(from: &Path, to: &Path, saved: &Saved, cancel: &Cancel) -> io::Result<PathBuf> {
+    let sum = Sum::Sha256(saved.sha256.clone());
+    if matches(to, &sum).unwrap_or(false) {
+        return Ok(to.into());
+    }
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let unfinished = Unfinished(part(to));
+    let mut out = File::create(&unfinished.0)?;
+    let mut input = File::open(from)?;
+    let mut buffer = vec![0; 1 << 18];
+    loop {
+        if cancel.is() {
+            return Err(cancelled());
+        }
+        match input.read(&mut buffer)? {
+            0 => break,
+            read => out.write_all(&buffer[..read])?,
+        }
+    }
+    out.sync_all()?;
+    drop(out);
+    // 同步軟體可能正占著檔案，試幾次。
+    retry(|| {
+        if !matches(&unfinished.0, &sum)? {
+            return Err(invalid("放進同步資料夾之後內容不同"));
+        }
+        fs::rename(&unfinished.0, to)
+    })?;
+    if !matches(to, &sum)? {
+        return Err(invalid("放進同步資料夾之後內容不同"));
+    }
+    Ok(to.into())
+}
+
+fn retry<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    for wait in [100, 300, 1_000] {
+        match action() {
+            Err(e) if e.kind() != io::ErrorKind::InvalidData => {
+                std::thread::sleep(std::time::Duration::from_millis(wait));
+            }
+            done => return done,
+        }
+    }
+    action()
+}
+
+/// 照保留的份數刪掉舊的。只處理有紀錄的；手動備份永遠至少留一份完整的。
+///
+/// 選雲端硬碟時：確認放上去之後，本機每個世界只留最新的一份；沒有確認的全部留著。
+pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
+    let book = book(folder);
+    let cloudy = plan.to != Place::Local;
+    let keep = plan.keep.max(1) as usize;
+    let mut order: Vec<(usize, &Saved)> = book.saved.iter().enumerate().collect();
+    order.sort_by_key(|(at, saved)| std::cmp::Reverse((saved.time, *at)));
+    let remove = |path: &Path| match retry(|| fs::remove_file(path)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => false,
+        _ => true,
+    };
+    // 每個世界最新的一份放好了沒有。還沒放好時，本機的全部留著。
+    let mut newest = HashMap::new();
+    let mut autos = HashMap::<&str, usize>::new();
+    // 刪掉了哪一份的哪一邊。刪檔案可能要等，所以先刪完再一次改紀錄。
+    let (mut no_local, mut no_cloud) = (HashSet::new(), HashSet::new());
+    for (_, saved) in order {
+        let first = !newest.contains_key(saved.world.as_str());
+        let settled = *newest.entry(saved.world.as_str()).or_insert(saved.in_cloud());
+        // 超過份數的自動備份。選雲端時數的是雲端那一份；還沒放上去的不刪。
+        if !saved.manual && !saved.hold && !saved.stay && (!cloudy || saved.in_cloud()) {
+            let count = autos.entry(saved.world.as_str()).or_default();
+            *count += 1;
+            if *count > keep {
+                // Google 的由上傳的那一邊移到垃圾桶，見 `google.rs`。
+                if saved.local.as_deref().is_none_or(remove) {
+                    no_local.insert(saved.file.clone());
+                }
+                if saved.cloud.as_deref().is_none_or(remove) {
+                    no_cloud.insert(saved.file.clone());
+                }
+                continue;
+            }
+        }
+        if cloudy && settled && !first && saved.in_cloud() && !saved.hold && !saved.stay {
+            // 雲端那一份還在才能刪本機的。Google 的在上傳時已經核對過。
+            let whole = |path: &Path| fs::metadata(path).is_ok_and(|file| file.len() == saved.size);
+            let there = saved.google.is_some() || saved.cloud.as_deref().is_some_and(whole);
+            if there && saved.local.as_deref().is_none_or(remove) {
+                no_local.insert(saved.file.clone());
+            }
+        }
+    }
+    change(folder, |book| {
+        for saved in &mut book.saved {
+            if no_local.contains(&saved.file) {
+                saved.local = None;
+            }
+            if no_cloud.contains(&saved.file) {
+                saved.cloud = None;
+            }
+        }
+        book.saved.retain(|saved| saved.local.is_some() || saved.in_cloud());
+    })
+}
+
+/// 還原到哪一步。測試用它在每一步注入錯誤。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Checked,
+    Unpacked,
+    MovedAway(usize),
+    MovedIn(usize),
+}
+
+/// 從一份 zip 還原，伺服器要已經停止。現在的世界改名成 `<世界>-還原前-<時間>` 留著。
+/// 任何一步失敗，原來的世界都會放回去。
+pub fn restore(
+    zip: &Path, files: &Path, world: &str, core: Core, cancel: &Cancel, progress: &dyn Fn(u64, u64),
+    step: &dyn Fn(Stage) -> io::Result<()>,
+) -> io::Result<()> {
+    let (mut archive, entries) = unpack::open(zip)?;
+    let from = source(&entries)?;
+    verify(zip, &from, None, cancel)?;
+    let total: u64 = entries.iter().map(|entry| entry.size).sum();
+    if free(files)? < total + ROOM {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
+    step(Stage::Checked)?;
+    let time = now();
+    let half = HalfWay(files.join(format!("{HALF}{time}")));
+    // 主世界一定有；另外兩個是舊版 Paper 的。
+    let mut moves = Vec::new();
+    for end in ["", "_nether", "_the_end"] {
+        let prefix = [format!("{from}{end}")];
+        if end.is_empty() || (core == Core::Paper && entries.iter().any(|entry| entry.path.starts_with(&prefix))) {
+            let unpacked = half.0.join(format!("world{end}"));
+            unpack::extract(&mut archive, &entries, &prefix, &unpacked, cancel, &|done| progress(done, total))?;
+            moves.push((unpacked, files.join(format!("{world}{end}"))));
+        } else if core == Core::Paper && files.join(format!("{world}{end}")).is_dir() {
+            // 備份裡沒有這一個：現在的也要收起來，否則會和還原的主世界混在一起。
+            moves.push((PathBuf::new(), files.join(format!("{world}{end}"))));
+        }
+    }
+    level::read(&moves[0].0)?;
+    step(Stage::Unpacked)?;
+
+    let stamp = Local::at(time).map(|local| local.stamp()).unwrap_or_else(|| time.to_string());
+    let away = |to: &Path| {
+        let name = to.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        (1..1_000)
+            .map(|n| files.join(if n == 1 { format!("{name}-還原前-{stamp}") } else { format!("{name}-還原前-{stamp}-{n}") }))
+            .find(|path| !path.exists())
+            .ok_or(io::ErrorKind::AlreadyExists)
+    };
+    let mut undo = Undo(vec![]);
+    for (at, (unpacked, to)) in moves.iter().enumerate() {
+        if to.exists() {
+            let old = away(to)?;
+            retry(|| fs::rename(to, &old))?;
+            undo.0.push((old, to.clone()));
+        }
+        step(Stage::MovedAway(at))?;
+        if !unpacked.as_os_str().is_empty() {
+            retry(|| fs::rename(unpacked, to))?;
+            undo.0.push((to.clone(), unpacked.clone()));
+        }
+        step(Stage::MovedIn(at))?;
+    }
+    undo.0.clear();
+    Ok(())
+}
+
+/// 備份裡的世界叫什麼：看說明；沒有說明時（使用者自己的 zip）找唯一有 `level.dat` 的資料夾。
+fn source(entries: &[Entry]) -> io::Result<String> {
+    let mut worlds = entries.iter().filter(|entry| entry.path.len() == 2 && entry.path[1] == "level.dat");
+    match (worlds.next(), worlds.next()) {
+        (Some(entry), None) => Ok(entry.path[0].clone()),
+        // 舊版 Paper 的三個資料夾各有自己的 `level.dat`；主世界的名稱最短。
+        (Some(one), Some(two)) => {
+            let shorter = [one, two].into_iter().chain(worlds).min_by_key(|entry| entry.path[0].len());
+            let main = shorter.map(|entry| entry.path[0].clone()).unwrap_or_default();
+            let family = |entry: &&Entry| ["", "_nether", "_the_end"].iter().any(|end| entry.path[0] == format!("{main}{end}"));
+            if entries.iter().filter(|entry| entry.path.len() == 2 && entry.path[1] == "level.dat").all(|entry| family(&entry)) {
+                Ok(main)
+            } else {
+                Err(invalid("裡面有好幾個世界"))
+            }
+        }
+        _ => Err(invalid("裡面沒有 level.dat，不是世界的備份")),
+    }
+}
+
+/// 沒做完就把改過的名稱改回去，從最後一個開始。
+struct Undo(Vec<(PathBuf, PathBuf)>);
+
+impl Drop for Undo {
+    fn drop(&mut self) {
+        for (now, before) in self.0.drain(..).rev() {
+            let _ = retry(|| fs::rename(&now, &before));
+        }
+    }
+}
+
+struct HalfWay(PathBuf);
+
+impl Drop for HalfWay {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}

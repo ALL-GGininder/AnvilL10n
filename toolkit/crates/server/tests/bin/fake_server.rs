@@ -65,6 +65,7 @@ fn main() {
         fake.log("Done (1.234s)! For help, type \"help\"");
     }
     let mut deaf = has("deaf");
+    let (mut autosave, mut mute, mut broken) = (true, false, false);
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let words: Vec<&str> = line.splitn(3, ' ').collect();
         match words[..] {
@@ -73,6 +74,24 @@ fn main() {
                 fake.say("commands.stop.stopping", &[]);
                 exit(0);
             }
+            // 自動存檔。`mute` 之後不回覆，但照樣做。
+            ["save-off"] => {
+                autosave = false;
+                if !mute { fake.say("commands.save.disabled", &[]) }
+            }
+            ["save-on"] => {
+                autosave = true;
+                let _ = fs::write("autosave.txt", "on");
+                if !mute { fake.say("commands.save.enabled", &[]) }
+            }
+            ["save-all", "flush"] => {
+                // 沒有先停下自動存檔就備份的話，測試看得出來。
+                let _ = fs::write("autosave.txt", if autosave { "on" } else { "off" });
+                if broken { fake.say("commands.save.failed", &[]) } else if !mute { fake.say("commands.save.success", &[]) }
+            }
+            ["fake", "mute"] => mute = true,
+            ["fake", "speak"] => mute = false,
+            ["fake", "broken"] => broken = true,
             ["fake", "join", name] => fake.say("multiplayer.player.joined", &[name]),
             ["fake", "leave", name] => fake.say("multiplayer.player.left", &[name]),
             ["fake", "log", text] => fake.log(text),

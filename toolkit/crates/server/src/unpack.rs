@@ -1,0 +1,199 @@
+//! 安全地解開別人給的 zip：不寫到外面，不被壓縮炸彈塞滿磁碟。備份、加入世界和資料包共用。
+
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+use zip::ZipArchive;
+
+use crate::fetch::Cancel;
+
+/// 解開之後最多幾個檔案、多少位元組。世界可以很大，所以總量由剩下的空間決定。
+const COUNT: usize = 2_000_000;
+/// 解開的總量不能超過壓縮檔的這麼多倍，再加上固定的一份。
+const RATIO: u64 = 200;
+const EXTRA: u64 = 64 << 20;
+
+fn refused(reason: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+/// Windows 不能當檔名的字。
+fn is_plain(part: &str) -> bool {
+    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    let port = stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit());
+    !part.is_empty()
+        && !["", ".", ".."].contains(&part)
+        && !part.ends_with(['.', ' '])
+        && !part.contains(['<', '>', ':', '"', '|', '?', '*', '\\', '/'])
+        && !part.chars().any(char::is_control)
+        && !DEVICES.contains(&stem.as_str())
+        && !port
+}
+
+/// 能不能當成一個資料夾或檔案的名稱。
+pub fn plain_name(name: &str) -> bool {
+    is_plain(name) && name.encode_utf16().count() <= 200
+}
+
+/// zip 裡的名稱換成 `/` 分隔的安全路徑；資料夾的結尾沒有 `/`。
+fn safe(name: &str) -> io::Result<Vec<String>> {
+    let name = name.replace('\\', "/");
+    let name = name.strip_suffix('/').unwrap_or(&name);
+    let parts: Vec<String> = name.split('/').map(str::to_owned).collect();
+    if parts.iter().all(|part| is_plain(part)) { Ok(parts) } else { Err(refused(format!("「{name}」這個檔名不能使用"))) }
+}
+
+/// 裡面的一項。
+pub struct Entry {
+    pub index: usize,
+    pub path: Vec<String>,
+    pub folder: bool,
+    pub size: u64,
+}
+
+/// 開啟並檢查全部的檔名和大小，還沒有解開任何東西。
+pub fn open(path: &Path) -> io::Result<(ZipArchive<File>, Vec<Entry>)> {
+    let file = File::open(path)?;
+    let packed = file.metadata()?.len();
+    let mut zip = ZipArchive::new(file)?;
+    if zip.len() > COUNT {
+        return Err(refused("裡面的檔案太多".into()));
+    }
+    let mut entries = Vec::with_capacity(zip.len());
+    let mut total = 0u64;
+    for index in 0..zip.len() {
+        let entry = zip.by_index_raw(index)?;
+        if entry.is_symlink() {
+            return Err(refused("裡面有連結，不能使用".into()));
+        }
+        let name = entry.name()?.into_owned();
+        total = total.saturating_add(entry.size());
+        entries.push(Entry { index, path: safe(&name)?, folder: entry.is_dir(), size: entry.size() });
+    }
+    if total > packed.saturating_mul(RATIO).saturating_add(EXTRA) {
+        return Err(refused("解開之後大得不合理，不能使用".into()));
+    }
+    Ok((zip, entries))
+}
+
+/// 把 `prefix` 底下的東西解到 `to`（要是新的資料夾）。`progress` 收到累計的位元組。
+pub fn extract(
+    zip: &mut ZipArchive<File>, entries: &[Entry], prefix: &[String], to: &Path, cancel: &Cancel,
+    progress: &dyn Fn(u64),
+) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    let mut done = 0;
+    for entry in entries {
+        let Some(rest) = entry.path.strip_prefix(prefix) else { continue };
+        let target: PathBuf = rest.iter().fold(to.to_path_buf(), |path, part| path.join(part));
+        if entry.folder {
+            fs::create_dir_all(&target)?;
+            continue;
+        }
+        if rest.is_empty() {
+            return Err(refused("資料夾的位置是一個檔案".into()));
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let file = zip.by_index(entry.index)?;
+        // 標示的大小可能是假的，所以實際解開時再限制一次。
+        let mut file = file.take(entry.size + 1);
+        // 名稱只差大小寫的兩個檔案在 Windows 是同一個，不能蓋掉前面的。
+        let mut out = File::create_new(&target)?;
+        let mut buffer = vec![0; 1 << 16];
+        let mut written = 0;
+        loop {
+            if cancel.is() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            written += read as u64;
+            if written > entry.size {
+                return Err(refused("內容比標示的大".into()));
+            }
+            out.write_all(&buffer[..read])?;
+            progress(done + written);
+        }
+        done += written;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use zip::ZipWriter;
+    use zip::write::SimpleFileOptions;
+
+    use super::*;
+
+    fn make(path: &Path, files: &[(&str, &[u8])]) {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in files {
+            if name.ends_with('/') {
+                zip.add_directory(*name, SimpleFileOptions::default()).unwrap();
+            } else {
+                zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+        }
+        fs::write(path, zip.finish().unwrap().into_inner()).unwrap();
+    }
+
+    fn unpack(zip: &Path, to: &Path) -> io::Result<()> {
+        let (mut archive, entries) = open(zip)?;
+        extract(&mut archive, &entries, &[], to, &Cancel::default(), &|_| {})
+    }
+
+    #[test]
+    fn names_that_escape_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("a.zip");
+        for name in ["../a", "a/../../b", "/a", "C:/a", "a\\..\\b", "a//b", "CON", "a/nul.txt", "com1", "a.", "a ", "a\u{1}", "a:b", "."] {
+            make(&zip, &[("ok", b""), (name, b"x")]);
+            assert!(unpack(&zip, &dir.path().join("out")).is_err(), "{name}");
+            assert!(!dir.path().join("out").exists(), "{name}：檢查完才開始寫");
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn everything_comes_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (zip, out) = (dir.path().join("a.zip"), dir.path().join("out"));
+        make(&zip, &[("世界/level.dat", b"1"), ("世界/空的/", b""), ("世界/區域\\r.0.0.mca", b"22")]);
+        unpack(&zip, &out).unwrap();
+        assert_eq!(fs::read(out.join("世界/區域/r.0.0.mca")).unwrap(), b"22");
+        assert!(out.join("世界/空的").is_dir());
+        // 只差大小寫：不能悄悄蓋掉。
+        make(&zip, &[("a", b"1"), ("A", b"2")]);
+        assert!(unpack(&zip, &dir.path().join("two")).is_err());
+    }
+
+    #[test]
+    fn bombs_are_refused_before_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("a.zip");
+        make(&zip, &[("a", &vec![0; 80 << 20])]);
+        assert!(unpack(&zip, &dir.path().join("out")).unwrap_err().to_string().contains("不合理"));
+        fs::write(&zip, b"x").unwrap();
+        assert!(open(&zip).is_err());
+    }
+
+    #[test]
+    fn names_for_new_worlds() {
+        for good in ["world", "我的 世界", "a.b", "新世界 (2)"] {
+            assert!(plain_name(good), "{good}");
+        }
+        for bad in ["", "..", "a/b", "CON", "con.txt", "a.", " ", "a ", "a\nb", "LPT1", &"a".repeat(201)] {
+            assert!(!plain_name(bad), "{bad:?}");
+        }
+    }
+}

@@ -2,6 +2,7 @@
 //!
 //! | 檔案 | 內容 |
 //! |---|---|
+//! | `backup.rs` | 備份、還原、保留份數、同步資料夾 |
 //! | `check.rs` | 啟動前的檢查 |
 //! | `create.rs` | 建立伺服器、同意 EULA |
 //! | `folder.rs` | 一個伺服器的資料夾與 `server.json` |
@@ -21,8 +22,11 @@
 //! | `journal.rs` | 一行一筆的紀錄，例如事件 |
 //! | `keeper.rs` | 保管程序：啟動 Java，收主控台、送指令 |
 //! | `link.rs` | 視窗這一邊：啟動保管程序並連上它 |
+//! | `schedule.rs` | 什麼時候該自動備份 |
+//! | `unpack.rs` | 安全地解開 zip |
 //! | `tray.rs` | 工作列右下角的圖示，以及登出、關機時先存檔 |
 
+pub mod backup;
 pub mod check;
 pub mod console;
 pub mod create;
@@ -42,5 +46,7 @@ pub mod phrases;
 pub mod pipe;
 pub mod process;
 pub mod properties;
+pub mod schedule;
 pub mod tray;
 pub mod trouble;
+pub mod unpack;

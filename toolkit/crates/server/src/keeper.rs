@@ -8,29 +8,39 @@ use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel};
-use std::thread::{self, sleep};
+use std::thread::{self, JoinHandle, sleep};
 use std::time::{Duration, Instant};
 
 use anvilkit_component::{CREATE_NO_WINDOW, Home};
 use serde::{Deserialize, Serialize};
 
+use crate::backup::{self, Saved};
 use crate::console::{Core, Level, parse, plain};
+use crate::fetch::Cancel;
 use crate::folder::{Config, Folder, SERVER_JAR, Servers, write_file, write_json};
 use crate::journal::{self, now};
 use crate::message::{Ask, PROTOCOL, Shown, State, Status, Tell, encode};
 use crate::phrases::Phrases;
 use crate::pipe::{self, Listener, Stream, read_line};
 use crate::process::{Identity, detach};
+use crate::properties::Properties;
 use crate::tray::{Choice, Tray};
 use crate::trouble::{self, Trouble};
-use crate::{jar, java, lang};
+use crate::{jar, java, lang, schedule};
 
 /// 主控台留多少；更早的看伺服器自己的 `logs/`。
 const LINES: usize = 2_000;
 const BYTES: usize = 4 << 20;
 /// 一行最長多少位元組，超過的部分不顯示。
 const WIDTH: usize = 8 << 10;
+/// 等指令的回覆多久；`save-all flush` 要把整個世界寫進磁碟，所以久一點。
+const REPLY: Duration = Duration::from_secs(10);
+const FLUSH: Duration = Duration::from_secs(180);
+/// 多久看一次要不要自動備份，並更新備份的進度。
+const LOOK: Duration = Duration::from_secs(1);
 /// 當掉或啟動失敗時留下最後幾行。
 const LAST: usize = 50;
 /// 關閉多久之後才能強制結束。
@@ -72,6 +82,11 @@ pub enum What {
     Failed,
     Crashed,
     Killed,
+    /// 備份好了；`detail` 是檔名。
+    BackedUp,
+    BackupFailed,
+    /// 備份好了，但是沒有放上雲端。
+    CloudFailed,
     #[serde(other)]
     Unknown,
 }
@@ -127,6 +142,46 @@ enum Event {
     Left(u64),
     /// 工作列的圖示。
     Chosen(Choice),
+    /// 備份壓縮好了，或沒有做成。
+    Packed(io::Result<Saved>),
+    /// 放上雲端、刪掉舊的都做完了。
+    Settled(usize, Option<String>),
+}
+
+/// 送給伺服器、要等回覆的指令。一次只等一個，才知道回覆是哪一個的。
+struct Order {
+    command: String,
+    /// 做到了和沒做到的句子（語言檔的鍵）。
+    good: &'static [&'static str],
+    bad: &'static [&'static str],
+    limit: Duration,
+    goal: Goal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Goal {
+    SaveOff,
+    SaveAll,
+    SaveOn,
+}
+
+/// 指令的結果。
+enum Reply {
+    Good,
+    Bad,
+    /// 等太久沒有收到確認。
+    Silence,
+}
+
+/// 正在進行的備份。
+struct Saving {
+    manual: bool,
+    cancel: Cancel,
+    /// 百分之幾。
+    percent: Arc<AtomicU8>,
+    packing: Option<JoinHandle<()>>,
+    /// 做完了沒有，以及原因；`None` 是還在做。
+    result: Option<Result<String, String>>,
 }
 
 struct Window {
@@ -142,7 +197,22 @@ struct Window {
 
 struct Keeper {
     folder: Folder,
+    config: Config,
     core: Core,
+    tell: SyncSender<Event>,
+    orders: VecDeque<Order>,
+    waiting: Option<(Order, Instant)>,
+    saving: Option<Saving>,
+    /// 正在放上雲端。
+    sending: Option<(Cancel, JoinHandle<()>)>,
+    not_in_cloud: usize,
+    autosave_off: bool,
+    /// 上次看要不要自動備份，以及上次重送 `save-on` 是什麼時候。
+    looked: Instant,
+    /// 這次執行已經記過有玩家進來。
+    dirty: bool,
+    /// 備份收好之後才送 `stop`。
+    stop_after: bool,
     phrases: Phrases,
     java: Identity,
     input: Sender<String>,
@@ -188,6 +258,8 @@ impl Keeper {
         let mut listener = Listener::bind(&pipe::name(&folder.id))
             .map_err(|e| format!("不能建立和視窗溝通的管道（{e}）。"))?;
         let phrases = phrases(&folder, &folder.jar(&config));
+        backup::sweep(&folder, &config, &backup::fallback());
+        catch_up(&folder, &config);
 
         let mut child = Command::new(&java)
             .arg(format!("-Xmx{}M", config.memory_mb))
@@ -213,6 +285,7 @@ impl Keeper {
 
         // 有上限：伺服器輸出太快時讓它等一下，不會一直占用記憶體。
         let (tell, events) = sync_channel(4_096);
+        let own = tell.clone();
         for output in [child.stdout.take().map(boxed), child.stderr.take().map(boxed)].into_iter().flatten() {
             let tell = tell.clone();
             thread::spawn(move || listen(output, &tell));
@@ -240,6 +313,16 @@ impl Keeper {
         Ok(Self {
             folder,
             core: config.core,
+            tell: own,
+            orders: VecDeque::new(),
+            waiting: None,
+            saving: None,
+            sending: None,
+            not_in_cloud: 0,
+            autosave_off: false,
+            looked: Instant::now(),
+            dirty: false,
+            stop_after: false,
             phrases,
             java: identity,
             input,
@@ -256,7 +339,8 @@ impl Keeper {
             killed: false,
             players: vec![],
             patience: patience(),
-            name: config.name,
+            name: config.name.clone(),
+            config,
             tray: tray.flatten(),
             reason: "",
         })
@@ -287,6 +371,7 @@ impl Keeper {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
+            self.tick();
             if self.closing.is_some_and(|since| since.elapsed() >= self.patience) && !self.stuck {
                 self.stuck = true;
                 self.announce();
@@ -300,7 +385,51 @@ impl Keeper {
         }
     }
 
-    fn finish(self, code: Option<i32>) {
+    /// 每隔一下就看的事：指令等太久、該自動備份了、重送 `save-on`。
+    fn tick(&mut self) {
+        if let Some((order, _)) = self.waiting.take_if(|(order, since)| since.elapsed() >= order.limit) {
+            self.replied(order.goal, Reply::Silence);
+        }
+        if self.waiting.is_none()
+            && let Some(order) = self.orders.pop_front()
+        {
+            // 送不出去時，等一下就會當成沒有收到確認。
+            let _ = self.say(&order.command);
+            self.waiting = Some((order, Instant::now()));
+        }
+        if self.looked.elapsed() < LOOK {
+            return;
+        }
+        self.looked = Instant::now();
+        if self.saving.is_some() {
+            self.announce();
+        } else if self.state == State::Running {
+            if self.autosave_off {
+                self.order_save_on();
+            } else if due(&self.folder, &self.config) {
+                let _ = self.back_up(false);
+            }
+        }
+    }
+
+    fn finish(mut self, code: Option<i32>) {
+        // 備份做到一半就停下來，等它收好自己的檔案；已經做好的繼續放上雲端。
+        if let Some(saving) = self.saving.take() {
+            saving.cancel.now();
+            if let Some(packing) = saving.packing {
+                let _ = packing.join();
+            }
+            if saving.result.is_none() {
+                note(&self.folder, What::BackupFailed, "伺服器在備份途中停止了");
+            }
+        }
+        if let Some((cancel, sending)) = self.sending.take() {
+            if !self.reason.is_empty() {
+                // Windows 要關機了，下次再放。
+                cancel.now();
+            }
+            let _ = sending.join();
+        }
         let code = code.map_or("沒有結束代碼".into(), |code| format!("結束代碼 {code}"));
         let what = match self.state {
             _ if self.killed => What::Killed,
@@ -345,6 +474,22 @@ impl Keeper {
 
     /// 從系統訊息看狀態。聊天以 `<`、`[` 或 `* ` 開頭，而且要整句相符，所以玩家假裝不了。
     fn understand(&mut self, text: &str) {
+        if let Some((order, _)) = &self.waiting {
+            let said = |keys: &[&str]| keys.iter().any(|key| self.phrases.is(key, text).is_some());
+            let reply = if said(order.good) {
+                Some(Reply::Good)
+            } else if said(order.bad) {
+                Some(Reply::Bad)
+            } else {
+                None
+            };
+            if let Some(reply) = reply {
+                let goal = order.goal;
+                self.waiting = None;
+                self.replied(goal, reply);
+                return;
+            }
+        }
         if self.state == State::Starting && text.starts_with("Done (") {
             self.become_(State::Running);
             note(&self.folder, What::Ready, "");
@@ -356,6 +501,9 @@ impl Keeper {
         }
         for key in ["multiplayer.player.joined", "multiplayer.player.joined.renamed"] {
             if let Some(name) = self.phrases.is(key, text).and_then(|found| player(found.first()?)) {
+                if !std::mem::replace(&mut self.dirty, true) {
+                    let _ = backup::change(&self.folder, |book| book.dirty = true);
+                }
                 if !self.players.contains(&name) {
                     self.players.push(name);
                     self.announce();
@@ -392,6 +540,9 @@ impl Keeper {
             since: self.since,
             stuck: self.stuck,
             players: self.players.clone(),
+            saving: self.saving.as_ref().map(|saving| saving.percent.load(Relaxed)),
+            autosave_off: self.autosave_off,
+            not_in_cloud: self.not_in_cloud,
         })
     }
 
@@ -442,6 +593,26 @@ impl Keeper {
                 }
                 let _ = self.stop();
             }
+            Event::Packed(result) => {
+                if let Some(saving) = &mut self.saving {
+                    saving.packing = None;
+                    saving.result = Some(match result {
+                        Ok(saved) => Ok(saved.file),
+                        Err(e) if backup::is_cancelled(&e) => Err("取消了".into()),
+                        Err(e) if e.kind() == io::ErrorKind::StorageFull => Err("放備份的磁碟空間不夠".into()),
+                        Err(e) => Err(e.to_string()),
+                    });
+                    self.order_save_on();
+                }
+            }
+            Event::Settled(left, reason) => {
+                self.sending = None;
+                self.not_in_cloud = left;
+                if let Some(reason) = reason {
+                    note(&self.folder, What::CloudFailed, &reason);
+                }
+                self.announce();
+            }
             Event::Chosen(Choice::Open) => {
                 if let Ok(exe) = std::env::current_exe() {
                     let _ = detach(&exe, &[]);
@@ -490,22 +661,162 @@ impl Keeper {
         let (id, result) = match ask {
             Ask::State { id } => return Some(vec![self.status(), Tell::Answer { id, error: None }]),
             Ask::Stop { id } => (id, self.stop()),
-            Ask::Command { id, .. } | Ask::Kill { id, .. } if limited => {
+            Ask::Command { id, .. } | Ask::Kill { id, .. } | Ask::Backup { id } | Ask::CancelBackup { id } if limited => {
                 (id, Err("這個伺服器是另一個版本的 AnvilKit 開啟的，只能看狀態和停止。".into()))
             }
             Ask::Command { id, text } => (id, self.command(&text)),
             Ask::Kill { id, sure } => (id, self.kill(sure)),
+            Ask::Backup { id } => (id, self.back_up(true)),
+            Ask::CancelBackup { id } => {
+                if let Some(saving) = &self.saving {
+                    saving.cancel.now();
+                }
+                (id, Ok(()))
+            }
             Ask::Hello { .. } => return None,
         };
         Some(vec![Tell::Answer { id, error: result.err() }])
     }
 
     fn stop(&mut self) -> Result<(), String> {
-        if self.state != State::Stopping {
-            self.say("stop")?;
-            self.stopping();
+        if self.state == State::Stopping {
+            return Ok(());
         }
+        // 先取消備份、恢復自動存檔，再關閉。
+        if let Some(saving) = &self.saving {
+            saving.cancel.now();
+            self.stop_after = true;
+        } else {
+            self.say("stop")?;
+        }
+        self.stopping();
         Ok(())
+    }
+
+    /// 執行中備份：停下自動存檔 → 全部寫進磁碟 → 壓縮 → 恢復自動存檔。
+    fn back_up(&mut self, manual: bool) -> Result<(), String> {
+        if self.state != State::Running {
+            return Err("伺服器執行中才能這樣備份。".into());
+        }
+        if self.saving.is_some() {
+            return Err("正在備份，請等它完成。".into());
+        }
+        // 沒有語言檔就認不出回覆，不能確定自動存檔有沒有恢復。
+        if !self.phrases.has("commands.save.success") {
+            return Err("讀不到遊戲的語言檔，不能在執行中備份。請先停止伺服器再備份。".into());
+        }
+        self.saving = Some(Saving { manual, cancel: Cancel::default(), percent: Arc::default(), packing: None, result: None });
+        self.orders.push_back(Order {
+            command: "save-off".into(),
+            good: &["commands.save.disabled", "commands.save.alreadyOff"],
+            bad: &[],
+            limit: REPLY,
+            goal: Goal::SaveOff,
+        });
+        self.announce();
+        Ok(())
+    }
+
+    fn order_save_on(&mut self) {
+        self.orders.push_back(Order {
+            command: "save-on".into(),
+            good: &["commands.save.enabled", "commands.save.alreadyOn"],
+            bad: &[],
+            limit: REPLY,
+            goal: Goal::SaveOn,
+        });
+    }
+
+    fn replied(&mut self, goal: Goal, reply: Reply) {
+        let Some(saving) = &mut self.saving else {
+            // 備份之外只會重送 `save-on`。
+            if goal == Goal::SaveOn && matches!(reply, Reply::Good) {
+                self.autosave_off = false;
+                self.announce();
+            }
+            return;
+        };
+        let stopped = saving.cancel.is();
+        match (goal, reply) {
+            (Goal::SaveOff, Reply::Good) if !stopped => self.orders.push_back(Order {
+                command: "save-all flush".into(),
+                good: &["commands.save.success"],
+                bad: &["commands.save.failed"],
+                limit: FLUSH,
+                goal: Goal::SaveAll,
+            }),
+            (Goal::SaveAll, Reply::Good) if !stopped => self.pack(),
+            (Goal::SaveOff | Goal::SaveAll, reply) => {
+                saving.result = Some(Err(match reply {
+                    _ if stopped => "取消了".into(),
+                    Reply::Bad => "伺服器說沒有存檔成功，磁碟空間可能不夠".into(),
+                    _ => "伺服器沒有確認存檔".into(),
+                }));
+                self.order_save_on();
+            }
+            (Goal::SaveOn, reply) => {
+                self.autosave_off = !matches!(reply, Reply::Good);
+                self.saved();
+            }
+        }
+    }
+
+    /// 在另一個執行緒壓縮，主控台照常收。
+    fn pack(&mut self) {
+        let Some(saving) = &mut self.saving else { return };
+        let (folder, config, tell) = (self.folder.clone(), self.config.clone(), self.tell.clone());
+        let (manual, cancel, percent) = (saving.manual, saving.cancel.clone(), saving.percent.clone());
+        // 還在線上的人會繼續改變世界；沒有人時，下一位進來才算。
+        self.dirty = !self.players.is_empty();
+        let playing = self.dirty;
+        saving.packing = Some(thread::spawn(move || {
+            let world = world(&folder, &config);
+            let progress = |done: u64, total: u64| percent.store((done * 100 / total.max(1)) as u8, Relaxed);
+            let result = backup::save(&folder, &config, &world, manual, false, &backup::fallback(), &cancel, &progress);
+            if playing {
+                let _ = backup::change(&folder, |book| book.dirty = true);
+            }
+            let _ = tell.send(Event::Packed(result));
+        }));
+    }
+
+    /// 自動存檔恢復之後：記下結果，再放上雲端、刪掉舊的。
+    fn saved(&mut self) {
+        let Some(saving) = self.saving.take() else { return };
+        match saving.result {
+            Some(Ok(file)) => {
+                note(&self.folder, What::BackedUp, &file);
+                self.settle();
+            }
+            Some(Err(reason)) => {
+                // 自動備份失敗時，等下一次排定的時間，不要一直重試。
+                if !saving.manual {
+                    let _ = backup::change(&self.folder, |book| book.last = now());
+                }
+                note(&self.folder, What::BackupFailed, &reason);
+            }
+            None => {}
+        }
+        if std::mem::take(&mut self.stop_after) {
+            let _ = self.say("stop");
+            self.closing = Some(Instant::now());
+        }
+        self.announce();
+    }
+
+    fn settle(&mut self) {
+        if self.sending.is_some() {
+            return;
+        }
+        let (folder, plan, tell) = (self.folder.clone(), self.config.backup.clone(), self.tell.clone());
+        let cancel = Cancel::default();
+        let mine = cancel.clone();
+        let work = thread::spawn(move || {
+            let (left, reason) = backup::send(&folder, &plan, &mine);
+            let _ = backup::prune(&folder, &plan);
+            let _ = tell.send(Event::Settled(left, reason));
+        });
+        self.sending = Some((cancel, work));
     }
 
     fn command(&mut self, text: &str) -> Result<(), String> {
@@ -549,6 +860,44 @@ impl Window {
             // 視窗已經離開。它送出的還沒讀完，所以不關。
             Err(TrySendError::Disconnected(_)) => self.deaf = true,
         }
+    }
+}
+
+/// 目前使用的世界。
+fn world(folder: &Folder, config: &Config) -> String {
+    let text = fs::read(folder.files(config).join("server.properties")).unwrap_or_default();
+    let properties = Properties::parse(&text);
+    properties.get("level-name").filter(|name| !name.is_empty()).unwrap_or("world").into()
+}
+
+/// 該自動備份了，而且上次備份之後有人進來過。
+fn due(folder: &Folder, config: &Config) -> bool {
+    let book = backup::book(folder);
+    let now = now();
+    // 時鐘往回調過：從現在重新算，否則要等很久才會再備份。
+    if book.last > now {
+        let _ = backup::change(folder, |book| book.last = now);
+        return false;
+    }
+    book.dirty && schedule::due(&config.backup, book.last, now)
+}
+
+/// 上次停止之後錯過了自動備份，就在啟動之前補做。做不成也照樣啟動，並記下原因。
+fn catch_up(folder: &Folder, config: &Config) {
+    if !due(folder, config) {
+        return;
+    }
+    let (world, cancel) = (world(folder, config), Cancel::default());
+    if !folder.files(config).join(&world).join("level.dat").exists() {
+        return;
+    }
+    match backup::save(folder, config, &world, false, false, &backup::fallback(), &cancel, &|_, _| {}) {
+        Ok(saved) => {
+            note(folder, What::BackedUp, &saved.file);
+            backup::send(folder, &config.backup, &cancel);
+            let _ = backup::prune(folder, &config.backup);
+        }
+        Err(e) => note(folder, What::BackupFailed, &e.to_string()),
     }
 }
 
