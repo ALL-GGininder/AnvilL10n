@@ -139,6 +139,21 @@ pub fn run(args: &[String], report: &mut Report) {
         }
         place.end();
     }
+    report.check("收尾", || {
+        tidy(&run)?;
+        Ok("產生的都清掉，原有的放回去了".into())
+    });
+}
+
+/// 資料夾恢復成第一次用之前的樣子。`eula.txt` 不動。
+fn tidy(run: &Path) -> Fallible<()> {
+    clean(run)?;
+    let before = run.join(BEFORE);
+    for entry in fs::read_dir(&before)?.flatten() {
+        fs::rename(entry.path(), run.join(entry.file_name()))?;
+    }
+    fs::remove_dir(before)?;
+    Ok(fs::remove_file(run.join(MARK))?)
 }
 
 struct Place {

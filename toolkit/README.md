@@ -95,7 +95,7 @@ cargo run -p accept -- server --run ../server [--servers ../cache/servers] [--co
 ```
 
 - 和 T1 相同，**要先由使用者自己同意 EULA**，`--run` 是放那份 `eula.txt` 的資料夾。程式不建立也不修改它。
-- 第一次執行時，資料夾裡原有的東西會收進 `before-accept/`；之後每個版本開始前都會清掉其他的檔案。**不要指向平常在用的伺服器。**
+- 第一次執行時，資料夾裡原有的東西會收進 `before-accept/`，全部跑完再放回去；每個版本開始前都會清掉其他的檔案。**不要指向平常在用的伺服器。**
 - `--rounds` 是備份和還原幾次；`--big` 另外量 2 GB 世界的備份；`--fresh-java` 當作電腦上沒有 Java，從 Mojang 下載。
 - 官方檔案從 Mojang、FabricMC 和 PaperMC 下載。`--servers` 裡有的版本就用那一份。
 
