@@ -18,6 +18,7 @@
 //! | `nbt.rs`、`level.rs` | 讀 `level.dat`，只讀不寫 |
 //! | `trouble.rs` | 啟動失敗的原因 |
 //! | `packs.rs` | 資料包與伺服器資源包 |
+//! | `paper.rs` | Paper 的官方清單與檔案 |
 //! | `players.rs` | 白名單、OP、封鎖與操作紀錄 |
 //! | `power.rs` | 不讓電腦睡眠 |
 //! | `phrases.rs` | 用遊戲語言檔的句子比對主控台的內容 |
@@ -58,6 +59,7 @@ pub mod message;
 pub mod mojang;
 pub mod nbt;
 pub mod packs;
+pub mod paper;
 pub mod phrases;
 pub mod pipe;
 pub mod players;

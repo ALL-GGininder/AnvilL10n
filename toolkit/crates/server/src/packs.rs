@@ -172,7 +172,7 @@ fn place(folder: &Folder, config: &Config) -> PathBuf {
 
 /// 目前的世界裡全部的資料包，照名稱排。
 pub fn list(folder: &Folder, config: &Config) -> io::Result<Vec<Pack>> {
-    let server = formats(&folder.jar(config))?.data;
+    let server = formats(&folder.game_jar(config))?.data;
     let mut found: Vec<Pack> = fs::read_dir(place(folder, config))
         .into_iter()
         .flatten()
@@ -194,7 +194,7 @@ pub fn enabled(folder: &Folder, config: &Config) -> Option<Vec<String>> {
 
 /// 加入一個資料包：檢查過才**複製**，原來的不動。傳回加入之後的樣子。
 pub fn add(folder: &Folder, config: &Config, from: &Path, cancel: &Cancel) -> io::Result<Pack> {
-    let server = formats(&folder.jar(config))?.data;
+    let server = formats(&folder.game_jar(config))?.data;
     let pack = inspect(from, server);
     if let Some(reason) = &pack.problem {
         return Err(refused(format!("不能使用這個資料包：{reason}。")));

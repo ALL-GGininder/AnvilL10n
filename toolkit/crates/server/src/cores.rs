@@ -160,7 +160,9 @@ pub fn arguments(folder: &Folder, config: &Config) -> io::Result<Vec<OsString>> 
     let jar = config.jar.as_deref().unwrap_or(SERVER_JAR);
     let mut all: Vec<OsString> = Vec::new();
     match config.core {
-        Core::Vanilla | Core::Paper => all.extend(["-jar".into(), jar.into()]),
+        Core::Vanilla => all.extend(["-jar".into(), jar.into()]),
+        // 不要游標移動和色碼，主控台才拆得開。
+        Core::Paper => all.extend(["-Dterminal.jline=false", "-Dterminal.ansi=false", "-jar", jar].map(OsString::from)),
         Core::Fabric => {
             let missing = |reason: String| io::Error::new(io::ErrorKind::NotFound, reason);
             let fabric: Fabric = read_json(&fabric_file(folder))?.ok_or_else(|| missing("Fabric 還沒有裝好".into()))?;

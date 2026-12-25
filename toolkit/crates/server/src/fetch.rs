@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use anvilkit_component::download::download;
+use anvilkit_component::download::{download, download_as};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
@@ -159,6 +159,13 @@ pub fn matches(path: &Path, sum: &Sum) -> io::Result<bool> {
 
 /// 下載到 `to`；已經有一樣的就不下載。`progress` 收到這個檔案累計的位元組。
 pub fn fetch(remote: &Remote, to: &Path, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<(), FetchError> {
+    fetch_as("AnvilKit", remote, to, cancel, progress)
+}
+
+/// 和 [`fetch`] 相同，`agent` 是向網站表明的身分。
+pub fn fetch_as(
+    agent: &str, remote: &Remote, to: &Path, cancel: &Cancel, progress: &dyn Fn(u64),
+) -> Result<(), FetchError> {
     let what = || to.file_name().unwrap_or_default().to_string_lossy().into_owned();
     cancel.check()?;
     if matches(to, &remote.sum).unwrap_or(false) {
@@ -171,7 +178,7 @@ pub fn fetch(remote: &Remote, to: &Path, cancel: &Cancel, progress: &dyn Fn(u64)
     let part = Part(crate::folder::part(to));
     let out = BufWriter::new(File::create(&part.0).map_err(FetchError::Disk)?);
     let mut out = Checked { out, hasher: Hasher::new(&remote.sum), cancel, disk: None };
-    let done = download(&remote.url, &mut out, remote.size, progress);
+    let done = download_as(agent, &remote.url, &mut out, remote.size, progress);
     if let Some(e) = out.disk.take() {
         return Err(FetchError::Disk(e));
     }

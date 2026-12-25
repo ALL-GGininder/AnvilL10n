@@ -102,7 +102,7 @@ fn home() -> (tempfile::TempDir, Home) {
 }
 
 fn wish(name: &str, version: &str) -> Wish {
-    Wish { core: Core::Vanilla, name: name.into(), version: version.into(), memory_mb: 2_048, files: None, backup: BackupPlan::default() }
+    Wish { core: Core::Vanilla, test_build: false, statistics: false, name: name.into(), version: version.into(), memory_mb: 2_048, files: None, backup: BackupPlan::default() }
 }
 
 fn make(home: &Home, wish: &Wish) -> Result<Folder, CreateError> {
@@ -341,7 +341,7 @@ fn changing_the_version_can_be_undone() {
     let (_dir, home) = home();
     let folder = make(&home, &wish("甲", "1.21.11")).unwrap();
     let config = || folder.config().unwrap();
-    let go = |version: &str| upgrade(&home, &folder, version, &Cancel::default(), &|_| {});
+    let go = |version: &str| upgrade(&home, &folder, version, None, &Cancel::default(), &|_| {});
     let place = files(&folder);
     let world = place.join("world");
     fs::create_dir_all(&world).unwrap();

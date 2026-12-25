@@ -106,7 +106,7 @@ pub fn check(home: &Home, folder: &Folder, config: &Config) -> Vec<Problem> {
     if !eula(&files) {
         found.push(Problem::Eula);
     }
-    let about = match jar::about(&folder.jar(config)) {
+    let about = match jar::about(&folder.game_jar(config)) {
         Ok(about) => Some(about),
         Err(e) => {
             found.push(Problem::Jar { reason: e.to_string() });

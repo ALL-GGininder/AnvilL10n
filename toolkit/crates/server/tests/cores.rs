@@ -95,7 +95,7 @@ impl Setup {
     }
 
     fn make(&self, core: Core) -> Result<Folder, CreateError> {
-        let wish = Wish { core, name: "甲".into(), version: "1.21.11".into(), memory_mb: 2_048, files: None, backup: BackupPlan::default() };
+        let wish = Wish { core, test_build: false, statistics: false, name: "甲".into(), version: "1.21.11".into(), memory_mb: 2_048, files: None, backup: BackupPlan::default() };
         create(&self.home, &wish, &Cancel::default(), &|_| {})
     }
 }
@@ -129,10 +129,11 @@ fn every_file_is_checked() {
     assert!(all.contains(&"-Djava.awt.headless=true".into()) && all.contains(&"-Dfabric.gameJarPath=server.jar".into()), "{all:?}");
     assert_eq!(all[all.len() - 2..], ["net.fabricmc.loader.impl.launch.knot.KnotServer", "--nogui"]);
     assert!(all.iter().all(|arg| !arg.to_lowercase().contains("eula")) && !all.contains(&"--add-opens".into()));
-    for core in [Core::Vanilla, Core::Paper] {
-        let config = Config { core, ..folder.config().unwrap() };
-        assert_eq!(cores::arguments(&folder, &config).unwrap(), ["-jar", "server.jar", "--nogui"]);
-    }
+    let config = |core| Config { core, ..folder.config().unwrap() };
+    assert_eq!(cores::arguments(&folder, &config(Core::Vanilla)).unwrap(), ["-jar", "server.jar", "--nogui"]);
+    let paper = cores::arguments(&folder, &config(Core::Paper)).unwrap();
+    assert!(paper.ends_with(&["-jar".into(), "server.jar".into(), "--nogui".into()]));
+    assert!(paper.iter().all(|arg| !arg.to_string_lossy().to_lowercase().contains("eula")));
     // EULA 的規則和原版相同。
     let eula = folder.files(&folder.config().unwrap()).join("eula.txt");
     assert!(fs::read_to_string(&eula).unwrap().contains("eula=false"));
@@ -230,7 +231,7 @@ fn changing_the_kind_can_be_undone() {
     let folder = setup.make(Core::Vanilla).unwrap();
     let config = || folder.config().unwrap();
     let world = put_world(&folder);
-    let switch = |to| switch_core(&folder, to, &Cancel::default(), &|_| {});
+    let switch = |to| switch_core(&setup.home, &folder, to, None, &Cancel::default(), &|_| {});
     fs::write(world.join("level.dat"), "壞掉").unwrap();
     assert!(switch(Core::Fabric).unwrap_err().to_string().contains("備份沒有成功"));
     fs::write(world.join("level.dat"), common::level(1)).unwrap();
@@ -253,7 +254,7 @@ fn changing_the_kind_can_be_undone() {
     assert!(backup::book(&folder).saved.iter().any(|saved| saved.manual));
     // Fabric 換遊戲版本時，Loader 的檔案也要一起換。
     SITE.put(LOADER, b"changed");
-    let up = || upgrade(&setup.home, &folder, "26.1", &Cancel::default(), &|_| {});
+    let up = || upgrade(&setup.home, &folder, "26.1", None, &Cancel::default(), &|_| {});
     fs::remove_dir_all(folder.path().join("fabric-libraries/net")).unwrap();
     assert!(up().is_err());
     assert_eq!(config().version, "1.21.11");

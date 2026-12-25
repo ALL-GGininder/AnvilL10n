@@ -81,7 +81,7 @@ pub fn server_pack_remove(id: String, name: String, home: State<'_, Home>) -> Re
 pub async fn server_check_resource(app: AppHandle, id: String, url: String) -> Result<Checked, Refusal> {
     work(app, move |app, cancel| {
         let (folder, config) = configured(&tauri::Manager::state::<Home>(app), &id).map_err(Refusal::Failed)?;
-        let formats = packs::formats(&folder.jar(&config)).map_err(refused("讀不到伺服器的版本"))?;
+        let formats = packs::formats(&folder.game_jar(&config)).map_err(refused("讀不到伺服器的版本"))?;
         packs::check_resource(&url, formats.resource, cancel, &|_| {}).map_err(|reason| if cancel.is() { Refusal::Cancelled } else { Refusal::Failed(reason) })
     })
     .await

@@ -338,7 +338,7 @@ fn launch(
     if !eula(&files) {
         return Err("還沒有同意 Minecraft 的 EULA。".into());
     }
-    let about = jar::about(&folder.jar(config)).map_err(|e| format!("不能使用伺服器的 jar（{e}）。"))?;
+    let about = jar::about(&folder.game_jar(config)).map_err(|e| format!("不能使用伺服器的 jar（{e}）。"))?;
     let java = java::find(home, &about.java, config.java.as_deref())
         .ok_or_else(|| format!("找不到 Java {}。", about.java.major_version))?;
     let mut child = Command::new(&java)
@@ -394,7 +394,7 @@ impl Keeper {
         }
         let mut listener = Listener::bind(&pipe::name(&folder.id))
             .map_err(|e| format!("不能建立和視窗溝通的管道（{e}）。"))?;
-        let phrases = phrases(&folder, &folder.jar(&config));
+        let phrases = phrases(&folder, &folder.game_jar(&config));
         worlds::sweep(&folder, &config);
         catch_up(&folder, &config);
         let waiting_acts = players::before_start(&folder, &config);

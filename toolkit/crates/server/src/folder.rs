@@ -93,6 +93,10 @@ pub struct Previous {
     /// 換之前是哪一種伺服器；沒有換種類時是 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub core: Option<Core>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test_build: bool,
 }
 
 /// `server.json`。`None` 是使用預設值。
@@ -105,6 +109,11 @@ pub struct Config {
     /// 伺服器檔案的位置；`None` 是資料夾裡的 `files`。
     #[serde(default)]
     pub folder: Option<PathBuf>,
+    /// Paper 的第幾次建置，以及是不是測試版。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<u32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub test_build: bool,
     /// 匯入的伺服器用別的檔名；`None` 是 `server.jar`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jar: Option<String>,
@@ -134,6 +143,8 @@ impl Config {
             name: name.into(),
             version: version.into(),
             folder: None,
+            build: None,
+            test_build: false,
             jar: None,
             java: None,
             memory_mb: 2048,
@@ -249,6 +260,11 @@ impl Folder {
 
     pub fn jar(&self, config: &Config) -> PathBuf {
         self.files(config).join(config.jar.as_deref().unwrap_or(SERVER_JAR))
+    }
+
+    /// 遊戲本身的 jar：讀版本、語言檔和格式。Paper 的 jar 裡沒有這些，另外放一份官方的。
+    pub fn game_jar(&self, config: &Config) -> PathBuf {
+        if config.core == Core::Paper { crate::paper::official(self, config) } else { self.jar(config) }
     }
 
     pub fn run_file(&self) -> PathBuf {

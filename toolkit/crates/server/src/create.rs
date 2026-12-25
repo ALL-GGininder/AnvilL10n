@@ -17,11 +17,11 @@ use serde::Serialize;
 use crate::check::{free, port_used};
 use crate::console::Core;
 use crate::fetch::{Cancel, FetchError, fetch, matches};
-use crate::folder::{BackupPlan, Config, Folder, Servers, write_file};
+use crate::folder::{BackupPlan, Config, Folder, SERVER_JAR, Servers, write_file};
 use crate::journal::now;
 use crate::mojang::Versions;
 use crate::properties::Properties;
-use crate::{check, cores, jar, java, lang};
+use crate::{check, cores, jar, java, lang, paper};
 
 /// 官方程式產生設定檔通常只要幾秒；第一次要先把函式庫解開。
 const SETTINGS: Duration = Duration::from_secs(180);
@@ -32,6 +32,9 @@ const ROOM: u64 = 1 << 30;
 #[derive(Debug, Clone)]
 pub struct Wish {
     pub core: Core,
+    /// Paper：沒有穩定版時要不要用測試版，以及要不要送匿名統計。
+    pub test_build: bool,
+    pub statistics: bool,
     pub name: String,
     pub version: String,
     pub memory_mb: u32,
@@ -153,9 +156,22 @@ pub fn create(
     progress(Step::List);
     let server = Versions::fetch()?.server(&wish.version)?;
     cancel.check()?;
-    let jar = files.join("server.jar");
-    let total = server.jar.size;
-    fetch(&server.jar, &jar, cancel, &|done| progress(Step::Jar { done, total }))?;
+    // 官方原版的 jar。Paper 的另外放，它自己也會用到。
+    let (mut game, mut build) = (SERVER_JAR.to_owned(), None);
+    if wish.core == Core::Paper {
+        let builds = paper::builds(&wish.version)?;
+        let chosen = if wish.test_build { builds.test.or(builds.stable) } else { builds.stable };
+        let chosen = chosen.ok_or_else(|| CreateError::Failed(format!("{} 的 Paper 還沒有穩定版。", wish.version)))?;
+        paper::install(&files, &wish.version, &chosen, &files.join(SERVER_JAR), cancel, &|done, total| progress(Step::Jar { done, total }))?;
+        game = format!("cache/mojang_{}.jar", wish.version);
+        build = Some(chosen);
+        if !wish.statistics {
+            paper::stop_statistics(&files).map_err(failed("寫不進檔案"))?;
+        }
+    } else {
+        let total = server.jar.size;
+        fetch(&server.jar, &files.join(SERVER_JAR), cancel, &|done| progress(Step::Jar { done, total }))?;
+    }
     if wish.core == Core::Fabric {
         progress(Step::Core);
         cores::install_fabric(&making, &wish.version, cancel)?;
@@ -166,8 +182,8 @@ pub fn create(
     };
 
     progress(Step::Settings);
-    settings(&java, &files, cancel)?;
-    let text = lang::read(&jar).map_err(failed("讀不到遊戲的語言檔"))?;
+    settings(&java, &files, &game, cancel)?;
+    let text = lang::read(&files.join(&game)).map_err(failed("讀不到遊戲的語言檔"))?;
     write_file(&making.lang_file(), &text).map_err(failed("寫不進檔案"))?;
     let path = files.join("server.properties");
     let mut properties = Properties::parse(&fs::read(&path).map_err(failed("官方程式沒有產生設定檔"))?);
@@ -177,6 +193,7 @@ pub fn create(
 
     let mut config = Config::new(name, &wish.version);
     config.core = wish.core;
+    (config.build, config.test_build) = build.map_or((None, false), |build| (Some(build.number), !build.stable));
     config.memory_mb = wish.memory_mb;
     config.folder.clone_from(&wish.files);
     config.backup = wish.backup.clone();
@@ -205,6 +222,9 @@ pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateErro
         .collect();
     // 新的 Fabric 啟動檔把遊戲放在這裡。
     jars.extend(fs::read_dir(files.join(".fabric/server")).into_iter().flatten().flatten().map(|entry| entry.path()));
+    if let Some(folder) = adopt_paper(&servers, name, files, &jars)? {
+        return Ok(folder);
+    }
     // Fabric 自己的啟動檔裡沒有 `version.json`，所以只看檔名和資料夾。
     let fabric = files.join("fabric-server-launch.jar").is_file()
         || files.join(".fabric").is_dir()
@@ -213,7 +233,7 @@ pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateErro
     jars.sort_by_key(|path| path.file_name().is_none_or(|name| name != "server.jar"));
     let found = jars.iter().find_map(|path| jar::about(path).ok().map(|about| (path, about)));
     let Some((path, about)) = found else {
-        return Err(CreateError::Failed("這個資料夾裡沒有認得的伺服器檔案。目前只支援 1.20.5 以後的官方原版。".into()));
+        return Err(CreateError::Failed("這個資料夾裡沒有認得的伺服器檔案。支援 1.20.5 以後的原版、Fabric 和 Paper；Paper 要先用原來的方式啟動過一次。".into()));
     };
     let list = Versions::fetch()?;
     if !list.supported().contains(&about.version.as_str()) {
@@ -243,6 +263,37 @@ pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateErro
     Ok(folder)
 }
 
+/// 資料夾裡是 Paper 時匯入它；看起來不是就傳回 `None`。
+fn adopt_paper(servers: &Servers, name: &str, files: &Path, jars: &[PathBuf]) -> Result<Option<Folder>, CreateError> {
+    // Paper 第一次啟動時會把原版的檔案放在這裡，檔名有遊戲版本。
+    let games = fs::read_dir(files.join("cache")).into_iter().flatten().flatten().map(|entry| entry.path());
+    let mut found: Vec<(PathBuf, jar::About)> = games.filter_map(|path| jar::about(&path).ok().map(|about| (path, about))).collect();
+    // 換過版本的會有好幾個，用最新的。
+    found.sort_by_key(|(_, about)| std::cmp::Reverse(about.world));
+    let list = if found.is_empty() { return Ok(None) } else { Versions::fetch()? };
+    for (game, about) in found {
+        if !list.supported().contains(&about.version.as_str()) || !matches(&game, &list.server(&about.version)?.jar.sum).unwrap_or(false) {
+            continue;
+        }
+        for path in jars {
+            let Some(build) = paper::identify(&about.version, path)? else { continue };
+            let (_, folder) = unused(servers)?;
+            let unfinished = Unfinished(vec![folder.path().into()]);
+            write_file(&folder.lang_file(), &lang::read(&game).map_err(failed("讀不到遊戲的語言檔"))?).map_err(failed("寫不進檔案"))?;
+            let mut config = Config::new(name, &about.version);
+            config.core = Core::Paper;
+            (config.build, config.test_build) = (Some(build.number), !build.stable);
+            config.folder = Some(files.into());
+            config.jar = path.file_name().and_then(|name| name.to_str()).filter(|name| *name != SERVER_JAR).map(str::to_owned);
+            config.memory_mb = suggested_memory();
+            folder.save(&config).map_err(failed("寫不進檔案"))?;
+            unfinished.keep();
+            return Ok(Some(folder));
+        }
+    }
+    Ok(None)
+}
+
 /// 沒有用過的編號。
 fn unused(servers: &Servers) -> Result<(String, Folder), CreateError> {
     let start = now();
@@ -265,10 +316,11 @@ fn free_port(servers: &Servers) -> u16 {
 
 /// 用官方程式產生 `server.properties` 和 `eula.txt`（內容是 `eula=false`）。
 ///
+/// 一律用官方原版的 `jar`：Fabric 和 Paper 的設定檔相同，用原版比較快。
 /// `--initSettings` 只寫這兩個檔案就結束，不會啟動伺服器，所以不需要先同意 EULA。
-pub fn settings(java: &Path, files: &Path, cancel: &Cancel) -> Result<(), CreateError> {
+pub fn settings(java: &Path, files: &Path, jar: &str, cancel: &Cancel) -> Result<(), CreateError> {
     let mut child = Command::new(java)
-        .args(["-Xmx1G", "-Dfile.encoding=UTF-8", "-jar", "server.jar", "--initSettings", "--nogui"])
+        .args(["-Xmx1G", "-Dfile.encoding=UTF-8", "-jar", jar, "--initSettings", "--nogui"])
         .current_dir(files)
         .stdin(Stdio::null())
         .stdout(Stdio::null())

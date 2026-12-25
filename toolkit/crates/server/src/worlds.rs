@@ -287,7 +287,7 @@ pub fn import(
         unpack::extract(&mut archive, &entries, &prefix, &unpacked, cancel, &|done| progress(done, total))?;
     }
     let level = level::read(&unpacked)?;
-    let server = jar::about(&folder.jar(config))?;
+    let server = jar::about(&folder.game_jar(config))?;
     if level.data_version.is_some_and(|version| version > server.world) {
         let version = level.version.unwrap_or_else(|| "比較新的版本".into());
         return Err(refused(format!("這個世界是 {version} 存的，比伺服器的 {} 新，不能使用。", server.version)));

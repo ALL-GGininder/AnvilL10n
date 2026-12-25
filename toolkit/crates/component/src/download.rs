@@ -56,6 +56,13 @@ pub fn wide(text: &str) -> Vec<u16> {
 
 /// 把 `url` 的內容寫進 `out`，每收到一段就回報累計的位元組。超過 `limit` 時停止。伺服器沒有這個檔案時是 `NotFound`。
 pub fn download(url: &str, out: &mut impl Write, limit: u64, progress: &dyn Fn(u64)) -> io::Result<u64> {
+    download_as("AnvilKit", url, out, limit, progress)
+}
+
+/// 和 [`download`] 相同，`agent` 是向網站表明的身分。
+pub fn download_as(
+    agent: &str, url: &str, out: &mut impl Write, limit: u64, progress: &dyn Fn(u64),
+) -> io::Result<u64> {
     let url = wide(url);
     // SAFETY: 字串都以 0 結尾，而且活得比呼叫久；緩衝區的長度照實傳入；handle 由 Handle 關閉。
     unsafe {
@@ -70,7 +77,7 @@ pub fn download(url: &str, out: &mut impl Write, limit: u64, progress: &dyn Fn(u
         let host: Vec<u16> = host.iter().copied().chain([0]).collect();
         let secure = if parts.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS { WINHTTP_FLAG_SECURE } else { 0 };
 
-        let agent = wide("AnvilKit");
+        let agent = wide(agent);
         let session = Handle::new(WinHttpOpen(agent.as_ptr(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, null(), null(), 0))?;
         check(WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS))?;
         let connection = Handle::new(WinHttpConnect(session.0, host.as_ptr(), parts.nPort, 0))?;
