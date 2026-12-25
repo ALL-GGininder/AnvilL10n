@@ -1,5 +1,5 @@
 // 用遠端偵錯協定（CDP）操作 Edge 或主程式的 WebView2 視窗。只用 Node 內建的 WebSocket。
-import { type ChildProcess, execFile, spawn } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -178,6 +178,21 @@ async function closeEdge(child: ChildProcess, page: Page): Promise<void> {
 }
 /** 和按視窗的關閉鈕一樣（WM_CLOSE）。不加 /F，主程式才會走正常的結束流程。 */
 const closeApp = (child: ChildProcess, page: Page) => close(child, page, () => execFile("taskkill", ["/PID", String(child.pid)], () => {}));
+
+/** 縮小或還原主程式的視窗，和按標題列的按鈕一樣。 */
+export function resizeWindow(pid: number, how: "minimize" | "restore"): void {
+  const type = `using System; using System.Runtime.InteropServices; public static class W {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string type, string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr window, int how);
+    public static void Show(uint wanted, int how) {
+      for (IntPtr h = IntPtr.Zero; (h = FindWindowEx(IntPtr.Zero, h, "Tauri Window", null)) != IntPtr.Zero;) {
+        uint pid; GetWindowThreadProcessId(h, out pid); if (pid == wanted) { ShowWindowAsync(h, how); return; }
+      }
+      throw new Exception("window not found");
+    } }`;
+  execFileSync("powershell.exe", ["-NoProfile", "-Command", `$ErrorActionPreference = "Stop"; Add-Type -TypeDefinition '${type}'; [W]::Show(${pid}, ${how === "minimize" ? 6 : 9})`]);
+}
 
 /** 關閉自己開的程式。主程式最多等元件 10 秒，超過 15 秒還沒結束就是有問題。 */
 async function close(child: ChildProcess, page: Page, ask: () => void): Promise<void> {

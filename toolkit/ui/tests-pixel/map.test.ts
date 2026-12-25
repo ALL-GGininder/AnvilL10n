@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
-import { type Browser, type Page, openApp } from "./browser";
+import { type Browser, type Page, openApp, resizeWindow } from "./browser";
 import { Agent, STYLES, base, cargo, exe, files, minecraft, pack, themeOf, useHost, useStyle } from "./host";
 import { Screen, alive, invoke, sleep } from "./screen";
 
@@ -346,6 +346,29 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     expect(await agent.call("progress")).toMatchObject({ workspace: "map-1" });
     expect(await invoke(app.page, "component_status", {})).toMatchObject({ state: "ready" });
   });
+
+  test("縮小或切到別的分頁時不問元件，回來就更新；縮小時也關得掉", async () => {
+    const asked = async (ms: number): Promise<string[]> => {
+      await app.page.eval("performance.clearResourceTimings()");
+      await sleep(ms);
+      return app.page.eval(`performance.getEntriesByType("resource").map(({ name }) => name).filter((name) => name.includes("component_call"))`);
+    };
+    // 先確認數得到，下面的 0 才有意義。
+    expect((await asked(3000)).length).toBeGreaterThan(1);
+    resizeWindow(app.pid, "minimize");
+    await sleep(1500);
+    expect(await asked(6000)).toEqual([]);
+    resizeWindow(app.pid, "restore");
+    await sleep(500);
+    expect((await asked(3000)).length).toBeGreaterThan(1);
+    await app.page.eval(`document.querySelector("#tab-items").click()`);
+    await sleep(1500);
+    expect(await asked(4000)).toEqual([]);
+    await app.page.eval(`document.querySelector("#tab-map").click()`);
+    // 接著的測試在縮小時要求關閉。
+    resizeWindow(app.pid, "minimize");
+    await sleep(500);
+  }, 60_000);
 
   test("關閉視窗後元件自己結束，主控台沒有錯誤", async () => {
     expect(app.page.errors).toEqual([]);
