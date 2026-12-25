@@ -8,6 +8,7 @@ mod data;
 mod fake;
 mod proc;
 mod s1;
+mod server;
 mod t0;
 mod t1;
 mod t3;
@@ -26,6 +27,10 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|a| a == "-p") {
         return t3::fake_agent(&args);
     }
+    // 伺服器的保管程序也是它，和 `anvilkit.exe server run <編號>` 相同。
+    if let ["keep", id] = args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        return server::keep(id).map_or(ExitCode::FAILURE, |()| ExitCode::SUCCESS);
+    }
     let option = |name: &str| args.iter().position(|a| a == name).and_then(|at| args.get(at + 1)).map(PathBuf::from);
     let exe = option("--exe")
         .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../dist/AnvilKit/anvilkit.exe")));
@@ -37,6 +42,7 @@ fn main() -> ExitCode {
         Some("T3") => t3::run(&args, &exe, &mut report),
         Some("T4") => t4::run(&args, &mut report),
         Some("data") => data::run(&args, &mut report),
+        Some("server") => server::run(&args, &mut report),
         _ => {
             eprintln!("用法：");
             eprintln!("  cargo run -p accept -- T0 [--exe <anvilkit.exe>] [--claude]");
@@ -50,6 +56,9 @@ fn main() -> ExitCode {
             );
             eprintln!(
                 "  cargo run -p accept -- data --servers <資料夾> --java21 <java> --java25 <java> [--mcmeta <資料夾>]"
+            );
+            eprintln!(
+                "  cargo run -p accept -- server --run <有 eula.txt 的資料夾> [--core fabric|paper] [--only <版本,…>] [--rounds <次數>] [--servers <資料夾>]"
             );
             return ExitCode::from(2);
         }

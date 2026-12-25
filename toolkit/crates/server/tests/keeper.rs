@@ -1262,12 +1262,14 @@ fn the_computer_stays_awake_only_when_asked() {
 fn data_packs_are_changed_while_running() {
     use anvilkit_server::packs::Act as Pack;
     let mut server = Server::new("");
-    let waiting = vec![Pack::Enable { name: name("等著 的.zip") }, Pack::Enable { name: name("沒有這個.zip") }];
+    // `a.zip` 啟動時就已經啟用：等著要做的已經達成，不算失敗。
+    let waiting = vec![Pack::Enable { name: name("a.zip") }, Pack::Enable { name: name("等著 的.zip") }, Pack::Enable { name: name("沒有這個.zip") }];
     players::set_pending_packs(&server.folder, waiting).unwrap();
     server.start();
     let mut window = server.open();
     window.state(State::Running);
     assert!(server.event(What::ActFailed).contains("沒有這個.zip"));
+    assert_eq!(server.count(What::ActFailed), 1);
     // 送出一個動作，傳回結果和伺服器真正啟用的清單。
     fn change(window: &mut Window, act: Pack) -> (Result<(), String>, Vec<String>) {
         let result = window.ask(|id| Ask::Pack { id, act });

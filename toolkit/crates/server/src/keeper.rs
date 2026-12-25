@@ -698,6 +698,10 @@ impl Keeper {
     }
 
     fn change_pack(&mut self, act: packs::Act, asked: Option<(u64, u64)>, waited: bool) {
+        if matches!(act, packs::Act::Enable { .. }) {
+            // 剛放進資料夾的，伺服器要先重新看一次才認得；列出清單時它會重看。
+            self.look_at_packs(None);
+        }
         let mut rest = act.commands();
         let command = rest.remove(0);
         let goal = Goal::Pack { act, rest, asked, waited, undoing: None };
@@ -724,6 +728,8 @@ impl Keeper {
                 return;
             }
             (None, Reply::Good) => "",
+            // 停止時放進去的，伺服器啟動時會自己啟用：等著要做的已經達成了。
+            (None, Reply::Bad("commands.datapack.enable.failed" | "commands.datapack.disable.failed")) if waited => "",
             (None, Reply::Bad(key)) => explain_pack(key),
             (None, Reply::Silence) => "沒有收到伺服器的確認，請看清單有沒有改變。",
         };

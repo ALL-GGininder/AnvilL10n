@@ -56,6 +56,11 @@ fn all() -> Vec<Process> {
     found
 }
 
+/// 是誰啟動它的。
+pub fn parent(id: u32) -> Option<u32> {
+    all().into_iter().find(|process| process.id == id).map(|process| process.parent)
+}
+
 /// `root` 底下的所有程序，不含自己。
 pub fn descendants(root: u32) -> Vec<Process> {
     let all = all();

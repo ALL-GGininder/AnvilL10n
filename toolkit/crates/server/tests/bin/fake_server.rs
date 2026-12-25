@@ -90,6 +90,8 @@ fn main() {
     let (mut autosave, mut mute, mut broken) = (true, false, false);
     let mut places: HashMap<String, String> = HashMap::new();
     let mut enabled = vec!["vanilla".to_owned(), "file/a.zip".to_owned()];
+    // 和真的伺服器一樣：沒有列過清單，就不認得剛放進去的資料包。
+    let (mut known, mut looked) = (enabled.clone(), false);
     // `online:` 後面是一開始就在線上的人。
     let mut online = mode.split_whitespace().find_map(|word| word.strip_prefix("online:")).unwrap_or_default().replace(',', ", ");
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -140,6 +142,7 @@ fn main() {
             }
             // 資料包：啟用的清單照順序記著。名稱裡有「不行」的啟用不了。
             ["datapack", "list", _] => {
+                looked = true;
                 let all: Vec<String> = enabled.iter().map(|name| format!("[{name} (world)]")).collect();
                 fake.say("commands.datapack.list.enabled.success", &[&enabled.len().to_string(), &all.join(", ")]);
             }
@@ -151,7 +154,10 @@ fn main() {
                 match (what, at) {
                     ("enable", _) if name.contains("沒有") => fake.say("commands.datapack.unknown", &[&name]),
                     ("enable", None) if after == "after" && name.contains("不行") => fake.say("commands.datapack.unknown", &[&name]),
+                    ("enable", None) if !looked && !known.contains(&name) => fake.say("commands.datapack.unknown", &[&name]),
                     ("enable", None) => {
+                        looked = false;
+                        known.push(name.clone());
                         let place = match after.as_str() {
                             "first" => 0,
                             "after" => enabled.iter().position(|one| one == other).map_or(enabled.len(), |at| at + 1),

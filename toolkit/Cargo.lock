@@ -8,6 +8,7 @@ version = "3.0.2"
 dependencies = [
  "anvilkit-component",
  "anvilkit-core",
+ "anvilkit-server",
  "anvilkit-theme",
  "png",
  "rmcp",

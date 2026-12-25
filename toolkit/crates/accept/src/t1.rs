@@ -120,7 +120,7 @@ pub fn on_servers(
 }
 
 /// 使用者有沒有自己同意 EULA。只讀取，不建立檔案。
-fn require_eula(run: &Path) -> Fallible<()> {
+pub fn require_eula(run: &Path) -> Fallible<()> {
     let file = run.join("eula.txt");
     ensure!(
         accepts(&fs::read_to_string(&file).unwrap_or_default()),
