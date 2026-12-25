@@ -207,6 +207,30 @@ pub fn run() -> Result<(), String> {
             commands::packs::server_set_resource,
             #[cfg(feature = "servers")]
             commands::packs::server_peek,
+            #[cfg(feature = "servers")]
+            commands::cores::server_paper_versions,
+            #[cfg(feature = "servers")]
+            commands::cores::server_paper_builds,
+            #[cfg(feature = "servers")]
+            commands::cores::server_paper_newer,
+            #[cfg(feature = "servers")]
+            commands::cores::server_switch_core,
+            #[cfg(feature = "servers")]
+            commands::cores::server_update_paper,
+            #[cfg(feature = "servers")]
+            commands::cores::server_addons,
+            #[cfg(feature = "servers")]
+            commands::cores::server_addon_add,
+            #[cfg(feature = "servers")]
+            commands::cores::server_addon_toggle,
+            #[cfg(feature = "servers")]
+            commands::cores::server_addon_remove,
+            #[cfg(feature = "servers")]
+            commands::cores::server_show_page,
+            #[cfg(feature = "servers")]
+            commands::cores::server_paper_files,
+            #[cfg(feature = "servers")]
+            commands::cores::server_open_paper_file,
         ])
         .setup(|app| {
             closing::watch();

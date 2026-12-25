@@ -1,54 +1,14 @@
 // 備份頁：備份存到哪裡、多久一次、留幾份，以及還原和換遊戲版本。
-import { Channel } from "@tauri-apps/api/core";
 import {
-  type BackupPlan, type ServerBackups, type ServerDoing, type ServerRefusal, backupServer, cancelServer, goBackServer, newerVersions, pickPath, restoreServer, saveBackupPlan, serverBackups, showInFolder, upgradeServer,
+  type BackupPlan, type ServerBackups, backupServer, goBackServer, pickPath, restoreServer, saveBackupPlan, serverBackups, showInFolder,
 } from "../../api";
 import * as kit from "../../kit";
-import { confirm, failed } from "./desk";
+import { changeNodes, fullName } from "./cores";
+import { confirm, failed, job, size } from "./desk";
 import type { Context, Section } from "./server";
 import { reasonOf, timeText } from "./words";
 
 const DAYS = ["日", "一", "二", "三", "四", "五", "六"];
-export const size = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(0.1, bytes / 1e6).toFixed(1)} MB`);
-
-function doingText(doing: ServerDoing): [string, number] {
-  const percent = "total" in doing ? 100 * (doing.done / (doing.total || 1)) : 0;
-  switch (doing.step) {
-    case "backup": return [`正在備份（${size(doing.done)}／${size(doing.total)}）`, percent];
-    case "restore": return [`正在還原（${size(doing.done)}／${size(doing.total)}）`, percent];
-    case "import": return [`正在複製（${size(doing.done)}／${size(doing.total)}）`, percent];
-    case "jar": return ["正在下載伺服器", percent];
-    case "java": return ["正在下載 Java", percent];
-    default: return ["準備中", 0];
-  }
-}
-
-/** 需要一段時間、可以取消的工作。做完傳回 `true`；取消或失敗是 `false`，失敗會說明。 */
-export async function job(title: string, run: (progress: Channel<ServerDoing>) => Promise<unknown>): Promise<boolean> {
-  const label = kit.text("準備中", "normal", { wrap: true });
-  const bar = kit.progress(title, 0);
-  let done = false;
-  const cancel = kit.button("取消", () => { cancel.disabled = true; void cancelServer(); });
-  const show = () => kit.dialog({ title, body: [label, bar], actions: [cancel], calm: true, onClose: () => { if (!done) { void cancelServer(); box = show(); cancel.disabled = true; } } });
-  let box = show();
-  const progress = new Channel<ServerDoing>();
-  progress.onmessage = (doing) => {
-    const [words, percent] = doingText(doing);
-    kit.setText(label, words);
-    bar.value = percent;
-  };
-  try {
-    await run(progress);
-    return true;
-  } catch (error) {
-    if ((error as ServerRefusal).kind !== "cancelled") setTimeout(() => failed(`沒有做完：${title}`, error));
-    return false;
-  } finally {
-    done = true;
-    box.close();
-  }
-}
-
 export function backupsSection(context: Context): Section {
   const { id, live } = context;
   const now = kit.stack();
@@ -71,9 +31,11 @@ export function backupsSection(context: Context): Section {
     const status = live.status;
     const rows: HTMLElement[] = [];
     if (view?.previous) {
-      rows.push(kit.message("warning", `剛換了版本，還沒有成功啟動過。啟動不了的話，可以連世界一起換回 ${view.previous}。`),
-        kit.button(`換回 ${view.previous}`, () => confirm(`換回 ${view!.previous}？`, ["世界會回到換版本之前的樣子，之後的改變會留在改名過的資料夾裡。"], "換回去", async () => {
-          if (await job("換回原來的版本", (progress) => goBackServer(id, progress))) { kit.toast("換回去了"); context.refresh(); await load(); }
+      const { core, version, build } = view.previous;
+      const before = fullName(core, version, build);
+      rows.push(kit.message("warning", `剛換過，還沒有成功啟動過。啟動不了的話，可以連世界一起換回 ${before}。`),
+        kit.button(`換回 ${before}`, () => confirm(`換回 ${before}？`, ["世界會回到換之前的樣子，之後的改變會留在改名過的資料夾裡。"], "換回去", async () => {
+          if (await job("換回原來的", (progress) => goBackServer(id, progress))) { kit.toast("換回去了"); context.refresh(); await load(); }
         }), { disabled: running() }));
     }
     if (status?.autosave_off) rows.push(kit.message("error", "備份之後，沒有收到自動存檔已經恢復的確認。AnvilKit 會一直重試；停止伺服器時照樣會存檔。"));
@@ -171,28 +133,8 @@ export function backupsSection(context: Context): Section {
         }), { disabled: !path || running() }));
     }) : [kit.text("還沒有備份", "muted")]),
     ...(running() && saved.length ? [kit.text("要還原的話，請先停止伺服器。", "soft")] : []),
-    kit.text("換遊戲版本", "warning"),
-    kit.text("換之前一定會先備份。世界換到新版之後就回不去，只能用備份。", "soft", { wrap: true }),
-    kit.button("換成新的版本", upgrade, { disabled: running() || view!.previous !== null }));
-  };
-
-  const upgrade = async () => {
-    let versions: string[];
-    try { versions = await newerVersions(id); } catch (error) { return failed("查不到有哪些版本", error); }
-    if (!versions.length) return kit.toast("已經是最新的版本");
-    let version = versions[0];
-    const box = kit.dialog({
-      title: "換遊戲版本",
-      body: [kit.dropdown(versions.map((value) => ({ value, label: value })), version, (next) => { version = next; }, "換成："),
-        kit.message("warning", `會先備份，再從 ${context.card().version} 換過去。世界升級之後不能再用舊版開啟。`),
-        kit.text("朋友也要用相同的遊戲版本才進得來。", "soft", { wrap: true })],
-      actions: [kit.button("取消", () => box.close()), kit.button("備份並更換", async () => {
-        box.close();
-        if (await job("換遊戲版本", (progress) => upgradeServer(id, version, progress))) kit.toast("換好了", "請啟動一次，確認世界沒有問題");
-        context.refresh();
-        await load();
-      }, { tone: "primary" })],
-    });
+    ...(view!.core === "paper" ? [kit.text("Paper 的備份可能有三個世界資料夾，不能直接當單人世界用。", "muted", { wrap: true })] : []),
+    ...changeNodes(context, view!, running(), load));
   };
 
   const load = async () => {

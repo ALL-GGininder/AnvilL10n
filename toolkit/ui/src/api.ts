@@ -443,8 +443,12 @@ export interface ServerCard {
   status: ServerStatus | null;
   problem: string | null;
 }
-export interface ServerWish { name: string; version: string; memory_mb: number; folder: string | null }
-export type ServerStep = { step: "list" | "settings" } | { step: "jar" | "java"; done: number; total: number };
+export interface ServerWish {
+  core: ServerCore; name: string; version: string; memory_mb: number; folder: string | null;
+  /** Paper：勾選過測試版、要送匿名統計。 */
+  test_build: boolean; statistics: boolean;
+}
+export type ServerStep = { step: "list" | "core" | "settings" } | { step: "jar" | "java"; done: number; total: number };
 /** 沒有建立的原因。`name` 是填的內容要改。 */
 export type ServerRefusal = { kind: "cancelled" } | { kind: "name" | "failed"; message: string };
 export type ServerProblem =
@@ -469,12 +473,14 @@ export type ServerTell =
 export type ServerHeard = { run: string } | { told: ServerTell } | "gone";
 export type ServerAsk = { do: "state" | "stop" | "backup" | "cancel_backup" | "restart"; id: number } | { do: "command"; id: number; text: string } | { do: "kill"; id: number; sure: boolean } | { do: "player"; id: number; act: PlayerAct }
   | { do: "packs"; id: number } | { do: "pack"; id: number; act: PackAct } | { do: "deliver"; id: number; command: string; version: string; to: string | null };
-export type ServerTrouble = "eula" | "java" | "port" | "memory" | "world_used" | "world_broken" | "world_newer" | "unknown";
+export type ServerTrouble = "eula" | "java" | "port" | "memory" | "world_used" | "world_broken" | "world_newer" | "mods" | "unknown";
 export interface ServerEvent {
   time: number;
   what: "refused" | "started" | "ready" | "stopped" | "failed" | "crashed" | "killed" | "backed_up" | "backup_failed" | "cloud_failed" | "act_failed" | "gave_up" | "unknown";
   detail?: string;
   trouble?: ServerTrouble;
+  /** 模組不相容時，Fabric 說的是哪幾個。 */
+  mods?: string[];
 }
 
 export const serverList = () => invoke<ServerCard[]>("server_list");
@@ -557,7 +563,7 @@ export interface ServerBackup {
   /** 檔案真的還在本機、在雲端。 */
   here: boolean; there: boolean;
 }
-export interface ServerBackups { plan: BackupPlan; folder: string; synced: boolean; world: string; saved: ServerBackup[]; previous: string | null }
+export interface ServerBackups { plan: BackupPlan; folder: string; synced: boolean; world: string; saved: ServerBackup[]; core: ServerCore; build: number | null; previous: { version: string; core: ServerCore; build: number | null } | null }
 export type ServerDoing = ServerStep | { step: "backup" | "restore" | "import"; done: number; total: number };
 
 export const serverSettings = (id: string) => invoke<ServerSettings>("server_settings", { id });
@@ -573,7 +579,9 @@ export const saveBackupPlan = (id: string, plan: BackupPlan, bring: boolean) => 
 /** 下面幾個都要等一段時間，可以用 `cancelServer` 取消；失敗時丟出 `ServerRefusal`。 */
 export const backupServer = (id: string, progress: Channel<ServerDoing>) => invoke<string>("server_backup", { id, progress });
 export const restoreServer = (id: string, file: string, progress: Channel<ServerDoing>) => invoke<void>("server_restore", { id, file, progress });
-export const upgradeServer = (id: string, version: string, progress: Channel<ServerDoing>) => invoke<void>("server_upgrade", { id, version, progress });
+export const upgradeServer = (id: string, version: string, testBuild: boolean, progress: Channel<ServerDoing>) => invoke<void>("server_upgrade", { id, version, testBuild, progress });
+export const switchCore = (id: string, core: ServerCore, testBuild: boolean, statistics: boolean, progress: Channel<ServerDoing>) => invoke<void>("server_switch_core", { id, core, testBuild, statistics, progress });
+export const updatePaper = (id: string, progress: Channel<ServerDoing>) => invoke<void>("server_update_paper", { id, progress });
 export const goBackServer = (id: string, progress: Channel<ServerDoing>) => invoke<void>("server_go_back", { id, progress });
 /** 可以換成哪些新的版本。會連到 Mojang。 */
 export const newerVersions = (id: string) => invoke<string[]>("server_newer", { id });
@@ -664,3 +672,24 @@ export const peekWorld = (path: string) => invoke<WorldPeek>("server_peek", { pa
 
 /** 遊戲 jar 裡的檔案，例如 `assetUrl("assets/minecraft/textures/item/apple.png")`。沒有時是 404。 */
 export const assetUrl = (path: string, version = "latest") => `http://mcasset.localhost/${encodeURIComponent(version)}/${path}`;
+
+export interface PaperBuild { number: number; stable: boolean }
+/** 最新的穩定版；`test` 是比它新的測試版。 */
+export interface PaperBuilds { stable: PaperBuild | null; test: PaperBuild | null }
+/** 模組或外掛。`missing` 是需要、但是沒有裝的。 */
+export interface ServerAddon {
+  file: string; enabled: boolean; id: string; name: string; version: string; game: string;
+  client_only: boolean; missing: string[]; problem: string | null;
+}
+/** 下面三個會連到 PaperMC，使用者選了 Paper 才呼叫。 */
+export const paperVersions = () => invoke<string[]>("server_paper_versions");
+export const paperBuilds = (version: string) => invoke<PaperBuilds>("server_paper_builds", { version });
+export const paperNewer = (id: string) => invoke<PaperBuild | null>("server_paper_newer", { id });
+export const serverPaperFiles = (id: string) => invoke<string[]>("server_paper_files", { id });
+export const openPaperFile = (id: string, file: string) => invoke<void>("server_open_paper_file", { id, file });
+export const serverAddons = (id: string) => invoke<ServerAddon[]>("server_addons", { id });
+export const addAddons = (id: string, paths: string[]) => invoke<void>("server_addon_add", { id, paths });
+export const toggleAddon = (id: string, file: string, on: boolean) => invoke<void>("server_addon_toggle", { id, file, on });
+export const removeAddon = (id: string, file: string) => invoke<void>("server_addon_remove", { id, file });
+/** 在瀏覽器開啟官方的說明頁；網址由主程式決定。 */
+export const showServerPage = (page: "fabric_api" | "paper_migration") => invoke<void>("server_show_page", { page });

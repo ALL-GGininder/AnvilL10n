@@ -4,7 +4,8 @@
 // |---|---|
 // | `create.ts` | 建立、匯入 |
 // | `server.ts` | 一個伺服器的外框：狀態、啟動與停止、左邊的選單 |
-// | `overview.ts`、`console.ts` | 左邊選單的每一頁 |
+// | `overview.ts`、`console.ts` 等 | 左邊選單的每一頁 |
+// | `cores.ts` | 種類：建立時的選擇、換種類、更新 Paper |
 // | `live.ts` | 和背景程序的連線 |
 // | `host.ts`、`send.ts` | 從其他分頁來的：用地圖開伺服器、送出物品 |
 // | `closing.ts` | 關閉視窗前的說明 |
@@ -52,7 +53,7 @@ function listPage(panel: HTMLElement, onOpen: (card: ServerCard) => void, onCrea
   const found = kit.stack();
   panel.replaceChildren(kit.page(
     kit.text("Minecraft 伺服器"),
-    kit.text("在這台電腦開自己的伺服器，不用打指令。關掉 AnvilKit 之後，伺服器會繼續在背景執行。支援 1.20.5 到 26.4.1 的官方原版。", "soft", { wrap: true }),
+    kit.text("在這台電腦開自己的伺服器，不用打指令。關掉 AnvilKit 之後，伺服器會繼續在背景執行。支援 1.20.5 到 26.4.1 的原版、Fabric 和 Paper。", "soft", { wrap: true }),
     kit.button("建立伺服器", onCreate, { tone: "primary" }),
     kit.button("匯入現有的伺服器", () => adopt((id) => { if (!left) onAdopted(id); }).catch(adoptFailed)),
     found));

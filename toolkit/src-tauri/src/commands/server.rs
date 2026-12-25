@@ -180,6 +180,11 @@ pub struct NewServer {
     folder: Option<PathBuf>,
     #[serde(default)]
     backup: BackupPlan,
+    /// Paper：使用者勾選過測試版、要送匿名統計。
+    #[serde(default)]
+    test_build: bool,
+    #[serde(default)]
+    statistics: bool,
 }
 
 #[derive(Serialize)]
@@ -207,8 +212,8 @@ pub async fn server_create(app: AppHandle, wish: NewServer, progress: Channel<St
     let cancel = app.state::<Desk>().begin()?;
     let worker = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let NewServer { core, name, version, memory_mb, folder, backup } = wish;
-        let wish = Wish { core, name, version, memory_mb, files: folder, backup };
+        let NewServer { core, name, version, memory_mb, folder, backup, test_build, statistics } = wish;
+        let wish = Wish { core, name, version, memory_mb, files: folder, backup, test_build, statistics };
         create::create(&worker.state::<Home>(), &wish, &cancel, &|step| _ = progress.send(step))
     })
     .await;

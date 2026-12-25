@@ -291,6 +291,10 @@ fn a_paper_world_is_three_folders() {
         assert!(error.contains("Paper"), "{error}");
     }
     setup.config.core = Core::Paper;
+    // Paper 的版本從另外放的原版檔案讀。
+    let game = setup.folder.game_jar(&setup.config);
+    fs::create_dir_all(game.parent().unwrap()).unwrap();
+    fs::write(game, common::jar("1.21.11", "{}")).unwrap();
     for (at, source) in [&from, &from.join("家"), &zip].into_iter().enumerate() {
         let name = format!("新家{at}");
         setup.import(source, &name).unwrap();

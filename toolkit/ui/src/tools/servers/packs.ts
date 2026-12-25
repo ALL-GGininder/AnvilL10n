@@ -3,8 +3,7 @@ import {
   type CheckedPack, type DataPack, type PackAct, type ServerPacks, type ServerRefusal, addPack, backupServer, checkResourcePack, packLater, pickPath, removePack, saveServerSettings, serverPacks, serverSettings, setResourcePack,
 } from "../../api";
 import * as kit from "../../kit";
-import { job } from "./backups";
-import { confirm, failed } from "./desk";
+import { confirm, failed, job } from "./desk";
 import type { Context, Section } from "./server";
 import { reasonOf } from "./words";
 

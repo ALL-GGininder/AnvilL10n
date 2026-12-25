@@ -7,6 +7,7 @@ import { remindMoved } from "../tools/shared/agent";
 import { items } from "../tools/items";
 import { map } from "../tools/map";
 import { mods } from "../tools/mods";
+import { enableMods } from "../tools/mods/arrive";
 import { servers } from "../tools/servers";
 import { askBeforeClosing } from "../tools/servers/closing";
 import { enableHosting } from "../tools/servers/host";
@@ -24,6 +25,7 @@ export async function start(root: HTMLElement): Promise<void> {
   // 伺服器管理做完之前，發佈版沒有這個分頁（更新計畫 v6.1 第 9 節）。
   const hosting = await appInfo().then((info) => info.servers ?? false, () => false);
   const all = tabs([items, map, mods, ...(hosting ? [servers] : [])], settings);
+  enableMods(() => all.select("mods"));
   if (hosting) {
     beforeClosing(askBeforeClosing);
     enableHosting(() => all.select("servers"));

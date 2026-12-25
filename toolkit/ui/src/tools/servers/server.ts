@@ -2,6 +2,7 @@
 import { type ServerCard, checkServer, serverList, startServer } from "../../api";
 import * as kit from "../../kit";
 import { isAway } from "../shared/away";
+import { addonWord, addonsSection } from "./addons";
 import { backupsSection } from "./backups";
 import { consoleSection } from "./console";
 import { deathsSection } from "./deaths";
@@ -48,6 +49,8 @@ const SECTIONS: { id: string; title: string; make(context: Context): Section }[]
   { id: "backups", title: "備份", make: backupsSection },
   { id: "worlds", title: "世界", make: worldsSection },
   { id: "packs", title: "資料包與資源包", make: packsSection },
+  // 原版沒有這一頁；標題照種類換。
+  { id: "addons", title: "模組", make: addonsSection },
   { id: "deaths", title: "死亡紀錄", make: deathsSection },
 ];
 
@@ -59,6 +62,7 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
   const line = connect(first.id);
   const title = kit.text(first.name);
   const state = kit.text("");
+  const about = kit.text("", "muted");
   const start = kit.button("啟動", () => void begin(), { tone: "primary" });
   const stop = kit.button("停止", () => line.ask((id) => ({ do: "stop", id })).catch((error) => failed("沒有停止", error)));
   let busy = false;
@@ -88,6 +92,10 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
     kit.setText(title, card.name);
     kit.setText(state, shown.label);
     state.className = `t kit-tone-${shown.tone}`;
+    kit.setText(about, `${card.core ? CORES[card.core] : ""} ${card.version}`);
+    const addons = links.find(({ id }) => id === "addons")!.node;
+    addons.hidden = card.core !== "fabric" && card.core !== "paper";
+    kit.setText(addons.querySelector<HTMLElement>(".t")!, addonWord(card.core));
     const kept = card.condition === "kept";
     start.hidden = kept;
     start.disabled = busy || card.condition !== "stopped";
@@ -104,7 +112,7 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
       const next = (await serverList()).find(({ id }) => id === card.id);
       if (left) return;
       if (!next) return leave();
-      const changed = next.condition !== card.condition || next.name !== card.name;
+      const changed = next.condition !== card.condition || next.name !== card.name || next.core !== card.core || next.version !== card.version;
       card = next;
       if (card.condition === "kept") await line.open();
       update();
@@ -152,7 +160,7 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
     if (!line.connected) void look();
   });
   panel.replaceChildren(kit.screen({
-    header: kit.row(kit.button("返回", () => { if (!made.get(now)?.leaving?.(leave)) leave(); }), title, kit.text(`${card.core ? CORES[card.core] : ""} ${card.version}`, "muted"), state, kit.spacer(), start, stop),
+    header: kit.row(kit.button("返回", () => { if (!made.get(now)?.leaving?.(leave)) leave(); }), title, about, state, kit.spacer(), start, stop),
     left: kit.panel("menu", ...links.map(({ node }) => node)),
     leftWidth: 100,
     main,

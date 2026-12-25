@@ -75,9 +75,9 @@ fn main() {
 
     fake.log("Starting minecraft server");
     println!("沒有時間開頭的行");
-    // `fail:` 後面接主控台的句子，空白用底線代替。
+    // `fail:` 後面接主控台的句子，空白用底線、換行用 `|` 代替。
     if let Some(text) = mode.split_whitespace().find_map(|word| word.strip_prefix("fail:")) {
-        eprintln!("{}", text.replace('_', " "));
+        eprintln!("{}", text.replace('_', " ").replace('|', "\n"));
         exit(1);
     }
     if has("slow") {

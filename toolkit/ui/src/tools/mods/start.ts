@@ -5,6 +5,7 @@ import { chooser, withFreeName } from "../shared/translate/choose";
 import { type Inspected, type Stage, type Workspace, plainName } from "../shared/translate/component";
 import type { Desk } from "../shared/translate/dialogs";
 import type { Page } from "../shared/translate/screen";
+import { takeArrived } from "./arrive";
 
 const STAGES: Record<Stage, string> = { names: "正在翻常用詞", waiting_for_person: "等你確認常用詞", text: "正在翻文字", done: "都翻好了" };
 const detail = (w: Workspace) => (w.total === 0 ? "還沒有選要翻的模組" : `${STAGES[w.stage]}．已翻好 ${w.translated}／${w.total}`);
@@ -82,6 +83,8 @@ export const choosePage = (desk: Desk, workspaces: Workspace[], onOpen: () => vo
     kit.button("選擇 mods 或整合包資料夾", () => pick("folder"), { tone: "primary" }),
     kit.button("選擇模組檔案（jar）", () => pick("files")),
     ...(entries.length ? [kit.text("之前的專案"), ...entries] : [])));
+  const brought = takeArrived();
+  if (brought !== null) void inspect([brought]);
   return leave;
 };
 

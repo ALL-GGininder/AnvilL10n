@@ -106,7 +106,8 @@ export function overviewSection(context: Context): Section {
       lines.style.maxHeight = "40vh";
       if (gaveUp) state.prepend(kit.message("error", `不再自動重開：${gaveUp.detail}。`));
       state.prepend(kit.message("error", latest.what === "failed" ? `上次沒有啟動成功：${TROUBLES[latest.trouble ?? "unknown"]}` : `上次自己當掉了（${latest.detail}）。`),
-        ...(latest.what === "crashed" || (latest.trouble ?? "unknown") === "unknown" ? [lines, kit.button("複製這幾行", () => navigator.clipboard.writeText(last).then(() => kit.toast("已複製")))] : []));
+        ...(latest.mods ?? []).map((line) => kit.text(line, "soft", { wrap: true })),
+        ...(latest.what === "crashed" || latest.trouble === "mods" || (latest.trouble ?? "unknown") === "unknown" ? [lines, kit.button("複製這幾行", () => navigator.clipboard.writeText(last).then(() => kit.toast("已複製")))] : []));
     }
     events.replaceChildren(...(all.length ? all.slice(0, EVENTS).map((event) => kit.text(`${timeText(event.time)}　${eventText(event)}`, eventTone(event), { wrap: true })) : [kit.text("還沒有", "muted")]));
   };

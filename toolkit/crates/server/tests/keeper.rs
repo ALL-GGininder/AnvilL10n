@@ -586,6 +586,23 @@ fn failures_have_a_reason() {
     }
 }
 
+/// P6-U11 第 5 條：缺少前置、版本不合、兩個衝突，都說得出是哪個模組。句子和 Fabric Loader 0.20.1 相同。
+#[test]
+fn incompatible_mods_are_named() {
+    let lines = [
+        "Mod 'A' (a) 1.0 requires any version of fabric-api, which is missing!",
+        "Mod 'B' (b) 1.0 requires version 2.0 or later of c, but only the wrong version is present: 1.0!",
+        "Mod 'D' (d) 1.0 is incompatible with any version of mod 'E' (e), but a matching version is present: 3.0!",
+    ];
+    let mode = format!("fail:Incompatible mods found!|  - {}|  at somewhere", lines.join("|  - "));
+    let mut server = Server::new(&mode.replace(' ', "_"));
+    server.start();
+    server.wait();
+    let events: Vec<Happened> = journal::read(&server.folder.events());
+    let failed = events.iter().find(|event| event.what == What::Failed).unwrap();
+    assert_eq!((failed.trouble, &failed.mods[..]), (Some(Trouble::Mods), &lines.map(str::to_owned)[..]));
+}
+
 /// 找到保管程序的視窗，送出一個訊息。傳回視窗的回答；沒有及時回答時是 `None`。
 fn send(server: &Server, message: u32, choice: usize, limit: Duration) -> Option<usize> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SMTO_NORMAL, SendMessageTimeoutW};

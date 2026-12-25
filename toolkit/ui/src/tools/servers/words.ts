@@ -45,6 +45,7 @@ export const TROUBLES: Record<ServerTrouble, string> = {
   world_used: "世界正被別的程式使用。請先關閉它再啟動。",
   world_broken: "世界的檔案讀不到。可以從備份還原。",
   world_newer: "世界是比較新的版本存的，不能用這個版本開啟。",
+  mods: "模組或外掛不相容、缺少前置，或啟動時當掉。請到「模組」或「外掛」頁停用它，或補上缺少的。",
   unknown: "看不出原因。下面是主控台的最後幾行，可以複製去問別人。",
 };
 

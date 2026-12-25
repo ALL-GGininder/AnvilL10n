@@ -3,7 +3,7 @@
 // 背景程序由假的後端扮演；真的程序在 crates/server 的測試裡。
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { BackupPlan, ServerBackup, ServerCard, ServerEvent, ServerField, ServerHeard, ServerPacks, ServerPlayers, ServerProblem, ServerStatus } from "../src/api";
+import type { BackupPlan, ServerAddon, ServerBackup, ServerBackups, ServerCard, ServerEvent, ServerField, ServerHeard, ServerPacks, ServerPlayers, ServerProblem, ServerStatus } from "../src/api";
 import { tabs } from "../src/kit";
 import { servers } from "../src/tools/servers";
 import { askBeforeClosing } from "../src/tools/servers/closing";
@@ -15,6 +15,7 @@ interface Fake { card: ServerCard; problems: ServerProblem[]; events: ServerEven
 let world: {
   servers: Map<string, Fake>; lan: string | null; calls: { name: string; args: any }[];
   values: Record<string, string>; running: Record<string, string>; plan: BackupPlan; saved: ServerBackup[]; players: ServerPlayers; packs: ServerPacks; map: string | null;
+  addons: ServerAddon[]; build: number | null; previous: ServerBackups["previous"];
   answers: Record<string, (args: any) => unknown>; out: { send(heard: ServerHeard): void; run: string; after: number }[];
 };
 const called = (name: string) => world.calls.filter((call) => call.name === name);
@@ -48,7 +49,12 @@ const COMMANDS: Record<string, (args: any) => unknown> = {
   }),
   server_save_settings: ({ changes }) => { Object.assign(world.values, changes); },
   server_icon: () => new ArrayBuffer(0),
-  server_backups: () => ({ plan: world.plan, folder: "D:\\備份", synced: false, world: "world", saved: world.saved, previous: null }),
+  server_backups: () => ({ plan: world.plan, folder: "D:\\備份", synced: false, world: "world", saved: world.saved, core: [...world.servers.values()][0].card.core, build: world.build, previous: world.previous }),
+  server_paper_versions: () => ["26.4.1", "1.21.11"],
+  server_paper_builds: ({ version }) => (version === "26.4.1" ? { stable: null, test: { number: 90, stable: false } } : { stable: { number: 133, stable: true }, test: null }),
+  server_paper_newer: () => null,
+  server_paper_files: () => ["config/paper-global.yml", "spigot.yml"],
+  server_addons: () => structuredClone(world.addons),
   server_backup_plan: ({ plan }) => { world.plan = plan; },
   server_newer: () => ["26.4.1", "26.4"],
   server_players: () => structuredClone(world.players),
@@ -85,7 +91,12 @@ beforeEach(() => {
   world = {
     servers: new Map(), lan: "192.168.0.7", calls: [], answers: {}, out: [], running: {}, saved: [],
     values: { "online-mode": "true", "max-players": "20", difficulty: "easy", "my-key": "1" },
-    map: "1.21.11",
+    map: "1.21.11", build: null, previous: null,
+    addons: [
+      { file: "api.jar", enabled: true, id: "a", name: "自編 模組", version: "1.0", game: ">=1.21", client_only: false, missing: ["fabric-api"], problem: null },
+      { file: "b.jar.disabled", enabled: false, id: "b", name: "只給玩家的", version: "", game: "", client_only: true, missing: [], problem: null },
+      { file: "壞的.jar", enabled: true, id: "", name: "壞的.jar", version: "", game: "", client_only: false, missing: [], problem: "檔案壞了，不是 jar" },
+    ],
     packs: { world: "world", enabled: ["vanilla", "file/a.zip", "file/b.zip"], pending: [], packs: [
       { name: "a.zip", about: "第一個", fits: true, terrain: false, problem: null }, { name: "b.zip", about: "", fits: false, terrain: true, problem: null },
       { name: "壞的.zip", about: "", fits: null, terrain: false, problem: "裡面沒有 pack.mcmeta" },
@@ -140,7 +151,7 @@ test("建立之後要自己按同意，才能啟動", async () => {
   name.value = "週末生存";
   name.dispatchEvent(new Event("input"));
   await press("建立");
-  expect(called("server_create")[0].args.wish).toEqual({ name: "週末生存", version: "26.4.1", memory_mb: 4096, folder: null });
+  expect(called("server_create")[0].args.wish).toEqual({ core: "vanilla", test_build: false, statistics: false, name: "週末生存", version: "26.4.1", memory_mb: 4096, folder: null });
   expect(shown()).toContain("週末生存");
   expect(shown()).toContain("EULA");
   // 同意的按鈕不是預設的動作：沒有焦點，也不是主要按鈕。
@@ -819,4 +830,162 @@ test("送到伺服器：版本不同、沒有伺服器、沒有人在線上都�
   await press("送出");
   await told({ told: { is: "answer", id: 1, error: null } });
   expect(document.querySelector("dialog")).toBeNull();
+});
+
+/** 打開下拉選單，選一個。 */
+const choose = async (now: string, next: string) => {
+  [...document.querySelectorAll<HTMLButtonElement>("button")].filter((node) => node.textContent === now).at(-1)!.click();
+  await settle();
+  const option = [...document.querySelectorAll<HTMLElement>("[role=option]")].find((node) => node.textContent === next);
+  expect(option, `找不到選項「${next}」`).toBeDefined();
+  option!.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  option!.click();
+  await settle();
+};
+const tick = async (label: string) => {
+  const box = [...document.querySelectorAll<HTMLElement>("[role=checkbox], label, button")].find((node) => node.textContent?.startsWith(label));
+  expect(box, `找不到「${label}」`).toBeDefined();
+  (box!.querySelector<HTMLElement>("input") ?? box!).click();
+  await settle();
+};
+
+test("種類：預設是原版；Paper 沒有的版本不列，測試版和匿名統計都要自己勾", async () => {
+  await open();
+  await press("建立伺服器");
+  expect(called("server_paper_versions")).toHaveLength(0);
+  await choose("原版", "Paper");
+  expect(shown()).toContain("沒有 Paper 的版本：1.21.8");
+  expect(shown()).toContain("這個遊戲版本的 Paper 還沒有穩定版");
+  expect(button("建立")!.disabled).toBe(true);
+  await tick("使用測試版（第 90 版）");
+  expect(shown()).toContain("測試版可能弄壞世界");
+  expect(button("建立")!.disabled).toBe(false);
+  // 換了版本，剛才的勾選不算。
+  await choose("26.4.1", "1.21.11");
+  expect(shown()).toContain("穩定版：第 133 版");
+  await press("建立");
+  expect(called("server_create")[0].args.wish).toMatchObject({ core: "paper", version: "1.21.11", test_build: false, statistics: false });
+});
+
+test("種類：查不到 Paper 時說明，並留在原版；Fabric 不連到 PaperMC", async () => {
+  world.answers.server_paper_versions = () => Promise.reject("沒有網路。");
+  await open();
+  await press("建立伺服器");
+  await choose("原版", "Paper");
+  expect(shown()).toContain("沒有網路。");
+  await press("知道了");
+  world.calls.length = 0;
+  await choose("原版", "Fabric");
+  expect(shown()).toContain("Fabric 的檔案從 FabricMC 下載");
+  await press("建立");
+  expect(called("server_create")[0].args.wish).toMatchObject({ core: "fabric", version: "26.4.1" });
+  expect(called("server_paper_builds")).toHaveLength(0);
+});
+
+test("換種類：說明回不去和會消失的東西，確認之後才做；沒有備份成功就說明", async () => {
+  add("a", { core: "fabric" });
+  await open();
+  await enter("a");
+  await press("備份");
+  await press("換成 原版");
+  expect(shown()).toContain("現在有 2 個模組，換過去之後不會載入");
+  await press("取消");
+  await press("換成 Paper");
+  expect(shown()).toContain("之後不能直接換回原版或 Fabric");
+  expect(called("server_switch_core")).toHaveLength(0);
+  world.answers.server_switch_core = () => Promise.reject({ kind: "failed", message: "備份沒有成功，所以沒有換（x）。" });
+  await tick("讓 Paper 傳送匿名統計");
+  await press("備份並更換");
+  expect(called("server_switch_core")[0].args).toMatchObject({ id: "a", core: "paper", testBuild: false, statistics: true });
+  expect(shown()).toContain("備份沒有成功，所以沒有換");
+});
+
+test("Paper：不提供換成別的；有新的才更新，按了才查；設定檔用記事本開啟", async () => {
+  add("a", { core: "paper" });
+  world.build = 130;
+  await open();
+  await enter("a");
+  await press("備份");
+  expect(shown()).toContain("現在是 Paper 1.21.11（第 130 版）");
+  expect(shown()).toContain("不能直接當單人世界用");
+  expect(button("換成 原版")).toBeUndefined();
+  expect(called("server_paper_newer")).toHaveLength(0);
+  await press("檢查 Paper 更新");
+  expect(shown()).toContain("已經是最新的 Paper");
+  world.answers.server_paper_newer = () => ({ number: 133, stable: true });
+  await press("檢查 Paper 更新");
+  expect(shown()).toContain("第 130 版 → 第 133 版");
+  await press("備份並更新");
+  expect(called("server_update_paper")).toHaveLength(1);
+  await press("spigot.yml");
+  expect(called("server_open_paper_file")[0].args).toEqual({ id: "a", file: "spigot.yml" });
+  await press("官方說明");
+  expect(called("server_show_page")[0].args).toEqual({ page: "paper_migration" });
+});
+
+test("剛換過種類：說得出可以換回什麼", async () => {
+  add("a", { core: "paper" });
+  world.previous = { version: "1.21.11", core: "vanilla", build: null };
+  await open();
+  await enter("a");
+  await press("備份");
+  expect(button("檢查 Paper 更新")!.disabled).toBe(true);
+  await press("換回 原版 1.21.11");
+  await press("換回去");
+  expect(called("server_go_back")).toHaveLength(1);
+});
+
+test("模組：每一種都有說明；第一次加入先說明風險；執行中不能改", async () => {
+  add("v");
+  const fake = add("a", { core: "fabric" });
+  await open();
+  await enter("v");
+  expect(button("模組")!.hidden, "原版沒有這一頁").toBe(true);
+  await press("返回");
+  await enter("a");
+  await press("模組");
+  for (const text of ["自編 模組", "遊戲版本 >=1.21", "還缺：fabric-api", "還沒有裝", "只能裝在玩家自己的電腦", "檔案壞了，不是 jar。"]) expect(shown()).toContain(text);
+  await press("Fabric API 的頁面");
+  expect(called("server_show_page")[0].args).toEqual({ page: "fabric_api" });
+  world.answers.pick_files = () => ["D:\\a.jar", "D:\\b.jar"];
+  await press("加入模組");
+  expect(shown()).toContain("會用你的權限在這台電腦上執行");
+  expect(called("pick_files")).toHaveLength(0);
+  await press("我知道了");
+  expect(called("server_addon_add")[0].args).toEqual({ id: "a", paths: ["D:\\a.jar", "D:\\b.jar"] });
+  // 說明過就直接選。
+  await press("加入模組");
+  expect(called("server_addon_add")).toHaveLength(2);
+  await press("停用");
+  expect(called("server_addon_toggle")[0].args).toEqual({ id: "a", file: "api.jar", on: false });
+  await press("移除");
+  expect(called("server_addon_remove")).toHaveLength(0);
+  await press("移除");
+  expect(called("server_addon_remove")[0].args).toEqual({ id: "a", file: "api.jar" });
+  fake.card.condition = "kept";
+  fake.card.status = RUNNING;
+  await press("返回");
+  await enter("a");
+  await press("模組");
+  expect(shown()).toContain("請先停止伺服器");
+  for (const label of ["加入模組", "停用", "移除"]) expect(button(label)!.disabled, label).toBe(true);
+});
+
+test("Paper 的這一頁叫外掛，沒有翻譯按鈕", async () => {
+  add("a", { core: "paper" });
+  await open();
+  await enter("a");
+  await press("外掛");
+  expect(shown()).toContain("plugins 資料夾");
+  expect(button("加入外掛")).toBeDefined();
+  expect(button("翻譯這些模組")).toBeUndefined();
+});
+
+test("模組不相容：說得出是哪一個", async () => {
+  const fake = add("a", { core: "fabric" });
+  fake.events = [{ time: 1, what: "failed", detail: "1", trouble: "mods", mods: ["Mod 'A' (a) 1.0 requires any version of b, which is missing!"] }];
+  await open();
+  await enter("a");
+  expect(shown()).toContain("模組或外掛不相容");
+  expect(shown()).toContain("requires any version of b");
 });

@@ -15,11 +15,13 @@ export interface TabOptions {
   flavor: Flavor;
   /** 選專案，或匯入新的；`onOpen` 在換好之後呼叫。 */
   choose(desk: Desk, workspaces: Workspace[], onOpen: () => void): Page;
+  /** 從其他分頁帶東西過來：有等著的就先到選專案的一頁，由它拿走。 */
+  arrivals?: { pending(): boolean; onArrive(listener: () => void): void };
   /** 打不開時可以改的設定。 */
   settings?(desk: Desk, onChange: () => void): void;
 }
 
-export const translateTab = ({ kind, flavor, choose: chooser, settings }: TabOptions): Tab => ({
+export const translateTab = ({ kind, flavor, choose: chooser, arrivals, settings }: TabOptions): Tab => ({
   id: kind,
   title: WORDS[kind].tab,
   mount(panel: HTMLElement, tools: HTMLElement, tab: TabHandle) {
@@ -48,7 +50,7 @@ export const translateTab = ({ kind, flavor, choose: chooser, settings }: TabOpt
       const all = await workspaces();
       const open = all.find((w) => w.selected && !w.problem);
       await loadFont();
-      if (!open) return go(chooser(desk, all, () => void start()));
+      if (!open || arrivals?.pending()) return go(chooser(desk, all, () => void start()));
       go(workPage(desk, open, flavor, { onChoose: () => void guard(choose), onRestart: () => void start(), onInstall: (problem) => void guard(() => install(problem)) }));
     };
     const guard = async (action: () => Promise<void>, settle = () => {}) => {
@@ -69,5 +71,6 @@ export const translateTab = ({ kind, flavor, choose: chooser, settings }: TabOpt
     });
     panel.replaceChildren(page(message("info", `正在開啟${title}…`)));
     void start();
+    arrivals?.onArrive(() => void start());
   },
 });

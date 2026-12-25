@@ -1,9 +1,10 @@
 // 建立伺服器、匯入現有的伺服器。
 import { Channel } from "@tauri-apps/api/core";
-import { type ServerRefusal, type ServerStep, type WorldPeek, adoptServer, cancelServer, createServer, importWorld, peekWorld, pickPath, saveServerSettings, serverChoices, switchWorld } from "../../api";
+import { type ServerCore, type ServerRefusal, type ServerStep, type WorldPeek, adoptServer, cancelServer, createServer, importWorld, paperVersions, peekWorld, pickPath, saveServerSettings, serverChoices, switchWorld } from "../../api";
 import * as kit from "../../kit";
+import { ABOUT, paperChoice } from "./cores";
 import { failed } from "./desk";
-import { reasonOf } from "./words";
+import { CORES, reasonOf } from "./words";
 
 const megabytes = (bytes: number) => Math.round(bytes / 1e6);
 
@@ -13,6 +14,7 @@ function stepText(step: ServerStep): [string, number] {
     case "list": return ["正在看有哪些檔案", 0];
     case "jar": return [`正在下載伺服器（${megabytes(step.done)}／${megabytes(step.total)} MB）`, 5 + 45 * (step.done / (step.total || 1))];
     case "java": return [`正在下載 Java（${megabytes(step.done)}／${megabytes(step.total)} MB）`, 50 + 35 * (step.done / (step.total || 1))];
+    case "core": return ["正在下載 Fabric", 50];
     case "settings": return ["正在產生設定檔", 90];
   }
 }
@@ -41,6 +43,9 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
   /** 要用的世界；`null` 是新的。 */
   let world: { path: string; peek: WorldPeek } | null = null;
   const options = { adventure: false, blocks: false, open: false };
+  let core: ServerCore = "vanilla";
+  /** 有 Paper 的版本；選了 Paper 才查。 */
+  let papers: string[] | null = null;
   const order = choices.versions;
   /** 世界比選的版本新，不能用。 */
   const tooNew = () => world !== null && world.peek.level.version !== null && order.includes(world.peek.level.version) && order.indexOf(world.peek.level.version) < order.indexOf(version);
@@ -65,11 +70,44 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
   const ready = () => {
     const reason = memoryReason();
     memoryField.setInvalid(reason);
-    create.disabled = reason !== null || name.trim() === "" || tooNew();
+    create.disabled = reason !== null || name.trim() === "" || tooNew() || (core === "paper" && !paper.usable());
     say(tooNew() ? `這個世界是 ${world!.peek.level.version} 存的，不能用比較舊的 ${version} 開啟。` : reason && `記憶體：${reason}。`);
   };
 
-  const versions = kit.dropdown(order.map((value) => ({ value, label: value })), version, (next) => { version = next; drawWorld(); ready(); });
+  const paper = paperChoice(() => ready());
+  const versions = kit.dropdown(order.map((value) => ({ value, label: value })), version, (next) => { version = next; changed(); });
+  const coreAbout = kit.text(ABOUT.vanilla, "muted", { wrap: true });
+  const source = kit.stack();
+  const coreField = kit.dropdown((["vanilla", "fabric", "paper"] as const).map((value) => ({ value, label: CORES[value] })), core, async (next) => {
+    core = next;
+    kit.setText(coreAbout, ABOUT[core]);
+    if (core === "paper" && !papers) {
+      try { papers = await paperVersions(); } catch (error) {
+        failed("查不到 Paper 的版本", error);
+        core = "vanilla";
+        coreField.setValue(core);
+        kit.setText(coreAbout, ABOUT[core]);
+      }
+    }
+    changed();
+  });
+  /** 種類或版本換了：Paper 沒有的版本不列出來。 */
+  const changed = () => {
+    const has = core === "paper" ? order.filter((value) => papers!.includes(value)) : order;
+    const without = order.filter((value) => !has.includes(value));
+    versions.setOptions(has.map((value) => ({ value, label: value })));
+    if (!has.includes(version)) {
+      // 選最接近、而且不比原來舊的。
+      version = has.filter((value) => order.indexOf(value) < order.indexOf(version)).at(-1) ?? has[0];
+      versions.setValue(version);
+    }
+    source.replaceChildren(
+      ...(core === "paper" ? [...(without.length ? [kit.text(`沒有 Paper 的版本：${without.join("、")}`, "muted", { wrap: true })] : []), paper.node] : []),
+      kit.message("info", `伺服器檔案（約 60 MB）直接從 Mojang 下載並核對。${{ vanilla: "", fabric: "Fabric 的檔案從 FabricMC 下載。", paper: "Paper（約 55 MB）從 PaperMC 下載。" }[core]}電腦上沒有合適的 Java 時，也會從 Mojang 下載一份（約 100 MB）。`));
+    if (core === "paper") void paper.load(version);
+    drawWorld();
+    ready();
+  };
   const worldBox = kit.stack();
   const drawWorld = () => {
     const picks = [kit.button("選世界資料夾", () => pickWorld("folder")), kit.button("選 zip", () => pickWorld("open"))];
@@ -94,6 +132,7 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
     // 版本預設和世界相同；比支援的都舊時，用最接近的。
     if (own !== null) version = order.includes(own) ? own : order.at(-1)!;
     versions.setValue(version);
+    changed();
     if (name === "我的伺服器") {
       name = (path.split(/[\\/]/).filter(Boolean).at(-1) ?? name).replace(/\.zip$/i, "").slice(0, 60);
       nameField.setValue(name);
@@ -109,11 +148,12 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
   const form = kit.page(
     kit.text("建立伺服器"),
     kit.field("名稱", nameField),
+    kit.field("種類", coreField), coreAbout,
     kit.field("遊戲版本", versions),
     worldBox,
     kit.field("記憶體（MB）", memoryField),
     kit.row(kit.button("選別的位置", pick), place),
-    kit.message("info", "伺服器檔案（約 60 MB）直接從 Mojang 下載並核對。電腦上沒有合適的 Java 時，也會從 Mojang 下載一份（約 100 MB）。"),
+    source,
     problem,
     kit.row(kit.button("返回", onBack), kit.spacer(), create));
   const show = () => {
@@ -134,7 +174,7 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
       bar.value = percent;
     };
     try {
-      const id = await createServer({ name: name.trim(), version, memory_mb: memory!, folder }, progress);
+      const id = await createServer({ core, name: name.trim(), version, memory_mb: memory!, folder, test_build: core === "paper" && paper.testBuild, statistics: core === "paper" && paper.statistics }, progress);
       if (world) {
         cancel.disabled = false;
         kit.setText(label, "正在複製世界");
@@ -161,8 +201,7 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
     };
     if (Object.keys(changes).length) await saveServerSettings(id, changes, null);
   };
-  drawWorld();
-  ready();
+  changed();
   show();
   if (map) await useWorld(map).catch((error) => failed("不能使用這張地圖", error));
 }
@@ -192,7 +231,7 @@ export async function adopt(onDone: (id: string) => void): Promise<void> {
     body: [
       kit.text(path, "soft", { wrap: true }),
       kit.field("名稱", kit.textField(name, (next) => { name = next; ok.disabled = next.trim() === ""; })),
-      kit.message("info", "檔案留在原來的地方，不會搬動或修改。目前只支援 1.20.5 以後的官方原版；會連到 Mojang 核對是不是官方檔案。"),
+      kit.message("info", "檔案留在原來的地方，不會搬動或修改。支援 1.20.5 以後的原版、Fabric 和 Paper；會連到 Mojang、FabricMC 或 PaperMC 核對是不是官方檔案。啟動檔裡自訂的參數不會帶進來。"),
       problem,
     ],
     actions: [kit.button("取消", () => box.close()), ok],

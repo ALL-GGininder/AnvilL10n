@@ -8,6 +8,7 @@ import { type TabsControl, tabs } from "../src/kit";
 import { setupFor } from "../src/tools/shared/agent";
 import { map } from "../src/tools/map";
 import { mods } from "../src/tools/mods";
+import { enableMods, translateMods } from "../src/tools/mods/arrive";
 import type { ModItem, Progress, TextItem, Workspace } from "../src/tools/shared/translate/component";
 
 beforeAll(() => {
@@ -510,4 +511,24 @@ test("第一次把模組的文字交給 Agent 之前，會說明送到哪裡，�
   button("連接其他 Agent", panel("mods")).click();
   await wait(20);
   expect(text(box())).not.toContain("會離開這台電腦");
+});
+
+test("從伺服器帶模組過來：第一次開啟、已經打開別的專案，都會問要不要讀取", async () => {
+  world.answers.inspect_mods = job({ version: "1.21.1", name: "mods", jars: 2, mods: 2, missing: 9, versions: VERSIONS });
+  await open("map");
+  enableMods(() => bar.select("mods"));
+  translateMods("D:\\伺服器\\mods");
+  await wait(400);
+  expect(called("inspect_mods").map(({ args }) => args.paths)).toEqual([["D:\\伺服器\\mods"]]);
+  expect(text(box())).toContain("D:\\伺服器\\mods");
+  button("取消").click();
+  await wait(20);
+  // 只帶一次：重新開啟這一頁不會再問。
+  bar.select("map");
+  bar.select("mods");
+  await wait(400);
+  expect(called("inspect_mods")).toHaveLength(1);
+  translateMods("D:\\另一個\\mods");
+  await wait(400);
+  expect(called("inspect_mods").at(-1)!.args.paths).toEqual(["D:\\另一個\\mods"]);
 });

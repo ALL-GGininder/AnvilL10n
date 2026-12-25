@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use anvilkit_component::Home;
 use anvilkit_server::backup::{self, Saved};
 use anvilkit_server::check;
+use anvilkit_server::console::Core;
 use anvilkit_server::create::Step;
 use anvilkit_server::fetch::Cancel;
 use anvilkit_server::folder::{Awake, BackupPlan, Folder, Place, Servers};
@@ -18,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Manager, State};
 
+use super::cores::choose;
 use super::server::{Desk, Refusal, Reply, configured, stopped};
 
 /// 圖示的來源最大多少。
@@ -114,8 +116,17 @@ pub struct Backups {
     world: String,
     /// 新的在前。
     saved: Vec<Copy>,
-    /// 換版本之後還沒有成功啟動過，可以換回哪一版。
-    previous: Option<String>,
+    /// 換版本或種類之後還沒有成功啟動過，可以換回什麼。
+    previous: Option<Before>,
+    core: Core,
+    build: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct Before {
+    version: String,
+    core: Core,
+    build: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -146,7 +157,9 @@ pub fn server_backups(id: String, home: State<'_, Home>) -> Reply<Backups> {
         folder: place,
         world: keeper::world(&folder, &config),
         saved,
-        previous: config.previous.map(|previous| previous.version),
+        core: config.core,
+        build: config.build,
+        previous: config.previous.map(|before| Before { version: before.version, core: before.core.unwrap_or(config.core), build: before.build }),
         plan: config.backup,
     })
 }
@@ -183,6 +196,16 @@ pub enum Doing {
     Import { done: u64, total: u64 },
     #[serde(untagged)]
     Fetch(Step),
+}
+
+/// 把換版本的進度送給畫面。
+pub fn doing(progress: Channel<Doing>) -> impl Fn(Progress) + Sync {
+    move |step| {
+        _ = progress.send(match step {
+            Progress::Backup(done, total) => Doing::Backup { done, total },
+            Progress::Step(step) => Doing::Fetch(step),
+        });
+    }
 }
 
 /// 需要一段時間、可以取消的工作；一次只做一個。`server_cancel` 取消它。
@@ -249,16 +272,13 @@ pub fn server_newer(id: String, home: State<'_, Home>) -> Reply<Vec<String>> {
 }
 
 #[tauri::command]
-pub async fn server_upgrade(app: AppHandle, id: String, version: String, progress: Channel<Doing>) -> Result<(), Refusal> {
+pub async fn server_upgrade(
+    app: AppHandle, id: String, version: String, test_build: bool, progress: Channel<Doing>,
+) -> Result<(), Refusal> {
     work(app, move |app, cancel| {
-        let (folder, _) = at_rest(app, &id)?;
-        let report = |step| {
-            _ = progress.send(match step {
-                Progress::Backup(done, total) => Doing::Backup { done, total },
-                Progress::Step(step) => Doing::Fetch(step),
-            });
-        };
-        Ok(upgrade::upgrade(&app.state::<Home>(), &folder, &version, cancel, &report)?)
+        let (folder, config) = at_rest(app, &id)?;
+        let build = choose(config.core, &version, test_build)?;
+        Ok(upgrade::upgrade(&app.state::<Home>(), &folder, &version, build, cancel, &doing(progress))?)
     })
     .await
 }

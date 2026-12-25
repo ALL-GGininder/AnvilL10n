@@ -3,8 +3,7 @@ import {
   type ServerWorld, createWorld, deleteWorld, importWorld, pickPath, serverWorlds, switchWorld, worldSize,
 } from "../../api";
 import * as kit from "../../kit";
-import { job, size } from "./backups";
-import { confirm, failed } from "./desk";
+import { confirm, failed, job, size } from "./desk";
 import type { Context, Section } from "./server";
 import { reasonOf } from "./words";
 

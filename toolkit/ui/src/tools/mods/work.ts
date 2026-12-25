@@ -4,6 +4,7 @@ import * as kit from "../../kit";
 import type { ModItem, Packed } from "../shared/translate/component";
 import type { Desk } from "../shared/translate/dialogs";
 import type { Flavor, Work } from "../shared/translate/screen";
+import { nowWorking } from "./arrive";
 import { modsDialog } from "./mods";
 import { reloadDialog } from "./reload";
 import { fresh } from "./start";
@@ -58,9 +59,10 @@ function packedDialog(desk: Desk, { path, mods, entries, untranslated }: Packed)
 }
 
 export const modsFlavor: Flavor = {
-  tools: (work, { onChoose }) => [
-    kit.button("換專案", () => work.leaving(onChoose)), kit.button("選擇模組", () => choose(work)), kit.button("重新讀取", () => reload(work)),
-  ],
+  tools(work, { onChoose }) {
+    nowWorking(work);
+    return [kit.button("換專案", () => work.leaving(onChoose)), kit.button("選擇模組", () => choose(work)), kit.button("重新讀取", () => reload(work))];
+  },
 
   step(work, { stage, counts, person, names, estimate = 0 }) {
     if (counts.total === 0) {

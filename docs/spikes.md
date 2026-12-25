@@ -153,7 +153,8 @@
 | # | 項目 | 結果 |
 | --: | :-- | :-- |
 | 6 | Fabric：1.20.6、1.21.11、26.4.1，Loader 0.20.1 | 7～8 個檔案的 SHA-256 都相符；`--initSettings` 可以用；沒有同意 EULA 時自己結束。啟動到 `Done` 還沒試 |
-| 其他 | 長指令、資料包、資源包、睡眠、Paper、大小 | **還沒試** |
+| 7 | Paper：1.20.6（第 151 版）、1.21.11（第 133 版）、26.4.1（第 90 版，測試版） | SHA-256 都相符；沒有同意 EULA 時自己結束，結束碼是 0。啟動到 `Done` 還沒試 |
+| 其他 | 長指令、資料包、資源包、睡眠、大小 | **還沒試** |
 
 Fabric 要注意的：
 
@@ -161,5 +162,14 @@ Fabric 要注意的：
 - 要加 `-Dfabric.gameJarPath=server.jar`，否則說找不到遊戲。
 - **一定要加 `-Djava.awt.headless=true`**：出錯時它會開一個視窗等人按，在背景執行就永遠不會結束。
 - 第一次啟動要 25～30 秒整理檔案。
+- 錯誤訊息會跟著 Windows 的語言翻譯，要固定用英文才認得出原因。
+
+Paper 要注意的：
+
+- 主控台是 `[時間 等級]: 內容`，但剛開始的幾行沒有時間。
+- 原版的檔案先放在 `cache/mojang_<版本>.jar`，它就不會再下載一次。
+- 26.4.1 的警告帶有色碼，要加 `-Dterminal.ansi=false`。
+- 第一次啟動要 26～42 秒整理檔案。
+- 匿名統計看 `plugins/bStats/config.yml` 的 `enabled`（從三個版本的程式確認名稱，還沒有看過實際的連線）。
 
 Java：微軟商店版的啟動器把 Java 放在 `%LOCALAPPDATA%\Packages\Microsoft.4297127D64EC6_8wekyb3d8bbwe\LocalCache\Local\runtime`，不在 `.minecraft`，兩個地方都要找。
