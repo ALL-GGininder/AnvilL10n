@@ -43,8 +43,9 @@ impl Fake {
             return self.say(&format!("{say}.failed"), &[]);
         }
         if add {
+            let created = format!("{:?}", std::time::SystemTime::now());
             let id = format!("{:08x}-0000-0000-0000-000000000000", name.bytes().fold(7u32, |sum, b| sum.wrapping_mul(31).wrapping_add(b.into())));
-            rows.push(serde_json::json!({"uuid": id, key: name, "expires": "forever", "level": 4}));
+            rows.push(serde_json::json!({"uuid": id, key: name, "created": created, "expires": "forever", "level": 4}));
         } else {
             rows.retain(|row| !row[key].as_str().is_some_and(|other| other.eq_ignore_ascii_case(name)));
         }
@@ -85,6 +86,10 @@ fn main() {
     }
     if !has("never") {
         fake.log("Done (1.234s)! For help, type \"help\"");
+    }
+    // 重開之後，自動存檔又是開著的。
+    if fs::exists("autosave.txt").unwrap_or(false) {
+        let _ = fs::write("autosave.txt", "on");
     }
     let settings = fs::read_to_string("server.properties").ok();
     let mut deaf = has("deaf");
@@ -139,7 +144,11 @@ fn main() {
                 let name = rest.split(' ').nth(1).unwrap_or_default().to_owned();
                 match places.get(&name) {
                     Some(place) if place == "gone" => fake.say("argument.entity.notfound.entity", &[]),
-                    Some(place) => fake.say("commands.data.entity.query", &[&name, place]),
+                    // 有隊伍時，回覆的名稱也有隊伍的字：`fake place 名稱 隊伍|座標`。
+                    Some(place) => match place.split_once('|') {
+                        Some((team, place)) => fake.say("commands.data.entity.query", &[&format!("{team}{name}"), place]),
+                        None => fake.say("commands.data.entity.query", &[&name, place]),
+                    },
                     None => fake.say("commands.data.get.unknown", &["LastDeathLocation"]),
                 }
             }

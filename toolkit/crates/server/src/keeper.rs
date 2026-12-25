@@ -40,6 +40,8 @@ const LINES: usize = 2_000;
 const BYTES: usize = 4 << 20;
 /// 一行最長多少位元組，超過的部分不顯示。
 const WIDTH: usize = 8 << 10;
+/// 一行最多讀多少位元組。線上的人很多時，名單的那一行比 [`WIDTH`] 長；這裡放得下 500 人。
+const READ: usize = 32 << 10;
 /// 啟用或停用資料包會重新載入全部的資料，所以久一點。
 const RELOAD: Duration = Duration::from_secs(120);
 /// 等指令的回覆多久；`save-all flush` 要把整個世界寫進磁碟，所以久一點。
@@ -50,7 +52,7 @@ const DOUBT: Duration = Duration::from_secs(3);
 /// 逾時的指令最多記幾個，等它們晚到的回覆。
 const LATE: usize = 32;
 /// `save-on` 一直沒有回覆時，先連續試幾次，之後隔久一點。
-const EAGER: usize = 3;
+const EAGER: usize = 6;
 const PAUSE: Duration = Duration::from_secs(60);
 /// 死亡的座標最多查幾次，隔多久再查。
 const TRIES: u32 = 3;
@@ -268,6 +270,8 @@ struct Saving {
     percent: Arc<AtomicU8>,
     /// 正在另一個執行緒壓縮。
     packing: bool,
+    /// 補做切換走的世界，不影響使用中世界的排程。
+    other: bool,
     /// 做完了沒有，以及原因；`None` 是還在做。
     result: Option<Result<String, String>>,
     /// 伺服器關閉或當掉才取消的，不是使用者取消的。
@@ -281,6 +285,7 @@ impl Saving {
             cancel: Cancel::default(),
             percent: Arc::default(),
             packing: false,
+            other: false,
             result: None,
             interrupted: false,
         }
@@ -326,9 +331,9 @@ struct Keeper {
     stop_after: bool,
     /// 真的送出 `stop` 了。主控台說要關閉的可能是假的，不能當成送過。
     asked: bool,
-    /// 玩家的清單，和四個檔案最後改過的時間。
+    /// 玩家的清單，和四個檔案最後改過的時間；`None` 是要重讀。
     lists: Lists,
-    touched: [Option<SystemTime>; 4],
+    touched: Option<[Option<SystemTime>; 4]>,
     /// 哪幾個檔案讀懂過。
     known: [bool; 4],
     revision: u64,
@@ -509,7 +514,7 @@ impl Keeper {
             stop_after: false,
             asked: false,
             lists: Lists::default(),
-            touched: [None; 4],
+            touched: None,
             known: [false; 4],
             revision: 0,
             mine: vec![],
@@ -583,7 +588,8 @@ impl Keeper {
     /// 補做下一個世界；都做完了傳回 `false`。
     fn make_up(&mut self) -> bool {
         let Some(world) = self.missed.pop_front() else { return false };
-        self.saving = Some(Saving::new(false));
+        let other = world != self::world(&self.folder, &self.config);
+        self.saving = Some(Saving { other, ..Saving::new(false) });
         self.pack(world);
         true
     }
@@ -756,6 +762,10 @@ impl Keeper {
             self.announce();
         } else if self.state == State::Running {
             if self.autosave_off {
+                // 還在等上一次的回覆時不再送，否則別的指令要排很久。
+                if self.queued(&Goal::SaveOn) {
+                    return;
+                }
                 let mut sent = self.late.iter().filter(|(order, _)| order.goal == Goal::SaveOn);
                 if sent.clone().count() < EAGER || sent.next_back().is_some_and(|(_, at)| at.elapsed() >= PAUSE) {
                     self.order_save_on();
@@ -773,7 +783,7 @@ impl Keeper {
     /// 在遊戲裡或主控台改過白名單、OP、封鎖時，記下來並通知視窗。
     fn watch_lists(&mut self) {
         let touched = players::touched(&self.folder, &self.config);
-        if touched == self.touched {
+        if self.touched == Some(touched) {
             return;
         }
         let mut lists = players::read(&self.folder, &self.config);
@@ -789,15 +799,17 @@ impl Keeper {
                 Some(at) => _ = self.mine.remove(at),
                 None => players::record(&self.folder, act, &who, false, ""),
             }
-            // 已經解除了，期限不能留給以後的封鎖。
-            if act == Kind::Pardon {
+            // 已經解除了，期限不能留給以後的封鎖。解除之後又在這裡重新封鎖的，期限是新的。
+            let ours = |(kind, name, _): &(Kind, String, Instant)| *kind == Kind::Ban && name.eq_ignore_ascii_case(&who);
+            let again = lists.banned.iter().any(|entry| entry.name == who) && self.mine.iter().any(ours);
+            if act == Kind::Pardon && !again {
                 self.timers.remove(&who.to_lowercase());
             }
         }
         if self.timers != before {
             let _ = players::set_timers(&self.folder, &self.timers);
         }
-        (self.lists, self.touched) = (lists, touched);
+        (self.lists, self.touched) = (lists, Some(touched));
         self.revision += 1;
         self.announce();
     }
@@ -1032,7 +1044,7 @@ impl Keeper {
             if self.timers != before {
                 let _ = players::set_timers(&self.folder, &self.timers);
                 // 期限不在遊戲的檔案裡，所以要自己通知視窗。
-                self.touched = [None; 4];
+                self.touched = None;
             }
         }
         // 限時封鎖到期時已經有人解除了：沒有要做的事，也不是失敗。
@@ -1161,9 +1173,11 @@ impl Keeper {
             let text = line.text.to_owned();
             self.understand(&text);
         }
+        let mut line = line.into_owned();
+        line.truncate(line.floor_char_boundary(WIDTH));
         self.number += 1;
         self.bytes += line.len();
-        self.lines.push_back(Shown { number: self.number, level, text: line.into_owned() });
+        self.lines.push_back(Shown { number: self.number, level, text: line });
         while self.lines.len() > LINES || self.bytes > BYTES {
             let Some(old) = self.lines.pop_front() else { break };
             self.bytes -= old.text.len();
@@ -1191,6 +1205,8 @@ impl Keeper {
             // 接回來的、或在啟動途中就進來的人，用清單核對一次。
             self.look_at_players();
             self.timers = players::timers(&self.folder);
+            // 先讀一次清單，之後的改變才分得出是誰做的。
+            self.watch_lists();
             for act in std::mem::take(&mut self.waiting_acts) {
                 self.act(act, None, true);
             }
@@ -1250,9 +1266,6 @@ impl Keeper {
 
     /// 這一句是不是正在等的回覆。先送出的先回答，所以逾時的先比對。
     fn answered(&mut self, text: &str) -> bool {
-        if by_player(text) {
-            return false;
-        }
         let late = self.late.iter().enumerate().find_map(|(at, (order, _))| Some((at, self.reply(order, text)?)));
         if let Some((at, reply)) = late {
             if let Some((order, _)) = self.late.remove(at) {
@@ -1272,6 +1285,9 @@ impl Keeper {
     }
 
     fn reply(&self, order: &Order, text: &str) -> Option<Reply> {
+        if by_player(text) && !self.about_team(order, text) {
+            return None;
+        }
         let good = |key: &&str| self.phrases.is(key, text).is_some_and(|args| order.goal.fits(key, &args));
         if order.good.iter().any(good) {
             return Some(Reply::Good);
@@ -1280,6 +1296,13 @@ impl Keeper {
         // 指令寫錯時的種類很多，但最後一行一定指出錯在哪裡：「…<--[HERE]」。
         let here = || self.phrases.text("command.context.here").is_some_and(|here| pointed(text, here, &order.command));
         bad.or_else(|| here().then_some("command.unknown.argument")).map(Reply::Bad)
+    }
+
+    /// 查座標的回覆用顯示的名稱開頭，隊伍可以在前面加「[紅] 」，看起來就像玩家打的字。
+    fn about_team(&self, order: &Order, text: &str) -> bool {
+        let Goal::Place(player) = &order.goal else { return false };
+        let shown = self.phrases.is("commands.data.entity.query", text).and_then(|args| args.first().copied());
+        shown.and_then(|shown| deaths::in_team(shown, &self.players)).as_ref() == Some(player)
     }
 
     /// 回覆的內容。
@@ -1336,7 +1359,7 @@ impl Keeper {
 
     /// `list uuids` 的名稱沒有隊伍的前後綴。
     fn look_at_players(&mut self) {
-        if self.waiting.iter().map(|(order, _)| order).chain(&self.orders).any(|order| order.goal == Goal::List) {
+        if self.queued(&Goal::List) {
             return;
         }
         self.orders.push_back(Order {
@@ -1396,6 +1419,7 @@ impl Keeper {
             saving: self.saving.as_ref().map(|saving| saving.percent.load(Relaxed)),
             autosave_off: self.autosave_off,
             not_in_cloud: self.not_in_cloud,
+            sending: self.sending.is_some(),
             lists: self.revision,
             deaths: self.death_count,
             again: self.again.map_or(0, |at| now() + at.saturating_duration_since(Instant::now()).as_secs()),
@@ -1648,6 +1672,11 @@ impl Keeper {
         Ok(())
     }
 
+    /// 這種指令已經在等回覆，或還在排隊。
+    fn queued(&self, goal: &Goal) -> bool {
+        self.waiting.iter().map(|(order, _)| order).chain(&self.orders).any(|order| order.goal == *goal)
+    }
+
     fn order_save_on(&mut self) {
         let order = Order {
             command: "save-on".into(),
@@ -1757,7 +1786,7 @@ impl Keeper {
             }
             Some(Err(reason)) => {
                 // 自動備份失敗時，等下一次排定的時間，不要一直重試。因為停止或當掉才沒做成的，下次啟動再補做。
-                if !saving.manual && !saving.interrupted && !self.stop_after {
+                if !saving.manual && !saving.other && !saving.interrupted && !self.stop_after {
                     let _ = backup::change(&self.folder, |book| book.last = now());
                 }
                 note(&self.folder, What::BackupFailed, &reason);
@@ -1790,6 +1819,7 @@ impl Keeper {
             let _ = tell.send(Event::Settled(left, reason));
         });
         self.sending = Some(cancel);
+        self.announce();
     }
 
     fn command(&mut self, text: &str) -> Result<(), String> {
@@ -1966,7 +1996,7 @@ fn listen(output: Box<dyn Read + Send>, round: u32, tell: &SyncSender<Event>) {
         }
         let end = buffer.iter().position(|b| *b == b'\n');
         let part = &buffer[..end.unwrap_or(buffer.len())];
-        line.extend(&part[..part.len().min(WIDTH.saturating_sub(line.len()))]);
+        line.extend(&part[..part.len().min(READ.saturating_sub(line.len()))]);
         let used = part.len() + usize::from(end.is_some());
         output.consume(used);
         if end.is_some() && tell.send(Event::Output(std::mem::take(&mut line))).is_err() {
