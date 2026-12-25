@@ -31,6 +31,11 @@ WORKERS = 3
 MIN_TEXTURE = 32  # 更小的貼圖放不下看得懂的字
 MAX_TEXTURE = 4096
 
+# 遊戲讀得了的格式，不看副檔名。1.17.1～1.20.1 照內容判斷；1.21.4 起先檢查是不是 PNG，不是就不讀。
+# 中間的版本沒有遊戲檔可以查，照舊的處理。
+PNG_ONLY = 4189
+FORMATS = ("PNG", "JPEG", "BMP", "GIF", "TGA")
+
 _TEXTURE = re.compile(r"assets/[^/]+/textures/(?!font/|colormap/|environment/).+\.png")
 _SURFACE = re.compile(r"_(?:n|s|normal|specular)\.png$")  # 光影用的法線與反光貼圖
 _MAP = re.compile(r"data/(?:map_\d+|[^/]+/maps/\d+)\.dat")
@@ -125,13 +130,14 @@ def _custom_fonts(extractor: Extractor, found: list[records.Record]) -> Iterator
 
 def _textures(extractor: Extractor) -> Iterator[tuple[str, bool, Callable[[], Image.Image]]]:
     vanilla = _vanilla_textures(extractor.release.name)
+    formats = FORMATS[:1] if extractor.release.data_version >= PNG_ONLY else FORMATS
     for pack in _resource_packs(extractor):
         for name, file in sorted(pack.files.items()):
             if not _TEXTURE.fullmatch(name) or _SURFACE.search(name):
                 continue
             data = extractor.read_bytes(file)
             try:
-                size = Image.open(io.BytesIO(data)).size
+                size = Image.open(io.BytesIO(data), formats=formats).size
             except (OSError, ValueError, Image.DecompressionBombError):
                 continue  # 遊戲也讀不了的圖片
             if min(size) < MIN_TEXTURE or max(size) > MAX_TEXTURE or vanilla(name) == data:

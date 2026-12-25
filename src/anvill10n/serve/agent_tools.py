@@ -10,7 +10,7 @@ from anvill10n import __version__
 from anvill10n import workspace as workspaces
 from anvill10n.build import snapshots
 from anvill10n.common.game import MinecraftNotFound
-from anvill10n.profiles import release_for
+from anvill10n.profiles import Release, release_for
 from anvill10n.serve.service import NAME, PROTOCOL, Service
 from anvill10n.translate import glossary
 from anvill10n.translate import progress as flow
@@ -23,16 +23,18 @@ class Translation(TypedDict):
 
 
 @functools.lru_cache(maxsize=4)
-def _official(release: str) -> glossary.OfficialTerms | None:
-    """本機遊戲的官方譯名；沒有安裝時不附。"""
-    try:
-        return glossary.official_terms(next(r for r in glossary.RELEASES if r.name == release))
-    except MinecraftNotFound:
-        return None
+def _official(release: Release, installed: tuple[str, ...]) -> glossary.OfficialTerms:
+    """讀過的留著；裝了別的版本就重讀，因為可能有更接近的。找不到時是例外，不會被記住。"""
+    return glossary.official_terms(release)
 
 
 def official_for(workspace: Path) -> glossary.OfficialTerms | None:
-    return _official(release_for(workspaces.read_manifest(workspace)["data_version"]).name)
+    """本機遊戲的官方譯名；沒有安裝時不附。"""
+    release = release_for(workspaces.read_manifest(workspace)["data_version"])
+    try:
+        return _official(release, glossary.installed())
+    except MinecraftNotFound:
+        return None
 
 
 def add_common_tools(tool, service: Service) -> None:

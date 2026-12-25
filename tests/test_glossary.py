@@ -1,3 +1,6 @@
+import json
+from types import SimpleNamespace
+
 import pytest
 from build_maps import build
 from samples import record
@@ -6,9 +9,11 @@ from anvill10n.cli import main
 from anvill10n.common.game import MinecraftNotFound
 from anvill10n.extract import extract
 from anvill10n.profiles import release_for
+from anvill10n.serve.agent_tools import official_for
 from anvill10n.translate import glossary
+from anvill10n.translate.estimating import Estimator
 from anvill10n.translate.glossary import OfficialTerms, Term, candidates, occurs, official_terms
-from anvill10n.workspace import records, scan
+from anvill10n.workspace import FORMAT, records, scan
 
 SMALL = OfficialTerms(
     {
@@ -64,6 +69,49 @@ def test_nearest_installed_version_is_used(monkeypatch):
     installed.clear()
     with pytest.raises(MinecraftNotFound):
         official_terms(release_for(4440))
+
+
+def test_a_version_installed_later_is_found(monkeypatch, tmp_path):
+    """元件開著的時候才裝遊戲，不必重開；沒有改變時不重讀。"""
+    (tmp_path / "work/l10n").mkdir(parents=True)
+    (tmp_path / "work/l10n/map.json").write_text(json.dumps({"format": FORMAT, "data_version": 4440}))
+    monkeypatch.setenv("ANVILL10N_MINECRAFT", str(tmp_path / "game"))
+    installed = {}
+    reads = []
+
+    def files(version):
+        reads.append(version)
+        if version not in installed:
+            raise FileNotFoundError
+        return {"item.minecraft.a": "A"}, {"item.minecraft.a": installed[version]}
+
+    def install(version, target):
+        installed[version] = target
+        jar = tmp_path / f"game/versions/{version}/{version}.jar"
+        jar.parent.mkdir(parents=True)
+        jar.touch()
+
+    monkeypatch.setattr(glossary, "_language_files", files)
+    workspace = tmp_path / "work"
+    assert official_for(workspace) is None
+    for version, target in (("1.20.4", "甲"), ("1.21.8", "乙")):  # 第二次裝的才是這張地圖的版本
+        install(version, target)
+        found = official_for(workspace)
+        assert (found.version, found.lookup("A")) == (version, [target])
+        reads.clear()
+        assert official_for(workspace) is found and not reads
+
+
+def test_the_estimate_follows_the_official_names():
+    """官方譯名會附在每一批裡，換了版本就要重算。"""
+    names = [f"Sword {first}{second}" for first in "ABCDEFGHIJ" for second in "abcdefghij"]
+    texts = [record(f"Bring the {name} to me", line=n) for n, name in enumerate(names)]
+    versions = [None, *(OfficialTerms({name: ["劍" * size] for name in names}, str(size)) for size in (2, 200))]
+    current = SimpleNamespace(found=texts, names={})
+    shared = Estimator()
+    expected = [Estimator().batches(current, official) for official in versions]
+    assert [shared.batches(current, official) for official in versions] == expected
+    assert expected[0] < expected[2]
 
 
 @pytest.mark.parametrize(

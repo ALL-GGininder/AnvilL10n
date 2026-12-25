@@ -3,6 +3,7 @@
 import gzip
 import io
 import json
+from pathlib import Path
 
 import pytest
 from build_maps import build, nbt_bytes
@@ -10,7 +11,7 @@ from helpers import edit_zip
 from PIL import Image, ImageDraw, ImageFont
 
 from anvill10n.cli import main
-from anvill10n.extract import extract
+from anvill10n.extract import Extractor, extract
 from anvill10n.media import fonts, mapart, visual
 from anvill10n.media.ocr import OcrUnavailable, WindowsOcr, Word, english_lines
 from anvill10n.translate import translate
@@ -88,6 +89,28 @@ def workspace(tmp_path):
     path = scan(world, tmp_path / "workspaces", "demo").path
     extract(path), translate(path, FakeEngine(), None)
     return path
+
+
+@pytest.mark.parametrize(("map_id", "read"), [("legacy_1_17_1", {"photo", "real"}), ("snbt_1_21_8", {"real"})])
+def test_only_pictures_the_game_can_read_are_checked(tmp_path, map_id, read):
+    """副檔名是 .png 的 JPEG：舊版遊戲讀得了，1.21.4 起不讀；WebP 都不讀。"""
+    world = build(map_id, tmp_path / "source")
+
+    def picture(kind: str) -> bytes:
+        buffer = io.BytesIO()
+        Image.new("RGB", (128, 64), "#ff0000").save(buffer, kind)
+        return buffer.getvalue()
+
+    edit_zip(world / "resources.zip", {
+        "pack.mcmeta": b'{"pack":{"pack_format":7,"description":"Pack"}}',
+        "assets/quest/textures/gui/photo.png": picture("JPEG"),
+        "assets/quest/textures/gui/web.png": picture("WEBP"),
+        "assets/quest/textures/gui/real.png": picture("PNG"),
+    })  # fmt: skip
+    path = scan(world, tmp_path / "workspaces", "demo").path
+    extract(path)
+    found = {Path(file).stem for file, *_ in visual._textures(Extractor(path)) if "/quest/" in file}
+    assert found == read
 
 
 def test_everything_that_needs_attention_is_listed(workspace):

@@ -100,6 +100,12 @@ def official_terms(release: Release) -> OfficialTerms:
     raise MinecraftNotFound("本機沒有可用的 Minecraft 語言檔，請先用啟動器安裝並執行任一支援的版本")
 
 
+def installed() -> tuple[str, ...]:
+    """這台電腦裝了哪些支援的版本。"""
+    folder = minecraft_dir() / "versions"
+    return tuple(release.name for release in RELEASES if (folder / release.name / f"{release.name}.jar").is_file())
+
+
 def _language_files(version: str) -> tuple[dict, dict]:
     game = minecraft_dir()
     folder = game / "versions" / version
