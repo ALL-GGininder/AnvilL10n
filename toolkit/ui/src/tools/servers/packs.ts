@@ -1,11 +1,19 @@
 // 資料包（每個世界各自一份）與伺服器資源包（整個伺服器共用一個網址）。
 import {
-  type CheckedPack, type DataPack, type PackAct, type ServerPacks, type ServerRefusal, addPack, backupServer, checkResourcePack, packLater, pickPath, removePack, saveServerSettings, serverPacks, serverSettings, setResourcePack,
+  type CheckedPack, type DataPack, type PackAct, type ServerPacks, type ServerRefusal, addPack, backupServer, checkResourcePack, forgetPack, packLater, pickPath, removePack, saveServerSettings, serverPacks, serverSettings, setResourcePack,
 } from "../../api";
 import * as kit from "../../kit";
-import { confirm, failed, job } from "./desk";
+import { backUpRunning, confirm, failed, job } from "./desk";
 import type { Context, Section } from "./server";
 import { reasonOf } from "./words";
+
+/** 已經是文字元件（JSON）的不用再包一層。只看開頭會把「[活動] …」也當成 JSON。 */
+function isComponent(text: string): boolean {
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === "string" || (typeof value === "object" && value !== null);
+  } catch { return false; }
+}
 
 export function packsSection(context: Context): Section {
   const { id, live } = context;
@@ -45,6 +53,10 @@ export function packsSection(context: Context): Section {
       kit.row(kit.text(pack.name, "normal", { wrap: true }), state, kit.spacer(),
         ...(on && place > 0 ? [kit.button("往前", () => { const all = enabled!; const before = all.indexOf(files[place - 1]); return act({ pack: "move", name: pack.name, after: all[before - 1] ?? null }); }, { disabled: !usable })] : []),
         ...(on && place >= 0 && place < files.length - 1 ? [kit.button("往後", () => act({ pack: "move", name: pack.name, after: files[place + 1] }), { disabled: !usable })] : []),
+        ...(waiting ? [kit.button("不要了", async () => {
+          await forgetPack(id, waiting).catch((error) => failed("沒有取消", error));
+          await load();
+        })] : []),
         kit.button(on ? "停用" : "啟用", () => act({ pack: on ? "disable" : "enable", name: pack.name }), { disabled: !usable }),
         kit.button("移除", () => confirm(`移除「${pack.name}」？`, ["會移到資源回收筒。", "它加的方塊、物品和機關可能不能用。", ...(pack.terrain ? ["它有世界生成的內容，移除之後世界可能打不開。建議先備份。"] : [])], "移除", async () => {
           // 執行中要先停用；停用不了就不移除。
@@ -64,7 +76,7 @@ export function packsSection(context: Context): Section {
 
   const add = async (kind: "folder" | "open") => {
     const path = await pickPath(kind === "folder" ? { kind, title: "選擇資料包的資料夾" } : { kind, title: "選擇資料包（zip）", extensions: ["zip"] }).catch(() => null);
-    if (path === null) return;
+    if (path === null || context.left()) return;
     let first = true;
     const box = kit.dialog({
       title: "加入資料包",
@@ -74,10 +86,12 @@ export function packsSection(context: Context): Section {
         box.close();
         // 備份沒有成功就不加入。
         if (first && !(await backUp())) return;
+        // 備份的時候離開了，就不要再改這個伺服器。
+        if (context.left()) return kit.toast("沒有加入資料包", `已經離開「${context.card().name}」`);
         try {
           const pack = await addPack(id, path);
           await load();
-          if (ready()) await act({ pack: "enable", name: pack.name });
+          if (ready() && !(await act({ pack: "enable", name: pack.name }))) return;
           kit.toast("加入好了", pack.terrain ? "重新啟動後才會生效" : pack.name);
         } catch (error) { failed("沒有加入", error); }
       }, { tone: "primary" })],
@@ -85,23 +99,16 @@ export function packsSection(context: Context): Section {
   };
   const backUp = async (): Promise<boolean> => {
     if (!kept()) return job("備份", (progress) => backupServer(id, progress));
-    try {
-      await live.ask((ask) => ({ do: "backup", id: ask }));
-    } catch (error) {
-      failed("沒有備份，所以沒有加入", error);
-      return false;
-    }
     const done = kit.toastUntil("正在備份…");
-    // 等狀態先出現「備份中」，再等它消失。
-    let seen = false;
-    for (let left = 1200; left > 0 && live.connected; left--) {
-      const saving = live.status?.saving !== undefined;
-      if (seen && !saving) break;
-      seen ||= saving;
-      await new Promise((next) => setTimeout(next, 250));
-    }
-    done();
-    return true;
+    try {
+      await backUpRunning(context);
+      return true;
+    } catch (error) {
+      // 離開之後連線就關了，由呼叫的一方說明。
+      if (context.left()) return true;
+      failed("沒有備份好，所以沒有加入資料包", error);
+      return false;
+    } finally { done(); }
   };
 
   // ---------- 資源包 ----------
@@ -137,19 +144,27 @@ export function packsSection(context: Context): Section {
         result.replaceChildren(kit.message("done", `可以使用，${(found.size / 1e6).toFixed(1)} MB。${found.about}`),
           ...(found.fits === false ? [kit.message("warning", "它說自己不支援這個遊戲版本，玩家會看到提醒。")] : []));
       } catch (error) {
+        if (wanted !== url.trim()) return;
         result.replaceChildren(...((error as ServerRefusal).kind === "cancelled" ? [] : [kit.message("error", reasonOf(error))]));
       } finally { check.disabled = false; }
     });
     let prompt = values["resource-pack-prompt"] ?? "";
-    const save = async (changes: Record<string, string>) => {
+    const save = async (changes: Record<string, string>): Promise<boolean> => {
       try {
         await saveServerSettings(id, changes, null);
         kit.toast("已經存檔", "重新啟動伺服器後生效");
-      } catch (error) { failed("沒有存檔", error); }
+        return true;
+      } catch (error) {
+        failed("沒有存檔", error);
+        return false;
+      }
     };
     const words = kit.textField(prompt, (next) => { prompt = next; }, { font: "system" });
     // 遊戲要的是文字元件；一般的文字包成 JSON 才不會讀錯。
-    words.input.addEventListener("change", () => void save({ "resource-pack-prompt": prompt && !/^\s*[{["]/.test(prompt) ? JSON.stringify({ text: prompt }) : prompt }));
+    words.input.addEventListener("change", () => void save({ "resource-pack-prompt": prompt && !isComponent(prompt) ? JSON.stringify({ text: prompt }) : prompt }));
+    const must = kit.checkbox("一定要使用：拒絕的玩家會離線", values["require-resource-pack"] === "true", async (next) => {
+      if (!(await save({ "require-resource-pack": String(next) }))) must.setChecked(!next);
+    });
     resource.replaceChildren(
       kit.heading("伺服器資源包"),
       kit.text("伺服器只能給玩家一個網址，不會自己傳檔案。請先把資源包放到自己的網路空間，再貼上網址。公開之前，先看地圖或模組的授權。", "soft", { wrap: true }),
@@ -159,7 +174,7 @@ export function packsSection(context: Context): Section {
         await drawResource();
       })] : [])),
       ...(now ? [
-        kit.checkbox("一定要使用：拒絕的玩家會離線", values["require-resource-pack"] === "true", (next) => save({ "require-resource-pack": String(next) })),
+        must,
         kit.field("詢問時顯示的文字（可以不填）", words),
       ] : []));
   };
@@ -178,6 +193,13 @@ export function packsSection(context: Context): Section {
     void drawResource().catch((error) => resource.replaceChildren(kit.message("error", reasonOf(error))));
   };
   context.onChange(() => void load());
+  let was = ready();
+  live.onStatus(() => {
+    if (ready() === was) return;
+    was = ready();
+    // 藏著的時候不用問，切過來會重讀。
+    if (list.isConnected) void load();
+  });
   return {
     node: kit.scrollArea("資料包與資源包", kit.heading("資料包"), note, kit.row(kit.button("加入 zip", () => add("open")), kit.button("加入資料夾", () => add("folder"))), list, resource),
     shown: update,

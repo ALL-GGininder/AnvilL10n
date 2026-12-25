@@ -19,6 +19,8 @@ const DANGERS: Record<string, { value: string; title: string; lines: string[]; a
   hardcore: { value: "true", title: "打開極限模式？", lines: ["玩家死亡之後只能旁觀，不能重生。"], action: "打開" },
 };
 
+const machineOf = ({ memory_mb, java, awake, restart }: ServerMachine): ServerMachine => ({ memory_mb, java, awake, restart });
+
 export function settingsSection(context: Context): Section {
   const { id } = context;
   const node = kit.fill();
@@ -37,10 +39,11 @@ export function settingsSection(context: Context): Section {
   };
   const dirty = () => changes.size > 0 || machine !== null;
   const count = kit.text("", "warning");
-  const saveButton = kit.button("存檔", () => void save(view.stamp), { tone: "primary" });
+  const saveButton = kit.button("存檔", () => save(view.stamp), { tone: "primary" });
   const undoButton = kit.button("復原", () => { changes.clear(); machine = null; void load(); });
+  let saving = false;
   const update = () => {
-    saveButton.disabled = undoButton.disabled = !dirty();
+    saveButton.disabled = undoButton.disabled = saving || !dirty();
     kit.setText(count, dirty() ? `改了 ${changes.size + (machine ? 1 : 0)} 項，還沒存檔` : "");
   };
   const set = (key: string, value: string) => {
@@ -53,19 +56,35 @@ export function settingsSection(context: Context): Section {
   const save = async (stamp: string | null) => {
     say(null);
     invalid.forEach((mark) => mark(null));
+    // 存檔的時候還可以繼續改，所以只拿掉送出去的那些。
+    const [sent, wanted, before] = [new Map(changes), machine, view];
+    saving = true;
+    update();
     try {
-      if (machine) await configureServer(id, machine);
-      machine = null;
-      if (changes.size) await saveServerSettings(id, Object.fromEntries(changes), stamp);
-      changes.clear();
+      if (wanted) {
+        await configureServer(id, wanted);
+        // 送出之後又改回原來的，也是一項修改。
+        if (machine === wanted) machine = null;
+        else machine ??= machineOf(before);
+        view = { ...view, ...wanted };
+      }
+      if (sent.size) await saveServerSettings(id, Object.fromEntries(sent), stamp);
+      sent.forEach((value, key) => {
+        if (changes.get(key) === value) changes.delete(key);
+        else if (!changes.has(key) && !before.secrets.includes(key)) changes.set(key, before.values[key] ?? "");
+      });
+      saving = false;
       await load();
       kit.toast("已經存檔", context.card().condition === "kept" ? "重新啟動伺服器後生效" : "");
     } catch (error) {
+      saving = false;
+      // 離開時已經選了放棄修改。
+      if (context.left()) return;
       const refusal = error as SettingsRefusal;
       if (refusal.kind === "changed") {
         const box = kit.dialog({
           title: "設定檔在外面被改過", body: [kit.text("可能是伺服器自己改的，或有人用別的程式改了。要用外面的內容重新開始，還是把你改的寫進去？其他欄位會保留外面的內容。", "normal", { wrap: true })],
-          actions: [kit.button("重新讀取", () => { box.close(); changes.clear(); void load(); }), kit.button("寫入我改的", () => { box.close(); void save(null); })],
+          actions: [kit.button("重新讀取", () => { box.close(); changes.clear(); void load(); }), kit.button("寫入我改的", () => { box.close(); return save(null); })],
         });
       } else if (refusal.kind === "fields") {
         const names = Object.entries(refusal.fields).map(([key, reason]) => `${nameOf(key)}：${reason}`);
@@ -117,20 +136,24 @@ export function settingsSection(context: Context): Section {
     ];
   };
 
-  const icon = async (): Promise<HTMLElement> => {
-    const picture = kit.el("img", { width: ICON, height: ICON, alt: "目前的圖示" });
-    const show = async () => {
-      const bytes = await serverIcon(id);
-      picture.hidden = bytes.byteLength === 0;
-      if (bytes.byteLength) picture.src = await dataUrl(new Blob([bytes], { type: "image/png" }));
-    };
-    await show().catch(() => { picture.hidden = true; });
+  const picture = kit.el("img", { width: ICON, height: ICON, alt: "目前的圖示", hidden: true });
+  let turn = 0;
+  /** 每個世界的圖示不同，所以每次讀設定都重讀。 */
+  const showIcon = async () => {
+    const mine = ++turn;
+    const bytes = await serverIcon(id).catch(() => new ArrayBuffer(0));
+    const url = bytes.byteLength ? await dataUrl(new Blob([bytes], { type: "image/png" })) : null;
+    if (mine !== turn) return;
+    picture.hidden = url === null;
+    if (url) picture.src = url;
+  };
+  const icon = (): HTMLElement => {
     const pick = async () => {
       try {
         const path = await pickPath({ kind: "open", title: "選擇伺服器的圖示", extensions: ["png", "jpg", "jpeg"] });
         if (path === null) return;
         await setServerIcon(id, await shrink(await serverPicture(path)));
-        await show();
+        await showIcon();
         kit.toast("換好圖示了", "重新啟動後，朋友的伺服器清單就會看到");
       } catch (error) { failed("沒有換圖示", error); }
     };
@@ -139,11 +162,16 @@ export function settingsSection(context: Context): Section {
 
   const body = kit.scrollArea("伺服器設定");
   const draw = () => {
+    // 存檔途中可能還在打字，重畫之後要停在同一欄。
+    const inputs = () => [...body.querySelectorAll<HTMLInputElement>("input, button")];
+    const typing = document.activeElement as HTMLInputElement | null;
+    const at = typing ? inputs().indexOf(typing) : -1;
+    const caret = at >= 0 && typing!.type === "text" ? typing!.selectionStart : null;
     invalid.clear();
     const wanted = (field: ServerField) => `${field.name}${field.key}${field.note ?? ""}`.toLowerCase().includes(words);
-    const saved: ServerMachine = { memory_mb: view.memory_mb, java: view.java, awake: view.awake, restart: view.restart };
-    const { memory_mb: memory, java, awake, restart } = machine ?? saved;
+    const { memory_mb: memory, java, awake, restart } = machine ?? machineOf(view);
     const own = (next: Partial<ServerMachine>) => {
+      const saved = machineOf(view);
       const now: ServerMachine = { ...saved, ...machine, ...next };
       machine = (Object.keys(saved) as (keyof ServerMachine)[]).every((key) => now[key] === saved[key]) ? null : now;
       update();
@@ -172,11 +200,15 @@ export function settingsSection(context: Context): Section {
         ...view.others.filter((key) => key.toLowerCase().includes(words)).flatMap((key) =>
           row({ key, name: key, kind: view.secrets.includes(key) ? "secret" : "text" })),
       ] : []));
+    const again = inputs()[at];
+    again?.focus();
+    if (caret !== null && again?.type === "text") again.setSelectionRange(caret, caret);
     update();
   };
 
-  let pictures: HTMLElement = kit.row();
+  const pictures = icon();
   const load = async () => {
+    void showIcon();
     try {
       view = await serverSettings(id);
       say(null);
@@ -187,12 +219,11 @@ export function settingsSection(context: Context): Section {
 
   node.append(kit.row(kit.textField("", (next) => { words = next.toLowerCase(); draw(); }, { label: "搜尋設定", placeholder: "搜尋設定" }), count, undoButton, saveButton), problem, body);
   say(null);
-  void icon().then((made) => { pictures = made; if (view) draw(); });
   void load();
   context.onChange(() => { if (view && !dirty()) void load(); });
   return {
     node,
-    shown: () => { if (!dirty()) void load(); },
+    shown: () => { if (dirty()) void showIcon(); else void load(); },
     leaving(go) {
       if (!dirty()) return false;
       confirm("設定還沒存檔", ["離開的話，剛才改的會不見。"], "放棄修改", () => {

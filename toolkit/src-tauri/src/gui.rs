@@ -152,6 +152,7 @@ pub fn run() -> Result<(), String> {
             commands::packs::server_packs,
             commands::packs::server_pack_add,
             commands::packs::server_pack_later,
+            commands::packs::server_pack_forget,
             commands::packs::server_pack_remove,
             commands::packs::server_check_resource,
             commands::packs::server_set_resource,

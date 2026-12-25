@@ -63,6 +63,14 @@ pub fn server_pack_later(id: String, act: Act, home: State<'_, Home>) -> Reply<(
     players::set_pending_packs(&folder, waiting).map_err(|e| format!("沒有記下來（{e}）。"))
 }
 
+/// 不要送出還在等的那一件。
+#[tauri::command(async)]
+pub fn server_pack_forget(id: String, act: Act, home: State<'_, Home>) -> Reply<()> {
+    let (folder, _) = configured(&home, &id)?;
+    let waiting = players::pending_packs(&folder).into_iter().filter(|other| *other != act).collect();
+    players::set_pending_packs(&folder, waiting).map_err(|e| format!("沒有取消（{e}）。"))
+}
+
 /// 移到資源回收筒。執行中要先由畫面停用。
 #[tauri::command(async)]
 pub fn server_pack_remove(id: String, name: String, home: State<'_, Home>) -> Reply<()> {

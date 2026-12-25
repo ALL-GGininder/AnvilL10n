@@ -3,7 +3,7 @@ import {
   type PlayerAct, type PlayerActKind, type PlayerEntry, type ServerPlayers, actOnPlayer, forgetPlayerAct, repairPlayers, serverHistory, serverPlayers,
 } from "../../api";
 import * as kit from "../../kit";
-import { confirm, failed } from "./desk";
+import { confirm, failed, redraw } from "./desk";
 import type { Context, Section } from "./server";
 import { reasonOf, timeText } from "./words";
 
@@ -160,7 +160,10 @@ export function playersSection(context: Context): Section {
     const entries: PlayerEntry[] = view === "online" ? (live.status?.players ?? []).map((name) => ({ name })) : data?.[view] ?? [];
     const found = entries.filter((entry) => `${entry.name}${entry.reason ?? ""}`.toLowerCase().includes(words));
     const empty = view === "online" ? (ready() ? "現在沒有人在線上" : "伺服器沒有在執行") : "沒有人";
-    list.replaceChildren(...(found.length ? found.map(entryRow) : [kit.text(entries.length ? "找不到" : empty, "muted")]));
+    const rows = found.length ? found.map(entryRow) : [kit.text(entries.length ? "找不到" : empty, "muted")];
+    // 線上的一直在更新，沒有變的那幾列要留著。
+    if (view === "online") redraw(list, rows);
+    else list.replaceChildren(...rows);
   };
   const draw = () => { drawNotes(); void drawList(); };
   const load = async () => {

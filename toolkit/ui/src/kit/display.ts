@@ -380,15 +380,20 @@ export function logView(label: string, limit = 2000): LogControl {
   // 一直有新內容，唸出來會停不下來；要聽的人自己捲動。
   node.ariaLive = "off";
   const rows = (lines: LogLine[]) => lines.slice(-limit).map(({ text, tone }) => el("div", { className: `kit-log-${tone}` }, text || "\u00a0"));
+  /** 停在最下面，有新內容就跟著捲動。分頁藏著時量不到位置，所以要記住。 */
+  let following = true;
   const down = () => { node.scrollTop = node.scrollHeight; };
+  // 差一點點也算在最下面：縮放時的位置不是整數。
+  node.addEventListener("scroll", () => { if (node.clientHeight) following = node.scrollHeight - node.scrollTop - node.clientHeight < 8; });
+  // 藏著時不能捲動，重新看得到或大小改變時補一次。
+  new ResizeObserver(() => { if (following && node.clientHeight) down(); }).observe(node);
   return Object.assign(node, {
     setLines(lines: LogLine[]) {
       node.replaceChildren(...rows(lines));
+      following = true;
       down();
     },
     addLines(lines: LogLine[]) {
-      // 差一點點也算在最下面：縮放時的位置不是整數。
-      const following = node.scrollHeight - node.scrollTop - node.clientHeight < 8;
       node.append(...rows(lines));
       while (node.childElementCount > limit) node.firstElementChild!.remove();
       if (following) down();

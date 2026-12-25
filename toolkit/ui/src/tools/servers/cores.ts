@@ -64,6 +64,7 @@ export function paperChoice(onChange: () => void, asksStatistics = true) {
 export function changeNodes(context: Context, view: ServerBackups, running: boolean, reload: () => Promise<void>): HTMLElement[] {
   const { id } = context;
   const { core, build } = view;
+  const { name } = context.card();
   const blocked = running || view.previous !== null;
   const after = async (done: boolean) => {
     if (done) kit.toast("換好了", "請啟動一次，確認世界沒有問題");
@@ -79,7 +80,8 @@ export function changeNodes(context: Context, view: ServerBackups, running: bool
         const has = await paperVersions();
         versions = versions.filter((version) => has.includes(version));
       }
-    } catch (error) { return failed("查不到有哪些版本", error); }
+    } catch (error) { return context.left() ? undefined : failed("查不到有哪些版本", error); }
+    if (context.left()) return;
     if (!versions.length) return kit.toast("已經是最新的版本");
     let version = versions[0];
     const ok = kit.button("備份並更換", async () => {
@@ -88,7 +90,7 @@ export function changeNodes(context: Context, view: ServerBackups, running: bool
     }, { tone: "primary" });
     const paper = core === "paper" ? paperChoice(() => { ok.disabled = !paper!.usable(); }, false) : null;
     const box = kit.dialog({
-      title: "換遊戲版本",
+      title: `換遊戲版本：${name}`,
       body: [kit.dropdown(versions.map((value) => ({ value, label: value })), version, (next) => { version = next; void paper?.load(next); }, "換成："),
         ...(paper ? [paper.node] : []),
         kit.message("warning", `會先備份，再從 ${context.card().version} 換過去。世界升級之後不能再用舊版開啟。`),
@@ -104,17 +106,18 @@ export function changeNodes(context: Context, view: ServerBackups, running: bool
     // 換掉之後模組就不會載入，先列出來。
     const loaded = core === "fabric" ? (await serverAddons(id).catch(() => [])).filter((addon) => addon.enabled) : [];
     if (to === "paper") {
-      const has = await paperVersions().catch((error) => { failed("查不到 Paper 的版本", error); return null; });
-      if (!has) return;
+      const has = await paperVersions().catch((error) => { if (!context.left()) failed("查不到 Paper 的版本", error); return null; });
+      if (!has || context.left()) return;
       if (!has.includes(version)) return failed("不能換成 Paper", `${version} 沒有 Paper。`);
     }
+    if (context.left()) return;
     const ok = kit.button("備份並更換", async () => {
       box.close();
       await after(await job(`換成 ${CORES[to]}`, (progress) => switchCore(id, to, paper?.testBuild ?? false, paper?.statistics ?? false, progress)));
     }, { tone: "primary" });
     const paper = to === "paper" ? paperChoice(() => { ok.disabled = !paper!.usable(); }) : null;
     const box = kit.dialog({
-      title: `換成 ${CORES[to]}？`, icon: kit.icon("warning-ink"),
+      title: `把「${name}」換成 ${CORES[to]}？`, icon: kit.icon("warning-ink"),
       body: [
         kit.text(ABOUT[to], "soft", { wrap: true }), ...(paper ? [paper.node] : []),
         ...(loaded.length ? [kit.message("warning", `現在有 ${loaded.length} 個模組，換過去之後不會載入。它們加的方塊、物品和生物會消失。`), kit.text(loaded.map(({ name }) => name).join("、"), "muted", { wrap: true })] : []),
@@ -128,11 +131,11 @@ export function changeNodes(context: Context, view: ServerBackups, running: bool
 
   const update = async () => {
     const done = kit.toastUntil("正在向 PaperMC 查有沒有新的…");
-    const next = await paperNewer(id).catch((error) => { failed("查不到有沒有新的 Paper", error); return undefined; }).finally(done);
-    if (next === undefined) return;
+    const next = await paperNewer(id).catch((error) => { if (!context.left()) failed("查不到有沒有新的 Paper", error); return undefined; }).finally(done);
+    if (next === undefined || context.left()) return;
     if (next === null) return kit.toast("已經是最新的 Paper");
     const box = kit.dialog({
-      title: "可以更新 Paper",
+      title: `可以更新 Paper：${name}`,
       body: [kit.text(`第 ${build ?? "?"} 版 → 第 ${next.number} 版，遊戲版本不變。`, "normal", { wrap: true }), ...(next.stable ? [] : [kit.message("warning", "這是測試版，可能弄壞世界。")]),
         kit.text("會先備份世界。舊的檔案留到新的成功啟動為止。", "soft", { wrap: true })],
       actions: [kit.button("取消", () => box.close()), kit.button("備份並更新", async () => {

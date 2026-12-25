@@ -39,6 +39,15 @@ export interface Context {
   onChange(listener: () => void): void;
   /** 回到伺服器清單。 */
   leave(): void;
+  /** 已經離開這個伺服器。等了一陣子才要開的彈窗要先看，否則會出現在別的伺服器上。 */
+  left(): boolean;
+}
+
+/** 分頁裡的一個畫面。 */
+export interface Screen {
+  close(): void;
+  /** 要換成別的畫面，和 `Section.leaving` 相同。 */
+  leaving?(go: () => void): boolean;
 }
 
 const SECTIONS: { id: string; title: string; make(context: Context): Section }[] = [
@@ -54,8 +63,7 @@ const SECTIONS: { id: string; title: string; make(context: Context): Section }[]
   { id: "deaths", title: "死亡紀錄", make: deathsSection },
 ];
 
-/** 傳回離開時要呼叫的函式。 */
-export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () => void): () => void {
+export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () => void): Screen {
   let card = first;
   let left = false;
   const listeners: (() => void)[] = [];
@@ -64,7 +72,7 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
   const state = kit.text("");
   const about = kit.text("", "muted");
   const start = kit.button("啟動", () => void begin(), { tone: "primary" });
-  const stop = kit.button("停止", () => line.ask((id) => ({ do: "stop", id })).catch((error) => failed("沒有停止", error)));
+  const stop = kit.button("停止", () => line.ask((id) => ({ do: "stop", id })).catch((error) => failed(`「${card.name}」沒有停止`, error)));
   let busy = false;
 
   const begin = async () => {
@@ -72,15 +80,16 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
     update();
     try {
       const problems = await checkServer(card.id);
-      if (problems.length) {
+      if (problems.length && left) kit.toast(`「${card.name}」還不能啟動`);
+      else if (problems.length) {
         select("overview");
         kit.toast("還不能啟動", "請看總覽列出的問題");
       } else {
         await startServer(card.id);
-        select(now === "overview" ? "overview" : now);
+        if (!left) select(now);
       }
     } catch (error) {
-      failed("沒有啟動", error);
+      failed(`「${card.name}」沒有啟動`, error);
     } finally {
       busy = false;
       await look();
@@ -130,12 +139,14 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
   };
   const context: Context = {
     id: card.id, live: line, card: () => card, refresh: () => void look(),
-    onChange: (listener) => void listeners.push(listener), leave,
+    onChange: (listener) => void listeners.push(listener), leave, left: () => left,
   };
 
   const made = new Map<string, Section>();
   const main = kit.fill();
   let now = "";
+  /** 啟動前有問題時會自己換到總覽，所以每一頁都要問。 */
+  const leaving = (go: () => void) => [...made.values()].some((section) => section.leaving?.(go));
   const links = SECTIONS.map(({ id, title }) => {
     const node = kit.button(title, () => { if (id === now || !made.get(now)?.leaving?.(() => select(id))) select(id); });
     return { id, node };
@@ -160,7 +171,7 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
     if (!line.connected) void look();
   });
   panel.replaceChildren(kit.screen({
-    header: kit.row(kit.button("返回", () => { if (!made.get(now)?.leaving?.(leave)) leave(); }), title, about, state, kit.spacer(), start, stop),
+    header: kit.row(kit.button("返回", () => { if (!leaving(leave)) leave(); }), title, about, state, kit.spacer(), start, stop),
     left: kit.panel("menu", ...links.map(({ node }) => node)),
     leftWidth: 100,
     main,
@@ -175,5 +186,5 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
     line.close();
     made.forEach((section) => section.closed?.());
   };
-  return close;
+  return { close, leaving };
 }

@@ -1,10 +1,11 @@
 // 總覽：狀態、啟動前的問題、EULA、怎麼加入、最近的事件。
-import { type ServerProblem, acceptEula, checkServer, endLostServer, removeServer, renameServer, serverEvents, serverPlace, showEula, showInFolder } from "../../api";
+import { type ServerProblem, acceptEula, checkServer, endLostServer, installServerJava, removeServer, renameServer, serverEvents, serverPlace, showEula, showInFolder } from "../../api";
 import * as kit from "../../kit";
-import { confirm, failed } from "./desk";
+import { isAway } from "../shared/away";
+import { backupWarnings, confirm, failed, job, redraw } from "./desk";
 import type { Context, Section } from "./server";
 import { usageLine } from "./usage";
-import { TROUBLES, eventText, eventTone, howLong, problemText, timeText } from "./words";
+import { TROUBLES, eventText, eventTone, howLong, problemText, reasonOf, timeText } from "./words";
 
 /** 事件先列幾筆。 */
 const EVENTS = 30;
@@ -32,7 +33,10 @@ export function overviewSection(context: Context): Section {
     const others = problems.filter((problem) => problem.what !== "eula");
     return [
       ...(others.length < problems.length ? [eula()] : []),
-      ...others.map((problem) => kit.message("error", problemText(problem))),
+      ...others.flatMap((problem) => [kit.message("error", problemText(problem)), ...(problem.what === "no_java" ? [kit.button(`下載 Java ${problem.needs}`, async () => {
+        if (await job("下載 Java", (progress) => installServerJava(id, progress))) kit.toast("下載好了");
+        await draw();
+      })] : [])]),
       ...(problems.length ? [] : [kit.message("done", "準備好了，可以啟動。")]),
     ];
   };
@@ -52,12 +56,22 @@ export function overviewSection(context: Context): Section {
     ];
   };
 
+  /** 會隨時間改變的那一則：在第幾個，以及現在該寫什麼。 */
+  let clock: { at: number; make(): HTMLElement } | null = null;
+  const tick = () => {
+    const old = clock && state.children[clock.at];
+    const next = clock?.make();
+    if (old && next && !old.isEqualNode(next)) old.replaceWith(next);
+  };
+  const timer = setInterval(() => { if (state.isConnected && !isAway(state)) tick(); }, 1000);
+
   const draw = async () => {
     const mine = ++turn;
     const card = context.card();
     const { condition } = card;
     const status = live.status ?? card.status;
     let body: HTMLElement[];
+    let timed: (() => HTMLElement) | null = null;
     if (condition === "unusable") body = [kit.message("error", card.problem ?? "不能使用這個伺服器。")];
     else if (condition === "outside") body = [kit.message("warning", "這個世界正被別的程式使用，可能是在外面開的伺服器或遊戲。關掉它之後才能從這裡啟動。")];
     else if (condition === "lost") {
@@ -71,10 +85,11 @@ export function overviewSection(context: Context): Section {
       ];
     } else if (condition === "kept") {
       const starting = status?.state !== "running";
-      const wait = Math.max(0, Math.round((status?.again ?? 0) - Date.now() / 1000));
+      if (status?.state === "waiting") timed = () => kit.message("warning", `伺服器當掉了，大約 ${Math.max(0, Math.round((status.again ?? 0) - Date.now() / 1000))} 秒後重開。主控台有當掉的原因。`);
+      if (status?.state === "running") timed = () => kit.message("done", `可以加入了，已經執行 ${howLong(Date.now() / 1000 - status.since)}。`);
       body = [
+        ...(timed ? [timed()] : []),
         ...(status?.state === "waiting" ? [
-          kit.message("warning", `伺服器當掉了，大約 ${wait} 秒後重開。主控台有當掉的原因。`),
           kit.row(kit.button("現在重開", () => live.ask((ask) => ({ do: "restart", id: ask })).catch((error) => failed("沒有重開", error)), { tone: "primary" }),
             kit.button("不要重開", () => live.ask((ask) => ({ do: "stop", id: ask })).catch((error) => failed("沒有取消", error)))),
         ] : []),
@@ -83,17 +98,16 @@ export function overviewSection(context: Context): Section {
           kit.button("強制結束", () => confirm("強制結束伺服器？", ["還沒存檔的改變會不見，世界也可能壞掉。先看看主控台有沒有在存檔。"], "強制結束", () =>
             live.ask((ask) => ({ do: "kill", id: ask, sure: true })).catch((error) => failed("沒有結束", error)))),
         ] : []),
-        ...(status?.state === "running" ? [kit.message("done", `可以加入了，已經執行 ${howLong(Date.now() / 1000 - status.since)}。`)] : []),
         ...(status?.state === "starting" ? [kit.message("info", "正在啟動。第一次要產生世界，可能要一兩分鐘。Windows 詢問防火牆時，要讓同一個網路的朋友加入就選「允許」。")] : []),
         ...(status?.state === "stopping" ? [kit.message("info", "正在存檔並關閉…")] : []),
+        ...backupWarnings(status),
         ...(starting ? [] : await address().catch(() => [])),
         ...(starting ? [] : [kit.text(status!.players.length ? `線上 ${status!.players.length} 人：${status!.players.join("、")}` : "現在沒有人在線上", "soft", { wrap: true })]),
       ];
     } else {
-      body = idle(await checkServer(id).catch((error) => { failed("不能檢查", error); return []; }));
+      body = await checkServer(id).then(idle, (error) => [kit.message("error", `不能檢查能不能啟動：${reasonOf(error)}`), kit.button("再檢查一次", draw)]);
     }
     if (mine !== turn) return;
-    state.replaceChildren(...body);
     const { events: all, last } = await serverEvents(id).catch(() => ({ events: [], last: "" }));
     if (mine !== turn) return;
     // 「不再自動重開」後面那一筆才是當掉的原因。
@@ -104,11 +118,13 @@ export function overviewSection(context: Context): Section {
       const lines = kit.logView("主控台的最後幾行");
       lines.setLines(last.split("\n").map((text) => ({ text, tone: "normal" })));
       lines.style.maxHeight = "40vh";
-      if (gaveUp) state.prepend(kit.message("error", `不再自動重開：${gaveUp.detail}。`));
-      state.prepend(kit.message("error", latest.what === "failed" ? `上次沒有啟動成功：${TROUBLES[latest.trouble ?? "unknown"]}` : `上次自己當掉了（${latest.detail}）。`),
+      if (gaveUp) body.unshift(kit.message("error", `不再自動重開：${gaveUp.detail}。`));
+      body.unshift(kit.message("error", latest.what === "failed" ? `上次沒有啟動成功：${TROUBLES[latest.trouble ?? "unknown"]}` : `上次自己當掉了（${latest.detail}）。`),
         ...(latest.mods ?? []).map((line) => kit.text(line, "soft", { wrap: true })),
         ...(latest.what === "crashed" || latest.trouble === "mods" || (latest.trouble ?? "unknown") === "unknown" ? [lines, kit.button("複製這幾行", () => navigator.clipboard.writeText(last).then(() => kit.toast("已複製")))] : []));
     }
+    redraw(state, body);
+    clock = timed && { at: 0, make: timed };
     events.replaceChildren(...(all.length ? all.slice(0, EVENTS).map((event) => kit.text(`${timeText(event.time)}　${eventText(event)}`, eventTone(event), { wrap: true })) : [kit.text("還沒有", "muted")]));
   };
 
@@ -147,5 +163,5 @@ export function overviewSection(context: Context): Section {
     void draw();
   });
   void draw();
-  return { node, shown: () => { visible = true; void draw(); }, closed: () => { visible = false; usage.stop(); } };
+  return { node, shown: () => { visible = true; void draw(); }, closed: () => { visible = false; usage.stop(); clearInterval(timer); } };
 }

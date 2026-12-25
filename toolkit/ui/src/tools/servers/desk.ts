@@ -1,7 +1,9 @@
 // 伺服器分頁共用的彈窗。
 import { Channel } from "@tauri-apps/api/core";
-import { type ServerDoing, type ServerRefusal, cancelServer } from "../../api";
+import { type ServerDoing, type ServerRefusal, type ServerStatus, cancelServer, serverEvents } from "../../api";
 import * as kit from "../../kit";
+import { working } from "../shared/unsaved";
+import type { Context } from "./server";
 import { reasonOf } from "./words";
 
 /** 說明為什麼沒做到。 */
@@ -17,6 +19,46 @@ export function confirm(title: string, lines: string[], action: string, onYes: (
     // 預設停在「取消」，按 Enter 不會做下去。
     actions: [kit.button("取消", () => box.close()), kit.button(action, () => { box.close(); onYes(); })],
   });
+}
+
+/** 換掉裡面的內容，相同的留著：一直重畫時，焦點和按到一半的按鈕才不會不見。 */
+export function redraw(parent: HTMLElement, next: HTMLElement[]): void {
+  const old = [...parent.children];
+  next.forEach((node, at) => {
+    if (!old[at]) parent.append(node);
+    else if (!old[at].isEqualNode(node)) old[at].replaceWith(node);
+  });
+  old.slice(next.length).forEach((node) => node.remove());
+}
+
+/** 備份之後要一直看得到的警告。總覽和備份頁都有。 */
+export const backupWarnings = (status: ServerStatus | null): HTMLElement[] => [
+  ...(status?.autosave_off ? [kit.message("error", "備份之後，沒有收到自動存檔已經恢復的確認。AnvilKit 會一直重試；停止伺服器時照樣會存檔。")] : []),
+  ...(status?.not_in_cloud ? [kit.message("warning", `有 ${status.not_in_cloud} 份還沒放到雲端，下次備份或啟動時再試。本機的都留著。`)] : []),
+];
+
+/** 多久看一次備份好了沒有（毫秒）；沒有在備份、也沒有結果時最多看幾次。 */
+const LOOK_MS = 250;
+const LOOKS = 40;
+
+/** 請執行中的伺服器備份，等到有結果。沒有備份成功時丟出原因。 */
+export async function backUpRunning({ id, live }: Context): Promise<void> {
+  const newest = JSON.stringify((await serverEvents(id)).events[0]);
+  await live.ask((ask) => ({ do: "backup", id: ask }));
+  // 回答只代表開始了。結果寫在事件裡，只看這一次之後的。
+  for (let quiet = 0; quiet < LOOKS; quiet++) {
+    if (!live.connected) throw "和伺服器的連線中斷了，不知道有沒有備份好。請看總覽最近的事件。";
+    if (live.status?.saving !== undefined) quiet = 0;
+    else {
+      const { events } = await serverEvents(id);
+      const before = events.findIndex((event) => JSON.stringify(event) === newest);
+      const result = events.slice(0, before < 0 ? undefined : before).find(({ what }) => what === "backed_up" || what === "backup_failed");
+      if (result?.what === "backed_up") return;
+      if (result) throw result.detail || "原因請看主控台。";
+    }
+    await new Promise((next) => setTimeout(next, LOOK_MS));
+  }
+  throw "沒有看到備份的結果。請看總覽最近的事件。";
 }
 
 export const size = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(0.1, bytes / 1e6).toFixed(1)} MB`);
@@ -42,6 +84,8 @@ export async function job(title: string, run: (progress: Channel<ServerDoing>) =
   const cancel = kit.button("取消", () => { cancel.disabled = true; void cancelServer(); });
   const show = () => kit.dialog({ title, body: [label, bar], actions: [cancel], calm: true, onClose: () => { if (!done) { void cancelServer(); box = show(); cancel.disabled = true; } } });
   let box = show();
+  const end = working(title, () => { cancel.disabled = true; void cancelServer(); });
+  let bad = false;
   const progress = new Channel<ServerDoing>();
   progress.onmessage = (doing) => {
     const [words, percent] = doingText(doing);
@@ -52,10 +96,12 @@ export async function job(title: string, run: (progress: Channel<ServerDoing>) =
     await run(progress);
     return true;
   } catch (error) {
-    if ((error as ServerRefusal).kind !== "cancelled") setTimeout(() => failed(`沒有做完：${title}`, error));
+    bad = (error as ServerRefusal).kind !== "cancelled";
+    if (bad) setTimeout(() => failed(`沒有做完：${title}`, error));
     return false;
   } finally {
     done = true;
     box.close();
+    end(bad);
   }
 }

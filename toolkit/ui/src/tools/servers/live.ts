@@ -55,9 +55,8 @@ export function live(id: string): Live {
     waiting.clear();
     changed.forEach((listener) => listener());
   };
-  const hear = (heard: ServerHeard) => {
+  const hear = (heard: Exclude<ServerHeard, "gone">) => {
     if (closed) return;
-    if (heard === "gone") return lost();
     if ("run" in heard) {
       if (heard.run !== run) {
         // 另一次執行：編號重新開始，舊的內容不要混在一起。
@@ -97,10 +96,17 @@ export function live(id: string): Live {
       opening = true;
       try {
         const out = new Channel<ServerHeard>();
-        out.onmessage = hear;
-        const next = await openServer(id, run, after, out);
-        if (closed) return void leaveServer(next);
-        link = next;
+        // 斷線的通知可能比編號先到，每一條連線各自記住。
+        let [gone, next] = [false, null as number | null];
+        out.onmessage = (heard) => {
+          if (heard !== "gone") return hear(heard);
+          gone = true;
+          if (!closed && next !== null && next === link) lost();
+        };
+        next = await openServer(id, run, after, out);
+        if (closed || gone) void leaveServer(next);
+        else link = next;
+        if (gone && !closed) lost();
       } catch {
         // 剛好停止了；由呼叫的一方再看一次狀態。
       } finally { opening = false; }

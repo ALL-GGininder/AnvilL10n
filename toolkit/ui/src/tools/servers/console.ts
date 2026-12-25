@@ -14,8 +14,17 @@ export function consoleSection({ live }: Context): Section {
   const wanted = (line: ServerLine) => (!serious || line.level === "warn" || line.level === "error") && line.text.toLowerCase().includes(words);
   const show = (line: ServerLine): LogLine => ({ text: line.text, tone: TONES[line.level ?? "info"] });
   const log = kit.logView("主控台");
-  const redraw = () => log.setLines(live.lines.filter(wanted).map(show));
-  live.onLines((added, all) => (all ? redraw() : log.addLines(added.filter(wanted).map(show))));
+  /** 畫到第幾行。收到之後要等一下才通知，中間可能已經全部重畫過。 */
+  let drawn = 0;
+  const redraw = () => {
+    log.setLines(live.lines.filter(wanted).map(show));
+    drawn = live.lines.at(-1)?.number ?? 0;
+  };
+  live.onLines((added, all) => {
+    if (all) return redraw();
+    log.addLines(added.filter((line) => line.number > drawn && wanted(line)).map(show));
+    drawn = Math.max(drawn, added.at(-1)?.number ?? 0);
+  });
 
   const copy = async () => {
     const chosen = String(getSelection() ?? "");
