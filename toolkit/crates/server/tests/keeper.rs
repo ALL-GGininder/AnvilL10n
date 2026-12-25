@@ -876,6 +876,43 @@ fn automatic_backups_follow_the_plan() {
     assert_eq!(events[events.len() - 3..], [What::BackedUp, What::Started, What::Ready]);
 }
 
+/// 玩過之後、還沒備份就切換走的世界，也在啟動之前補做，不必等到排定的時間。
+#[test]
+fn a_world_left_behind_is_backed_up_before_the_start() {
+    let mut server = Server::new("");
+    server.world(1);
+    let config = server.folder.config().unwrap();
+    fs::write(server.files().join("server.properties"), "level-name=other\n").unwrap();
+    backup::change(&server.folder, |book| (book.waiting, book.last) = (vec!["world".into()], journal::now())).unwrap();
+    server.start();
+    server.open().state(State::Running);
+    let book = backup::book(&server.folder);
+    assert_eq!(book.saved.iter().map(|saved| saved.world.as_str()).collect::<Vec<_>>(), ["world"]);
+    assert!(backup::left_behind(&server.folder, &config).is_empty() && book.waiting.is_empty());
+}
+
+/// 上次還原到一半：放得回去就照常啟動；放不回去就不啟動並說明，不能讓遊戲產生全新的世界。
+#[test]
+fn a_restore_that_was_cut_off_is_settled_before_the_start() {
+    let mut server = Server::new("");
+    server.world(1);
+    let files = server.files();
+    fs::rename(files.join("world"), files.join("world-還原前-1")).unwrap();
+    fs::create_dir_all(files.join(".anvilkit-restore-1/world")).unwrap();
+    let mark = r#"{"half":".anvilkit-restore-1","moves":[{"new":"world","to":"world","old":"world-還原前-1"}]}"#;
+    fs::write(files.join(".anvilkit-restoring.json"), mark).unwrap();
+    // 同名的位置被占著，放不回去。
+    fs::create_dir(files.join("world")).unwrap();
+    server.start();
+    server.wait();
+    assert_eq!(server.events(), [What::Refused]);
+    assert!(files.join("world-還原前-1/level.dat").is_file());
+    fs::remove_dir(files.join("world")).unwrap();
+    server.start();
+    server.open().state(State::Running);
+    assert!(files.join("world/level.dat").is_file() && !files.join(".anvilkit-restore-1").exists());
+}
+
 fn act(window: &mut Window, act: Act) -> Result<(), String> {
     window.ask(|id| Ask::Player { id, act })
 }

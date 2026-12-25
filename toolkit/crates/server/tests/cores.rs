@@ -557,7 +557,7 @@ fn repro_new_fabric_starts_after_an_interrupted_upgrade() {
     cores::set_aside(&folder).unwrap();
     cores::install_fabric(&folder, "26.1", &Cancel::default()).unwrap();
     // 下次啟動時的整理。
-    anvilkit_server::worlds::sweep(&folder, &folder.config().unwrap());
+    anvilkit_server::worlds::sweep(&folder, &folder.config().unwrap()).unwrap();
     let all = arguments(&folder);
     assert!(all.is_ok(), "{all:?}");
 }

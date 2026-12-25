@@ -21,7 +21,7 @@ use crate::backup::{self, Saved};
 use crate::console::{Core, Level, parse, plain};
 use crate::deaths::{self, Death, Place, Sentences};
 use crate::fetch::Cancel;
-use crate::folder::{Config, Folder, Servers, write_file, write_json};
+use crate::folder::{Config, Every, Folder, Servers, write_file, write_json};
 use crate::journal::{self, now};
 use crate::message::{Ask, PROTOCOL, Shown, State, Status, Tell, encode};
 use crate::phrases::Phrases;
@@ -397,7 +397,7 @@ impl Keeper {
         let mut listener = Listener::bind(&pipe::name(&folder.id))
             .map_err(|e| format!("不能建立和視窗溝通的管道（{e}）。"))?;
         let phrases = phrases(&folder, &folder.game_jar(&config));
-        worlds::sweep(&folder, &config);
+        worlds::sweep(&folder, &config).map_err(|e| format!("{e}。"))?;
         catch_up(&folder, &config);
         let waiting_acts = players::before_start(&folder, &config);
 
@@ -482,7 +482,7 @@ impl Keeper {
         self.round += 1;
         // 等待的時候可能改過設定。
         self.config = self.folder.config().map_err(|e| e.to_string())?;
-        worlds::sweep(&self.folder, &self.config);
+        worlds::sweep(&self.folder, &self.config).map_err(|e| format!("{e}。"))?;
         self.waiting_acts = players::before_start(&self.folder, &self.config);
         (self.java, self.input) = launch(&self.home, &self.folder, &self.config, self.round, &self.tell)?;
         (self.closing, self.stuck, self.killed, self.autosave_off) = (None, false, false, false);
@@ -1494,15 +1494,24 @@ fn due(folder: &Folder, config: &Config) -> bool {
 }
 
 /// 上次停止之後錯過了自動備份，就在啟動之前補做。做不成也照樣啟動，並記下原因。
+/// 有改變之後才切換走的世界不會再等到下一次排定的時間，也在這時補做。
 fn catch_up(folder: &Folder, config: &Config) {
-    if !due(folder, config) {
+    if config.backup.every != Every::Off {
+        for left in backup::left_behind(folder, config) {
+            make_up(folder, config, &left);
+        }
+    }
+    if due(folder, config) {
+        make_up(folder, config, &world(folder, config));
+    }
+}
+
+fn make_up(folder: &Folder, config: &Config, world: &str) {
+    let cancel = Cancel::default();
+    if !folder.files(config).join(world).join("level.dat").exists() {
         return;
     }
-    let (world, cancel) = (world(folder, config), Cancel::default());
-    if !folder.files(config).join(&world).join("level.dat").exists() {
-        return;
-    }
-    match backup::save(folder, config, &world, false, false, &backup::fallback(), &cancel, &|_, _| {}) {
+    match backup::save(folder, config, world, false, false, &backup::fallback(), &cancel, &|_, _| {}) {
         Ok(saved) => {
             note(folder, What::BackedUp, &saved.file);
             backup::send(folder, &config.backup, &cancel);

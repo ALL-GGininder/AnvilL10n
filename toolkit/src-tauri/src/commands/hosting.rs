@@ -215,9 +215,12 @@ pub async fn work<T: Send + 'static>(
     result.unwrap_or_else(|e| Err(Refusal::Failed(format!("程式出錯（{e}）。"))))
 }
 
+/// 確認已經停止，並先整理上次還原到一半的世界，否則接下來的工作會以為沒有世界。
 pub fn at_rest(app: &AppHandle, id: &str) -> Result<(Folder, anvilkit_server::folder::Config), Refusal> {
     let (folder, config) = configured(&app.state::<Home>(), id).map_err(Refusal::Failed)?;
     stopped(&folder).map_err(Refusal::Failed)?;
+    let _lock = folder.lock().ok().flatten().ok_or_else(|| Refusal::Failed("請先停止伺服器。".into()))?;
+    backup::recover(&folder.files(&config)).map_err(|e| Refusal::Failed(format!("{e}。")))?;
     Ok((folder, config))
 }
 

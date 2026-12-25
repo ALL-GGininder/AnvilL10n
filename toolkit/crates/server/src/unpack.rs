@@ -13,6 +13,9 @@ const COUNT: usize = 2_000_000;
 /// 解開的總量不能超過壓縮檔的這麼多倍，再加上固定的一份。
 const RATIO: u64 = 200;
 const EXTRA: u64 = 64 << 20;
+/// 最多幾層資料夾、整個路徑多長。太深的要建立很久，之後別的程式也打不開。
+const DEPTH: usize = 64;
+const LENGTH: usize = 1_000;
 
 fn refused(reason: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
@@ -41,6 +44,9 @@ pub fn plain_name(name: &str) -> bool {
 fn safe(name: &str) -> io::Result<Vec<String>> {
     let name = name.replace('\\', "/");
     let name = name.strip_suffix('/').unwrap_or(&name);
+    if name.split('/').count() > DEPTH || name.encode_utf16().count() > LENGTH {
+        return Err(refused("裡面的資料夾太多層，或檔名太長，不能使用".into()));
+    }
     let parts: Vec<String> = name.split('/').map(str::to_owned).collect();
     if parts.iter().all(|part| is_plain(part)) { Ok(parts) } else { Err(refused(format!("「{name}」這個檔名不能使用"))) }
 }
@@ -85,6 +91,7 @@ pub fn extract(
 ) -> io::Result<()> {
     fs::create_dir_all(to)?;
     let mut done = 0;
+    let mut made = Vec::new();
     for entry in entries {
         let Some(rest) = entry.path.strip_prefix(prefix) else { continue };
         let target: PathBuf = rest.iter().fold(to.to_path_buf(), |path, part| path.join(part));
@@ -121,8 +128,14 @@ pub fn extract(
             progress(done + written);
         }
         done += written;
+        made.push(target);
     }
-    Ok(())
+    // 別的程式可能在途中清掉整個資料夾，後面的會自己再建立，看起來就像成功了。
+    if made.iter().all(|file| file.is_file()) {
+        Ok(())
+    } else {
+        Err(io::Error::other("解開的途中有檔案不見了"))
+    }
 }
 
 #[cfg(test)]
@@ -195,5 +208,13 @@ mod tests {
         for bad in ["", "..", "a/b", "CON", "con.txt", "a.", " ", "a ", "a\nb", "LPT1", &"a".repeat(201)] {
             assert!(!plain_name(bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn deep_or_long_paths_are_refused() {
+        let folders = |count: usize| "a/".repeat(count);
+        assert!(safe(&format!("{}b", folders(DEPTH - 1))).is_ok());
+        assert!(safe(&format!("{}b", folders(DEPTH))).is_err());
+        assert!(safe(&["a".repeat(250).as_str(); 4].join("/")).is_err());
     }
 }
