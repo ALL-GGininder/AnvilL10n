@@ -37,19 +37,22 @@ pub fn presence(folder: &Folder) -> io::Result<Presence> {
     }
 }
 
-/// 用 `exe` 啟動保管程序，等到連得上或它說不能啟動。`args` 後面會接編號。
+/// 用 `exe` 啟動保管程序，等到它回答狀態或說不能啟動。`args` 後面會接編號。
+/// 管道一開始就有，但是 Java 啟動了、或正在補做備份時才會回答，所以只連得上還不算。
 pub fn start(folder: &Folder, exe: &Path, args: &[&str], limit: Duration) -> Result<(), String> {
-    let before = journal::read::<Happened>(&folder.events()).len();
+    let since = journal::now();
     let args = [args, &[&folder.id]].concat();
     let child = detach(exe, &args).map_err(|e| format!("不能啟動背景程序（{e}）。"))?;
     let begin = Instant::now();
     loop {
-        if Stream::connect(&pipe::name(&folder.id), Duration::ZERO).is_ok() {
+        // 每次只等一下：保管程序可能連上之後才發現不能啟動。
+        if glance(folder, Duration::from_millis(500)).is_some() {
             return Ok(());
         }
         if let Ok(Some(code)) = child.code() {
             let events = journal::read::<Happened>(&folder.events());
-            let refused = events.iter().skip(before).rfind(|event| event.what == What::Refused);
+            // 事件只留最近的 1,000 筆，不能用筆數判斷哪些是新的。
+            let refused = events.iter().rfind(|event| event.what == What::Refused && event.time >= since);
             return match refused {
                 Some(event) => Err(event.detail.clone()),
                 // 啟動了，但伺服器馬上就結束；原因在事件和主控台。

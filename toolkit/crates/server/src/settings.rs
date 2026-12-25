@@ -149,6 +149,22 @@ pub fn remember(folder: &Folder, config: &Config) -> io::Result<()> {
     crate::folder::write_json(&folder.path().join("running.json"), &plain(&properties))
 }
 
+/// `server.properties` 現在的內容，含密碼；只留在記憶體裡。
+pub fn all(folder: &Folder, config: &Config) -> BTreeMap<String, String> {
+    Properties::parse(&fs::read(file(folder, config)).unwrap_or_default()).all()
+}
+
+/// 遊戲改白名單的開關時，會把啟動時讀到的整份設定寫回去。把執行中存的（`kept`）放回來。
+pub fn put_back(folder: &Folder, config: &Config, kept: &BTreeMap<String, String>) -> io::Result<()> {
+    let path = file(folder, config);
+    let before = Properties::parse(&fs::read(&path)?);
+    let mut after = before.clone();
+    for (key, value) in kept.iter().filter(|(key, _)| *key != "white-list") {
+        after.set(key, value);
+    }
+    if after == before { Ok(()) } else { write_file(&path, &after.to_bytes()) }
+}
+
 pub fn view(folder: &Folder, config: &Config) -> io::Result<View> {
     let bytes = fs::read(file(folder, config))?;
     let properties = Properties::parse(&bytes);
@@ -213,7 +229,9 @@ pub fn save(
         if let Err(reason) = reason {
             wrong.insert(key.clone(), reason);
         }
-        properties.set(key, value);
+        // 遊戲讀不懂前後有空白的數字，會改用預設值。
+        let number = find(key).is_some_and(|field| matches!(field.kind, Kind::Number));
+        properties.set(key, if number { value.trim() } else { value });
     }
     ports(servers, folder, &properties, changes, &mut wrong);
     if !wrong.is_empty() {
