@@ -736,8 +736,8 @@ impl Keeper {
             self.announce();
         } else if self.state == State::Running {
             if self.autosave_off {
-                let sent = self.late.iter().filter(|(order, _)| order.goal == Goal::SaveOn);
-                if sent.clone().count() < EAGER || sent.last().is_some_and(|(_, at)| at.elapsed() >= PAUSE) {
+                let mut sent = self.late.iter().filter(|(order, _)| order.goal == Goal::SaveOn);
+                if sent.clone().count() < EAGER || sent.next_back().is_some_and(|(_, at)| at.elapsed() >= PAUSE) {
                     self.order_save_on();
                 }
             } else if due(&self.folder, &self.config)
