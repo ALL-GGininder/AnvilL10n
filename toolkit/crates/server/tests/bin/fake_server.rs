@@ -86,6 +86,7 @@ fn main() {
     if !has("never") {
         fake.log("Done (1.234s)! For help, type \"help\"");
     }
+    let settings = fs::read_to_string("server.properties").ok();
     let mut deaf = has("deaf");
     let (mut autosave, mut mute, mut broken) = (true, false, false);
     let mut places: HashMap<String, String> = HashMap::new();
@@ -119,6 +120,13 @@ fn main() {
             }
             ["whitelist", "add", name] => fake.list("whitelist.json", "name", name, true, "commands.whitelist.add"),
             ["whitelist", "remove", name] => fake.list("whitelist.json", "name", name, false, "commands.whitelist.remove"),
+            ["whitelist", rest @ ("on" | "off")] if settings.is_some() => {
+                // 和原版一樣：把啟動時讀到的整份設定寫回去，只換這一項。
+                let mut all: Vec<String> = settings.iter().flat_map(|text| text.lines()).filter(|line| !line.starts_with("white-list=")).map(str::to_owned).collect();
+                all.push(format!("white-list={}", rest == "on"));
+                fs::write("server.properties", all.join("\n") + "\n").unwrap();
+                fake.say(if rest == "on" { "commands.whitelist.enabled" } else { "commands.whitelist.disabled" }, &[]);
+            }
             ["whitelist", rest] => fake.say(if rest == "on" { "commands.whitelist.enabled" } else { "commands.whitelist.disabled" }, &[]),
             ["op", name] => fake.list("ops.json", "name", name, true, "commands.op"),
             ["deop", name] => fake.list("ops.json", "name", name, false, "commands.deop"),
@@ -200,6 +208,10 @@ fn main() {
             ["fake", "leave", name] => fake.say("multiplayer.player.left", &[name]),
             ["fake", "log", text] => fake.log(text),
             ["fake", "raw", text] => println!("{text}"),
+            // 名稱裡有換行的物品：主控台會真的換行。這裡用 `|` 代替。
+            ["fake", "split", text] => fake.log(&text.replace('|', "\n")),
+            // 很長、又都是控制字元的行，例如印出二進位的內容。
+            ["fake", "wide", count] => (0..count.parse().unwrap_or(0)).for_each(|_| fake.log(&"\u{1}".repeat(8_000))),
             ["fake", "deaf"] => deaf = true,
             ["fake", "crash"] => exit(7),
             ["fake", "flood", count] => {
