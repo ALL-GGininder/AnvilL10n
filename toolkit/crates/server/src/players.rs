@@ -207,6 +207,9 @@ pub struct Pending {
     /// 等著啟用、停用的資料包。
     #[serde(default)]
     pub packs: Vec<crate::packs::Act>,
+    /// Paper 才有：哪個世界要換成什麼難度。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty: Option<(String, String)>,
 }
 
 fn pending_file(folder: &Folder) -> PathBuf {
@@ -231,6 +234,15 @@ pub fn pending_packs(folder: &Folder) -> Vec<crate::packs::Act> {
 
 pub fn set_pending_packs(folder: &Folder, packs: Vec<crate::packs::Act>) -> io::Result<()> {
     write_json(&pending_file(folder), &Pending { packs, ..all_pending(folder) })
+}
+
+/// Paper 把難度記在每個世界裡，已經有的世界不看 `server.properties`，所以改了之後要在下次啟動時送指令。
+pub fn pending_difficulty(folder: &Folder) -> Option<(String, String)> {
+    all_pending(folder).difficulty
+}
+
+pub fn set_pending_difficulty(folder: &Folder, difficulty: Option<(String, String)>) -> io::Result<()> {
+    write_json(&pending_file(folder), &Pending { difficulty, ..all_pending(folder) })
 }
 
 /// 限時封鎖的期限：名稱（小寫）→ 1970 年起的秒數。

@@ -45,7 +45,8 @@ const LANG: &str = r#"{"commands.stop.stopping":"要關門了","multiplayer.play
     "commands.datapack.modify.disable":"關 %s","commands.datapack.enable.failed":"%s 早就開了",
     "commands.datapack.disable.failed":"%s 沒有開","commands.datapack.unknown":"不認得 %s",
     "commands.give.success.single":"給 %s 個 %s 給 %s","commands.summon.success":"叫來 %s",
-    "commands.setblock.success":"放在 %s %s %s","command.context.here":"<--[這裡]"}"#;
+    "commands.setblock.success":"放在 %s %s %s","command.context.here":"<--[這裡]",
+    "commands.difficulty.success":"難度換成 %s","commands.difficulty.failure":"本來就是 %s"}"#;
 
 /// 主控台的格式和種類有關的，用原版和 Paper 各跑一次（P6-U12 第 3 條）。
 macro_rules! both_consoles {
@@ -1306,6 +1307,42 @@ fn data_packs_are_changed_while_running() {
     let bad = window.ask(|id| Ask::Pack { id, act: Pack::Enable { name: name("b\" stop") } });
     assert!(bad.unwrap_err().contains("名稱"));
     assert!(players::pending_packs(&server.folder).is_empty());
+}
+
+/// Paper 把難度記在世界裡：在設定改了之後，下次啟動時送給三個維度，只送一次；別的世界不受影響。
+#[test]
+fn paper_gets_the_difficulty_by_command() {
+    let save = |server: &Server| {
+        let config = server.folder.config().unwrap();
+        fs::write(server.files().join("server.properties"), "difficulty=easy\nlevel-name=world\n").unwrap();
+        let changes = [("difficulty".to_owned(), "hard".to_owned())].into();
+        anvilkit_server::settings::save(&Servers::new(&Home::at(server.dir.path())), &server.folder, &config, &changes, None).unwrap();
+    };
+    let run = |server: &mut Server| {
+        server.start();
+        let mut window = server.open();
+        window.state(State::Running);
+        window.command("end").unwrap();
+        window.line("收到：end");
+        std::thread::sleep(Duration::from_millis(300));
+        window.ask(|id| Ask::Stop { id }).unwrap();
+        server.wait();
+        fs::read_to_string(server.files().join("difficulty.txt")).unwrap_or_default()
+    };
+    let mut server = Server::new("paper");
+    save(&server);
+    // 切換到別的世界時不送。
+    fs::write(server.files().join("server.properties"), "difficulty=hard\nlevel-name=other\n").unwrap();
+    assert_eq!(run(&mut server), "");
+    fs::write(server.files().join("server.properties"), "difficulty=hard\nlevel-name=world\n").unwrap();
+    let sent = ["overworld", "the_nether", "the_end"].map(|name| format!("minecraft:{name} run difficulty hard\n")).concat();
+    assert_eq!(run(&mut server), sent);
+    assert!(players::pending_difficulty(&server.folder).is_none());
+    assert_eq!(run(&mut server), sent, "只送一次");
+    // 原版每次啟動都照設定檔，不必送。
+    let mut server = Server::new("");
+    save(&server);
+    assert_eq!(run(&mut server), "");
 }
 
 /// P6-U8 第 4、5 條：送到的內容正確；不能送的都不送，並說明原因。

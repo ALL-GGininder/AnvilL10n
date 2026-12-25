@@ -183,6 +183,8 @@ enum Goal {
     SaveOn,
     /// 看有哪些人在線上。
     List,
+    /// 換這個世界的難度；三個維度各送一次。
+    Difficulty { last: bool },
     /// 查這位玩家死在哪裡。
     Place(String),
     /// 看啟用了哪些資料包。
@@ -687,6 +689,25 @@ impl Keeper {
         }
     }
 
+    /// Paper：把設定裡改過的難度送給這個世界的三個維度。
+    fn set_difficulty(&mut self) {
+        let Some((world, difficulty)) = players::pending_difficulty(&self.folder) else { return };
+        let plain = !difficulty.is_empty() && difficulty.bytes().all(|b| b.is_ascii_alphanumeric());
+        // 切換到別的世界時先留著，等切換回來。
+        if world != self::world(&self.folder, &self.config) || !plain {
+            return;
+        }
+        for dimension in ["overworld", "the_nether", "the_end"] {
+            self.orders.push_back(Order {
+                command: format!("execute in minecraft:{dimension} run difficulty {difficulty}"),
+                good: &["commands.difficulty.success", "commands.difficulty.failure"],
+                bad: &[],
+                limit: REPLY,
+                goal: Goal::Difficulty { last: dimension == "the_end" },
+            });
+        }
+    }
+
     fn look_at_packs(&mut self, asked: Option<(u64, u64)>) {
         self.orders.push_back(Order {
             command: "datapack list enabled".into(),
@@ -972,6 +993,7 @@ impl Keeper {
             for act in players::pending_packs(&self.folder) {
                 self.change_pack(act, None, true);
             }
+            self.set_difficulty();
             if self.config.previous.take().is_some() {
                 // 舊的檔案刪不掉也沒關係，只是多占空間。
                 let _ = upgrade::settled(&self.folder);
@@ -1282,6 +1304,13 @@ impl Keeper {
     fn replied(&mut self, goal: Goal, reply: Reply) {
         let goal = match goal {
             Goal::List => return,
+            Goal::Difficulty { last } => {
+                // 沒有收到回覆就留著，下次啟動再送。
+                if last && matches!(reply, Reply::Good) {
+                    let _ = players::set_pending_difficulty(&self.folder, None);
+                }
+                return;
+            }
             // 有回覆的在 `understand` 處理過了；這裡只剩沒有回覆的。
             Goal::Place(player) => {
                 if matches!(reply, Reply::Silence) {

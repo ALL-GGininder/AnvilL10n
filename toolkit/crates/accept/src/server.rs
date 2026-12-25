@@ -78,7 +78,12 @@ pub fn run(args: &[String], report: &mut Report) {
     let all: Vec<&str> = anvilkit_core::data::VERSIONS.iter().map(|known| known.version).collect();
     let only: Vec<&str> = option("--only").map_or(all.clone(), |list| list.split(',').collect());
     let full = if core == Core::Paper { FULL_PAPER } else { FULL };
+    let papers = if core == Core::Paper { paper::versions().unwrap_or_default() } else { vec![] };
     for version in only {
+        if core == Core::Paper && all.contains(&version) && !papers.iter().any(|one| one == version) {
+            println!("略過  {version}：沒有 Paper");
+            continue;
+        }
         if !all.contains(&version) {
             report.check(version, || Err("不支援這個版本。".into()));
             continue;
@@ -558,7 +563,12 @@ fn settings_check(place: &Place) -> crate::Outcome {
     settings::save(&Servers::new(&place.home), &place.folder, &config, &changes, None).map_err(|e| format!("{e:?}"))?;
     let port = Properties::parse(&fs::read(place.run.join("server.properties"))?).get("server-port").and_then(|port| port.parse().ok()).ok_or("沒有連接埠")?;
     let shown = place.session(|window| {
-        window.command("difficulty", "Hard")?;
+        // Paper 的難度是啟動之後才送的，等一下再問。
+        let hard = (0..20).any(|_| {
+            std::thread::sleep(Duration::from_millis(500));
+            window.command("difficulty", "The difficulty is Hard").is_ok()
+        });
+        ensure!(hard, "難度沒有改變");
         ping(port)
     })?;
     ensure!(shown["players"]["max"] == 7 && shown["description"].to_string().contains("改過的 公告"), "伺服器說的不對：{shown}");

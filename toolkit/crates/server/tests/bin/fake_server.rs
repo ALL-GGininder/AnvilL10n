@@ -174,6 +174,10 @@ fn main() {
                     _ => fake.say("commands.datapack.disable.failed", &[&name]),
                 }
             }
+            ["execute", "in", rest] if rest.contains(" run difficulty ") => {
+                let _ = fs::OpenOptions::new().create(true).append(true).open("difficulty.txt").and_then(|mut file| writeln!(file, "{rest}"));
+                fake.say("commands.difficulty.success", &[rest.rsplit(' ').next().unwrap_or_default()]);
+            }
             // 物品產生器送來的。收到什麼就寫下來。
             ["give", ..] | ["execute", ..] => {
                 let _ = fs::write("delivered.txt", &line);

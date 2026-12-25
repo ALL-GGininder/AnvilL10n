@@ -13,6 +13,7 @@ use anvilkit_core::data::VERSIONS;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::console::Core;
 use crate::folder::{Config, Folder, Servers, write_file};
 use crate::properties::Properties;
 
@@ -218,7 +219,12 @@ pub fn save(
     if !wrong.is_empty() {
         return Err(Refused::Fields { fields: wrong });
     }
-    write_file(&path, &properties.to_bytes()).map_err(failed)
+    write_file(&path, &properties.to_bytes()).map_err(failed)?;
+    if let Some(difficulty) = changes.get("difficulty").filter(|_| config.core == Core::Paper) {
+        let world = crate::keeper::world(folder, config);
+        crate::players::set_pending_difficulty(folder, Some((world, difficulty.clone()))).map_err(failed)?;
+    }
+    Ok(())
 }
 
 /// 同一個伺服器裡正在使用的連接埠不能相同；也不能和別的伺服器相同。
