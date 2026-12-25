@@ -16,7 +16,7 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 
 1. **公開網頁**：Google 專案由 `elvischen0226-sudo` 負責，要有公開的首頁和隱私權政策。內容在 `docs/site/`，打算用這個 repo 的 GitHub Pages 放在 `https://all-ggininder.github.io/AnvilL10n/`。你同意開啟 Pages 嗎？
 2. **進遊戲驗收**：流程 A、B 要兩位作者的電腦各走一次，見[計畫第 6.16 節](plans/AnvilL10n-更新計畫-v6.1.md#616-j1-整合與發佈)。你什麼時候方便？
-3. **大小上限**：現在用了 SIZE 位元組，離 8,000,000 還有約 LEFT。P5 會增加或減少多少？
+3. **大小上限**：現在用了 7,187,568 位元組，離 8,000,000 還有約 812,000。P5 會增加或減少多少？
 4. **EULA**：分支上的 `CLAUDE.md` 已經寫成「使用者在畫面上自己按同意，不算代為同意」，AI 助理仍然不能代按。你同意嗎？
 5. **合併**：功能開關已經拿掉，合併到 `main` 之後就不能再出沒有伺服器分頁的 3.x 修正版。什麼時候合併，你有沒有還沒推送的修改？
 
@@ -47,7 +47,7 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 ### 2026-12-26｜elvischen0226-sudo｜P6 做完，等進遊戲驗收（主程式 4.0.0，還沒發佈）
 
 - 分支 `p6-j1-release`：伺服器管理全部的程式，功能開關已經拿掉。真的伺服器 21 個版本、三種伺服器都測過，結果在 [P6-J1](acceptance/P6/J1.md)。
-- 改到共用的檔案：`gui.rs`、`main.rs`、`app/shell.ts`、`api.ts`、`download.rs`（斷線會報錯）、`shared/translate/tab.ts`、`kit.css`（視窗很窄時分頁變窄）。`SIZE_LIMIT` 改成 8,000,000，現在用了 7,076,976。
+- 改到共用的檔案：`gui.rs`、`main.rs`、`app/shell.ts`、`api.ts`、`download.rs`（斷線會報錯）、`shared/translate/tab.ts`、`kit.css`（視窗很窄時分頁變窄）。`SIZE_LIMIT` 改成 8,000,000，那時用了 7,076,976。
 - 真伺服器的驗收用 `accept -- server`，要自己同意過 EULA，說明在 [toolkit/README.md](../toolkit/README.md#伺服器管理的驗收)。
 - 沒做完：進遊戲、登出和關機、睡眠、第二個帳號；從正式網址升級要發佈後才能測。
 
