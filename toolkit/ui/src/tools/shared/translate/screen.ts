@@ -4,6 +4,7 @@
 import { testConnection } from "../../../api";
 import * as kit from "../../../kit";
 import { agentDialog } from "../agent";
+import { isAway } from "../away";
 import { claudeRow } from "./claude";
 import { keep as keepUnsaved } from "../unsaved";
 import {
@@ -103,6 +104,8 @@ export interface Work {
   readonly here: Call;
   /** 已經離開這個專案了。 */
   isLeft(): boolean;
+  /** 分頁藏著或視窗縮小了。這時不要呼叫元件，等 `notes` 的 `draw` 下一次被呼叫再做。 */
+  isAway(): boolean;
   progress(): Progress | null;
   view(): View;
   /** 換篩選；`mod` 只列這個模組的，`null` 是全部。省略時維持原來的。 */
@@ -331,9 +334,22 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
   // 一次只做一件，回答才不會前後顛倒。
   let queue: Promise<void> = Promise.resolve();
   const refresh = () => (queue = queue.then(() => update(true)));
+  /** 看不到這一頁：畫面拿掉了、分頁藏著，或視窗縮小。 */
+  const unseen = () => !panel.isConnected || isAway(panel);
+  /** 看不到的時候，Claude 交回過譯文。 */
+  let behind = false;
+  /** Claude 每交回一批就呼叫。大地圖重讀一次要好幾秒，看不到時先記下來，回來再讀一次。 */
+  const onAccepted = () => {
+    if (unseen()) behind = true;
+    else void refresh();
+  };
   const poll = async () => {
-    // 切到別的頁籤時不必一直問。元件有問題時也停下來，等使用者按「再試一次」。
-    if (panel.isConnected && !panel.hidden && trouble.childElementCount === 0) await (queue = queue.then(() => update(false)));
+    // 看不到的時候不必一直問。元件有問題時也停下來，等使用者按「再試一次」。
+    if (!unseen() && trouble.childElementCount === 0) {
+      const quiet = behind;
+      behind = false;
+      await (queue = queue.then(() => update(quiet)));
+    }
     if (!left) timer = setTimeout(() => void poll(), POLL_MS);
   };
 
@@ -373,7 +389,7 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
     if (rest) notice(`還有${words.names}沒確認`, kit.message("warning", `確認了 ${confirmed} 個。${rest}`));
     else kit.toast(`${words.names}已確認`, "Agent 可以繼續翻其他文字了。");
   });
-  const claude = claudeRow({ kind: desk.kind, workspace: map.name, onChange: () => void refresh() });
+  const claude = claudeRow({ kind: desk.kind, workspace: map.name, onChange: onAccepted });
   const drawProgress = (now: Progress) => {
     const { stage, counts, person, names } = now;
     claude.setStage(stage);
@@ -462,7 +478,7 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
     ask(`停止翻譯，換${words.what}？`, `Claude 正在翻${words.one}，換掉會讓它停下來。已經交回的譯文都會留著。`, `停止並換${words.what}`, action);
   };
   const work: Work = {
-    desk, project: map, file, here, isLeft: () => left, progress: () => progress, view: () => view, act, refresh, confirmAll: () => void confirmAll(), setFont: table.setFont, leaving,
+    desk, project: map, file, here, isLeft: () => left, isAway: unseen, progress: () => progress, view: () => view, act, refresh, confirmAll: () => void confirmAll(), setFont: table.setFont, leaving,
     show(chosen, only = mod) {
       mod = only;
       show(chosen);

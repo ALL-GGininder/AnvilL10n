@@ -158,6 +158,14 @@ export async function watchFocus(change: (focused: boolean) => void): Promise<()
   return stop;
 }
 
+/**
+ * 視窗縮小和還原時呼叫。縮小時網頁的 `document.visibilityState` 仍然是 `visible`，
+ * 但 Windows 會把大小報成 0×0。
+ */
+export async function watchMinimized(change: (minimized: boolean) => void): Promise<() => void> {
+  return getCurrentWindow().onResized(({ payload: { width, height } }) => change(width === 0 && height === 0));
+}
+
 /** 一個物品的原版數值。 */
 export interface Description {
   id: string;

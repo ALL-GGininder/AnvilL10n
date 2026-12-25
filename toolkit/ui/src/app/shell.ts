@@ -7,6 +7,7 @@ import { remindMoved } from "../tools/shared/agent";
 import { items } from "../tools/items";
 import { map } from "../tools/map";
 import { mods } from "../tools/mods";
+import { watchWindow } from "../tools/shared/away";
 import { guardWindow } from "../tools/shared/unsaved";
 
 const NOTICED = "shell-noticed";
@@ -15,6 +16,7 @@ export async function start(root: HTMLElement): Promise<void> {
   // 介面大小以設定檔為準；讀不到就用網頁自己記得的。
   await getSettings().then(({ scale }) => setScale(scale)).catch(() => {});
   guardWindow();
+  void watchWindow();
   const settings = settingsButton();
   root.replaceChildren(tabs([items, map, mods], settings));
   // 工具換了遊戲資料夾之後送出這個事件。

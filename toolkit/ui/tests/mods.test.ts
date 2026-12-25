@@ -360,6 +360,27 @@ test("一次選好幾個 jar，附上社群的資源包；名稱用過時換一�
   expect(text(box())).toContain("b.jar 讀不到");
 });
 
+test("分頁藏著時回到視窗：不呼叫元件，切回來才看模組有沒有變動", async () => {
+  await open();
+  await wait(1500);
+  bar.select("map");
+  await wait(20);
+  const asked = () => world.calls.filter(({ kind }) => kind === "mods").length;
+  const before = asked();
+  world.outdated = true;
+  for (let n = 0; n < 10; n++) {
+    dispatchEvent(new Event("focus"));
+    await wait(300);
+  }
+  expect(asked()).toBe(before);
+  const looked = called("mods_source").length;
+  bar.select("mods");
+  await wait(1100);
+  expect(text(panel("mods"))).toContain("模組有變動");
+  await wait(3000);
+  expect(called("mods_source").length).toBe(looked + 1);
+});
+
 test("模組有變動時提醒；重新讀取只送出改變的部分，結果逐項說明", async () => {
   await open();
   expect(text(panel("mods"))).not.toContain("模組有變動");

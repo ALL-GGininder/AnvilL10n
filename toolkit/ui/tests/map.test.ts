@@ -1,12 +1,15 @@
 // 地圖翻譯畫面的行為。整條流程在 tests-pixel/map.test.ts，這裡測那邊不容易做出來的情況。
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
-import type { ComponentStatus } from "../src/api";
+import type { AgentState, ComponentStatus } from "../src/api";
 import { tabs } from "../src/kit";
 import { setupFor } from "../src/tools/shared/agent";
+import { watchWindow } from "../src/tools/shared/away";
 import { guardWindow } from "../src/tools/shared/unsaved";
 import { map } from "../src/tools/map";
 import type { Progress, TextItem, Workspace } from "../src/tools/shared/translate/component";
+import shared from "./agent.json";
 
 beforeAll(() => { Element.prototype.scrollIntoView ??= () => {}; });
 guardWindow();
@@ -61,7 +64,8 @@ beforeEach(() => {
     if (WRITES.includes(name)) world.written.push([name, args.args.workspace]);
     if (!answer) throw new Error(`沒有預期的呼叫：${name}`);
     return answer(command === "component_call" ? args.args : args);
-  });
+  }, { shouldMockEvents: true });
+  mockWindows("main");
 });
 afterEach(() => {
   // 彈窗會記在模組裡，留著會影響下一個測試。
@@ -103,6 +107,55 @@ test("沒有改變時每秒只問進度，不重讀文字；切到別的頁籤�
   document.querySelector<HTMLElement>("#tab-map")!.click();
   await wait(1000);
   expect(text()).toContain("一號");
+});
+
+/** Claude 正在翻這張地圖，已經交回 `accepted` 筆。 */
+const translating = (accepted: number) => {
+  const running = shared.running as AgentState;
+  world.answers.agent_state = () => ({ ...running, active: { ...running.active!, kind: "map", workspace: "map-1", accepted } });
+};
+
+test("Claude 在翻時切到別的頁籤：不重讀清單，切回來只讀一次", async () => {
+  translating(0);
+  await open();
+  await wait(3000);
+  const other = document.querySelector<HTMLElement>("#tab-other")!;
+  other.click();
+  const [asked, read] = [called("progress").length, called("list_texts").length];
+  for (let n = 1; n <= 8; n++) {
+    world.revision++;
+    world.items[0] = item(1, { translation: `第 ${n} 版`, status: "translated", version: `n${n}` });
+    translating(n);
+    await wait(1500);
+  }
+  expect([called("progress").length, called("list_texts").length]).toEqual([asked, read]);
+  document.querySelector<HTMLElement>("#tab-map")!.click();
+  await wait(1100);
+  expect(text()).toContain("第 8 版");
+  expect(called("list_texts").length).toBe(read + 1);
+  // 看得到的時候，一交回就更新。
+  world.revision++;
+  world.items[0] = item(1, { translation: "看得到", status: "translated", version: "n9" });
+  translating(9);
+  await wait(2000);
+  expect(text()).toContain("看得到");
+});
+
+test("視窗縮小時不問元件，還原之後一秒內更新", async () => {
+  await watchWindow();
+  await open();
+  await wait(2000);
+  await emit("tauri://resize", { width: 0, height: 0 });
+  await wait(100);
+  const before = world.calls.length;
+  world.revision++;
+  world.items[0] = item(1, { translation: "縮小時翻的", status: "translated", version: "n1" });
+  await wait(10_000);
+  const during = world.calls.slice(before).map(({ command }) => command);
+  expect(during).toEqual([]);
+  await emit("tauri://resize", { width: 1280, height: 800 });
+  await wait(1100);
+  expect(text()).toContain("縮小時翻的");
 });
 
 test("一次讀 500 筆；讀到一半有人改了就重讀，不會新舊混在一起", async () => {

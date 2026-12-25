@@ -91,9 +91,12 @@ export const modsFlavor: Flavor = {
 
     /** 模組改變了，還沒重新讀取。進來時看一次，之後每次切回這個視窗再看。 */
     const reminder = kit.el("div");
+    /** 切回視窗時看不到這一頁，等切回來再看。 */
+    let later = false;
     const look = async () => {
       if (work.isLeft()) return removeEventListener("focus", look);
-      if (work.desk.runningJob()) return;
+      later = work.isAway();
+      if (later || work.desk.runningJob()) return;
       const changed = (await work.here("mods_source", {}).catch(() => null))?.outdated ?? false;
       if (changed === (reminder.childElementCount > 0)) return;
       reminder.replaceChildren(...(changed ? [kit.row(kit.message("info", "模組有變動，重新讀取之後才會更新清單。"), kit.spacer(), kit.button("重新讀取", () => reload(work)))] : []));
@@ -103,9 +106,10 @@ export const modsFlavor: Flavor = {
     return {
       nodes: [reminder, filtered],
       draw(now) {
-        if (now.revision === revision) return;
+        const isNew = now.revision !== revision;
+        if (isNew || later) void look();
+        if (!isNew) return;
         revision = now.revision;
-        void look();
         if (fresh.delete(work.project.name)) void choose(work);
       },
     };

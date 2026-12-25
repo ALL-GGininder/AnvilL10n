@@ -5,6 +5,7 @@ import {
   type AgentCheck, type AgentRefusal, type AgentState, type AgentTask, type Kind, agentCheck, agentState, changeSettings, startAgent, stopAgent,
 } from "../../../api";
 import * as kit from "../../../kit";
+import { isAway } from "../away";
 import { HERE } from "../privacy";
 import { terminalDialog } from "./terminal";
 
@@ -214,8 +215,8 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
   const poll = async (): Promise<void> => {
     clearTimeout(timer);
     if (gone) return;
-    // 沒有在翻，又切到別的分頁時不必問；切回來馬上就會再問。
-    if (!taken() && node.closest("[hidden]:not(.claude-row)") !== null) {
+    // 沒有在翻，又看不到這一頁時不必問；回來馬上就會再問。這一排自己也會藏起來，所以從外面一層看。
+    if (!taken() && isAway(node.parentElement)) {
       timer = setTimeout(() => void poll(), HIDDEN_MS);
       return;
     }
