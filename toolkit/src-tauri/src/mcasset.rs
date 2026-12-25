@@ -134,7 +134,12 @@ mod tests {
             install(dir.path(), id, "2025-07-17", "蘋果");
         }
         let assets = Assets::default();
-        for (written, id) in [("1.21.8%20%E6%95%B4%E5%90%88%E5%8C%85", "1.21.8 整合包"), ("a%23b", "a#b"), ("100%25", "100%"), ("a%2Bb", "a+b")] {
+        for (written, id) in [
+            ("1.21.8%20%E6%95%B4%E5%90%88%E5%8C%85", "1.21.8 整合包"),
+            ("a%23b", "a#b"),
+            ("100%25", "100%"),
+            ("a%2Bb", "a+b"),
+        ] {
             let path = decoded(&format!("/{written}/{TEXTURE}"));
             let (version, name) = path.trim_start_matches('/').split_once('/').unwrap();
             assert_eq!(assets.read_from(|| Game::open(dir.path()), version, name).unwrap(), id.as_bytes());

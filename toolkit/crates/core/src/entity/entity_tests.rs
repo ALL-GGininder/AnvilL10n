@@ -463,7 +463,7 @@ fn copied_game_data_is_cleaned_up() {
 fn data_written_on_purpose_is_kept() {
     // 沒有 UUID 的不是從遊戲複製的，內容都是自己寫的。
     let extra = [("Fire", "200s"), ("Air", "300s"), ("Motion", "[0.0d,1.0d,0.0d]"), ("AbsorptionAmount", "4f")];
-    let extra: std::collections::BTreeMap<String, String> = extra.map(|(key, value)| (key.to_owned(), value.to_owned())).into();
+    let extra = std::collections::BTreeMap::from(extra.map(|(key, value)| (key.to_owned(), value.to_owned())));
     let villager = Villager { extra: extra.clone(), ..shop() };
     let parsed = parse_villager(&villager_of(&villager, "26.4.1").command, "26.4.1").unwrap();
     assert_eq!((&parsed.value.extra, parsed.warnings.len()), (&extra, 0));

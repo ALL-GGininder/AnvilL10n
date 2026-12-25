@@ -494,7 +494,8 @@ mod tests {
     fn what_cannot_be_opened_later_is_not_saved() {
         let (_dir, library) = library();
         library.save(Kind::Item, item("劍", "stone"), false).unwrap();
-        let huge = Draft { value: json!({"id": "stone", "lore": [{"text": "長".repeat(LARGEST as usize / 3)}]}), ..item("劍", "stone") };
+        let value = json!({"id": "stone", "lore": [{"text": "長".repeat(LARGEST as usize / 3)}]});
+        let huge = Draft { value, ..item("劍", "stone") };
         let LibraryError::Failed { message } = library.save(Kind::Item, huge, true).unwrap_err() else { panic!() };
         assert!(message.contains("1 MB"), "{message}");
         assert_eq!(library.load(Kind::Item, "劍").unwrap().draft, item("劍", "stone"), "原來的還在");
