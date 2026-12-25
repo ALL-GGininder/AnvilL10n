@@ -17,6 +17,7 @@ use anvilkit_server::keeper::{Happened, PATIENCE_ENV, Running, What};
 use anvilkit_server::link::{Link, Presence, presence};
 use anvilkit_server::message::{Ask, State, Status, Tell, encode};
 use anvilkit_server::pipe::{self, Stream};
+use anvilkit_server::players::{self, Act, Done, Kind};
 use anvilkit_server::process::Identity;
 use anvilkit_server::tray;
 use anvilkit_server::trouble::Trouble;
@@ -26,7 +27,14 @@ const SOON: Duration = Duration::from_secs(10);
 const LANG: &str = r#"{"commands.stop.stopping":"要關門了","multiplayer.player.joined":"歡迎 %s 光臨",
     "multiplayer.player.joined.renamed":"歡迎 %s（以前叫 %s）光臨","multiplayer.player.left":"%s 回家了",
     "commands.save.disabled":"先不要存","commands.save.enabled":"可以存了","commands.save.success":"存好了",
-    "commands.save.failed":"存不了","commands.save.alreadyOn":"本來就可以存","commands.save.alreadyOff":"本來就不存"}"#;
+    "commands.save.failed":"存不了","commands.save.alreadyOn":"本來就可以存","commands.save.alreadyOff":"本來就不存",
+    "commands.whitelist.add.success":"讓 %s 進來","commands.whitelist.add.failed":"早就可以進來",
+    "commands.whitelist.remove.success":"不讓 %s 進來","commands.whitelist.remove.failed":"本來就進不來",
+    "commands.whitelist.enabled":"開始檢查","commands.op.success":"%s 當管理員","commands.op.failed":"早就是管理員",
+    "commands.deop.success":"%s 不當管理員","commands.deop.failed":"本來就不是","commands.ban.success":"趕走 %s",
+    "commands.ban.failed":"早就趕走了","commands.pardon.success":"原諒 %s","commands.pardon.failed":"沒有趕走過",
+    "commands.banip.success":"擋下 %s","commands.pardonip.success":"放行 %s","argument.player.unknown":"沒這個人",
+    "commands.list.players":"有 %s 人，最多 %s 人：%s"}"#;
 
 struct Server {
     folder: Folder,
@@ -479,7 +487,8 @@ fn chat_cannot_pretend_to_be_the_server() {
         window.command("fake join <Alex>").unwrap();
         window.command("end of chat").unwrap();
         window.line("收到：end of chat");
-        assert_eq!(window.status.len(), before, "{:?}", window.status);
+        let same = |status: &Status| status.state == State::Running && status.players == ["Alex"];
+        assert!(window.status[before..].iter().all(same), "{:?}", window.status);
         window.command("fake leave Alex").unwrap();
         window.players(&[]);
         window.command("stop").unwrap();
@@ -808,4 +817,157 @@ fn automatic_backups_follow_the_plan() {
     assert!(!backup::book(&server.folder).dirty);
     let events = server.events();
     assert_eq!(events[events.len() - 3..], [What::BackedUp, What::Started, What::Ready]);
+}
+
+fn act(window: &mut Window, act: Act) -> Result<(), String> {
+    window.ask(|id| Ask::Player { id, act })
+}
+
+fn name(name: &str) -> String {
+    name.into()
+}
+
+impl Server {
+    fn lists(&self) -> players::Lists {
+        players::read(&self.folder, &self.folder.config().unwrap())
+    }
+
+    fn history(&self) -> Vec<Done> {
+        journal::read(&players::history(&self.folder))
+    }
+
+    /// 等到紀錄裡有符合的一筆。
+    fn recorded(&self, wanted: impl Fn(&Done) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.history().iter().any(&wanted) {
+            assert!(Instant::now() < deadline, "{:?}", self.history());
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+}
+
+fn names(entries: &[players::Entry]) -> Vec<String> {
+    entries.iter().map(|entry| entry.name.clone()).collect()
+}
+
+/// P6-U4 第 1、4 條：執行中的每一種操作，都等伺服器回覆；在遊戲裡改的 3 秒內看得到，來源不同。
+#[test]
+fn players_are_managed_while_running() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    act(&mut window, Act::Allow { name: name("Alex") }).unwrap();
+    act(&mut window, Act::Op { name: name("Alex") }).unwrap();
+    act(&mut window, Act::Ban { name: name("Rude"), reason: name("太吵 了"), until: None }).unwrap();
+    act(&mut window, Act::BanIp { target: name("10.1.2.3"), reason: String::new() }).unwrap();
+    let lists = server.lists();
+    assert_eq!((names(&lists.allowed), names(&lists.ops), names(&lists.banned), names(&lists.banned_ips)), (vec![name("Alex")], vec![name("Alex")], vec![name("Rude")], vec![name("10.1.2.3")]));
+    // 沒有做到時說得出原因。
+    assert!(act(&mut window, Act::Allow { name: name("Alex") }).unwrap_err().contains("已經在白名單"));
+    assert!(act(&mut window, Act::Op { name: name("Nobody") }).unwrap_err().contains("沒有這位玩家"));
+    assert!(act(&mut window, Act::Op { name: name("a b") }).unwrap_err().contains("玩家名稱是"));
+    assert!(act(&mut window, Act::Level { name: name("Alex"), level: 2, bypass: false }).unwrap_err().contains("停止時"));
+    act(&mut window, Act::Disallow { name: name("Alex") }).unwrap();
+    act(&mut window, Act::Deop { name: name("Alex") }).unwrap();
+    act(&mut window, Act::Pardon { name: name("Rude") }).unwrap();
+    act(&mut window, Act::PardonIp { ip: name("10.1.2.3") }).unwrap();
+    act(&mut window, Act::Gate { on: true }).unwrap();
+    assert!(server.lists().ops.is_empty() && server.lists().banned_ips.is_empty());
+
+    // 在主控台（或遊戲裡）做的。
+    let before = window.status.last().map_or(0, |status| status.lists);
+    let begin = Instant::now();
+    window.command("op Steve").unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.lists > before));
+    assert!(begin.elapsed() < Duration::from_secs(3));
+    server.recorded(|done| done.act == Kind::Op && done.who == "Steve" && !done.here);
+    assert!(server.history().iter().filter(|done| done.who == "Alex").all(|done| done.here), "{:?}", server.history());
+    // 第 9 條：自己的檔案裡找不到 IP。
+    window.command("fake log Alex[/10.9.8.7:5000] logged in").unwrap();
+    window.link.send(&Ask::Command { id: 900, text: "fake crash".into() }).unwrap();
+    server.wait();
+    for file in ["history.jsonl", "events.jsonl", "last.txt"] {
+        let text = fs::read_to_string(server.folder.path().join(file)).unwrap();
+        assert!(!text.contains("10.1.2.3") && !text.contains("10.9.8.7"), "{file}：{text}");
+    }
+}
+
+/// 第 2 條：停止時記下來的，啟動後依序送出；沒有這位玩家時說明，其他的不受影響。
+#[test]
+fn waiting_changes_are_sent_after_the_start() {
+    let mut server = Server::new("");
+    let config = server.folder.config().unwrap();
+    for act in [
+        Act::Allow { name: name("Alex") },
+        Act::Allow { name: name("Nobody") },
+        Act::Op { name: name("Steve") },
+        Act::Ban { name: name("Rude"), reason: String::new(), until: None },
+    ] {
+        assert!(!players::offline(&server.folder, &config, &act).unwrap());
+    }
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    assert!(server.event(What::ActFailed).contains("沒有這位玩家"));
+    server.recorded(|done| done.who == "Steve");
+    let lists = server.lists();
+    assert_eq!((names(&lists.allowed), names(&lists.ops), names(&lists.banned)), (vec![name("Alex")], vec![name("Steve")], vec![name("Rude")]));
+    assert_eq!(server.history()[0].who, "Rude", "封鎖排在最前面");
+    assert!(players::pending(&server.folder).is_empty());
+}
+
+/// 第 2 條的後半：還沒有結果就當掉，下次啟動不會少做。
+#[test]
+fn a_crash_does_not_lose_waiting_changes() {
+    let mut server = Server::new("");
+    let config = server.folder.config().unwrap();
+    players::offline(&server.folder, &config, &Act::Op { name: name("Alex") }).unwrap();
+    fs::write(server.files().join("fake.txt"), "fail:x").unwrap();
+    server.start();
+    server.wait();
+    assert_eq!(players::pending(&server.folder).len(), 1);
+    fs::write(server.files().join("fake.txt"), "").unwrap();
+    server.start();
+    server.open().state(State::Running);
+    server.recorded(|done| done.who == "Alex" && done.problem.is_empty());
+    assert_eq!(names(&server.lists().ops), ["Alex"]);
+}
+
+/// 第 5 條：到期自動解除，視窗關著也一樣；停止後期限寫進遊戲的檔案，再啟動接得上。
+#[test]
+fn timed_bans_end_by_themselves() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let until = journal::now() + 2;
+    act(&mut window, Act::Ban { name: name("Soon"), reason: String::new(), until: Some(until) }).unwrap();
+    act(&mut window, Act::Ban { name: name("Later"), reason: String::new(), until: Some(until + 3_600) }).unwrap();
+    assert_eq!(server.lists().banned.iter().map(|entry| entry.until).collect::<Vec<_>>(), [Some(until), Some(until + 3_600)]);
+    window.link.close();
+    server.recorded(|done| done.act == Kind::Pardon && done.who.eq_ignore_ascii_case("soon"));
+    assert_eq!(names(&server.lists().banned), ["Later"]);
+
+    let mut window = server.open();
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    let text = fs::read_to_string(server.files().join("banned-players.json")).unwrap();
+    assert!(!text.contains("forever"), "{text}");
+    players::set_timers(&server.folder, &[("later".to_owned(), journal::now() - 1)].into()).unwrap();
+    server.start();
+    server.open().state(State::Running);
+    server.recorded(|done| done.act == Kind::Pardon && done.who.eq_ignore_ascii_case("later"));
+    assert!(server.lists().banned.is_empty());
+}
+
+/// 啟動後用 `list` 核對誰在線上。
+#[test]
+fn the_player_list_is_checked_after_the_start() {
+    let mut server = Server::new("online:Alex,Steve");
+    server.start();
+    let mut window = server.open();
+    window.players(&["Alex", "Steve"]);
+    window.command("fake leave Alex").unwrap();
+    window.players(&["Steve"]);
 }

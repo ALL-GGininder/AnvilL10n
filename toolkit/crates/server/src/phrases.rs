@@ -89,7 +89,8 @@ fn fill<'a>(parts: &[Part], text: &'a str, found: &mut Vec<Option<&'a str>>) -> 
             };
             let matched = ends.any(|end| {
                 // 參數不會是空的，否則「 joined the game」也會被當成有人加入。
-                if end == 0 {
+                // 只有句尾的可以：沒有人在線上時，`list` 的名單就是空的。
+                if end == 0 && !rest.is_empty() {
                     return false;
                 }
                 found[*index] = Some(&text[..end]);
@@ -142,6 +143,7 @@ mod tests {
         assert_eq!(read("Saved it", "Saved it!"), None);
         assert_eq!(read("%s came in", "Alex came in"), Some(vec!["Alex"]));
         assert_eq!(read("%s came in", " came in"), None);
+        assert_eq!(read("%s online: %s", "0 online: "), Some(vec!["0", ""]));
         assert_eq!(read("%s came in", "<Alex> Bob came in later"), None);
     }
 

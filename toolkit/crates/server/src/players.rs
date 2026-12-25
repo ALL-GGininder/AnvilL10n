@@ -1,0 +1,721 @@
+//! 白名單、OP 和封鎖（計畫 6.7）。
+//!
+//! 新增都由伺服器執行：正版和離線模式的 UUID 不同，讓它自己查。停止時先記在 `pending.json`，
+//! 啟動後送出。移除在停止時直接改檔案。程式的紀錄裡不寫 IP。
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::folder::{Config, Folder, read_json, write_file, write_json};
+use crate::journal::{self, now};
+use crate::properties::Properties;
+use crate::schedule::Local;
+
+pub const FILES: [&str; 4] = ["whitelist.json", "ops.json", "banned-players.json", "banned-ips.json"];
+const REASON: usize = 200;
+
+/// 要做的一件事。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "act", rename_all = "snake_case")]
+pub enum Act {
+    Allow { name: String },
+    Disallow { name: String },
+    Op { name: String },
+    Deop { name: String },
+    /// `until` 是 1970 年起的秒數；`None` 是一直封鎖。
+    Ban { name: String, #[serde(default)] reason: String, #[serde(default)] until: Option<u64> },
+    Pardon { name: String },
+    /// `target` 是線上玩家的名稱，或 IPv4。
+    BanIp { target: String, #[serde(default)] reason: String },
+    PardonIp { ip: String },
+    Kick { name: String, #[serde(default)] reason: String },
+    /// 打開或關閉白名單。
+    Gate { on: bool },
+    /// 指令做不到，只能在啟動之前改檔案。
+    Level { name: String, level: u8, bypass: bool },
+}
+
+/// 遊戲的名稱是 3～16 個英數字與底線。其他的可能變成選擇器或別的指令。
+pub fn is_name(name: &str) -> bool {
+    (3..=16).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn is_ipv4(text: &str) -> bool {
+    text.parse::<std::net::Ipv4Addr>().is_ok()
+}
+
+impl Act {
+    /// 不能做的原因。
+    pub fn check(&self) -> Result<(), String> {
+        let (name, reason) = match self {
+            Self::Allow { name } | Self::Disallow { name } | Self::Op { name } | Self::Deop { name } | Self::Pardon { name } => (Some(name), ""),
+            Self::Ban { name, reason, .. } | Self::Kick { name, reason } => (Some(name), reason.as_str()),
+            Self::Level { name, level, .. } => {
+                if !(1..=4).contains(level) {
+                    return Err("OP 的等級是 1 到 4。".into());
+                }
+                (Some(name), "")
+            }
+            Self::BanIp { target, reason } => {
+                if target.contains(':') {
+                    return Err("遊戲的指令不支援 IPv6 位址。".into());
+                }
+                if !is_ipv4(target) && !is_name(target) {
+                    return Err("請填 IPv4 位址，或線上玩家的名稱。".into());
+                }
+                (None, reason.as_str())
+            }
+            Self::Gate { .. } => (None, ""),
+            Self::PardonIp { ip } => {
+                if !is_ipv4(ip) {
+                    return Err("請填 IPv4 位址。".into());
+                }
+                (None, "")
+            }
+        };
+        if name.is_some_and(|name| !is_name(name)) {
+            return Err("玩家名稱是 3 到 16 個英文字母、數字或底線。".into());
+        }
+        if reason.chars().count() > REASON || reason.chars().any(char::is_control) {
+            return Err(format!("原因最多 {REASON} 個字，不能有換行。"));
+        }
+        Ok(())
+    }
+
+    /// 送給伺服器的指令，以及成功和失敗的句子。`Level` 沒有指令。
+    pub fn command(&self) -> Option<(String, &'static [&'static str], &'static [&'static str])> {
+        let with = |start: String, reason: &str| {
+            let reason = reason.trim();
+            if reason.is_empty() { start } else { format!("{start} {reason}") }
+        };
+        Some(match self {
+            Self::Allow { name } => (format!("whitelist add {name}"), &["commands.whitelist.add.success"], &["commands.whitelist.add.failed"]),
+            Self::Disallow { name } => (format!("whitelist remove {name}"), &["commands.whitelist.remove.success"], &["commands.whitelist.remove.failed"]),
+            Self::Op { name } => (format!("op {name}"), &["commands.op.success"], &["commands.op.failed"]),
+            Self::Deop { name } => (format!("deop {name}"), &["commands.deop.success"], &["commands.deop.failed"]),
+            Self::Ban { name, reason, .. } => (with(format!("ban {name}"), reason), &["commands.ban.success"], &["commands.ban.failed"]),
+            Self::Pardon { name } => (format!("pardon {name}"), &["commands.pardon.success"], &["commands.pardon.failed"]),
+            Self::BanIp { target, reason } => {
+                (with(format!("ban-ip {target}"), reason), &["commands.banip.success"], &["commands.banip.failed", "commands.banip.invalid"])
+            }
+            Self::PardonIp { ip } => (format!("pardon-ip {ip}"), &["commands.pardonip.success"], &["commands.pardonip.failed", "commands.pardonip.invalid"]),
+            Self::Kick { name, reason } => (with(format!("kick {name}"), reason), &["commands.kick.success"], &["commands.kick.owner.failed"]),
+            Self::Gate { on: true } => ("whitelist on".into(), &["commands.whitelist.enabled", "commands.whitelist.alreadyOn"], &[]),
+            Self::Gate { on: false } => ("whitelist off".into(), &["commands.whitelist.disabled", "commands.whitelist.alreadyOff"], &[]),
+            Self::Level { .. } => return None,
+        })
+    }
+
+    /// 和誰有關；封鎖 IP 的不寫位址。
+    pub fn who(&self) -> &str {
+        match self {
+            Self::Allow { name } | Self::Disallow { name } | Self::Op { name } | Self::Deop { name } | Self::Pardon { name }
+            | Self::Ban { name, .. } | Self::Kick { name, .. } | Self::Level { name, .. } => name,
+            Self::BanIp { target, .. } if is_name(target) => target,
+            Self::BanIp { .. } | Self::PardonIp { .. } | Self::Gate { .. } => "",
+        }
+    }
+
+    pub fn kind(&self) -> Kind {
+        match self {
+            Self::Allow { .. } => Kind::Allow,
+            Self::Disallow { .. } => Kind::Disallow,
+            Self::Op { .. } => Kind::Op,
+            Self::Deop { .. } => Kind::Deop,
+            Self::Ban { .. } => Kind::Ban,
+            Self::Pardon { .. } => Kind::Pardon,
+            Self::BanIp { .. } => Kind::BanIp,
+            Self::PardonIp { .. } => Kind::PardonIp,
+            Self::Kick { .. } => Kind::Kick,
+            Self::Level { .. } => Kind::Level,
+            Self::Gate { on: true } => Kind::GateOn,
+            Self::Gate { on: false } => Kind::GateOff,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Allow,
+    Disallow,
+    Op,
+    Deop,
+    Ban,
+    Pardon,
+    BanIp,
+    PardonIp,
+    Kick,
+    Level,
+    GateOn,
+    GateOff,
+    #[serde(other)]
+    Unknown,
+}
+
+/// 沒有做到的句子換成中文。
+pub fn explain(key: &str) -> &'static str {
+    match key {
+        "argument.player.unknown" => "沒有這位玩家。請確認名稱有沒有打錯。",
+        "argument.entity.notfound.player" | "argument.entity.notfound.entity" => "這位玩家現在不在線上。",
+        "commands.whitelist.add.failed" => "已經在白名單裡了。",
+        "commands.whitelist.remove.failed" => "本來就不在白名單裡。",
+        "commands.op.failed" => "已經是 OP 了。",
+        "commands.deop.failed" => "本來就不是 OP。",
+        "commands.ban.failed" | "commands.banip.failed" => "已經封鎖了。",
+        "commands.pardon.failed" | "commands.pardonip.failed" => "本來就沒有封鎖。",
+        "commands.banip.invalid" | "commands.pardonip.invalid" => "位址不對，或這位玩家不在線上。",
+        _ => "伺服器說沒有做到，原因請看主控台。",
+    }
+}
+
+/// `history.jsonl` 的一筆。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Done {
+    pub time: u64,
+    pub act: Kind,
+    #[serde(default)]
+    pub who: String,
+    /// 在 AnvilKit 做的；`false` 是在遊戲裡或主控台。
+    pub here: bool,
+    /// 沒有做到的原因；空的是做到了。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub problem: String,
+}
+
+pub fn history(folder: &Folder) -> PathBuf {
+    folder.path().join("history.jsonl")
+}
+
+pub fn record(folder: &Folder, act: Kind, who: &str, here: bool, problem: &str) {
+    let done = Done { time: now(), act, who: who.into(), here, problem: problem.into() };
+    let _ = journal::append(&history(folder), &done);
+}
+
+/// 等下次啟動才做的事。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pending {
+    #[serde(default)]
+    pub acts: Vec<Act>,
+}
+
+fn pending_file(folder: &Folder) -> PathBuf {
+    folder.path().join("pending.json")
+}
+
+pub fn pending(folder: &Folder) -> Vec<Act> {
+    read_json::<Pending>(&pending_file(folder)).ok().flatten().unwrap_or_default().acts
+}
+
+pub fn set_pending(folder: &Folder, acts: Vec<Act>) -> io::Result<()> {
+    write_json(&pending_file(folder), &Pending { acts })
+}
+
+/// 限時封鎖的期限：名稱（小寫）→ 1970 年起的秒數。
+pub fn timers(folder: &Folder) -> BTreeMap<String, u64> {
+    read_json(&folder.path().join("bans.json")).ok().flatten().unwrap_or_default()
+}
+
+pub fn set_timers(folder: &Folder, timers: &BTreeMap<String, u64>) -> io::Result<()> {
+    write_json(&folder.path().join("bans.json"), timers)
+}
+
+/// 清單檔裡壞掉的一筆。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Broken {
+    pub file: String,
+    /// 第幾筆，從 0 開始；`None` 是整個檔案都讀不懂。
+    pub index: Option<usize>,
+    /// 看得出是誰時才有。
+    pub who: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Entry {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bypass: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// 封鎖到什麼時候（1970 年起的秒數）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Lists {
+    pub allowed: Vec<Entry>,
+    pub ops: Vec<Entry>,
+    pub banned: Vec<Entry>,
+    pub banned_ips: Vec<Entry>,
+    pub broken: Vec<Broken>,
+}
+
+/// 沒有這個檔案、還沒有內容是空的清單。整個讀不懂時是原因。
+fn rows(path: &Path) -> Result<Vec<Value>, String> {
+    let text = match fs::read(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(e.to_string()),
+    };
+    if text.is_empty() {
+        return Err("檔案是空的".into());
+    }
+    match serde_json::from_slice(&text) {
+        Ok(Value::Array(rows)) => Ok(rows),
+        Ok(_) => Err("內容不是清單".into()),
+        Err(e) => Err(format!("格式壞了（第 {} 行）", e.line())),
+    }
+}
+
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36 && text.char_indices().all(|(at, c)| if [8, 13, 18, 23].contains(&at) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+pub fn read(folder: &Folder, config: &Config) -> Lists {
+    let files = folder.files(config);
+    let mut lists = Lists::default();
+    let timers = timers(folder);
+    for file in FILES {
+        let rows = match rows(&files.join(file)) {
+            Ok(rows) => rows,
+            Err(reason) => {
+                lists.broken.push(Broken { file: file.into(), index: None, who: String::new(), reason });
+                continue;
+            }
+        };
+        let ips = file == "banned-ips.json";
+        let mut seen = HashSet::new();
+        for (index, row) in rows.iter().enumerate() {
+            let text = |key: &str| row.get(key).and_then(Value::as_str);
+            let name = text(if ips { "ip" } else { "name" });
+            let id = if ips { name } else { text("uuid") };
+            let problem = if !row.is_object() {
+                Some("不是一筆資料")
+            } else if id.is_none_or(|id| !ips && !is_uuid(id)) {
+                Some(if ips { "沒有位址" } else { "沒有 UUID，或格式不對" })
+            } else if name.is_none_or(str::is_empty) {
+                Some("沒有名稱")
+            } else if !seen.insert(id.unwrap_or_default().to_lowercase()) {
+                Some("重複了")
+            } else {
+                None
+            };
+            let name = name.unwrap_or_default().to_owned();
+            if let Some(reason) = problem {
+                lists.broken.push(Broken { file: file.into(), index: Some(index), who: name, reason: reason.into() });
+                continue;
+            }
+            let until = timers.get(&name.to_lowercase()).copied().filter(|_| file == "banned-players.json");
+            let until = until.or_else(|| text("expires").and_then(seconds));
+            let entry = Entry {
+                level: row.get("level").and_then(Value::as_u64),
+                bypass: row.get("bypassesPlayerLimit").and_then(Value::as_bool),
+                reason: text("reason").map(str::to_owned),
+                until,
+                name,
+            };
+            match file {
+                "whitelist.json" => lists.allowed.push(entry),
+                "ops.json" => lists.ops.push(entry),
+                "banned-players.json" => lists.banned.push(entry),
+                _ => lists.banned_ips.push(entry),
+            }
+        }
+    }
+    lists
+}
+
+/// 改寫清單檔。看不懂時不動，免得把整份清單弄丟。其他項目和不認得的欄位都原樣保留。
+fn edit(path: &Path, action: impl FnOnce(&mut Vec<Value>)) -> io::Result<()> {
+    let mut rows = rows(path).map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
+    let before = rows.clone();
+    action(&mut rows);
+    if rows == before { Ok(()) } else { write_json(path, &rows) }
+}
+
+fn is(row: &Value, key: &str, name: &str) -> bool {
+    row.get(key).and_then(Value::as_str).is_some_and(|text| text.eq_ignore_ascii_case(name))
+}
+
+/// 伺服器停止時做。移除直接改檔案，其他的記下來等啟動。傳回 `true` 是已經做好。
+pub fn offline(folder: &Folder, config: &Config, act: &Act) -> io::Result<bool> {
+    act.check().map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
+    let files = folder.files(config);
+    let mut waiting = pending(folder);
+    // 前後相反的不必都送：後面的算數。
+    waiting.retain(|other| !undoes(act, other));
+    let removed = |file: &str, key: &str, name: &str| edit(&files.join(file), |rows| rows.retain(|row| !is(row, key, name)));
+    let done = match act {
+        Act::Disallow { name } => removed("whitelist.json", "name", name).map(|()| true),
+        Act::Deop { name } => removed("ops.json", "name", name).map(|()| true),
+        Act::Pardon { name } => {
+            let mut timers = timers(folder);
+            if timers.remove(&name.to_lowercase()).is_some() {
+                set_timers(folder, &timers)?;
+            }
+            removed("banned-players.json", "name", name).map(|()| true)
+        }
+        Act::PardonIp { ip } => removed("banned-ips.json", "ip", ip).map(|()| true),
+        Act::Level { .. } => apply_level(&files, act).map(|()| true),
+        Act::Gate { on } => {
+            let path = files.join("server.properties");
+            let mut properties = Properties::parse(&fs::read(&path)?);
+            properties.set("white-list", if *on { "true" } else { "false" });
+            write_file(&path, &properties.to_bytes()).map(|()| true)
+        }
+        Act::Kick { .. } => return Err(io::Error::new(io::ErrorKind::InvalidInput, "伺服器沒有在執行。")),
+        Act::Allow { .. } | Act::Op { .. } | Act::Ban { .. } | Act::BanIp { .. } => {
+            if !waiting.contains(act) {
+                waiting.push(act.clone());
+            }
+            Ok(false)
+        }
+    }?;
+    set_pending(folder, waiting)?;
+    if done {
+        record(folder, act.kind(), act.who(), true, "");
+    }
+    Ok(done)
+}
+
+/// `new` 做了之後，還沒送出的 `old` 就沒有意義了。
+fn undoes(new: &Act, old: &Act) -> bool {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    match (new, old) {
+        (Act::Disallow { name: a }, Act::Allow { name: b })
+        | (Act::Deop { name: a }, Act::Op { name: b } | Act::Level { name: b, .. })
+        | (Act::Pardon { name: a } | Act::Ban { name: a, .. }, Act::Ban { name: b, .. }) => same(a, b),
+        (Act::PardonIp { ip: a }, Act::BanIp { target: b, .. }) => same(a, b),
+        _ => false,
+    }
+}
+
+/// 改 OP 的等級。只能在伺服器停止時做；它執行時不會重讀這個檔案。
+pub fn apply_level(files: &Path, act: &Act) -> io::Result<()> {
+    let Act::Level { name, level, bypass } = act else { return Ok(()) };
+    let mut found = false;
+    edit(&files.join("ops.json"), |rows| {
+        for row in rows.iter_mut().filter(|row| is(row, "name", name)) {
+            if let Value::Object(row) = row {
+                row.insert("level".into(), Value::from(*level));
+                row.insert("bypassesPlayerLimit".into(), Value::from(*bypass));
+                found = true;
+            }
+        }
+    })?;
+    if found { Ok(()) } else { Err(io::Error::new(io::ErrorKind::NotFound, "這位玩家不是 OP")) }
+}
+
+/// 啟動之前：等著改的 OP 等級寫進檔案，其餘的傳回去由保管程序送，封鎖排在最前面。
+pub fn before_start(folder: &Folder, config: &Config) -> Vec<Act> {
+    let (levels, mut others): (Vec<Act>, Vec<Act>) =
+        pending(folder).into_iter().partition(|act| matches!(act, Act::Level { .. }));
+    let files = folder.files(config);
+    for act in &levels {
+        // 剛新增、還沒送出的 OP 要等它真的是 OP 之後，下次啟動再改。
+        let result = apply_level(&files, act);
+        let reason = result.as_ref().err().map(ToString::to_string).unwrap_or_default();
+        if result.is_err() && others.iter().any(|other| matches!(other, Act::Op { name } if name.eq_ignore_ascii_case(act.who()))) {
+            others.push(act.clone());
+        } else {
+            record(folder, Kind::Level, act.who(), true, &reason);
+        }
+    }
+    others.sort_by_key(|act| match act {
+        Act::Ban { .. } | Act::BanIp { .. } => 0,
+        Act::Level { .. } => 2,
+        _ => 1,
+    });
+    let _ = set_pending(folder, others.clone());
+    others.retain(|act| !matches!(act, Act::Level { .. }));
+    others
+}
+
+/// 遊戲寫的時間，例如 `2026-12-25 20:00:00 +0800`；`forever` 是 `None`。
+fn seconds(text: &str) -> Option<u64> {
+    let (date, rest) = text.split_once(' ')?;
+    let (time, zone) = rest.split_once(' ')?;
+    let numbers = |text: &str, by: char| text.split(by).map(|part| part.parse::<u32>().ok()).collect::<Option<Vec<_>>>();
+    let ([year, month, day], [hour, minute, second]) = (numbers(date, '-')?[..].try_into().ok()?, numbers(time, ':')?[..].try_into().ok()?);
+    let (sign, zone) = match zone.as_bytes().first()? {
+        b'+' => (1, &zone[1..]),
+        b'-' => (-1, &zone[1..]),
+        _ => return None,
+    };
+    let zone: i64 = zone.parse().ok()?;
+    let offset = sign * (zone / 100 * 3_600 + zone % 100 * 60);
+    let local = Local { year: i64::from(year), month, day, hour, minute };
+    u64::try_from(local.days() * 86_400 + i64::from(hour * 3_600 + minute * 60 + second) - offset).ok()
+}
+
+/// 寫成遊戲看得懂的時間，用世界標準時間。
+fn stamp(seconds: u64) -> String {
+    let (day, rest) = ((seconds / 86_400) as i64, seconds % 86_400);
+    let (year, month, date) = Local::date(day);
+    format!("{year:04}-{month:02}-{date:02} {:02}:{:02}:{:02} +0000", rest / 3_600, rest / 60 % 60, rest % 60)
+}
+
+/// 伺服器停止之後，把期限寫進封鎖檔：不用 AnvilKit 啟動時，到期也會解除。已經過期的直接拿掉。
+pub fn write_expiry(folder: &Folder, config: &Config) -> io::Result<()> {
+    let (mut timers, now) = (timers(folder), now());
+    if timers.is_empty() {
+        return Ok(());
+    }
+    edit(&folder.files(config).join("banned-players.json"), |rows| {
+        rows.retain_mut(|row| {
+            let until = row.get("name").and_then(Value::as_str).and_then(|name| timers.get(&name.to_lowercase()).copied());
+            match (until, row) {
+                (Some(until), _) if until <= now => false,
+                (Some(until), Value::Object(row)) => {
+                    row.insert("expires".into(), Value::from(stamp(until)));
+                    true
+                }
+                _ => true,
+            }
+        });
+    })?;
+    timers.retain(|_, until| *until > now);
+    set_timers(folder, &timers)
+}
+
+/// 修復清單檔：先複製一份原檔，再拿掉指定的幾筆。`None` 是整個檔案都讀不懂，改成空的清單。
+/// 只在使用者按了之後才做：空掉的封鎖清單會讓不該進來的人進來。
+pub fn repair(folder: &Folder, config: &Config, file: &str, remove: Option<&[usize]>) -> io::Result<PathBuf> {
+    if !FILES.contains(&file) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let path = folder.files(config).join(file);
+    let copy = (1..1_000)
+        .map(|number| path.with_file_name(format!("{file}.原檔-{number}")))
+        .find(|copy| !copy.exists())
+        .ok_or(io::ErrorKind::AlreadyExists)?;
+    fs::copy(&path, &copy)?;
+    match remove {
+        None => write_file(&path, b"[]\n")?,
+        Some(remove) => edit(&path, |rows| {
+            let mut index = 0;
+            rows.retain(|_| {
+                index += 1;
+                !remove.contains(&(index - 1))
+            });
+        })?,
+    }
+    Ok(copy)
+}
+
+/// 從前後兩份清單看出改了什麼：在遊戲裡或主控台做的。
+pub fn changes(before: &Lists, after: &Lists) -> Vec<(Kind, String)> {
+    let mut found = Vec::new();
+    for (old, new, added, removed) in [
+        (&before.allowed, &after.allowed, Kind::Allow, Kind::Disallow),
+        (&before.ops, &after.ops, Kind::Op, Kind::Deop),
+        (&before.banned, &after.banned, Kind::Ban, Kind::Pardon),
+        (&before.banned_ips, &after.banned_ips, Kind::BanIp, Kind::PardonIp),
+    ] {
+        let has = |list: &[Entry], name: &str| list.iter().any(|entry| entry.name == name);
+        // 紀錄裡不寫 IP。
+        let who = |entry: &Entry| if added == Kind::BanIp { String::new() } else { entry.name.clone() };
+        found.extend(new.iter().filter(|entry| !has(old, &entry.name)).map(|entry| (added, who(entry))));
+        found.extend(old.iter().filter(|entry| !has(new, &entry.name)).map(|entry| (removed, who(entry))));
+    }
+    found
+}
+
+/// 把文字裡的位址換成「…」，例如 `Alex[/192.168.0.3:50000] logged in`。寫進檔案之前用。
+pub fn hide_addresses(text: &str) -> String {
+    let is_part = |c: char| c.is_ascii_hexdigit() || matches!(c, '.' | ':');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(is_part) {
+        let (before, from) = rest.split_at(start);
+        out += before;
+        let end = from.find(|c| !is_part(c)).unwrap_or(from.len());
+        let (word, after) = from.split_at(end);
+        let bare = word.trim_matches(|c| matches!(c, ':' | '.'));
+        let four = bare.split(':').next().is_some_and(is_ipv4);
+        let six = bare.matches(':').count() >= 2 && bare.parse::<std::net::Ipv6Addr>().is_ok() || (word.contains("::") && word.parse::<std::net::Ipv6Addr>().is_ok());
+        out += if four || six { "…" } else { word };
+        rest = after;
+    }
+    out + rest
+}
+
+/// 畫面要顯示的其他欄位。
+#[derive(Debug, Clone, Serialize)]
+pub struct Overview {
+    #[serde(flatten)]
+    pub lists: Lists,
+    pub pending: Vec<Act>,
+    /// 白名單有沒有打開。
+    pub whitelist: bool,
+}
+
+/// 這幾個檔案最後改過的時間；不同就重讀。
+pub fn touched(folder: &Folder, config: &Config) -> [Option<std::time::SystemTime>; 4] {
+    let files = folder.files(config);
+    FILES.map(|file| fs::metadata(files.join(file)).and_then(|file| file.modified()).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use anvilkit_component::Home;
+
+    use super::*;
+    use crate::folder::Servers;
+
+    const ID: &str = "00000000-0000-0000-0000-00000000000";
+
+    fn setup() -> (tempfile::TempDir, Folder, Config) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Servers::new(&Home::at(dir.path())).folder("a").unwrap();
+        let config = Config::new("甲", "1.21.11");
+        folder.save(&config).unwrap();
+        fs::create_dir_all(folder.files(&config)).unwrap();
+        (dir, folder, config)
+    }
+
+    fn put(folder: &Folder, config: &Config, file: &str, text: &str) {
+        fs::write(folder.files(config).join(file), text).unwrap();
+    }
+
+    fn names(entries: &[Entry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.name.as_str()).collect()
+    }
+
+    /// P6-U4 第 3 條：奇怪的名稱不會變成別的指令。
+    #[test]
+    fn only_real_names_become_commands() {
+        let mut bad: Vec<String> = ["", "ab", "a b", "@a", "@p", "-abc", "abc\nstop", "abc\r", "中文名字", "a,b,c", "a.b.c", "a:b:c", "\"abc\"", "abcdefghijklmnopq"].map(String::from).into();
+        let mut seed = 3u32;
+        for _ in 0..5_000 {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let c = char::from_u32((seed >> 8) % 0x3000).unwrap_or(' ');
+            if !(c.is_ascii_alphanumeric() || c == '_') {
+                bad.push(format!("abc{c}d"));
+            }
+        }
+        for name in bad {
+            for act in [Act::Allow { name: name.clone() }, Act::Op { name: name.clone() }, Act::Ban { name: name.clone(), reason: String::new(), until: None }, Act::Kick { name: name.clone(), reason: String::new() }] {
+                assert!(act.check().is_err(), "{name:?}");
+            }
+        }
+        let ban = |reason: &str| Act::Ban { name: "Alex_1".into(), reason: reason.into(), until: None };
+        assert_eq!(ban("  太吵 ").command().unwrap().0, "ban Alex_1 太吵");
+        assert!(ban("a\nstop").check().is_err() && ban(&"長".repeat(201)).check().is_err());
+        let ip = |target: &str| Act::BanIp { target: target.into(), reason: String::new() }.check();
+        assert!(ip("1.2.3.4").is_ok() && ip("Alex").is_ok());
+        assert!(ip("::1").unwrap_err().contains("IPv6"));
+        assert!(ip("1.2.3").is_err() && ip("1.2.3.4 stop").is_err());
+    }
+
+    /// 第 6 條：其他項目和不認得的欄位都不變。
+    #[test]
+    fn changing_a_level_touches_one_entry() {
+        let (_dir, folder, config) = setup();
+        put(&folder, &config, "ops.json", &format!(r#"[{{"uuid":"{ID}1","name":"Alex","level":4,"bypassesPlayerLimit":false,"mood":"好"}},{{"uuid":"{ID}2","name":"Steve","level":4,"extra":[1]}}]"#));
+        assert!(offline(&folder, &config, &Act::Level { name: "alex".into(), level: 2, bypass: true }).unwrap());
+        let rows: Value = serde_json::from_slice(&fs::read(folder.files(&config).join("ops.json")).unwrap()).unwrap();
+        assert_eq!(rows, serde_json::json!([
+            {"uuid": format!("{ID}1"), "name": "Alex", "level": 2, "bypassesPlayerLimit": true, "mood": "好"},
+            {"uuid": format!("{ID}2"), "name": "Steve", "level": 4, "extra": [1]},
+        ]));
+        assert!(offline(&folder, &config, &Act::Level { name: "Nobody".into(), level: 2, bypass: false }).is_err());
+        assert!(offline(&folder, &config, &Act::Level { name: "Alex".into(), level: 5, bypass: false }).is_err());
+    }
+
+    /// 第 7 條。
+    #[test]
+    fn broken_files_are_described_and_only_fixed_on_request() {
+        let (_dir, folder, config) = setup();
+        let row = |id: &str, name: &str| format!(r#"{{"uuid":"{ID}{id}","name":"{name}"}}"#);
+        let text = format!(r#"[{},{},{{"name":"NoId"}},{},5,{{"uuid":"x","name":"Bad"}}]"#, row("1", "Alex"), row("2", "Steve"), row("1", "Alex"));
+        put(&folder, &config, "whitelist.json", &text);
+        put(&folder, &config, "ops.json", "");
+        put(&folder, &config, "banned-players.json", "[{");
+        put(&folder, &config, "banned-ips.json", "{}");
+        let lists = read(&folder, &config);
+        assert_eq!(names(&lists.allowed), ["Alex", "Steve"]);
+        let found: Vec<(&str, Option<usize>)> = lists.broken.iter().map(|broken| (broken.file.as_str(), broken.index)).collect();
+        assert_eq!(found, [("whitelist.json", Some(2)), ("whitelist.json", Some(3)), ("whitelist.json", Some(4)), ("whitelist.json", Some(5)), ("ops.json", None), ("banned-players.json", None), ("banned-ips.json", None)]);
+        assert_eq!(fs::read_to_string(folder.files(&config).join("whitelist.json")).unwrap(), text, "看的時候不改");
+        assert!(offline(&folder, &config, &Act::Pardon { name: "Alex".into() }).is_err(), "讀不懂時不能改寫");
+        assert_eq!(fs::read_to_string(folder.files(&config).join("banned-players.json")).unwrap(), "[{");
+
+        let copy = repair(&folder, &config, "whitelist.json", Some(&[2, 3, 4, 5])).unwrap();
+        assert_eq!(fs::read_to_string(copy).unwrap(), text);
+        let copy = repair(&folder, &config, "banned-players.json", None).unwrap();
+        assert_eq!(fs::read_to_string(copy).unwrap(), "[{");
+        repair(&folder, &config, "ops.json", None).unwrap();
+        repair(&folder, &config, "banned-ips.json", None).unwrap();
+        let lists = read(&folder, &config);
+        assert!(lists.broken.is_empty());
+        assert_eq!(names(&lists.allowed), ["Alex", "Steve"]);
+        assert!(repair(&folder, &config, "../server.json", None).is_err());
+    }
+
+    /// 停止時：移除直接改檔案；新增等啟動，封鎖排在最前面；相反的互相抵銷。
+    #[test]
+    fn changes_wait_for_the_next_start() {
+        let (_dir, folder, config) = setup();
+        put(&folder, &config, "whitelist.json", &format!(r#"[{{"uuid":"{ID}1","name":"Alex"}},{{"uuid":"{ID}2","name":"Steve"}}]"#));
+        assert!(offline(&folder, &config, &Act::Disallow { name: "ALEX".into() }).unwrap());
+        assert_eq!(names(&read(&folder, &config).allowed), ["Steve"]);
+        let name = |name: &str| name.to_owned();
+        for act in [Act::Allow { name: name("New") }, Act::Op { name: name("New") }, Act::Allow { name: name("Gone") }, Act::Disallow { name: name("Gone") }, Act::Allow { name: name("New") }] {
+            offline(&folder, &config, &act).unwrap();
+        }
+        offline(&folder, &config, &Act::Ban { name: name("Rude"), reason: name("吵"), until: Some(5) }).unwrap();
+        assert!(offline(&folder, &config, &Act::Kick { name: name("New"), reason: String::new() }).is_err());
+        let first = before_start(&folder, &config);
+        assert_eq!(first, [Act::Ban { name: name("Rude"), reason: name("吵"), until: Some(5) }, Act::Allow { name: name("New") }, Act::Op { name: name("New") }]);
+        assert_eq!(pending(&folder), first, "送出成功之前都留著");
+    }
+
+    /// 第 5 條的一部分：停止之後，期限寫進遊戲看得懂的欄位。
+    #[test]
+    fn time_limits_are_written_for_the_game() {
+        let (_dir, folder, config) = setup();
+        put(&folder, &config, "banned-players.json", &format!(r#"[{{"uuid":"{ID}1","name":"Alex","expires":"forever","reason":"x"}},{{"uuid":"{ID}2","name":"Steve","expires":"forever"}},{{"uuid":"{ID}3","name":"Zed","expires":"forever"}}]"#));
+        let later = now() + 3_600;
+        set_timers(&folder, &[("alex".to_owned(), later), ("steve".to_owned(), now() - 5)].into()).unwrap();
+        write_expiry(&folder, &config).unwrap();
+        let lists = read(&folder, &config);
+        assert_eq!(names(&lists.banned), ["Alex", "Zed"]);
+        assert_eq!((lists.banned[0].until, lists.banned[1].until), (Some(later), None));
+        assert_eq!(timers(&folder).len(), 1);
+        assert_eq!(seconds(&stamp(later)), Some(later));
+        assert_eq!(seconds("2026-12-25 20:00:00 +0800"), seconds("2026-12-25 12:00:00 +0000"));
+        assert_eq!((seconds("forever"), seconds(""), seconds("a b c")), (None, None, None));
+    }
+
+    /// 第 9 條。
+    #[test]
+    fn addresses_are_hidden() {
+        for (text, expected) in [
+            ("Alex[/192.168.0.3:50000] logged in at (1.5, 64.0, -3.25)", "Alex[/…] logged in at (1.5, 64.0, -3.25)"),
+            ("Banned IP 10.0.0.1: 吵", "Banned IP … 吵"),
+            ("Alex[/[0:0:0:0:0:0:0:1]:50000] x", "Alex[/[…]:50000] x"),
+            ("[12:34:56] 1.21.11 ::1 abc dead:beef", "[12:34:56] 1.21.11 … abc dead:beef"),
+            ("沒有位址", "沒有位址"),
+        ] {
+            assert_eq!(hide_addresses(text), expected);
+        }
+    }
+
+    #[test]
+    fn differences_do_not_name_addresses() {
+        let list = |names: &[&str]| names.iter().map(|name| Entry { name: (*name).into(), ..Entry::default() }).collect::<Vec<_>>();
+        let before = Lists { ops: list(&["Alex"]), ..Lists::default() };
+        let after = Lists { ops: list(&["Steve"]), banned_ips: list(&["1.2.3.4"]), ..Lists::default() };
+        assert_eq!(changes(&before, &after), [(Kind::Op, "Steve".into()), (Kind::Deop, "Alex".into()), (Kind::BanIp, String::new())]);
+    }
+}

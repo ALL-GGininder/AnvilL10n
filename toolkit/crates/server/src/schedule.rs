@@ -43,6 +43,16 @@ fn month_days(year: i64, month: u32) -> u32 {
 }
 
 impl Local {
+    /// 1970-01-01 起的第幾天。
+    pub fn days(&self) -> i64 {
+        days(self.year, self.month, self.day)
+    }
+
+    /// 第幾天換回年月日。
+    pub fn date(day: i64) -> (i64, u32, u32) {
+        date(day)
+    }
+
     /// 1970 年起的秒數換成當地時間，照那一天的日光節約時間。
     pub fn at(seconds: u64) -> Option<Self> {
         let ticks = seconds.checked_add(11_644_473_600)?.checked_mul(10_000_000)?;

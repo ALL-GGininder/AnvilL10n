@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::console::Level;
+use crate::players::Act;
 
 pub const PROTOCOL: u32 = 1;
 
@@ -41,6 +42,13 @@ pub struct Status {
     /// 有幾份備份還沒放到雲端。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub not_in_cloud: usize,
+    /// 玩家的清單改過幾次；變了就重讀。
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub lists: u64,
+}
+
+fn is_none(number: &u64) -> bool {
+    *number == 0
 }
 
 fn is_zero(number: &usize) -> bool {
@@ -76,6 +84,8 @@ pub enum Ask {
     /// 馬上備份一次（手動）。開始了就回答；做好了沒有看狀態和事件。
     Backup { id: u64 },
     CancelBackup { id: u64 },
+    /// 白名單、OP、封鎖和踢出。伺服器回覆之後才回答。
+    Player { id: u64, act: Act },
     /// 強制結束 Java。`sure` 是使用者確認過了。
     Kill { id: u64, sure: bool },
 }

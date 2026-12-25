@@ -13,6 +13,7 @@
 //! | `console.rs` | 拆解主控台的一行 |
 //! | `nbt.rs`、`level.rs` | 讀 `level.dat`，只讀不寫 |
 //! | `trouble.rs` | 啟動失敗的原因 |
+//! | `players.rs` | 白名單、OP、封鎖與操作紀錄 |
 //! | `phrases.rs` | 用遊戲語言檔的句子比對主控台的內容 |
 //! | `properties.rs` | 讀寫 `server.properties`，沒有改的部分原樣保留 |
 //! | `lang.rs` | 從 `server.jar` 讀語言檔 |
@@ -46,6 +47,7 @@ pub mod mojang;
 pub mod nbt;
 pub mod phrases;
 pub mod pipe;
+pub mod players;
 pub mod process;
 pub mod properties;
 pub mod schedule;

@@ -31,6 +31,28 @@ impl Fake {
     }
 }
 
+impl Fake {
+    /// 改清單檔，並照真的伺服器回答。名稱是 `Nobody` 時沒有這位玩家。
+    fn list(&self, file: &str, key: &str, name: &str, add: bool, say: &str) {
+        if name == "Nobody" {
+            return self.say("argument.player.unknown", &[]);
+        }
+        let mut rows: Vec<serde_json::Value> = fs::read(file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
+        let has = rows.iter().any(|row| row[key].as_str().is_some_and(|other| other.eq_ignore_ascii_case(name)));
+        if has == add {
+            return self.say(&format!("{say}.failed"), &[]);
+        }
+        if add {
+            let id = format!("{:08x}-0000-0000-0000-000000000000", name.bytes().fold(7u32, |sum, b| sum.wrapping_mul(31).wrapping_add(b.into())));
+            rows.push(serde_json::json!({"uuid": id, key: name, "expires": "forever", "level": 4}));
+        } else {
+            rows.retain(|row| !row[key].as_str().is_some_and(|other| other.eq_ignore_ascii_case(name)));
+        }
+        fs::write(file, serde_json::to_vec(&rows).unwrap()).unwrap();
+        self.say(&format!("{say}.success"), &[name]);
+    }
+}
+
 fn main() {
     let lang = fs::read("../lang.json").ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
     let mode = fs::read_to_string("fake.txt").unwrap_or_default();
@@ -66,6 +88,8 @@ fn main() {
     }
     let mut deaf = has("deaf");
     let (mut autosave, mut mute, mut broken) = (true, false, false);
+    // `online:` 後面是一開始就在線上的人。
+    let mut online = mode.split_whitespace().find_map(|word| word.strip_prefix("online:")).unwrap_or_default().replace(',', ", ");
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
         let words: Vec<&str> = line.splitn(3, ' ').collect();
         match words[..] {
@@ -89,6 +113,17 @@ fn main() {
                 let _ = fs::write("autosave.txt", if autosave { "on" } else { "off" });
                 if broken { fake.say("commands.save.failed", &[]) } else if !mute { fake.say("commands.save.success", &[]) }
             }
+            ["whitelist", "add", name] => fake.list("whitelist.json", "name", name, true, "commands.whitelist.add"),
+            ["whitelist", "remove", name] => fake.list("whitelist.json", "name", name, false, "commands.whitelist.remove"),
+            ["whitelist", rest] => fake.say(if rest == "on" { "commands.whitelist.enabled" } else { "commands.whitelist.disabled" }, &[]),
+            ["op", name] => fake.list("ops.json", "name", name, true, "commands.op"),
+            ["deop", name] => fake.list("ops.json", "name", name, false, "commands.deop"),
+            ["ban", name] | ["ban", name, _] => fake.list("banned-players.json", "name", name, true, "commands.ban"),
+            ["pardon", name] => fake.list("banned-players.json", "name", name, false, "commands.pardon"),
+            ["ban-ip", ip] | ["ban-ip", ip, _] => fake.list("banned-ips.json", "ip", ip, true, "commands.banip"),
+            ["pardon-ip", ip] => fake.list("banned-ips.json", "ip", ip, false, "commands.pardonip"),
+            ["list"] => fake.say("commands.list.players", &["1", "20", &online]),
+            ["fake", "online", names] => online = names.into(),
             ["fake", "mute"] => mute = true,
             ["fake", "speak"] => mute = false,
             ["fake", "broken"] => broken = true,
