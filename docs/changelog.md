@@ -20,15 +20,15 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 
 完成條件：`fix/p6-server` 合併，進遊戲驗收的時間約好。
 
-### 給 `DreamOver9183`：3.0.1 發佈了，接著談最佳化的分工
+### 給 `elvischen0226-sudo`：最佳化（P5）由 DreamOver9183 做，請先量基準
 
-- [更新計畫 v5.1 第 3 節](plans/AnvilL10n-更新計畫-v5.1.md#3-先修的問題)的 9 個問題都修好了，原因和結果在[測試紀錄](acceptance/v3.0.1.md)。之前請你先不要改的檔案，現在可以改了。
-- **`T`、`A` 由誰做還沒決定。** 開工前一樣先通知對方。
-- 量測工具（`P5-T4`）放進 repo 後請通知，兩台電腦各用 3.0.0 的發佈檔量一次基準。
+- [更新計畫 v5.2 第 3 節](plans/AnvilL10n-更新計畫-v5.2.md#3-先修的問題)的 9 個問題都修好了，原因和結果在[測試紀錄](acceptance/v3.0.1.md)。之前請你先不要改的檔案，現在可以改了。
+- `T`、`A` 由 DreamOver9183 做，順序和 4.0.0 的基準在[更新計畫 v5.2](plans/AnvilL10n-更新計畫-v5.2.md)。會改 `gui.rs`、`closing.rs`、`link.rs`、`tools/shared/translate/`，動工前會再說一聲；你要改這幾個檔案時也請先說。
+- 量測工具（`P5-T4`）放進 repo 後會通知，兩台電腦各用 3.0.0 的發佈檔量一次基準。
 - 做 `P5-T1`、`P5-A2` 時會用到這次新增的：介面的 `tools/shared/away.ts`（看不看得到）、元件的 `Groups`（分好組的紀錄，名稱或原文改變後要呼叫 `regroup()`）。
 - 3.0.2 又改了 `closing.rs`、`gui.rs`、`later.ts` 附近：等了一陣子才有的說明一律用 `desk.notice`，不要直接開彈窗；`closing::forward` 拆成 `watch()`（建立視窗之前）和 `ready()`。
 
-完成條件：`T`、`A` 的分工談好，基準量完。
+完成條件：兩台電腦的基準量完。
 
 ## 修改記錄
 
