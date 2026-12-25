@@ -66,7 +66,7 @@ pub fn find(home: &Home, needs: &Needs, chosen: Option<&Path>) -> Option<PathBuf
 pub fn install(
     home: &Home, needs: &Needs, cancel: &Cancel, progress: &(dyn Fn(u64, u64) + Sync),
 ) -> Result<PathBuf, FetchError> {
-    let files = mojang::java(&needs.component)?;
+    let files = mojang::java(&needs.component, cancel)?;
     let total = files.iter().map(|file| file.remote.size).sum();
     let to = own(home, &needs.component);
     // 沒做完的留著，下次只下載還沒有的。

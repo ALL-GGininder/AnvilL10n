@@ -3,8 +3,9 @@
 //! 先在暫時的資料夾做完，最後才換成正式的名稱，所以取消或失敗時不會留下做到一半的伺服器。
 
 use std::fmt;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 use anvilkit_component::{CREATE_NO_WINDOW, Home};
 use serde::Serialize;
 
+use crate::backup::retry;
 use crate::check::{free, port_used};
 use crate::console::Core;
 use crate::fetch::{Cancel, FetchError, fetch, matches};
@@ -107,18 +109,76 @@ pub fn suggested_memory() -> u32 {
 }
 
 /// 做到一半的東西；沒有呼叫 `keep` 就全部刪掉。只包含這裡自己建立的資料夾。
-struct Unfinished(Vec<PathBuf>);
+struct Unfinished {
+    folders: Vec<PathBuf>,
+    /// 使用者選的資料夾原本不存在：空的才刪，裡面可能已經有使用者放的東西。
+    empty: Option<PathBuf>,
+    /// 已經搬到使用者選的資料夾：（現在, 原來）。先搬回去再刪。
+    moved: Vec<(PathBuf, PathBuf)>,
+}
 
 impl Unfinished {
+    fn new(folder: &Path) -> Self {
+        Self { folders: vec![folder.into()], empty: None, moved: vec![] }
+    }
+
     fn keep(mut self) {
-        self.0.clear();
+        self.folders.clear();
+        self.moved.clear();
+        self.empty = None;
     }
 }
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
-        for path in &self.0 {
+        for (now, before) in self.moved.drain(..).rev() {
+            let _ = retry(|| fs::rename(&now, &before));
+        }
+        for path in &self.folders {
             let _ = fs::remove_dir_all(path);
+        }
+        if let Some(path) = &self.empty {
+            let _ = fs::remove_dir(path);
+        }
+    }
+}
+
+/// 正在建立：獨占 `new-<編號>.lock`，別的視窗才不會把它當成上次留下的。
+struct Making {
+    path: PathBuf,
+    file: Option<File>,
+}
+
+impl Making {
+    fn new(servers: &Servers, name: &str) -> io::Result<Self> {
+        fs::create_dir_all(servers.path())?;
+        let path = servers.path().join(format!("{name}.lock"));
+        let file = OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(&path)?;
+        Ok(Self { path, file: Some(file) })
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// 清掉上次建立到一半留下的 `new-<編號>`。有 `server.json` 的已經做好了，不能刪。
+fn sweep(servers: &Servers) {
+    for entry in fs::read_dir(servers.path()).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if !entry.file_name().to_str().is_some_and(|name| name.starts_with("new-"))
+            || !path.is_dir()
+            || path.join("server.json").exists()
+        {
+            continue;
+        }
+        // 別的視窗還在做時刪不掉這個檔案。
+        match fs::remove_file(path.with_extension("lock")) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {}
+            _ => _ = fs::remove_dir_all(path),
         }
     }
 }
@@ -133,18 +193,25 @@ pub fn create(
 ) -> Result<Folder, CreateError> {
     let name = check_name(&wish.name)?;
     let servers = Servers::new(home);
+    sweep(&servers);
     let (id, folder) = unused(&servers)?;
     // 開頭是 `new-` 的在清單裡看不到，因為裡面還沒有 `server.json`。
     let making = servers.folder(&format!("new-{id}")).ok_or_else(|| CreateError::Failed("編號不對。".into()))?;
-    let mut unfinished = Unfinished(vec![making.path().into()]);
+    let _making = Making::new(&servers, &making.id).map_err(failed("不能建立伺服器的資料夾"))?;
+    let mut unfinished = Unfinished::new(making.path());
     fs::create_dir_all(making.path()).map_err(failed("不能建立伺服器的資料夾"))?;
     let files = match &wish.files {
         Some(files) if files.exists() && !is_empty(files) => {
             return Err(CreateError::Name("選的資料夾裡已經有東西。請選空的資料夾，或改用「匯入現有的伺服器」。".into()));
         }
-        Some(files) => {
-            unfinished.0.push(files.clone());
-            files.clone()
+        Some(chosen) => {
+            // 先在裡面另外開一個資料夾做，做完才搬出來：這段時間使用者可能會放東西進去。
+            if !chosen.exists() {
+                unfinished.empty = Some(chosen.clone());
+            }
+            let files = chosen.join(format!("anvilkit-{}", making.id));
+            unfinished.folders.push(files.clone());
+            files
         }
         None => making.path().join("files"),
     };
@@ -154,12 +221,12 @@ pub fn create(
     }
 
     progress(Step::List);
-    let server = Versions::fetch()?.server(&wish.version)?;
+    let server = Versions::fetch_until(cancel)?.server(&wish.version)?;
     cancel.check()?;
     // 官方原版的 jar。Paper 的另外放，它自己也會用到。
     let (mut game, mut build) = (SERVER_JAR.to_owned(), None);
     if wish.core == Core::Paper {
-        let builds = paper::builds(&wish.version)?;
+        let builds = paper::builds_until(&wish.version, cancel)?;
         let chosen = if wish.test_build { builds.test.or(builds.stable) } else { builds.stable };
         let chosen = chosen.ok_or_else(|| CreateError::Failed(format!("{} 的 Paper 還沒有穩定版。", wish.version)))?;
         paper::install(&files, &wish.version, &chosen, &files.join(SERVER_JAR), cancel, &|done, total| progress(Step::Jar { done, total }))?;
@@ -198,10 +265,33 @@ pub fn create(
     config.folder.clone_from(&wish.files);
     config.backup = wish.backup.clone();
     cancel.check()?;
+    if let Some(chosen) = &wish.files {
+        move_out(&files, chosen, &mut unfinished.moved)?;
+    }
+    // 有 `server.json` 就代表做好了，所以最後才寫。
     making.save(&config).map_err(failed("寫不進檔案"))?;
     fs::rename(making.path(), folder.path()).map_err(failed("不能建立伺服器的資料夾"))?;
     unfinished.keep();
     Ok(folder)
+}
+
+/// 把做好的東西搬到使用者選的資料夾。那裡已經有同名的就不搬，不能蓋掉。
+fn move_out(files: &Path, chosen: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), CreateError> {
+    for entry in fs::read_dir(files).map_err(failed("讀不到做好的檔案"))? {
+        let entry = entry.map_err(failed("讀不到做好的檔案"))?;
+        let (from, to) = (entry.path(), chosen.join(entry.file_name()));
+        if to.exists() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            return Err(CreateError::Failed(format!(
+                "選的資料夾裡多了「{name}」，和伺服器的檔案同名。沒有修改它；請移開之後再試一次。"
+            )));
+        }
+        retry(|| fs::rename(&from, &to)).map_err(failed("不能把檔案搬到選的資料夾"))?;
+        moved.push((to, from));
+    }
+    // 空的，刪不掉也沒關係。
+    let _ = fs::remove_dir(files);
+    Ok(())
 }
 
 /// 匯入現有的伺服器：檔案留在原來的地方，**不搬動、不複製，也不修改**。
@@ -245,7 +335,7 @@ pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateErro
         return Err(CreateError::Failed(format!("「{file}」不是官方的原版伺服器，不能匯入。沒有修改任何檔案。")));
     }
     let (_, folder) = unused(&servers)?;
-    let unfinished = Unfinished(vec![folder.path().into()]);
+    let unfinished = Unfinished::new(folder.path());
     let text = lang::read(path).map_err(failed("讀不到遊戲的語言檔"))?;
     write_file(&folder.lang_file(), &text).map_err(failed("寫不進檔案"))?;
     let mut config = Config::new(name, &about.version);
@@ -278,7 +368,7 @@ fn adopt_paper(servers: &Servers, name: &str, files: &Path, jars: &[PathBuf]) ->
         for path in jars {
             let Some(build) = paper::identify(&about.version, path)? else { continue };
             let (_, folder) = unused(servers)?;
-            let unfinished = Unfinished(vec![folder.path().into()]);
+            let unfinished = Unfinished::new(folder.path());
             write_file(&folder.lang_file(), &lang::read(&game).map_err(failed("讀不到遊戲的語言檔"))?).map_err(failed("寫不進檔案"))?;
             let mut config = Config::new(name, &about.version);
             config.core = Core::Paper;

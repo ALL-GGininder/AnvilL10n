@@ -411,6 +411,19 @@ pub fn offline(
     progress: &dyn Fn(u64, u64),
 ) -> io::Result<Saved> {
     let Some(_lock) = folder.lock()? else { return Err(io::Error::other("伺服器正在執行")) };
+    offline_locked(folder, config, world, manual, hold, cancel, progress)
+}
+
+/// 和 [`offline`] 相同。呼叫的一方要已經獨占 `run.lock`。
+pub fn offline_locked(
+    folder: &Folder,
+    config: &Config,
+    world: &str,
+    manual: bool,
+    hold: bool,
+    cancel: &Cancel,
+    progress: &dyn Fn(u64, u64),
+) -> io::Result<Saved> {
     let saved = save(folder, config, world, manual, hold, &fallback(), cancel, progress)?;
     // 備份已經做好了；放不上去時下次再試，不算失敗。
     send(folder, &config.backup, cancel);
@@ -503,7 +516,7 @@ fn copy(from: &Path, to: &Path, saved: &Saved, cancel: &Cancel) -> io::Result<Pa
     Ok(to.into())
 }
 
-fn retry<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn retry<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
     for wait in [100, 300, 1_000] {
         match action() {
             Err(e) if e.kind() != io::ErrorKind::InvalidData => {

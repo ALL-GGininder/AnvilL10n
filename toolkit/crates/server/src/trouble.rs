@@ -24,6 +24,9 @@ pub enum Trouble {
     Unknown,
 }
 
+/// 後面是檔名。外掛讀不到自己的檔案時也會這樣說，所以同一行要有 `level.dat` 才算。
+const READING: &str = "Exception reading";
+
 const SIGNS: [(&str, Trouble); 14] = [
     // Fabric Loader 0.20.1 的句子；啟動時固定用英文。
     ("Incompatible mods found!", Trouble::Mods),
@@ -37,16 +40,17 @@ const SIGNS: [(&str, Trouble); 14] = [
     ("Could not reserve enough space for", Trouble::Memory),
     ("Invalid maximum heap size", Trouble::Memory),
     ("already locked (possibly by other Minecraft instance?)", Trouble::WorldUsed),
-    ("Exception reading", Trouble::WorldBroken),
+    (READING, Trouble::WorldBroken),
     ("The world upgrade failed while reading level.dat", Trouble::WorldBroken),
     ("Failed to load datapacks, can't proceed with server load", Trouble::WorldBroken),
 ];
 
 /// 照出現的順序看，先發生的才是原因。
 pub fn find<'a>(lines: impl IntoIterator<Item = &'a str>) -> Trouble {
+    let has = |line: &str, sign: &str| line.contains(sign) && (sign != READING || line.contains("level.dat"));
     lines
         .into_iter()
-        .find_map(|line| SIGNS.iter().find(|(sign, _)| line.contains(sign)).map(|(_, trouble)| *trouble))
+        .find_map(|line| SIGNS.iter().find(|(sign, _)| has(line, sign)).map(|(_, trouble)| *trouble))
         .unwrap_or(Trouble::Unknown)
 }
 

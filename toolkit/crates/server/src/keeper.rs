@@ -396,8 +396,9 @@ impl Keeper {
         }
         let mut listener = Listener::bind(&pipe::name(&folder.id))
             .map_err(|e| format!("不能建立和視窗溝通的管道（{e}）。"))?;
-        let phrases = phrases(&folder, &folder.game_jar(&config));
+        // 換到一半的檔案先整理好，才會讀到對的語言檔。
         worlds::sweep(&folder, &config);
+        let phrases = phrases(&folder, &folder.game_jar(&config));
         catch_up(&folder, &config);
         let waiting_acts = players::before_start(&folder, &config);
 

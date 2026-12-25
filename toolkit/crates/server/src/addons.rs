@@ -2,8 +2,9 @@
 //!
 //! 只讀裡面的說明檔，**AnvilKit 自己不執行它們**，也不代為下載。只能在伺服器停止時改。
 
+use std::collections::HashSet;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -17,6 +18,10 @@ use crate::unpack::plain_name;
 
 const OFF: &str = ".disabled";
 const LIMIT: u64 = 4 << 20;
+/// 一個模組最多看幾個別名和幾個前置。
+const MANY: usize = 1_000;
+/// 包在裡面的模組最多看幾層。
+const DEPTH: usize = 5;
 
 fn refused(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, reason.into())
@@ -116,7 +121,13 @@ fn read_mod(path: &Path) -> Result<(Addon, Vec<String>), String> {
     let id = about["id"].as_str().filter(|id| !id.is_empty()).ok_or("fabric.mod.json 沒有 id")?.to_owned();
     let depends = about["depends"].as_object();
     let own = ["minecraft", "java", "fabricloader", "fabric-loader"];
-    let needs = depends.into_iter().flat_map(|all| all.keys()).filter(|key| !own.contains(&key.as_str())).cloned().collect();
+    let needs = depends
+        .into_iter()
+        .flat_map(|all| all.keys())
+        .filter(|key| !own.contains(&key.as_str()))
+        .take(MANY)
+        .cloned()
+        .collect();
     let addon = Addon {
         name: about["name"].as_str().unwrap_or(&id).chars().take(100).collect(),
         version: about["version"].as_str().unwrap_or_default().chars().take(50).collect(),
@@ -128,24 +139,76 @@ fn read_mod(path: &Path) -> Result<(Addon, Vec<String>), String> {
     Ok((addon, needs))
 }
 
-/// 模組裡面還包著的模組（例如 Fabric API 的各個部分）和別名，也算裝了。
-fn provided(path: &Path) -> Vec<String> {
-    let read = || -> Option<Vec<String>> {
-        let mut zip = open(path).ok()?;
-        let text = entry(&mut zip, "fabric.mod.json", LIMIT).ok()??;
-        let about: Value = serde_json::from_str(&tidy(&String::from_utf8_lossy(&text))).ok()?;
-        let mut all: Vec<String> = about["provides"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
-        for jar in about["jars"].as_array().into_iter().flatten().filter_map(|jar| jar["file"].as_str()) {
-            let Ok(Some(bytes)) = entry(&mut zip, jar, 64 << 20) else { continue };
-            let Ok(mut inner) = ZipArchive::new(io::Cursor::new(bytes)) else { continue };
-            let Ok(Some(text)) = entry(&mut inner, "fabric.mod.json", LIMIT) else { continue };
-            if let Ok(about) = serde_json::from_str::<Value>(&tidy(&String::from_utf8_lossy(&text))) {
-                all.extend(about["id"].as_str().map(str::to_owned));
-            }
+/// 找裡面的模組時還可以解開多少。內容是別人做的，不能讓很小的檔案花掉很多時間。
+struct Room {
+    bytes: u64,
+    jars: usize,
+}
+
+/// 模組裡面還包著的模組（例如 Fabric API 的各個部分）和別名，也算裝了。包好幾層的也一樣。
+fn provided(path: &Path) -> HashSet<String> {
+    let mut all = HashSet::new();
+    if let Ok(mut zip) = open(path) {
+        look_inside(&mut zip, DEPTH, &mut Room { bytes: 256 << 20, jars: 1_000 }, &mut all);
+    }
+    all
+}
+
+fn look_inside<R: Read + Seek>(zip: &mut ZipArchive<R>, depth: usize, room: &mut Room, all: &mut HashSet<String>) {
+    let Some(text) = spend(zip, "fabric.mod.json", LIMIT, room) else { return };
+    let Ok(about) = serde_json::from_str::<Value>(&tidy(&String::from_utf8_lossy(&text))) else { return };
+    let names = about["provides"].as_array().into_iter().flatten().take(MANY).chain([&about["id"]]);
+    all.extend(names.filter_map(Value::as_str).map(str::to_lowercase));
+    if depth == 0 {
+        return;
+    }
+    let mut seen = HashSet::new();
+    for jar in about["jars"].as_array().into_iter().flatten().filter_map(|jar| jar["file"].as_str()) {
+        if !seen.insert(jar) {
+            continue;
         }
-        Some(all)
+        if room.jars == 0 {
+            return;
+        }
+        room.jars -= 1;
+        let Some(bytes) = spend(zip, jar, 64 << 20, room) else { continue };
+        if let Ok(mut inner) = ZipArchive::new(io::Cursor::new(bytes)) {
+            look_inside(&mut inner, depth - 1, room, all);
+        }
+    }
+}
+
+/// 解開一個檔案，從 `room` 扣掉用了多少。太大的也要扣：它一樣花了時間。
+fn spend<R: Read + Seek>(zip: &mut ZipArchive<R>, name: &str, limit: u64, room: &mut Room) -> Option<Vec<u8>> {
+    let limit = limit.min(room.bytes);
+    let read = entry(zip, name, limit);
+    room.bytes -= read.as_ref().map_or(limit, |bytes| bytes.as_ref().map_or(0, |bytes| bytes.len() as u64));
+    read.ok().flatten()
+}
+
+/// `depend` 的清單：`[A, B]`（可以分成好幾行），或下面幾行的 `- A`。
+fn depends(text: &str) -> Vec<String> {
+    let bare = |line: &str| match line.find('#') {
+        Some(at) if line[..at].is_empty() || line[..at].ends_with([' ', '\t']) => line[..at].trim_end().to_owned(),
+        _ => line.trim_end().to_owned(),
     };
-    read().unwrap_or_default()
+    let name = |one: &str| one.trim().trim_matches(['"', '\'']).to_owned();
+    let mut lines =
+        text.lines().map(bare).filter(|line| !line.is_empty()).skip_while(|line| !line.starts_with("depend:"));
+    let first = lines.next().unwrap_or_default();
+    let inside = first.strip_prefix("depend:").unwrap_or_default().trim();
+    let all: Vec<String> = if let Some(start) = inside.strip_prefix('[') {
+        let mut list = start.to_owned();
+        while !list.contains(']') && list.len() < 1 << 16 {
+            let Some(line) = lines.next() else { break };
+            list.push(' ');
+            list.push_str(&line);
+        }
+        list.split(']').next().unwrap_or_default().split(',').map(name).collect()
+    } else {
+        lines.map_while(|line| line.trim_start().strip_prefix("- ").map(name)).take(MANY).collect()
+    };
+    all.into_iter().filter(|one| !one.is_empty()).take(MANY).collect()
 }
 
 /// 讀一個外掛的 `plugin.yml`。只看最外層的「鍵: 值」，不需要完整的 YAML。
@@ -154,7 +217,7 @@ fn read_plugin(path: &Path) -> Result<(Addon, Vec<String>), String> {
     let mut text = None;
     for name in ["paper-plugin.yml", "plugin.yml"] {
         if let Some(found) = entry(&mut zip, name, LIMIT).map_err(|e| e.to_string())? {
-            text = Some(String::from_utf8_lossy(&found).into_owned());
+            text = Some(String::from_utf8_lossy(&found).trim_start_matches('\u{feff}').to_owned());
             break;
         }
     }
@@ -169,17 +232,7 @@ fn read_plugin(path: &Path) -> Result<(Addon, Vec<String>), String> {
         (!line.is_empty()).then(|| line.chars().take(100).collect::<String>())
     };
     let name = value("name").ok_or("plugin.yml 沒有 name")?;
-    // `depend: [A, B]`，或下面幾行的 `- A`。
-    let mut needs = Vec::new();
-    let mut lines = text.lines().skip_while(|line| !line.starts_with("depend:"));
-    if let Some(first) = lines.next() {
-        let inside = first["depend:".len()..].trim();
-        if let Some(list) = inside.strip_prefix('[').and_then(|list| list.strip_suffix(']')) {
-            needs.extend(list.split(',').map(|one| one.trim().trim_matches(['"', '\'']).to_owned()).filter(|one| !one.is_empty()));
-        } else {
-            needs.extend(lines.map_while(|line| line.trim_start().strip_prefix("- ")).map(|one| one.trim().trim_matches(['"', '\'']).to_owned()));
-        }
-    }
+    let needs = depends(&text);
     let game = value("api-version").map(|version| format!("{version} 以上")).unwrap_or_default();
     Ok((Addon { id: name.clone(), name, version: value("version").unwrap_or_default(), game, ..Addon::default() }, needs))
 }
@@ -187,7 +240,7 @@ fn read_plugin(path: &Path) -> Result<(Addon, Vec<String>), String> {
 /// 全部的模組或外掛，照名稱排。
 pub fn list(folder: &Folder, config: &Config) -> io::Result<Vec<Addon>> {
     let mut all: Vec<(Addon, Vec<String>)> = Vec::new();
-    let mut has: Vec<String> = Vec::new();
+    let mut has: HashSet<String> = HashSet::new();
     for item in fs::read_dir(place(folder, config)?).into_iter().flatten().flatten() {
         let Ok(file) = item.file_name().into_string() else { continue };
         let lower = file.to_lowercase();
@@ -199,9 +252,9 @@ pub fn list(folder: &Folder, config: &Config) -> io::Result<Vec<Addon>> {
         match read {
             Ok((addon, needs)) => {
                 if enabled {
-                    has.push(addon.id.to_lowercase());
+                    has.insert(addon.id.to_lowercase());
                     if config.core == Core::Fabric {
-                        has.extend(provided(&item.path()).into_iter().map(|id| id.to_lowercase()));
+                        has.extend(provided(&item.path()));
                     }
                 }
                 all.push((Addon { file, enabled, ..addon }, needs));
@@ -215,7 +268,7 @@ pub fn list(folder: &Folder, config: &Config) -> io::Result<Vec<Addon>> {
             // 停用的不必管它缺什麼。`fabric` 是 Fabric API 以前的名稱。
             let there = |id: &String| {
                 let id = id.to_lowercase();
-                has.contains(&id) || (id == "fabric" && has.contains(&"fabric-api".to_owned()))
+                has.contains(&id) || (id == "fabric" && has.contains("fabric-api"))
             };
             let missing = if addon.enabled { needs.into_iter().filter(|id| !there(id)).collect() } else { vec![] };
             Addon { missing, ..addon }
@@ -225,8 +278,14 @@ pub fn list(folder: &Folder, config: &Config) -> io::Result<Vec<Addon>> {
     Ok(found)
 }
 
+/// 改的時候伺服器不能啟動，別的視窗也不能同時換版本。
+fn hold(folder: &Folder) -> io::Result<File> {
+    folder.lock()?.ok_or_else(|| refused("請先停止伺服器"))
+}
+
 /// 複製一個 jar 進來。原來的不動。
 pub fn add(folder: &Folder, config: &Config, from: &Path) -> io::Result<()> {
+    let _lock = hold(folder)?;
     let into = place(folder, config)?;
     let name = from.file_name().and_then(|name| name.to_str()).filter(|name| plain_name(name) && name.to_lowercase().ends_with(".jar"));
     let name = name.ok_or_else(|| refused("請選 jar 檔。"))?;
@@ -250,6 +309,7 @@ fn existing(folder: &Folder, config: &Config, file: &str) -> io::Result<PathBuf>
 
 /// 停用是改名成 `.jar.disabled`，伺服器就不會載入。
 pub fn toggle(folder: &Folder, config: &Config, file: &str, on: bool) -> io::Result<()> {
+    let _lock = hold(folder)?;
     let path = existing(folder, config, file)?;
     let to = match (file.len().checked_sub(OFF.len()).filter(|_| file.to_lowercase().ends_with(OFF)), on) {
         (Some(end), true) => path.with_file_name(&file[..end]),
@@ -264,5 +324,6 @@ pub fn toggle(folder: &Folder, config: &Config, file: &str, on: bool) -> io::Res
 
 /// 移到資源回收筒。
 pub fn remove(folder: &Folder, config: &Config, file: &str, recycle: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<()> {
+    let _lock = hold(folder)?;
     recycle(&existing(folder, config, file)?)
 }

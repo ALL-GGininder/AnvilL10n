@@ -477,6 +477,27 @@ fn paper_replaces_only_after_a_backup() {
     assert_eq!(fs::read_to_string(files.join("world_nether/門")).unwrap(), "舊的");
 }
 
+/// 換成 Paper 時還沒有世界：之後產生的三個資料夾，原版讀不到，換回去時一起收起來。
+#[test]
+fn going_back_from_paper_puts_its_world_away() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let folder = setup.make(Core::Vanilla).unwrap();
+    let stable = paper::builds("1.21.11").unwrap().stable;
+    switch_core(&setup.home, &folder, Core::Paper, stable, &Cancel::default(), &|_| {}).unwrap();
+    let world = put_world(&folder);
+    let files = folder.files(&folder.config().unwrap());
+    fs::create_dir_all(files.join("world_nether")).unwrap();
+    go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
+    assert_eq!(folder.config().unwrap().core, Core::Vanilla);
+    assert!(!world.exists() && !files.join("world_nether").exists());
+    let kept = files_of(&files)
+        .iter()
+        .filter(|path| path.ends_with("level.dat") && path.to_string_lossy().contains("world-還原前-"))
+        .count();
+    assert_eq!(kept, 1);
+}
+
 /// 第 8 條。
 #[test]
 fn every_kind_of_plugin_is_described() {
@@ -533,29 +554,55 @@ fn listed_in_time(folder: &Folder) -> bool {
 
 /// 備份做好之後到換完之前，別的視窗不能啟動伺服器。
 #[test]
-fn repro_new_nobody_can_start_while_the_files_are_changed() {
+fn nobody_can_start_while_the_files_are_changed() {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let setup = Setup::new();
     let folder = setup.make(Core::Vanilla).unwrap();
     put_world(&folder);
     let free = std::sync::atomic::AtomicBool::new(false);
-    let watch = |step| {
-        if matches!(step, anvilkit_server::upgrade::Progress::Step(anvilkit_server::create::Step::Core)) {
-            free.store(folder.lock().unwrap().is_some(), std::sync::atomic::Ordering::Relaxed);
+    let watch = |_| {
+        if folder.lock().unwrap().is_some() {
+            free.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     };
     switch_core(&setup.home, &folder, Core::Fabric, None, &Cancel::default(), &watch).unwrap();
-    assert!(!free.into_inner(), "備份之後就沒有鎖住，伺服器可以啟動");
+    assert!(!free.into_inner(), "有一步沒有鎖住，伺服器可以啟動");
+    assert!(folder.lock().unwrap().is_some(), "做完要放開");
 }
 
-/// Fabric 換版本時，寫好新的 `fabric.json`、還沒換 jar 就斷電：舊的版本要還能啟動。
+/// 別的視窗正在換版本，或伺服器正在執行時，不能改模組。
 #[test]
-fn repro_new_fabric_starts_after_an_interrupted_upgrade() {
+fn mods_wait_until_the_folder_is_free() {
+    let setup = Setup::new();
+    let folder = fabric_server(&setup, Core::Fabric, "a.jar", fabric_mod(r#"{"id":"a"}"#));
+    let config = folder.config().unwrap();
+    let new = setup.dir.path().join("b.jar");
+    fs::write(&new, fabric_mod(r#"{"id":"b"}"#)).unwrap();
+    let lock = folder.lock().unwrap().unwrap();
+    assert!(addons::add(&folder, &config, &new).is_err());
+    assert!(addons::toggle(&folder, &config, "a.jar", false).is_err());
+    assert!(addons::remove(&folder, &config, "a.jar", &|path| fs::remove_file(path)).is_err());
+    assert_eq!(mods(&folder).into_keys().collect::<Vec<_>>(), ["a.jar"]);
+    drop(lock);
+    addons::add(&folder, &config, &new).unwrap();
+    addons::toggle(&folder, &config, "a.jar", false).unwrap();
+    assert_eq!(mods(&folder).into_keys().collect::<Vec<_>>(), ["a.jar.disabled", "b.jar"]);
+}
+
+/// 新的 `fabric.json` 已經寫好、設定還是舊的，也沒有紀錄。
+fn half_changed(setup: &Setup) -> Folder {
+    let folder = setup.make(Core::Fabric).unwrap();
+    fs::copy(folder.path().join("fabric.json"), folder.path().join("fabric-old.json")).unwrap();
+    cores::install_fabric(&folder, "26.1", &Cancel::default()).unwrap();
+    folder
+}
+
+/// Fabric 換版本做到一半就斷電：舊的版本要還能啟動。
+#[test]
+fn fabric_starts_after_an_interrupted_upgrade() {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let setup = Setup::new();
-    let folder = setup.make(Core::Fabric).unwrap();
-    cores::set_aside(&folder).unwrap();
-    cores::install_fabric(&folder, "26.1", &Cancel::default()).unwrap();
+    let folder = half_changed(&setup);
     // 下次啟動時的整理。
     anvilkit_server::worlds::sweep(&folder, &folder.config().unwrap());
     let all = arguments(&folder);
@@ -564,13 +611,12 @@ fn repro_new_fabric_starts_after_an_interrupted_upgrade() {
 
 /// 同上，再換一次版本之後換回去，也要能啟動。
 #[test]
-fn repro_new_fabric_goes_back_after_an_interrupted_upgrade() {
+fn fabric_goes_back_after_an_interrupted_upgrade() {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let setup = Setup::new();
-    let folder = setup.make(Core::Fabric).unwrap();
-    cores::set_aside(&folder).unwrap();
-    cores::install_fabric(&folder, "26.1", &Cancel::default()).unwrap();
+    let folder = half_changed(&setup);
     upgrade(&setup.home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
+    assert!(arguments(&folder).is_ok());
     go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
     assert_eq!(folder.config().unwrap().version, "1.21.11");
     let all = arguments(&folder);
@@ -579,7 +625,7 @@ fn repro_new_fabric_goes_back_after_an_interrupted_upgrade() {
 
 /// 清單裡的 JVM 參數不能讓 Java 執行別的程式。
 #[test]
-fn repro_new_the_list_cannot_run_commands() {
+fn the_list_cannot_run_commands() {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let setup = Setup::new();
     let path = "/meta/1.21.11/0.20.1/server/json";
@@ -594,19 +640,18 @@ fn repro_new_the_list_cannot_run_commands() {
 
 /// 很小的 jar 說自己包著同一個大檔案幾千次：清單不能卡住。
 #[test]
-fn repro_new_repeated_inner_jars_do_not_hang() {
+fn repeated_inner_jars_do_not_hang() {
     let setup = Setup::new();
     let jars = vec![serde_json::json!({"file": "a.jar"}); 3_000];
     let about = serde_json::json!({"id": "a", "jars": jars}).to_string();
     let bytes = common::zip(&[("fabric.mod.json", about.as_bytes()), ("a.jar", &vec![0; 60 << 20])]);
-    println!("大小 {}", bytes.len());
     let folder = fabric_server(&setup, Core::Fabric, "a.jar", bytes);
     assert!(listed_in_time(&folder), "15 秒還沒有讀完");
 }
 
 /// 一個模組寫了幾萬個別名和前置：清單不能卡住。
 #[test]
-fn repro_new_many_names_do_not_hang() {
+fn many_names_do_not_hang() {
     let setup = Setup::new();
     let names = |kind: &str| (0..80_000).map(|at| format!("{kind}{at:08}")).collect::<Vec<_>>();
     let depends: serde_json::Map<String, serde_json::Value> = names("a").into_iter().map(|name| (name, "*".into())).collect();
@@ -617,7 +662,7 @@ fn repro_new_many_names_do_not_hang() {
 
 /// 包在裡面的模組自己又包著的、和它的別名，Fabric 都會載入，不能說缺少。
 #[test]
-fn repro_new_deeper_inner_mods_count() {
+fn deeper_inner_mods_count() {
     let setup = Setup::new();
     let net = fabric_mod(r#"{"id":"net"}"#);
     let api = common::zip(&[("fabric.mod.json", br#"{"id":"api","provides":["old-api"],"jars":[{"file":"net.jar"}]}"#), ("net.jar", &net)]);
@@ -628,7 +673,7 @@ fn repro_new_deeper_inner_mods_count() {
 
 /// 開頭有 BOM 的 `plugin.yml`，Paper 讀得到。
 #[test]
-fn repro_new_a_plugin_with_a_bom_is_read() {
+fn a_plugin_with_a_bom_is_read() {
     let setup = Setup::new();
     let folder = fabric_server(&setup, Core::Paper, "a.jar", common::zip(&[("plugin.yml", "\u{feff}name: A\nversion: 1\n".as_bytes())]));
     let addon = &mods(&folder)["a.jar"];
@@ -637,7 +682,7 @@ fn repro_new_a_plugin_with_a_bom_is_read() {
 
 /// 前置寫成好幾行、或後面有註解時，也要說缺少。
 #[test]
-fn repro_new_every_way_to_write_depend() {
+fn every_way_to_write_depend() {
     let setup = Setup::new();
     let mut wrong = vec![];
     for text in ["depend: [B] # 說明", "depend: [\n  B\n]", "depend:\n  # 說明\n  - B", "depend:\n  - B # 說明"] {
@@ -653,20 +698,24 @@ fn repro_new_every_way_to_write_depend() {
 
 /// 外掛統計的設定檔不是 UTF-8 時，其他的內容也要留著。
 #[test]
-fn repro_new_statistics_keep_the_rest() {
+fn statistics_keep_the_rest() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("plugins/bStats/config.yml");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, b"# \xa4\xa4\xa4\xe5\nenabled: true\nserverUuid: abc\n").unwrap();
-    let _ = paper::stop_statistics(dir.path());
-    let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
-    assert!(text.contains("serverUuid: abc"), "{text}");
+    paper::stop_statistics(dir.path()).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"# \xa4\xa4\xa4\xe5\nenabled: false\nserverUuid: abc\n");
+    // 讀不到時不能當成空的。
+    let other = tempfile::tempdir().unwrap();
+    fs::create_dir_all(other.path().join("plugins/bStats/config.yml")).unwrap();
+    assert!(paper::stop_statistics(other.path()).is_err());
 }
 
 /// 外掛自己的「Exception reading」不是世界壞了。
 #[test]
-fn repro_new_a_plugin_warning_is_not_a_broken_world() {
+fn a_plugin_warning_is_not_a_broken_world() {
     use anvilkit_server::trouble::{Trouble, find};
     let lines = ["[12:00:00 WARN]: [Some] Exception reading plugins/Some/config.yml", "[12:00:01 ERROR]: **** FAILED TO BIND TO PORT!"];
     assert_eq!(find(lines), Trouble::Port);
+    assert_eq!(find(["[12:00:00 ERROR]: Exception reading .\\world\\level.dat"]), Trouble::WorldBroken);
 }

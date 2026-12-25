@@ -6,6 +6,7 @@ mod site;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
@@ -107,7 +108,9 @@ fn wish(name: &str, version: &str) -> Wish {
 
 fn make(home: &Home, wish: &Wish) -> Result<Folder, CreateError> {
     let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
-    create(home, wish, &Cancel::default(), &|_| {})
+    // 編號是秒數，不同測試的會相同，所以備份要各放各的。
+    let backup = BackupPlan { folder: Some(home.path().join("備份")), ..wish.backup.clone() };
+    create(home, &Wish { backup, ..wish.clone() }, &Cancel::default(), &|_| {})
 }
 
 fn files(folder: &Folder) -> PathBuf {
@@ -385,7 +388,6 @@ fn changing_the_version_can_be_undone() {
     assert!(!backup::book(&folder).saved.last().unwrap().hold);
 }
 
-/// data9、data10、data11：換版本做到一半，或換過世界之後，都要換得回去。
 fn upgraded(home: &Home) -> (Folder, PathBuf) {
     let folder = make(home, &wish("甲", "1.21.11")).unwrap();
     let place = files(&folder);
@@ -396,7 +398,7 @@ fn upgraded(home: &Home) -> (Folder, PathBuf) {
 }
 
 #[test]
-fn repro_data9_going_back_restores_the_right_world() {
+fn going_back_restores_the_world_that_was_saved() {
     let (_dir, home) = home();
     let (folder, place) = upgraded(&home);
     upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
@@ -405,12 +407,46 @@ fn repro_data9_going_back_restores_the_right_world() {
     fs::write(place.join("other/內容"), "乙世界").unwrap();
     let text = fs::read_to_string(place.join("server.properties")).unwrap().replace("level-name=world", "level-name=other");
     fs::write(place.join("server.properties"), text).unwrap();
-    let _ = go_back(&folder, &Cancel::default(), &|_, _| {});
+    fs::write(place.join("world/內容"), "新版改過").unwrap();
+    // 本機的備份不見了，就用同步資料夾裡的。
+    let cloud = place.join("cloud.zip");
+    backup::change(&folder, |book| {
+        let saved = book.saved.last_mut().unwrap();
+        fs::rename(saved.local.as_ref().unwrap(), &cloud).unwrap();
+        saved.cloud = Some(cloud.clone());
+    })
+    .unwrap();
+    go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
     assert_eq!(fs::read_to_string(place.join("other/內容")).unwrap(), "乙世界");
+    assert_eq!(fs::read_to_string(place.join("world/內容")).unwrap(), "甲世界");
+    let text = fs::read(place.join("server.properties")).unwrap();
+    assert_eq!(Properties::parse(&text).get("level-name"), Some("world"), "也換回原來的世界");
+}
+
+/// 換回去時舊的 jar 正被占用：放回新版的樣子；再按一次就換好，不再還原一次世界。
+#[test]
+fn going_back_continues_after_a_failure() {
+    let (_dir, home) = home();
+    let (folder, place) = upgraded(&home);
+    upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
+    let new = fs::read(place.join("server.jar")).unwrap();
+    let busy = fs::OpenOptions::new().read(true).share_mode(0).open(place.join("server-1.21.11.jar")).unwrap();
+    assert!(go_back(&folder, &Cancel::default(), &|_, _| {}).is_err());
+    assert_eq!(
+        (folder.config().unwrap().version.as_str(), fs::read(place.join("server.jar")).unwrap() == new),
+        ("26.1", true)
+    );
+    drop(busy);
+    go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
+    assert_eq!(folder.config().unwrap().version, "1.21.11");
+    assert_eq!(fs::read_to_string(place.join("world/內容")).unwrap(), "甲世界");
+    let away = snapshot_names(&place).iter().filter(|path| path.to_string_lossy().contains("還原前")).count();
+    assert_eq!(away, 1);
+    assert!(!place.join("server-back.jar").exists() && !folder.path().join("replacing.json").exists());
 }
 
 #[test]
-fn repro_data10_going_back_can_be_continued() {
+fn going_back_works_without_the_new_jar() {
     let (_dir, home) = home();
     let (folder, place) = upgraded(&home);
     upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
@@ -419,7 +455,7 @@ fn repro_data10_going_back_can_be_continued() {
 }
 
 #[test]
-fn repro_data11_an_interrupted_upgrade_can_be_continued() {
+fn an_interrupted_upgrade_can_be_done_again() {
     let (_dir, home) = home();
     let (folder, place) = upgraded(&home);
     fs::rename(place.join("server.jar"), place.join("server-1.21.11.jar")).unwrap();
@@ -428,7 +464,7 @@ fn repro_data11_an_interrupted_upgrade_can_be_continued() {
 
 /// 匯入的資料夾裡已經有別的 `server.jar`，換版本不能蓋掉它。
 #[test]
-fn repro_new_upgrading_keeps_other_jars() {
+fn upgrading_keeps_other_jars() {
     let (dir, home) = home();
     for (at, theirs) in ["server.jar", "server-1.21.11.jar"].into_iter().enumerate() {
         let old = dir.path().join(format!("匯入 {at}"));
@@ -438,15 +474,22 @@ fn repro_new_upgrading_keeps_other_jars() {
         fs::write(old.join(theirs), &mine).unwrap();
         let folder = adopt(&home, "甲", &old).unwrap();
         assert_eq!(folder.config().unwrap().jar.as_deref(), Some("minecraft_server.jar"));
-        let _ = upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {});
-        let there = snapshot(&old).values().any(|(bytes, _)| *bytes == mine);
-        assert!(there, "使用者的 {theirs} 被蓋掉了：{:?}", snapshot_names(&old));
+        let before = snapshot(&old);
+        upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
+        assert_eq!(fs::read(old.join(theirs)).unwrap(), mine);
+        let config = folder.config().unwrap();
+        assert_eq!(fs::read(folder.jar(&config)).unwrap(), common::jar("26.1", LANG), "{:?}", config.jar);
+        go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
+        assert_eq!(snapshot(&old), before);
+        upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
+        settled(&folder).unwrap();
+        assert_eq!(fs::read(old.join(theirs)).unwrap(), mine);
     }
 }
 
 /// 還沒有世界時換了版本，新版產生世界之後才失敗：換回去時不能留著舊版打不開的世界。
 #[test]
-fn repro_new_going_back_does_not_leave_a_newer_world() {
+fn going_back_does_not_leave_a_newer_world() {
     let (_dir, home) = home();
     let folder = make(&home, &wish("甲", "1.21.11")).unwrap();
     let world = files(&folder).join("world");
@@ -455,13 +498,17 @@ fn repro_new_going_back_does_not_leave_a_newer_world() {
     fs::write(world.join("level.dat"), common::level(9_999)).unwrap();
     go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
     let found = check(&home, &folder, &folder.config().unwrap());
-    println!("{found:?}");
+    assert!(!found.iter().any(|problem| matches!(problem, Problem::WorldNewer { .. })), "{found:?}");
     assert!(!world.join("level.dat").exists(), "1.21.11 打不開這個世界");
+    let kept = snapshot(&files(&folder))
+        .into_keys()
+        .any(|path| path.to_string_lossy().contains("world-還原前-") && path.ends_with("level.dat"));
+    assert!(kept, "改名留著，不刪掉");
 }
 
 /// 選了自己已經有的空資料夾：取消時不能刪掉它，以及這段時間放進去的東西。
 #[test]
-fn repro_new_cancelling_keeps_the_chosen_folder() {
+fn cancelling_keeps_the_chosen_folder() {
     let (dir, home) = home();
     let place = dir.path().join("使用者的");
     fs::create_dir_all(&place).unwrap();
@@ -474,23 +521,54 @@ fn repro_new_cancelling_keeps_the_chosen_folder() {
         }
     };
     assert!(create(&home, &wish, &cancel, &stop).is_err());
-    assert!(place.is_dir() && place.join("重要.txt").is_file());
+    assert_eq!(snapshot_names(&place), [place.join("重要.txt")]);
+    // 放進去的東西和伺服器的檔案同名時，不蓋掉，也不留下別的。
+    fs::remove_file(place.join("重要.txt")).unwrap();
+    let same = |step| {
+        if step == Step::Settings {
+            fs::write(place.join("server.properties"), "我的").unwrap();
+        }
+    };
+    let error = create(&home, &wish, &Cancel::default(), &same).unwrap_err().to_string();
+    assert!(error.contains("server.properties"), "{error}");
+    assert_eq!(snapshot_names(&place), [place.join("server.properties")]);
+    assert_eq!(fs::read_to_string(place.join("server.properties")).unwrap(), "我的");
+    // 使用者自己的空資料夾也不刪。
+    fs::remove_file(place.join("server.properties")).unwrap();
+    assert!(create(&home, &wish, &cancel, &|_| {}).is_err());
+    assert!(place.is_dir() && snapshot_names(&place).is_empty());
 }
 
 /// 建立到一半突然中斷，留下的 `new-` 資料夾（可能有幾百 MB）之後要清掉。
 #[test]
-fn repro_new_a_half_made_server_is_cleaned_up() {
+fn a_half_made_server_is_cleaned_up() {
     let (_dir, home) = home();
     let half = Servers::new(&home).path().join("new-s1/files");
     fs::create_dir_all(&half).unwrap();
     fs::write(half.join("server.jar"), "x").unwrap();
+    // 別的視窗正在做的、做好了只差改名的，都不能刪。
+    let servers = Servers::new(&home).path().to_path_buf();
+    fs::create_dir_all(servers.join("new-s2")).unwrap();
+    let busy = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(servers.join("new-s2.lock"))
+        .unwrap();
+    fs::create_dir_all(servers.join("new-s3")).unwrap();
+    fs::write(servers.join("new-s3/server.json"), "{}").unwrap();
     make(&home, &wish("甲", "1.21.11")).unwrap();
-    assert!(!half.exists());
+    assert!(!servers.join("new-s1").exists());
+    assert!(servers.join("new-s2").exists() && servers.join("new-s3").exists());
+    drop(busy);
+    make(&home, &wish("乙", "1.21.11")).unwrap();
+    assert!(!servers.join("new-s2").exists() && !servers.join("new-s2.lock").exists());
 }
 
 /// 網站連上了卻不送資料時，按「取消」要馬上有反應。
 #[test]
-fn repro_new_cancelling_a_stalled_download_is_quick() {
+fn cancelling_a_stalled_download_is_quick() {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/a.jar", listener.local_addr().unwrap());
@@ -505,12 +583,19 @@ fn repro_new_cancelling_a_stalled_download_is_quick() {
     let dir = tempfile::tempdir().unwrap();
     let (cancel, to) = (Cancel::default(), dir.path().join("a.jar"));
     let (send, done) = std::sync::mpsc::channel();
-    let mine = cancel.clone();
+    let (mine, list) = (cancel.clone(), url.clone());
+    let (also, other) = (cancel.clone(), send.clone());
+    std::thread::spawn(move || {
+        let _ = other.send(anvilkit_server::fetch::text(&list, 100, &also).is_err());
+    });
     std::thread::spawn(move || {
         let remote = anvilkit_server::fetch::Remote { url, size: 100, sum: anvilkit_server::fetch::Sum::Sha1(sha1(b"x")) };
         let _ = send.send(anvilkit_server::fetch::fetch(&remote, &to, &mine, &|_| {}).is_err());
     });
     std::thread::sleep(Duration::from_millis(500));
     cancel.now();
-    assert!(done.recv_timeout(Duration::from_secs(5)).is_ok(), "取消之後 5 秒還沒有停");
+    for _ in 0..2 {
+        assert!(done.recv_timeout(Duration::from_secs(5)).unwrap(), "取消之後 5 秒還沒有停");
+    }
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }

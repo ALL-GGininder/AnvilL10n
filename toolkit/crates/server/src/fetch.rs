@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use anvilkit_component::download::{download, download_as};
+use anvilkit_component::download::download_as;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
@@ -205,7 +205,7 @@ fn once(
     let part = Part(crate::folder::part(to));
     let out = BufWriter::new(File::create(&part.0).map_err(disk)?);
     let mut out = Checked { out, hasher: Hasher::new(&remote.sum), cancel, disk: None };
-    let done = download_as(agent, &remote.url, &mut out, remote.size, progress);
+    let done = download_as(agent, &remote.url, &mut out, remote.size, progress, &|| cancel.is());
     if let Some(e) = out.disk.take() {
         return Err(disk(e));
     }
@@ -231,11 +231,13 @@ impl Drop for Part {
 }
 
 /// 下載一小段文字，例如官方的清單。
-pub fn text(url: &str, limit: u64) -> Result<Vec<u8>, FetchError> {
+pub fn text(url: &str, limit: u64, cancel: &Cancel) -> Result<Vec<u8>, FetchError> {
     let what = url.rsplit('/').next().unwrap_or_default();
-    patient(&Cancel::default(), || {
+    patient(cancel, || {
         let mut out = Vec::new();
-        download(url, &mut out, limit, &|_| {}).map(|_| out).map_err(|e| network(what, &e))
+        download_as("AnvilKit", url, &mut out, limit, &|_| {}, &|| cancel.is())
+            .map(|_| out)
+            .map_err(|e| if cancel.is() { (FetchError::Cancelled, false) } else { network(what, &e) })
     })
 }
 
@@ -316,6 +318,6 @@ mod tests {
         let count = |path: &str| site.asked.lock().unwrap().iter().filter(|asked| *asked == path).count();
         assert_eq!((count("/none"), count("/cut")), (1, 3));
         site.put("/list", b"!flaky [1]");
-        assert_eq!(text(&format!("{}/list", site.url), 100).unwrap(), b"[1]");
+        assert_eq!(text(&format!("{}/list", site.url), 100, &Cancel::default()).unwrap(), b"[1]");
     }
 }

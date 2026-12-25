@@ -1,22 +1,27 @@
 //! 換遊戲版本、換種類、更新 Paper（計畫 6.6、6.13、6.14）。三種都走同一個流程 [`replace`]：
 //!
 //! 下載並核對 → 強制備份 → 換檔案 → 存設定。備份沒有成功就不換，換到一半失敗就放回原來的樣子。
+//! 換之前先寫下 `replacing.json`；中途斷電時，下次啟動前或下次換之前由 [`recover`] 整理。
 //! 舊的 jar 和那份備份都留到新的成功啟動為止，見 [`settled`]；啟動不了時用 [`go_back`] 回去。
 
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use anvilkit_component::Home;
 use anvilkit_core::data::VERSIONS;
+use serde::{Deserialize, Serialize};
 
+use crate::backup::retry;
 use crate::console::Core;
 use crate::create::{CreateError, Step};
 use crate::fetch::{Cancel, fetch};
-use crate::folder::{Config, Folder, Previous, SERVER_JAR, write_file};
+use crate::folder::{Config, Folder, Previous, SERVER_JAR, read_json, write_file, write_json};
+use crate::journal::now;
 use crate::mojang::Versions;
 use crate::paper::{self, Build};
-use crate::{backup, cores, java, lang};
+use crate::schedule::Local;
+use crate::{backup, cores, jar, java, lang, level, worlds};
 
 /// 做到哪裡。
 pub enum Progress {
@@ -55,8 +60,8 @@ type Report<'a> = &'a (dyn Fn(Progress) + Sync);
 pub fn upgrade(
     home: &Home, folder: &Folder, version: &str, build: Option<Build>, cancel: &Cancel, progress: Report<'_>,
 ) -> Result<(), CreateError> {
-    let config = folder.config().map_err(|e| no(e.to_string()))?;
-    let list = Versions::fetch()?;
+    let (_lock, config) = begin(folder)?;
+    let list = Versions::fetch_until(cancel)?;
     if !newer(&list, &config).contains(&version) {
         return Err(no(format!("只能換成比 {} 新的版本。", config.version)));
     }
@@ -67,7 +72,7 @@ pub fn upgrade(
 pub fn switch_core(
     home: &Home, folder: &Folder, to: Core, build: Option<Build>, cancel: &Cancel, progress: Report<'_>,
 ) -> Result<(), CreateError> {
-    let config = folder.config().map_err(|e| no(e.to_string()))?;
+    let (_lock, config) = begin(folder)?;
     if config.core == to {
         return Ok(());
     }
@@ -81,13 +86,26 @@ pub fn switch_core(
 pub fn update_paper(
     home: &Home, folder: &Folder, build: Build, cancel: &Cancel, progress: Report<'_>,
 ) -> Result<(), CreateError> {
-    let config = folder.config().map_err(|e| no(e.to_string()))?;
+    let (_lock, config) = begin(folder)?;
     if config.core != Core::Paper || config.build.is_some_and(|now| build.number <= now) {
         return Err(no("已經是這一版，或比較新的 Paper。"));
     }
     replace(home, folder, &config, &Target { version: config.version.clone(), core: Core::Paper, build: Some(build) }, cancel, progress)
 }
 
+/// 開始換：獨占 `run.lock` 一直到做完，別的視窗才不能啟動伺服器。上次換到一半的先整理好。
+fn begin(folder: &Folder) -> Result<(File, Config), CreateError> {
+    let lock = hold(folder)?;
+    recover(folder).map_err(failed("上次換到一半的檔案整理不好"))?;
+    let config = folder.config().map_err(|e| no(e.to_string()))?;
+    Ok((lock, config))
+}
+
+fn hold(folder: &Folder) -> Result<File, CreateError> {
+    folder.lock().map_err(failed("不能使用伺服器的資料夾"))?.ok_or_else(|| no("請先停止伺服器。"))
+}
+
+/// 呼叫的一方要已經獨占 `run.lock`。
 fn replace(
     home: &Home, folder: &Folder, config: &Config, to: &Target, cancel: &Cancel, progress: Report<'_>,
 ) -> Result<(), CreateError> {
@@ -95,11 +113,15 @@ fn replace(
         return Err(no("上次換過之後還沒有成功啟動過。請先啟動一次，或換回原來的。"));
     }
     let files = folder.files(config);
+    let old = paper::jar_name(config);
+    if !files.join(&old).is_file() {
+        return Err(no(format!("找不到伺服器現在的檔案「{old}」。")));
+    }
     progress(Progress::Step(Step::List));
-    let server = Versions::fetch()?.server(&to.version)?;
+    let server = Versions::fetch_until(cancel)?.server(&to.version)?;
     // 先下載好，才不會備份完了才發現沒有網路。只在原版和 Fabric 之間換時，遊戲的檔案相同。
-    let new = files.join("server-new.jar");
-    let _unfinished = Remove(new.clone());
+    let new = files.join(NEW_JAR);
+    let _unfinished = Unused { folder, jar: new.clone() };
     let jar = |done, total| progress(Progress::Step(Step::Jar { done, total }));
     let changes_jar = to.version != config.version || to.core == Core::Paper;
     let game = match (&to.build, to.core) {
@@ -123,29 +145,39 @@ fn replace(
     // 還沒產生世界時沒有東西要備份。
     let saved = if files.join(&world).join("level.dat").exists() {
         let progress = |done, total| progress(Progress::Backup(done, total));
-        let saved = backup::offline(folder, config, &world, true, true, cancel, &progress);
+        let saved = backup::offline_locked(folder, config, &world, true, true, cancel, &progress);
         Some(saved.map_err(failed("備份沒有成功，所以沒有換"))?.file)
     } else {
         None
     };
     cancel.check()?;
 
-    cores::set_aside(folder).map_err(failed("寫不進檔案"))?;
-    let undo = PutBack { folder, on: std::cell::Cell::new(true) };
+    cores::clear(folder).map_err(failed("寫不進檔案"))?;
     if to.core == Core::Fabric {
         progress(Progress::Step(Step::Core));
-        cores::install_fabric(folder, &to.version, cancel)?;
+        cores::prepare_fabric(folder, &to.version, cancel)?;
     }
-    let old = paper::jar_name(config);
-    let kept = kept_name(config);
     let mut next = config.clone();
     next.version.clone_from(&to.version);
     next.core = to.core;
     (next.build, next.test_build) = to.build.as_ref().map_or((None, false), |build| (Some(build.number), !build.stable));
+    let swap = if changes_jar {
+        let kept = unused(&files, &kept_name(config), ".jar").map_err(failed("不能換掉舊的檔案"))?;
+        // 匯入的資料夾裡可能有使用者自己的 `server.jar`，不能蓋掉。
+        let now = if old == SERVER_JAR || !files.join(SERVER_JAR).exists() {
+            SERVER_JAR.into()
+        } else {
+            unused(&files, &kept_name(&next), ".jar").map_err(failed("不能換掉舊的檔案"))?
+        };
+        next.jar = (now != SERVER_JAR).then(|| now.clone());
+        Some(Swap { old: old.clone(), kept, new: NEW_JAR.into(), now })
+    } else {
+        None
+    };
     next.previous = Some(Previous {
         version: config.version.clone(),
-        jar: if changes_jar { kept.clone() } else { String::new() },
-        named: old.clone(),
+        jar: swap.as_ref().map(|swap| swap.kept.clone()).unwrap_or_default(),
+        named: old,
         backup: saved,
         core: Some(config.core),
         build: config.build,
@@ -155,56 +187,182 @@ fn replace(
         // 指定的 Java 對新版可能太舊，改成自動選。
         next.java = None;
     }
-    if !changes_jar {
-        folder.save(&next).map_err(failed("沒有換"))?;
-        undo.on.set(false);
-        return Ok(());
+    let marked = Replacing { from: Kind::of(config), swap, back: false };
+    marked.run(folder, &next).map_err(failed("沒有換"))?;
+    if changes_jar {
+        // 寫不進去也沒關係，下次啟動會重讀。
+        let _ = write_file(&folder.lang_file(), &text);
     }
-    next.jar = None;
-    fs::rename(files.join(&old), files.join(&kept)).map_err(failed("不能換掉舊的檔案"))?;
-    let swapped = fs::rename(&new, files.join(SERVER_JAR))
-        .and_then(|()| write_file(&folder.lang_file(), &text))
-        .and_then(|()| folder.save(&next));
-    if let Err(e) = swapped {
-        // 語言檔刪掉，下次啟動會重讀。
-        let _ = fs::remove_file(files.join(SERVER_JAR));
-        let _ = fs::rename(files.join(&kept), files.join(&old));
-        let _ = fs::remove_file(folder.lang_file());
-        return Err(failed("沒有換")(e));
-    }
-    undo.on.set(false);
     Ok(())
 }
 
-/// 舊的 jar 換下來之後的名稱。
+/// 舊的 jar 換下來之後的名稱，不含 `.jar`。
 fn kept_name(config: &Config) -> String {
     match config.build {
-        Some(build) => format!("server-{}-{build}.jar", config.version),
-        None => format!("server-{}.jar", config.version),
+        Some(build) => format!("server-{}-{build}", config.version),
+        None => format!("server-{}", config.version),
     }
 }
 
-/// 沒有換成時，刪掉下載好的新檔案。換成了就已經改名，刪不到東西。
-struct Remove(PathBuf);
-
-impl Drop for Remove {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
+/// 沒有人用的名稱；有同名的就加編號，不蓋掉使用者的東西。
+fn unused(files: &Path, name: &str, end: &str) -> io::Result<String> {
+    (1..1_000)
+        .map(|number| if number == 1 { format!("{name}{end}") } else { format!("{name}-{number}{end}") })
+        .find(|name| !files.join(name).exists())
+        .ok_or_else(|| io::ErrorKind::AlreadyExists.into())
 }
 
-/// 沒有換成時，把 Fabric 的清單換回來。
-struct PutBack<'a> {
+/// 下載好、還沒有換過去的 jar。
+const NEW_JAR: &str = "server-new.jar";
+/// 換回去時，新的 jar 先放在這裡。
+const BACK_JAR: &str = "server-back";
+
+/// 沒有換成時，刪掉下載好的新檔案。換成了就已經改名，刪不到東西；整理不好時還用得到，不能刪。
+struct Unused<'a> {
     folder: &'a Folder,
-    on: std::cell::Cell<bool>,
+    jar: PathBuf,
 }
 
-impl Drop for PutBack<'_> {
+impl Drop for Unused<'_> {
     fn drop(&mut self) {
-        if self.on.get() {
-            cores::put_back(self.folder);
+        if !marker(self.folder).exists() {
+            let _ = fs::remove_file(&self.jar);
         }
     }
+}
+
+/// `replacing.json`：換檔案之前寫好，做完就刪掉。看到它代表上次換到一半就停了。
+///
+/// 存設定的那一刻才算換好：還沒存就全部退回去，存了就把剩下的做完。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Replacing {
+    /// 換之前的樣子；設定已經不是這樣時，代表存好了。
+    from: Kind,
+    /// 不換 jar 時是 `None`。
+    swap: Option<Swap>,
+    /// 換回原來的，而且世界已經還原好。
+    back: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Kind {
+    version: String,
+    core: Core,
+    build: Option<u32>,
+}
+
+impl Kind {
+    fn of(config: &Config) -> Self {
+        Self { version: config.version.clone(), core: config.core, build: config.build }
+    }
+}
+
+/// 先把 `old` 改名成 `kept`，再把 `new` 改名成 `now`。`kept` 開始時一定沒有人用。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Swap {
+    old: String,
+    kept: String,
+    new: String,
+    now: String,
+}
+
+/// 換到哪一步。測試用它在每一步中斷。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Marked,
+    Kept,
+    Moved,
+    Saved,
+}
+
+fn marker(folder: &Folder) -> PathBuf {
+    folder.path().join("replacing.json")
+}
+
+impl Replacing {
+    fn run(&self, folder: &Folder, next: &Config) -> io::Result<()> {
+        let result = self.steps(folder, next, &|_| Ok(()));
+        // 不管成不成功，都整理成其中一邊的樣子。這裡整理不好的，下次啟動前會再做。
+        let _ = recover(folder);
+        result
+    }
+
+    /// 只往前做，不整理。
+    fn steps(&self, folder: &Folder, next: &Config, step: &dyn Fn(Stage) -> io::Result<()>) -> io::Result<()> {
+        let files = folder.files(next);
+        write_json(&marker(folder), self)?;
+        step(Stage::Marked)?;
+        if let Some(Swap { old, kept, new, now }) = &self.swap {
+            // 換回去時，新的 jar 可能已經不見了；那也要能換回去。
+            if !self.back || files.join(old).try_exists()? {
+                retry(|| fs::rename(files.join(old), files.join(kept)))?;
+            }
+            step(Stage::Kept)?;
+            retry(|| fs::rename(files.join(new), files.join(now)))?;
+            step(Stage::Moved)?;
+        }
+        folder.save(next)?;
+        step(Stage::Saved)
+    }
+
+    /// 還沒存設定：把改過的名稱改回去。
+    fn undo(&self, files: &Path) -> io::Result<()> {
+        let Some(Swap { old, kept, new, now }) = &self.swap else { return Ok(()) };
+        let [old, kept, new, now] = [old, kept, new, now].map(|name| files.join(name));
+        let moved = kept.try_exists()?;
+        // 換回去時 `new` 是留著的舊 jar，一定有；不見了就是已經改名。
+        if (moved || self.back) && !new.try_exists()? && now.try_exists()? {
+            retry(|| fs::rename(&now, &new))?;
+        }
+        if moved { retry(|| fs::rename(&kept, &old)) } else { Ok(()) }
+    }
+
+    /// 存好設定了：做完剩下的。
+    fn finish(&self, folder: &Folder, files: &Path) -> io::Result<()> {
+        if !self.back {
+            return cores::use_new(folder);
+        }
+        if let Some(swap) = &self.swap {
+            // 刪不掉只是多占空間。
+            let _ = fs::remove_file(files.join(&swap.kept));
+        }
+        cores::put_back(folder)
+    }
+}
+
+/// 上次換到一半就停了：退回去或做完，看設定存好了沒有。伺服器要已經停止。
+pub fn recover(folder: &Folder) -> io::Result<()> {
+    let config = folder.config().map_err(io::Error::other)?;
+    let files = folder.files(&config);
+    let Some(marked) = read_json::<Replacing>(&marker(folder))? else { return mend(folder, &config, &files) };
+    if !files.is_dir() {
+        // 隨身碟沒有插上之類的：先不要動，紀錄留著。
+        return Err(io::Error::new(io::ErrorKind::NotFound, "找不到伺服器的資料夾"));
+    }
+    let undone = marked.from == Kind::of(&config);
+    if undone {
+        marked.undo(&files)?
+    } else {
+        marked.finish(folder, &files)?
+    }
+    let _ = fs::remove_file(folder.lang_file());
+    fs::remove_file(marker(folder))?;
+    if undone && !marked.back {
+        cores::drop_new(folder);
+        let _ = fs::remove_file(files.join(NEW_JAR));
+    }
+    Ok(())
+}
+
+/// 沒有紀錄，檔案卻停在一半：找得到留著的舊檔案時放回去。
+fn mend(folder: &Folder, config: &Config, files: &Path) -> io::Result<()> {
+    if config.previous.is_some() {
+        return Ok(());
+    }
+    cores::mend(folder, config)?;
+    let (now, kept) = (files.join(paper::jar_name(config)), files.join(format!("{}.jar", kept_name(config))));
+    let same = || config.core == Core::Paper || jar::about(&kept).is_ok_and(|about| about.version == config.version);
+    if !now.exists() && kept.is_file() && same() { retry(|| fs::rename(&kept, &now)) } else { Ok(()) }
 }
 
 /// 新的成功啟動了：舊的 jar 和那份備份不必再特別留著。
@@ -229,23 +387,41 @@ pub fn settled(folder: &Folder) -> io::Result<()> {
 
 /// 新的啟動不了：用換之前的備份和舊的檔案回到原來的樣子。伺服器要已經停止。
 pub fn go_back(folder: &Folder, cancel: &Cancel, progress: &dyn Fn(u64, u64)) -> Result<(), CreateError> {
+    let _lock = hold(folder)?;
+    // 上次換回去時世界已經還原好、檔案沒有換成：接著做，不再還原一次。
+    let restored = read_json::<Replacing>(&marker(folder)).ok().flatten().is_some_and(|marked| marked.back);
+    recover(folder).map_err(failed("上次換到一半的檔案整理不好"))?;
     let config = folder.config().map_err(|e| no(e.to_string()))?;
     let Some(previous) = config.previous.clone() else {
-        return Err(no("新的已經成功啟動過，不能這樣換回去。"));
+        return if restored { Ok(()) } else { Err(no("新的已經成功啟動過，不能這樣換回去。")) };
     };
-    let _lock = folder.lock().map_err(failed("不能使用伺服器的資料夾"))?.ok_or_else(|| no("請先停止伺服器。"))?;
     let files = folder.files(&config);
     if !previous.jar.is_empty() && !files.join(&previous.jar).is_file() {
         return Err(no("舊的檔案不見了。請用備份建立一個新的伺服器。"));
     }
-    if let Some(file) = &previous.backup {
-        let book = backup::book(folder);
-        let saved = book.saved.iter().find(|saved| saved.file == *file);
-        let zip = saved.and_then(|saved| saved.local.as_ref().or(saved.cloud.as_ref())).filter(|path| path.is_file());
-        let zip = zip.ok_or_else(|| no("找不到換之前的備份。"))?;
-        let world = crate::keeper::world(folder, &config);
-        // 用現在的種類還原：換成 Paper 之後多出來的兩個資料夾也會一起收起來。
-        backup::restore(zip, &files, &world, config.core, cancel, progress, &|_| Ok(())).map_err(failed("沒有還原"))?;
+    let saved = match &previous.backup {
+        Some(file) => {
+            let saved = backup::book(folder).saved.into_iter().find(|saved| saved.file == *file);
+            Some(saved.ok_or_else(|| no("找不到換之前的備份。"))?)
+        }
+        None => None,
+    };
+    let mut marked = Replacing { from: Kind::of(&config), swap: None, back: true };
+    if !restored {
+        if let Some(saved) = &saved {
+            let zip = [&saved.local, &saved.cloud].into_iter().flatten().find(|path| path.is_file());
+            let zip = zip.ok_or_else(|| no("找不到換之前的備份。"))?;
+            // 還原到備份的那一個世界，現在用的可能已經換成別的。
+            // 用現在的種類還原：換成 Paper 之後多出來的兩個資料夾也會一起收起來。
+            backup::restore(zip, &files, &saved.world, config.core, cancel, progress, &|_| Ok(()))
+                .map_err(failed("沒有還原"))?;
+        } else {
+            put_away(folder, &files, &config, &previous).map_err(failed("沒有收起新版的世界"))?;
+        }
+    }
+    write_json(&marker(folder), &marked).map_err(failed("沒有換回去"))?;
+    if let Some(saved) = &saved {
+        worlds::switch(folder, &config, &saved.world, &|_| Ok(())).map_err(failed("沒有換回原來的世界"))?;
     }
     let mut old = config.clone();
     old.version.clone_from(&previous.version);
@@ -253,15 +429,223 @@ pub fn go_back(folder: &Folder, cancel: &Cancel, progress: &dyn Fn(u64, u64)) ->
     (old.build, old.test_build, old.previous) = (previous.build, previous.test_build, None);
     if !previous.jar.is_empty() {
         old.jar = (previous.named != SERVER_JAR).then(|| previous.named.clone());
-        put_jar_back(&files, &previous).map_err(failed("沒有換回舊的檔案"))?;
+        let kept = unused(&files, BACK_JAR, ".jar").map_err(failed("沒有換回舊的檔案"))?;
+        marked.swap = Some(Swap { old: paper::jar_name(&config), kept, new: previous.jar, now: previous.named });
     }
-    folder.save(&old).map_err(failed("沒有換回去"))?;
-    cores::put_back(folder);
-    let _ = fs::remove_file(folder.lang_file());
+    marked.run(folder, &old).map_err(|e| {
+        // 檔案已經退回去了；記下世界還原好了，再按一次時接著做。
+        if !marker(folder).exists() {
+            let _ = write_json(&marker(folder), &Replacing { swap: None, ..marked.clone() });
+        }
+        failed("沒有換回去")(e)
+    })
+}
+
+/// 換的時候還沒有世界，之後才產生：舊版打不開的改名留著，和還原時相同。
+fn put_away(folder: &Folder, files: &Path, config: &Config, previous: &Previous) -> io::Result<()> {
+    let world = crate::keeper::world(folder, config);
+    let Some(level) = level::read(&files.join(&world)).ok() else { return Ok(()) };
+    let core = previous.core.unwrap_or(config.core);
+    let game = match core {
+        Core::Paper => paper::game_jar(files, &previous.version),
+        _ if previous.jar.is_empty() => folder.jar(config),
+        _ => files.join(&previous.jar),
+    };
+    let newer = level.data_version.is_some_and(|version| jar::about(&game).is_ok_and(|about| version > about.world));
+    // Paper 會把地獄和終界放在另外的資料夾，別的讀不到。
+    if !newer && (config.core != Core::Paper || core == Core::Paper) {
+        return Ok(());
+    }
+    let time = now();
+    let stamp = Local::at(time).map(|local| local.stamp()).unwrap_or_else(|| time.to_string());
+    // 主世界最後才改名，中途失敗時再做一次會接著做。
+    for from in backup::folders(files, config.core, &world).iter().rev() {
+        let name = from.file_name().unwrap_or_default().to_string_lossy();
+        let to = files.join(unused(files, &format!("{name}-還原前-{stamp}"), "")?);
+        retry(|| fs::rename(from, &to))?;
+    }
     Ok(())
 }
 
-fn put_jar_back(files: &Path, previous: &Previous) -> io::Result<()> {
-    fs::remove_file(files.join(SERVER_JAR))?;
-    fs::rename(files.join(&previous.jar), files.join(&previous.named))
+#[cfg(test)]
+mod tests {
+    use anvilkit_component::Home;
+
+    use super::*;
+    use crate::folder::Servers;
+
+    const STAGES: [Stage; 4] = [Stage::Marked, Stage::Kept, Stage::Moved, Stage::Saved];
+
+    struct Setup {
+        _dir: tempfile::TempDir,
+        folder: Folder,
+        files: PathBuf,
+    }
+
+    impl Setup {
+        /// 每個檔案的內容就是它是哪一版的。
+        fn new(core: Core) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = Servers::new(&Home::at(dir.path())).folder("a").unwrap();
+            let config = Config { core, build: (core == Core::Paper).then_some(1), ..Config::new("甲", "1.21.11") };
+            folder.save(&config).unwrap();
+            let files = folder.files(&config);
+            fs::create_dir_all(&files).unwrap();
+            fs::write(files.join(SERVER_JAR), "舊").unwrap();
+            fs::write(files.join(NEW_JAR), "新").unwrap();
+            if core == Core::Fabric {
+                fs::write(folder.path().join("fabric.json"), "舊").unwrap();
+            }
+            Self { _dir: dir, folder, files }
+        }
+
+        fn config(&self) -> Config {
+            self.folder.config().unwrap()
+        }
+
+        /// 目前的設定、jar 和 Fabric 的清單各是哪一版。
+        fn now(&self) -> (String, String, Option<String>) {
+            let list = fs::read_to_string(self.folder.path().join("fabric.json")).ok();
+            (self.config().version, fs::read_to_string(self.files.join(SERVER_JAR)).unwrap_or_default(), list)
+        }
+
+        /// 換版本要做的事，和換好之後的設定。
+        fn forward(&self) -> (Replacing, Config) {
+            let config = self.config();
+            if config.core == Core::Fabric {
+                fs::write(self.folder.path().join("fabric-new.json"), "新").unwrap();
+            }
+            let kept = format!("{}.jar", kept_name(&config));
+            let next = Config {
+                version: "26.1".into(),
+                build: config.build.map(|build| build + 1),
+                previous: Some(Previous {
+                    version: config.version.clone(),
+                    jar: kept.clone(),
+                    named: SERVER_JAR.into(),
+                    backup: None,
+                    core: Some(config.core),
+                    build: config.build,
+                    test_build: false,
+                }),
+                ..config.clone()
+            };
+            let swap = Swap { old: SERVER_JAR.into(), kept, new: NEW_JAR.into(), now: SERVER_JAR.into() };
+            (Replacing { from: Kind::of(&config), swap: Some(swap), back: false }, next)
+        }
+
+        fn stop_at(&self, (marked, next): &(Replacing, Config), at: Stage) {
+            let stop = |stage| if stage == at { Err(io::ErrorKind::Other.into()) } else { Ok(()) };
+            assert!(marked.steps(&self.folder, next, &stop).is_err());
+        }
+
+        /// 整理好之後不留下紀錄和暫時的檔案；再整理一次也不變。
+        fn recovered(&self) -> (String, String, Option<String>) {
+            recover(&self.folder).unwrap();
+            let now = self.now();
+            recover(&self.folder).unwrap();
+            assert_eq!(self.now(), now);
+            for gone in [
+                marker(&self.folder),
+                self.folder.path().join("fabric-new.json"),
+                self.files.join("server-back.jar"),
+                self.files.join(NEW_JAR),
+            ] {
+                assert!(!gone.exists(), "{}", gone.display());
+            }
+            now
+        }
+    }
+
+    fn side(core: Core, version: &str, which: &str) -> (String, String, Option<String>) {
+        (version.into(), which.into(), (core == Core::Fabric).then(|| which.into()))
+    }
+
+    /// 每一步斷電之後，不是舊的就是新的，不會混在一起；兩邊都能接著換。
+    #[test]
+    fn an_interrupted_change_ends_on_one_side() {
+        for core in [Core::Vanilla, Core::Fabric, Core::Paper] {
+            for at in STAGES {
+                let setup = Setup::new(core);
+                setup.stop_at(&setup.forward(), at);
+                let expected =
+                    if at == Stage::Saved { side(core, "26.1", "新") } else { side(core, "1.21.11", "舊") };
+                assert_eq!(setup.recovered(), expected, "{core:?} {at:?}");
+                if at != Stage::Saved {
+                    fs::write(setup.files.join(NEW_JAR), "新").unwrap();
+                    let (marked, next) = setup.forward();
+                    marked.run(&setup.folder, &next).unwrap();
+                    assert_eq!(setup.recovered(), side(core, "26.1", "新"), "{core:?} {at:?}");
+                }
+                go_back(&setup.folder, &Cancel::default(), &|_, _| {}).unwrap();
+                assert_eq!(setup.recovered(), side(core, "1.21.11", "舊"), "{core:?} {at:?}");
+            }
+        }
+    }
+
+    /// 換回去的每一步斷電也一樣，再按一次就換回去。
+    #[test]
+    fn an_interrupted_return_can_be_done_again() {
+        for core in [Core::Vanilla, Core::Fabric, Core::Paper] {
+            for (at, jar_is_there) in STAGES.into_iter().flat_map(|at| [(at, true), (at, false)]) {
+                for swept in [true, false] {
+                    let setup = Setup::new(core);
+                    let old = setup.config();
+                    let (marked, next) = setup.forward();
+                    marked.run(&setup.folder, &next).unwrap();
+                    if !jar_is_there {
+                        fs::remove_file(setup.files.join(SERVER_JAR)).unwrap();
+                    }
+                    let kept = next.previous.clone().unwrap().jar;
+                    let swap = Swap {
+                        old: SERVER_JAR.into(),
+                        kept: "server-back.jar".into(),
+                        new: kept,
+                        now: SERVER_JAR.into(),
+                    };
+                    let back = Replacing { from: Kind::of(&next), swap: Some(swap), back: true };
+                    setup.stop_at(&(back, old), at);
+                    if swept {
+                        let now = setup.recovered();
+                        assert_eq!(now.0, if at == Stage::Saved { "1.21.11" } else { "26.1" });
+                        let jar = if at == Stage::Saved {
+                            "舊"
+                        } else if jar_is_there {
+                            "新"
+                        } else {
+                            ""
+                        };
+                        assert_eq!(now.1, jar, "{core:?} {at:?}");
+                    }
+                    if at != Stage::Saved || !swept {
+                        go_back(&setup.folder, &Cancel::default(), &|_, _| {}).unwrap();
+                    }
+                    assert_eq!(setup.recovered(), side(core, "1.21.11", "舊"), "{core:?} {at:?}");
+                }
+            }
+        }
+    }
+
+    /// 換 Fabric 的清單有兩次改名，中間斷電也要接得下去。
+    #[test]
+    fn the_fabric_list_is_finished_after_the_first_rename() {
+        let setup = Setup::new(Core::Fabric);
+        setup.stop_at(&setup.forward(), Stage::Saved);
+        fs::rename(setup.folder.path().join("fabric.json"), setup.folder.path().join("fabric-old.json")).unwrap();
+        assert_eq!(setup.recovered(), side(Core::Fabric, "26.1", "新"));
+        assert_eq!(fs::read_to_string(setup.folder.path().join("fabric-old.json")).unwrap(), "舊");
+    }
+
+    /// 伺服器的檔案在還沒接上的磁碟時不能亂猜，紀錄要留著。
+    #[test]
+    fn nothing_is_decided_while_the_files_are_away() {
+        let setup = Setup::new(Core::Vanilla);
+        setup.stop_at(&setup.forward(), Stage::Moved);
+        let away = setup.folder.path().join("away");
+        fs::rename(&setup.files, &away).unwrap();
+        assert!(recover(&setup.folder).is_err());
+        assert!(marker(&setup.folder).exists());
+        fs::rename(&away, &setup.files).unwrap();
+        assert_eq!(setup.recovered(), side(Core::Vanilla, "1.21.11", "舊"));
+    }
 }

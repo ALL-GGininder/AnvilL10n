@@ -31,12 +31,13 @@ fn base() -> Option<String> {
     None
 }
 
-fn list(path: &str) -> Result<Vec<u8>, FetchError> {
+fn list(path: &str, cancel: &Cancel) -> Result<Vec<u8>, FetchError> {
     let url = base().map_or_else(|| format!("{API}{path}"), |base| format!("{base}/versions{path}"));
-    patient(&Cancel::default(), || {
+    patient(cancel, || {
         let mut out = Vec::new();
-        match download_as(AGENT, &url, &mut out, LIMIT, &|_| {}) {
+        match download_as(AGENT, &url, &mut out, LIMIT, &|_| {}, &|| cancel.is()) {
             Ok(_) => Ok(out),
+            Err(_) if cancel.is() => Err((FetchError::Cancelled, false)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 Err((FetchError::Network { what: "Paper".into(), reason: "這個遊戲版本沒有 Paper".into() }, false))
             }
@@ -63,7 +64,7 @@ pub fn versions() -> Result<Vec<String>, FetchError> {
     struct Id {
         id: String,
     }
-    let all: All = serde_json::from_slice(&list("")?).map_err(odd)?;
+    let all: All = serde_json::from_slice(&list("", &Cancel::default())?).map_err(odd)?;
     let ours = |id: &String| anvilkit_core::data::VERSIONS.iter().any(|known| known.version == id);
     Ok(all.versions.into_iter().map(|one| one.version.id).filter(ours).collect())
 }
@@ -87,7 +88,12 @@ pub struct Builds {
 }
 
 pub fn builds(game: &str) -> Result<Builds, FetchError> {
-    let all = every_build(game)?;
+    builds_until(game, &Cancel::default())
+}
+
+/// 可以取消的 [`builds`]。
+pub fn builds_until(game: &str, cancel: &Cancel) -> Result<Builds, FetchError> {
+    let all = every_build(game, cancel)?;
     let stable = all.iter().find(|build| build.stable).cloned();
     let test = all.first().filter(|first| !first.stable).cloned();
     Ok(Builds { stable, test })
@@ -97,7 +103,7 @@ pub fn builds(game: &str) -> Result<Builds, FetchError> {
 pub fn identify(game: &str, jar: &Path) -> Result<Option<Build>, FetchError> {
     let Ok(sum) = crate::backup::sha256(jar, &Cancel::default()) else { return Ok(None) };
     let same = |build: &Build| matches!(&build.remote.sum, Sum::Sha256(other) if other.eq_ignore_ascii_case(&sum));
-    match every_build(game) {
+    match every_build(game, &Cancel::default()) {
         Ok(all) => Ok(all.into_iter().find(same)),
         // 這個版本沒有 Paper。
         Err(FetchError::Network { reason, .. }) if reason.contains("沒有 Paper") => Ok(None),
@@ -106,7 +112,7 @@ pub fn identify(game: &str, jar: &Path) -> Result<Option<Build>, FetchError> {
 }
 
 /// 新的在前。
-fn every_build(game: &str) -> Result<Vec<Build>, FetchError> {
+fn every_build(game: &str, cancel: &Cancel) -> Result<Vec<Build>, FetchError> {
     #[derive(Deserialize)]
     struct Raw {
         id: u32,
@@ -126,7 +132,7 @@ fn every_build(game: &str) -> Result<Vec<Build>, FetchError> {
     if !anvilkit_core::data::VERSIONS.iter().any(|known| known.version == game) {
         return Err(odd(game));
     }
-    let raw: Vec<Raw> = serde_json::from_slice(&list(&format!("/{game}/builds"))?).map_err(odd)?;
+    let raw: Vec<Raw> = serde_json::from_slice(&list(&format!("/{game}/builds"), cancel)?).map_err(odd)?;
     let allowed = base().unwrap_or_else(|| FILES.into());
     let mut all: Vec<Build> = raw
         .into_iter()
@@ -149,7 +155,7 @@ pub fn game_jar(files: &Path, game: &str) -> std::path::PathBuf {
 pub fn install(
     files: &Path, game: &str, build: &Build, to: &Path, cancel: &Cancel, progress: &dyn Fn(u64, u64),
 ) -> Result<(), FetchError> {
-    let server = Versions::fetch()?.server(game)?;
+    let server = Versions::fetch_until(cancel)?.server(game)?;
     let total = server.jar.size + build.remote.size;
     crate::fetch::fetch(&server.jar, &game_jar(files, game), cancel, &|done| progress(done, total))?;
     fetch_as(AGENT, &build.remote, to, cancel, &|done| progress(server.jar.size + done, total))
@@ -158,23 +164,28 @@ pub fn install(
 /// Paper 會把匿名統計送到 bStats，預設是開的。使用者選關閉時，在第一次啟動之前就寫好設定。
 pub fn stop_statistics(files: &Path) -> std::io::Result<()> {
     let path = files.join("plugins/bStats/config.yml");
-    let text = fs::read_to_string(&path).unwrap_or_default();
+    // 其他內容照原來的位元組留著：使用者可能用別的編碼存過。
+    let text = match fs::read(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        read => read?,
+    };
     let mut found = false;
-    let mut lines: Vec<String> = text
-        .lines()
-        .map(|line| {
-            if line.starts_with("enabled:") {
-                found = true;
-                "enabled: false".into()
-            } else {
-                line.into()
-            }
-        })
-        .collect();
-    if !found {
-        lines.push("enabled: false".into());
+    let mut all = Vec::with_capacity(text.len() + 20);
+    for line in text.split_inclusive(|byte| *byte == b'\n') {
+        if line.starts_with(b"enabled:") {
+            found = true;
+            all.extend(b"enabled: false\n");
+        } else {
+            all.extend(line);
+        }
     }
-    crate::folder::write_file(&path, (lines.join("\n") + "\n").as_bytes())
+    if !found {
+        if !all.is_empty() && !all.ends_with(b"\n") {
+            all.push(b'\n');
+        }
+        all.extend(b"enabled: false\n");
+    }
+    crate::folder::write_file(&path, &all)
 }
 
 /// 同一個遊戲版本有沒有更新的建置。只有測試版時，原本就用測試版的人才會看到。

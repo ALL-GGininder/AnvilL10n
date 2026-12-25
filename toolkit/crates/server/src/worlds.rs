@@ -20,7 +20,7 @@ use crate::level::{self, Level};
 use crate::properties::Properties;
 use crate::settings::{is_secret, world_keys};
 use crate::unpack::{self, plain_name};
-use crate::jar;
+use crate::{jar, upgrade};
 
 const ROOM: u64 = 512 << 20;
 
@@ -455,8 +455,9 @@ pub fn delete(folder: &Folder, config: &Config, world: &str, recycle: &dyn Fn(&P
     Ok(())
 }
 
-/// 清掉加入到一半的資料夾。
+/// 清掉加入到一半的資料夾，並整理好換到一半的檔案。
 pub fn sweep(folder: &Folder, config: &Config) {
+    let _ = upgrade::recover(folder);
     backup::sweep(folder, config, &backup::fallback());
     let _ = recover(folder, config);
 }

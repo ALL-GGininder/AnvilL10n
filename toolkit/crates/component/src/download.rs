@@ -3,10 +3,14 @@
 use std::ffi::c_void;
 use std::io::{self, Write};
 use std::ptr::{null, null_mut};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+use std::time::Duration;
 
 use windows_sys::Win32::Networking::WinHttp::*;
 
 const TIMEOUT_MS: i32 = 30_000;
+/// 多久看一次有沒有取消。
+const LOOK: Duration = Duration::from_millis(100);
 
 struct Handle(*mut c_void);
 
@@ -56,13 +60,63 @@ pub fn wide(text: &str) -> Vec<u16> {
 
 /// 把 `url` 的內容寫進 `out`，每收到一段就回報累計的位元組。超過 `limit` 時停止。伺服器沒有這個檔案時是 `NotFound`。
 pub fn download(url: &str, out: &mut impl Write, limit: u64, progress: &dyn Fn(u64)) -> io::Result<u64> {
-    download_as("AnvilKit", url, out, limit, progress)
+    download_as("AnvilKit", url, out, limit, progress, &|| false)
 }
 
-/// 和 [`download`] 相同，`agent` 是向網站表明的身分。
+/// 和 [`download`] 相同，`agent` 是向網站表明的身分。`stop` 是 `true` 時馬上停止，錯誤是 `Interrupted`。
+///
+/// WinHTTP 卡住時不會返回，也不能從別的執行緒安全地關掉它。所以連線在另一個執行緒做，
+/// 要停止時不等它：它最晚在逾時後自己結束，收到的東西沒有人要。
 pub fn download_as(
-    agent: &str, url: &str, out: &mut impl Write, limit: u64, progress: &dyn Fn(u64),
+    agent: &str,
+    url: &str,
+    out: &mut impl Write,
+    limit: u64,
+    progress: &dyn Fn(u64),
+    stop: &dyn Fn() -> bool,
 ) -> io::Result<u64> {
+    let (send, parts) = sync_channel(4);
+    let (agent, url) = (agent.to_owned(), url.to_owned());
+    std::thread::Builder::new().spawn(move || {
+        let end = receive(&agent, &url, &send);
+        let _ = send.send(end.map(|()| None));
+    })?;
+    collect(&parts, out, limit, progress, stop)
+}
+
+/// 收到的一段；`None` 是全部收完了。
+type Part = io::Result<Option<Vec<u8>>>;
+
+fn collect(
+    parts: &Receiver<Part>,
+    out: &mut impl Write,
+    limit: u64,
+    progress: &dyn Fn(u64),
+    stop: &dyn Fn() -> bool,
+) -> io::Result<u64> {
+    let mut total = 0;
+    loop {
+        if stop() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let bytes = match parts.recv_timeout(LOOK) {
+            Ok(Ok(Some(bytes))) => bytes,
+            Ok(Ok(None)) => return Ok(total),
+            Ok(Err(e)) => return Err(e),
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return Err(io::Error::other("連線中途斷掉")),
+        };
+        total += bytes.len() as u64;
+        if total > limit {
+            return Err(io::Error::other("檔案比預期大"));
+        }
+        out.write_all(&bytes)?;
+        progress(total);
+    }
+}
+
+/// 連線並把內容一段一段送出去。沒有人收時就停止。
+fn receive(agent: &str, url: &str, send: &SyncSender<Part>) -> io::Result<()> {
     let url = wide(url);
     // SAFETY: 字串都以 0 結尾，而且活得比呼叫久；緩衝區的長度照實傳入；handle 由 Handle 關閉。
     unsafe {
@@ -130,14 +184,12 @@ pub fn download_as(
                 if length.is_some_and(|length| total < length) {
                     return Err(io::Error::other("連線中途斷掉"));
                 }
-                return Ok(total);
+                return Ok(());
             }
             total += u64::from(read);
-            if total > limit {
-                return Err(io::Error::other("檔案比預期大"));
+            if send.send(Ok(Some(buffer[..read as usize].to_vec()))).is_err() {
+                return Ok(());
             }
-            out.write_all(&buffer[..read as usize])?;
-            progress(total);
         }
     }
 }

@@ -5,9 +5,11 @@
 use std::ffi::OsString;
 use std::fs;
 use std::io;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::backup::retry;
 use crate::console::Core;
 use crate::fetch::{Cancel, FetchError, Remote, Sum, fetch, matches, text};
 use crate::folder::{Config, Folder, SERVER_JAR, read_json, write_json};
@@ -53,8 +55,18 @@ struct Fabric {
     libraries: Vec<Library>,
 }
 
-fn fabric_file(folder: &Folder) -> std::path::PathBuf {
+fn fabric_file(folder: &Folder) -> PathBuf {
     folder.path().join("fabric.json")
+}
+
+/// 準備換過去的清單。
+fn new_file(folder: &Folder) -> PathBuf {
+    folder.path().join("fabric-new.json")
+}
+
+/// 換之前的清單，留到新的成功啟動為止。
+fn old_file(folder: &Folder) -> PathBuf {
+    folder.path().join("fabric-old.json")
 }
 
 fn odd(what: &str, reason: impl std::fmt::Display) -> FetchError {
@@ -63,6 +75,20 @@ fn odd(what: &str, reason: impl std::fmt::Display) -> FetchError {
 
 fn parse<'a, T: Deserialize<'a>>(what: &str, text: &'a [u8]) -> Result<T, FetchError> {
     serde_json::from_slice(text).map_err(|e| odd(what, e))
+}
+
+/// 只收開關和數字：`-XX:+名稱`、`-XX:-名稱`、`-XX:名稱=數字`。別的可以讓 Java 執行指令或讀別的檔案。
+fn plain_option(arg: &str) -> bool {
+    let name = |name: &str| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric());
+    let Some(rest) = arg.strip_prefix("-XX:") else { return false };
+    match (rest.strip_prefix(['+', '-']), rest.split_once('=')) {
+        (Some(switch), _) => name(switch),
+        (None, Some((key, value))) => {
+            let digits = value.strip_suffix(['k', 'K', 'm', 'M', 'g', 'G']).unwrap_or(value);
+            name(key) && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+        }
+        _ => false,
+    }
 }
 
 /// `org.ow2.asm:asm:9.10.1` 換成 Maven 的路徑。
@@ -75,7 +101,7 @@ fn maven_path(name: &str) -> Option<String> {
 }
 
 /// 這個遊戲版本最新的穩定版 Loader。沒有支援時是錯誤。
-pub fn fabric_loader(game: &str) -> Result<String, FetchError> {
+pub fn fabric_loader(game: &str, cancel: &Cancel) -> Result<String, FetchError> {
     #[derive(Deserialize)]
     struct Entry {
         loader: Loader,
@@ -86,7 +112,7 @@ pub fn fabric_loader(game: &str) -> Result<String, FetchError> {
         stable: bool,
     }
     let what = "Fabric 的清單";
-    let all: Vec<Entry> = parse(what, &text(&address(&format!("{META}/{game}")), LIMIT)?)?;
+    let all: Vec<Entry> = parse(what, &text(&address(&format!("{META}/{game}")), LIMIT, cancel)?)?;
     let none = || FetchError::Network { what: what.into(), reason: format!("Fabric 還沒有支援 {game}") };
     let version = all.into_iter().find(|entry| entry.loader.stable).map(|entry| entry.loader.version).ok_or_else(none)?;
     // 版本會放進網址，不能有奇怪的字。
@@ -96,6 +122,15 @@ pub fn fabric_loader(game: &str) -> Result<String, FetchError> {
 /// 下載 Fabric 要的檔案並核對，寫好 `fabric.json`。伺服器的 `server.jar` 照原版的方式另外下載。
 /// 任何一個檔案不符或中斷時，不寫 `fabric.json`，所以不能啟動；再做一次會從還沒有的接著下載。
 pub fn install_fabric(folder: &Folder, game: &str, cancel: &Cancel) -> Result<String, FetchError> {
+    download_fabric(folder, game, cancel, &fabric_file(folder))
+}
+
+/// 換版本或換種類之前先下載好。清單寫在旁邊，[`use_new`] 才換過去。
+pub fn prepare_fabric(folder: &Folder, game: &str, cancel: &Cancel) -> Result<String, FetchError> {
+    download_fabric(folder, game, cancel, &new_file(folder))
+}
+
+fn download_fabric(folder: &Folder, game: &str, cancel: &Cancel, list: &Path) -> Result<String, FetchError> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Profile {
@@ -116,14 +151,15 @@ pub fn install_fabric(folder: &Folder, game: &str, cancel: &Cancel) -> Result<St
         sha256: Option<String>,
     }
     let what = "Fabric 的清單";
-    let loader = fabric_loader(game)?;
+    let loader = fabric_loader(game, cancel)?;
     cancel.check()?;
-    let profile: Profile = parse(what, &text(&address(&format!("{META}/{game}/{loader}/server/json")), LIMIT)?)?;
+    let profile: Profile =
+        parse(what, &text(&address(&format!("{META}/{game}/{loader}/server/json")), LIMIT, cancel)?)?;
     // 只接受 Fabric 自己的進入點和看得懂的參數：清單不能讓我們執行別的東西，或略過 EULA。
     if !profile.main_class.starts_with("net.fabricmc.") {
         return Err(odd(what, "進入點"));
     }
-    let jvm: Vec<String> = profile.arguments.jvm.into_iter().filter(|arg| arg.starts_with("-XX:")).collect();
+    let jvm: Vec<String> = profile.arguments.jvm.into_iter().filter(|arg| plain_option(arg)).collect();
     let place = folder.path().join(FOLDER);
     let mut libraries = Vec::new();
     for item in profile.libraries {
@@ -133,7 +169,7 @@ pub fn install_fabric(folder: &Folder, game: &str, cancel: &Cancel) -> Result<St
         // Loader 本身在清單裡沒有雜湊，要另外向官方拿。
         let sha256 = match item.sha256 {
             Some(sum) => sum,
-            None => String::from_utf8_lossy(&text(&format!("{url}.sha256"), 1 << 10)?).trim().to_owned(),
+            None => String::from_utf8_lossy(&text(&format!("{url}.sha256"), 1 << 10, cancel)?).trim().to_owned(),
         };
         if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(odd(what, "雜湊"));
@@ -144,7 +180,7 @@ pub fn install_fabric(folder: &Folder, game: &str, cancel: &Cancel) -> Result<St
         libraries.push(Library { path, sha256 });
     }
     let fabric = Fabric { loader: loader.clone(), game: game.into(), main: profile.main_class, jvm, libraries };
-    write_json(&fabric_file(folder), &fabric).map_err(FetchError::Disk)?;
+    write_json(list, &fabric).map_err(FetchError::Disk)?;
     Ok(loader)
 }
 
@@ -194,20 +230,53 @@ pub fn arguments(folder: &Folder, config: &Config) -> io::Result<Vec<OsString>> 
     Ok(all)
 }
 
-/// 換版本或換種類之前，先把目前的留著；`put_back` 換回來，`forget` 是不需要了。
-pub fn set_aside(folder: &Folder) -> io::Result<()> {
-    match fs::copy(fabric_file(folder), folder.path().join("fabric-old.json")) {
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
 }
 
-pub fn put_back(folder: &Folder) {
-    let _ = fs::rename(folder.path().join("fabric-old.json"), fabric_file(folder));
+/// 開始換之前：以前留下的不能混進來。
+pub fn clear(folder: &Folder) -> io::Result<()> {
+    remove(&new_file(folder)).and_then(|()| remove(&old_file(folder)))
+}
+
+/// 沒有換成：準備好的清單不要了。
+pub fn drop_new(folder: &Folder) {
+    let _ = remove(&new_file(folder));
+}
+
+/// 換成準備好的清單，現在的留著；[`put_back`] 換回來，[`forget`] 是不需要了。做到一半時可以再做一次。
+pub fn use_new(folder: &Folder) -> io::Result<()> {
+    let (now, new, old) = (fabric_file(folder), new_file(folder), old_file(folder));
+    if !new.try_exists()? {
+        return Ok(());
+    }
+    if now.try_exists()? && !old.try_exists()? {
+        retry(|| fs::rename(&now, &old))?;
+    }
+    retry(|| fs::rename(&new, &now))
+}
+
+pub fn put_back(folder: &Folder) -> io::Result<()> {
+    let old = old_file(folder);
+    if old.try_exists()? { retry(|| fs::rename(&old, fabric_file(folder))) } else { Ok(()) }
+}
+
+/// 沒有紀錄、清單卻是別的版本的：留著的那一份才是目前要用的時，換回來。
+pub fn mend(folder: &Folder, config: &Config) -> io::Result<()> {
+    let game = |path: PathBuf| read_json::<Fabric>(&path).ok().flatten().map(|fabric| fabric.game);
+    let fits = |path: PathBuf| game(path).is_some_and(|game| game == config.version);
+    if config.core == Core::Fabric && fits(old_file(folder)) && !fits(fabric_file(folder)) {
+        put_back(folder)
+    } else {
+        Ok(())
+    }
 }
 
 pub fn forget(folder: &Folder, core: Core) {
-    let _ = fs::remove_file(folder.path().join("fabric-old.json"));
+    let _ = fs::remove_file(old_file(folder));
     if core != Core::Fabric {
         // 模組不動，之後換回 Fabric 還用得到。
         let _ = fs::remove_file(fabric_file(folder));
@@ -224,6 +293,29 @@ mod tests {
         assert_eq!(maven_path("net.fabricmc:sponge-mixin:0.17.5+mixin.0.8.7").unwrap(), "net/fabricmc/sponge-mixin/0.17.5+mixin.0.8.7/sponge-mixin-0.17.5+mixin.0.8.7.jar");
         for bad in ["a:b", "a:b:c:d", "a:..:c", "a:b:../c", "..:b:c", "a:b/c:d", "a:b:", "a b:c:d", "C:\\a:b:c"] {
             assert_eq!(maven_path(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_switches_and_numbers_are_passed_to_java() {
+        for good in
+            ["-XX:+UseG1GC", "-XX:-OmitStackTraceInFastThrow", "-XX:MaxGCPauseMillis=200", "-XX:G1HeapRegionSize=8M"]
+        {
+            assert!(plain_option(good), "{good}");
+        }
+        for bad in [
+            "-XX:OnError=cmd",
+            "-XX:OnOutOfMemoryError=1 & x",
+            "-XX:Flags=a",
+            "-XX:VMOptionsFile=a",
+            "-XX:+",
+            "-XX:a",
+            "-XX:a=",
+            "-XX:a=M",
+            "-Xmx1G",
+            "-javaagent:a.jar",
+        ] {
+            assert!(!plain_option(bad), "{bad}");
         }
     }
 }

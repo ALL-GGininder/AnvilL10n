@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::fetch::{FetchError, Remote, Sum, text};
+use crate::fetch::{Cancel, FetchError, Remote, Sum, text};
 
 const VERSIONS: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 const JAVA: &str =
@@ -72,17 +72,22 @@ fn parse<'a, T: Deserialize<'a>>(what: &str, text: &'a [u8]) -> Result<T, FetchE
         .map_err(|e| FetchError::Network { what: what.into(), reason: format!("官方清單的格式和預期不同（{e}）") })
 }
 
-fn verified(what: &str, remote: &Remote) -> Result<Vec<u8>, FetchError> {
-    let bytes = text(&remote.url, LIMIT)?;
+fn verified(what: &str, remote: &Remote, cancel: &Cancel) -> Result<Vec<u8>, FetchError> {
+    let bytes = text(&remote.url, LIMIT, cancel)?;
     if crate::fetch::sum_matches(&bytes, &remote.sum) { Ok(bytes) } else { Err(FetchError::Mismatch { what: what.into() }) }
 }
 
 /// 官方清單上的正式版，新的在前。
 #[derive(Debug, Clone)]
-pub struct Versions(Vec<(String, Remote)>);
+pub struct Versions(Vec<(String, Remote)>, Cancel);
 
 impl Versions {
     pub fn fetch() -> Result<Self, FetchError> {
+        Self::fetch_until(&Cancel::default())
+    }
+
+    /// 可以取消的 [`Self::fetch`]；之後的 [`Self::server`] 也看同一個 `cancel`。
+    pub fn fetch_until(cancel: &Cancel) -> Result<Self, FetchError> {
         #[derive(Deserialize)]
         struct List {
             versions: Vec<Entry>,
@@ -95,12 +100,13 @@ impl Versions {
             url: String,
             sha1: String,
         }
-        let list: List = parse("版本清單", &text(&address(VERSIONS), LIMIT)?)?;
+        let list: List = parse("版本清單", &text(&address(VERSIONS), LIMIT, cancel)?)?;
         let releases = list.versions.into_iter().filter(|entry| entry.kind == "release");
         Ok(Self(
             releases
                 .map(|entry| (entry.id, Remote { url: entry.url, size: LIMIT, sum: Sum::Sha1(entry.sha1) }))
                 .collect(),
+            cancel.clone(),
         ))
     }
 
@@ -119,14 +125,14 @@ impl Versions {
         }
         let none = || FetchError::Network { what: version.into(), reason: "官方清單上沒有這個版本".into() };
         let (_, remote) = self.0.iter().find(|(id, _)| id == version).ok_or_else(none)?;
-        let mut info: Info = parse(version, &verified(version, remote)?)?;
+        let mut info: Info = parse(version, &verified(version, remote, &self.1)?)?;
         let jar = info.downloads.remove("server").ok_or_else(none)?.remote();
         Ok(Server { jar, java: info.java_version })
     }
 }
 
 /// 官方的 Java 有哪些檔案。
-pub fn java(component: &str) -> Result<Vec<JavaFile>, FetchError> {
+pub fn java(component: &str, cancel: &Cancel) -> Result<Vec<JavaFile>, FetchError> {
     #[derive(Deserialize)]
     struct Build {
         manifest: Link,
@@ -143,10 +149,10 @@ pub fn java(component: &str) -> Result<Vec<JavaFile>, FetchError> {
         downloads: BTreeMap<String, Link>,
     }
     let what = "Java 的清單";
-    let mut all: BTreeMap<String, BTreeMap<String, Vec<Build>>> = parse(what, &text(&address(JAVA), LIMIT)?)?;
+    let mut all: BTreeMap<String, BTreeMap<String, Vec<Build>>> = parse(what, &text(&address(JAVA), LIMIT, cancel)?)?;
     let build = all.remove("windows-x64").and_then(|mut kinds| kinds.remove(component)).and_then(|mut b| b.pop());
     let build = build.ok_or_else(|| FetchError::Network { what: what.into(), reason: format!("沒有 {component}") })?;
-    let list: Files = parse(what, &verified(what, &build.manifest.remote())?)?;
+    let list: Files = parse(what, &verified(what, &build.manifest.remote(), cancel)?)?;
     let mut files = Vec::new();
     for (path, mut file) in list.files {
         if file.kind != "file" {
