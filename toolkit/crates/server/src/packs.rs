@@ -8,7 +8,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use anvilkit_component::download::download;
+use anvilkit_component::download::download_as;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
@@ -329,7 +329,7 @@ pub fn check_resource(url: &str, server: Format, cancel: &Cancel, progress: &dyn
         return Err("網址要用 http:// 或 https:// 開頭，不能有空白。".into());
     }
     let mut body = Limited { bytes: Vec::new(), cancel };
-    match download(url, &mut body, RESOURCE_LIMIT, progress) {
+    match download_as("AnvilKit", url, &mut body, RESOURCE_LIMIT, progress, &|| cancel.is()) {
         _ if cancel.is() => return Err("已經取消。".into()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err("這個網址沒有檔案（404）。".into()),
         Err(e) if body.bytes.len() as u64 >= RESOURCE_LIMIT - (1 << 16) => {

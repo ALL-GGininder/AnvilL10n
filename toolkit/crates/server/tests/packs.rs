@@ -191,3 +191,20 @@ fn resource_pack_addresses_are_checked() {
     assert_eq!(resource_settings(Some((&url, &checked)))["resource-pack-sha1"], checked.sha1);
     assert!(resource_settings(None).values().all(String::is_empty) && resource_settings(None).len() == 3);
 }
+
+/// 網站連上了卻不送資料時，按「取消」要馬上有反應。
+#[test]
+fn checking_a_stalled_address_can_be_cancelled() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/a.zip", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let _held: Vec<_> = listener.incoming().collect();
+    });
+    let cancel = Cancel::default();
+    let (mine, (send, done)) = (cancel.clone(), std::sync::mpsc::channel());
+    std::thread::spawn(move || send.send(check_resource(&url, (75, 0), &mine, &|_| {}).unwrap_err()));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    cancel.now();
+    let error = done.recv_timeout(std::time::Duration::from_secs(5)).expect("取消之後 5 秒還沒有停");
+    assert!(error.contains("已經取消"), "{error}");
+}
