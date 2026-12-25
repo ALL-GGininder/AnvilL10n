@@ -1,0 +1,302 @@
+//! 建立伺服器、同意 EULA（計畫 6.4）。
+//!
+//! 先在暫時的資料夾做完，最後才換成正式的名稱，所以取消或失敗時不會留下做到一半的伺服器。
+
+use std::fmt;
+use std::fs;
+use std::io;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use anvilkit_component::{CREATE_NO_WINDOW, Home};
+use serde::Serialize;
+
+use crate::check::{free, port_used};
+use crate::fetch::{Cancel, FetchError, fetch, matches};
+use crate::folder::{BackupPlan, Config, Folder, Servers, write_file};
+use crate::journal::now;
+use crate::mojang::Versions;
+use crate::properties::Properties;
+use crate::{check, jar, java, lang};
+
+/// 官方程式產生設定檔通常只要幾秒；第一次要先把函式庫解開。
+const SETTINGS: Duration = Duration::from_secs(180);
+/// `server.jar`、解開的函式庫和 Java 加起來要的空間。
+const ROOM: u64 = 1 << 30;
+
+/// 使用者填的內容。
+#[derive(Debug, Clone)]
+pub struct Wish {
+    pub name: String,
+    pub version: String,
+    pub memory_mb: u32,
+    /// 伺服器檔案放在哪裡；`None` 是 AnvilKit 自己的資料夾。
+    pub files: Option<PathBuf>,
+    pub backup: BackupPlan,
+}
+
+/// 做到哪裡。數字是位元組；不知道時是 0。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum Step {
+    List,
+    Jar { done: u64, total: u64 },
+    Java { done: u64, total: u64 },
+    Settings,
+}
+
+#[derive(Debug)]
+pub enum CreateError {
+    Cancelled,
+    /// 填的內容不能用。
+    Name(String),
+    Failed(String),
+}
+
+impl fmt::Display for CreateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled => write!(f, "已經取消。"),
+            Self::Name(reason) | Self::Failed(reason) => write!(f, "{reason}"),
+        }
+    }
+}
+
+impl std::error::Error for CreateError {}
+
+impl From<FetchError> for CreateError {
+    fn from(error: FetchError) -> Self {
+        match error {
+            FetchError::Cancelled => Self::Cancelled,
+            other => Self::Failed(other.to_string()),
+        }
+    }
+}
+
+fn failed(what: &str) -> impl Fn(io::Error) -> CreateError {
+    move |e| CreateError::Failed(format!("{what}（{e}）。"))
+}
+
+/// 名稱只用來顯示，所以只擋空白、太長和控制字元。
+pub fn check_name(name: &str) -> Result<&str, CreateError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(CreateError::Name("請輸入伺服器的名稱。".into()));
+    }
+    if name.chars().count() > 60 || name.chars().any(char::is_control) {
+        return Err(CreateError::Name("名稱最多 60 個字，不能有換行。".into()));
+    }
+    Ok(name)
+}
+
+/// 建議的記憶體：電腦的四分之一，最少 2 GB、最多 4 GB。
+pub fn suggested_memory() -> u32 {
+    let quarter = u32::try_from(check::memory() / 4).unwrap_or(4_096);
+    // 取 512 的倍數，畫面才好讀。
+    (quarter / 512 * 512).clamp(2_048, 4_096)
+}
+
+/// 做到一半的東西；沒有呼叫 `keep` 就全部刪掉。只包含這裡自己建立的資料夾。
+struct Unfinished(Vec<PathBuf>);
+
+impl Unfinished {
+    fn keep(mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for Unfinished {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
+fn is_empty(folder: &Path) -> bool {
+    fs::read_dir(folder).is_ok_and(|mut all| all.next().is_none())
+}
+
+/// 建立好之後還不能啟動：要先由使用者同意 EULA。
+pub fn create(
+    home: &Home, wish: &Wish, cancel: &Cancel, progress: &(dyn Fn(Step) + Sync),
+) -> Result<Folder, CreateError> {
+    let name = check_name(&wish.name)?;
+    let servers = Servers::new(home);
+    let (id, folder) = unused(&servers)?;
+    // 開頭是 `new-` 的在清單裡看不到，因為裡面還沒有 `server.json`。
+    let making = servers.folder(&format!("new-{id}")).ok_or_else(|| CreateError::Failed("編號不對。".into()))?;
+    let mut unfinished = Unfinished(vec![making.path().into()]);
+    fs::create_dir_all(making.path()).map_err(failed("不能建立伺服器的資料夾"))?;
+    let files = match &wish.files {
+        Some(files) if files.exists() && !is_empty(files) => {
+            return Err(CreateError::Name("選的資料夾裡已經有東西。請選空的資料夾，或改用「匯入現有的伺服器」。".into()));
+        }
+        Some(files) => {
+            unfinished.0.push(files.clone());
+            files.clone()
+        }
+        None => making.path().join("files"),
+    };
+    fs::create_dir_all(&files).map_err(failed("不能建立伺服器的資料夾"))?;
+    if free(&files).is_ok_and(|free| free < ROOM) {
+        return Err(CreateError::Failed("磁碟空間不夠，至少要有 1 GB。".into()));
+    }
+
+    progress(Step::List);
+    let server = Versions::fetch()?.server(&wish.version)?;
+    cancel.check()?;
+    let jar = files.join("server.jar");
+    let total = server.jar.size;
+    fetch(&server.jar, &jar, cancel, &|done| progress(Step::Jar { done, total }))?;
+    let java = match java::find(home, &server.java, None) {
+        Some(java) => java,
+        None => java::install(home, &server.java, cancel, &|done, total| progress(Step::Java { done, total }))?,
+    };
+
+    progress(Step::Settings);
+    settings(&java, &files, cancel)?;
+    let text = lang::read(&jar).map_err(failed("讀不到遊戲的語言檔"))?;
+    write_file(&making.lang_file(), &text).map_err(failed("寫不進檔案"))?;
+    let path = files.join("server.properties");
+    let mut properties = Properties::parse(&fs::read(&path).map_err(failed("官方程式沒有產生設定檔"))?);
+    properties.set("motd", name);
+    properties.set("server-port", &free_port(&servers).to_string());
+    write_file(&path, &properties.to_bytes()).map_err(failed("寫不進檔案"))?;
+
+    let mut config = Config::new(name, &wish.version);
+    config.memory_mb = wish.memory_mb;
+    config.folder.clone_from(&wish.files);
+    config.backup = wish.backup.clone();
+    cancel.check()?;
+    making.save(&config).map_err(failed("寫不進檔案"))?;
+    fs::rename(making.path(), folder.path()).map_err(failed("不能建立伺服器的資料夾"))?;
+    unfinished.keep();
+    Ok(folder)
+}
+
+/// 匯入現有的伺服器：檔案留在原來的地方，**不搬動、不複製，也不修改**。
+///
+/// 只接受官方的原版：`jar` 的雜湊要和 Mojang 給的相同。
+pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateError> {
+    let name = check_name(name)?;
+    let servers = Servers::new(home);
+    let same = |other: &Path| fs::canonicalize(other).ok().is_some_and(|other| fs::canonicalize(files).is_ok_and(|f| f == other));
+    if servers.list().iter().any(|folder| folder.config().is_ok_and(|config| same(&folder.files(&config)))) {
+        return Err(CreateError::Name("這個伺服器已經在清單裡了。".into()));
+    }
+    let entries = fs::read_dir(files).map_err(failed("打不開這個資料夾"))?;
+    let mut jars: Vec<PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("jar")) && path.is_file())
+        .collect();
+    // 有好幾個時先看 `server.jar`。
+    jars.sort_by_key(|path| path.file_name().is_none_or(|name| name != "server.jar"));
+    let found = jars.iter().find_map(|path| jar::about(path).ok().map(|about| (path, about)));
+    let Some((path, about)) = found else {
+        return Err(CreateError::Failed("這個資料夾裡沒有認得的伺服器檔案。目前只支援 1.20.5 以後的官方原版。".into()));
+    };
+    let list = Versions::fetch()?;
+    if !list.supported().contains(&about.version.as_str()) {
+        return Err(CreateError::Failed(format!("不支援 {}。目前只支援 1.20.5 以後的正式版。", about.version)));
+    }
+    let official = list.server(&about.version)?;
+    if !matches(path, &official.jar.sum).map_err(failed("讀不到伺服器的檔案"))? {
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        return Err(CreateError::Failed(format!("「{file}」不是官方的原版伺服器，不能匯入。沒有修改任何檔案。")));
+    }
+    let (_, folder) = unused(&servers)?;
+    let unfinished = Unfinished(vec![folder.path().into()]);
+    let text = lang::read(path).map_err(failed("讀不到遊戲的語言檔"))?;
+    write_file(&folder.lang_file(), &text).map_err(failed("寫不進檔案"))?;
+    let mut config = Config::new(name, &about.version);
+    config.folder = Some(files.into());
+    config.jar = path.file_name().and_then(|name| name.to_str()).filter(|name| *name != "server.jar").map(str::to_owned);
+    config.memory_mb = suggested_memory();
+    folder.save(&config).map_err(failed("寫不進檔案"))?;
+    unfinished.keep();
+    Ok(folder)
+}
+
+/// 沒有用過的編號。
+fn unused(servers: &Servers) -> Result<(String, Folder), CreateError> {
+    let start = now();
+    (start..start + 1_000)
+        .map(|number| format!("s{number}"))
+        .find_map(|id| servers.folder(&id).filter(|folder| !folder.path().exists()).map(|folder| (id, folder)))
+        .ok_or_else(|| CreateError::Failed("找不到可以用的編號。".into()))
+}
+
+/// 預設的連接埠；別的伺服器或程式在用時，往後找一個。
+fn free_port(servers: &Servers) -> u16 {
+    let taken: Vec<u16> = servers
+        .list()
+        .iter()
+        .filter_map(|folder| fs::read(folder.files(&folder.config().ok()?).join("server.properties")).ok())
+        .map(|text| check::port(&Properties::parse(&text)))
+        .collect();
+    (25_565..25_600).find(|port| !taken.contains(port) && !port_used(*port)).unwrap_or(25_565)
+}
+
+/// 用官方程式產生 `server.properties` 和 `eula.txt`（內容是 `eula=false`）。
+///
+/// `--initSettings` 只寫這兩個檔案就結束，不會啟動伺服器，所以不需要先同意 EULA。
+pub fn settings(java: &Path, files: &Path, cancel: &Cancel) -> Result<(), CreateError> {
+    let mut child = Command::new(java)
+        .args(["-Xmx1G", "-Dfile.encoding=UTF-8", "-jar", "server.jar", "--initSettings", "--nogui"])
+        .current_dir(files)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(failed("不能執行 Java"))?;
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if !cancel.is() && start.elapsed() < SETTINGS => sleep(Duration::from_millis(50)),
+            other => {
+                let _ = child.kill();
+                let _ = child.wait();
+                cancel.check()?;
+                let reason = other.err().map_or("太久沒有做完".into(), |e| e.to_string());
+                return Err(CreateError::Failed(format!("不能產生設定檔（{reason}）。")));
+            }
+        }
+    };
+    if !status.success() || !files.join("server.properties").is_file() {
+        return Err(CreateError::Failed(format!("官方程式沒有產生設定檔（{status}）。")));
+    }
+    Ok(())
+}
+
+/// 使用者按了「我已閱讀並同意」。只改 `eula=` 那一行，其他內容不動。
+///
+/// 只能由畫面上的按鈕呼叫。AI 助理不能代按；測試只能對假伺服器使用。
+pub fn accept_eula(folder: &Folder) -> io::Result<()> {
+    let config = folder.config().map_err(io::Error::other)?;
+    let path = folder.files(&config).join("eula.txt");
+    let text = fs::read_to_string(&path)?;
+    let mut found = false;
+    let lines: String = text
+        .split_inclusive('\n')
+        .map(|line| {
+            let body = line.trim_end_matches(['\r', '\n']);
+            if body.split_once('=').is_some_and(|(key, _)| key.trim() == "eula") {
+                found = true;
+                format!("eula=true{}", &line[body.len()..])
+            } else {
+                line.into()
+            }
+        })
+        .collect();
+    if !found {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "eula.txt 裡沒有 eula 這一行"));
+    }
+    write_file(&path, lines.as_bytes())
+}

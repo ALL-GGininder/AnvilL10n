@@ -1,0 +1,164 @@
+//! 啟動前的檢查：一次列出全部的問題（計畫 6.4）。只看，不修改任何檔案。
+
+use std::fs::{self, File};
+use std::io;
+use std::mem::zeroed;
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+use std::ptr::null_mut;
+
+use anvilkit_component::Home;
+use serde::Serialize;
+use serde_json::Value;
+use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+use crate::folder::{Config, Folder};
+use crate::keeper::eula;
+use crate::properties::Properties;
+use crate::{jar, java, level};
+
+/// 剩下不到這麼多就不啟動。
+const ROOM: u64 = 2 << 30;
+const PORT: u16 = 25_565;
+pub const PLAYER_FILES: [&str; 4] = ["whitelist.json", "ops.json", "banned-players.json", "banned-ips.json"];
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "what", rename_all = "snake_case")]
+pub enum Problem {
+    Eula,
+    /// `server.jar` 不見了或壞掉。
+    Jar { reason: String },
+    NoJava { needs: u32 },
+    OldJava { found: u32, needs: u32 },
+    /// 指定的位置沒有 Java。
+    MissingJava,
+    Port { port: u16 },
+    WorldUsed,
+    WorldNewer { world: String, server: String },
+    WorldBroken { reason: String },
+    PlayerFile { file: String, reason: String },
+    /// `free` 是剩下的位元組。
+    Disk { free: u64 },
+    Memory { asked_mb: u32, total_mb: u64 },
+}
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+/// 這個資料夾所在的磁碟還剩多少。資料夾不存在時往上找。
+pub fn free(path: &Path) -> io::Result<u64> {
+    let folder = path.ancestors().find(|path| path.is_dir()).ok_or(io::ErrorKind::NotFound)?;
+    let mut free = 0;
+    // SAFETY: 字串以 0 結尾，只寫入區域變數。
+    if unsafe { GetDiskFreeSpaceExW(wide(folder).as_ptr(), &mut free, null_mut(), null_mut()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(free)
+}
+
+/// 這台電腦有多少記憶體（MB）。
+pub fn memory() -> u64 {
+    // SAFETY: 全部是 0 的結構是有效的初值，大小已經填好。
+    unsafe {
+        let mut now: MEMORYSTATUSEX = zeroed();
+        now.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut now) == 0 { 0 } else { now.ullTotalPhys >> 20 }
+    }
+}
+
+/// 有別的程式在這個連接埠等連線。
+pub fn port_used(port: u16) -> bool {
+    let busy = |result: io::Result<TcpListener>| result.is_err_and(|e| e.kind() == io::ErrorKind::AddrInUse);
+    busy(TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))) || busy(TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)))
+}
+
+/// 世界正被別的 Minecraft 使用：它會一直鎖著 `session.lock`。
+pub fn world_used(world: &Path) -> bool {
+    let Ok(file) = File::options().read(true).write(true).open(world.join("session.lock")) else { return false };
+    matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
+}
+
+pub fn port(properties: &Properties) -> u16 {
+    properties.get("server-port").and_then(|text| text.trim().parse().ok()).unwrap_or(PORT)
+}
+
+/// 玩家檔讀得懂嗎；沒有這個檔案是正常的。
+fn player_file(path: &Path) -> Result<(), String> {
+    let text = match fs::read(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    match serde_json::from_slice::<Value>(&text) {
+        Ok(Value::Array(_)) => Ok(()),
+        Ok(_) => Err("內容不是清單".into()),
+        Err(e) if text.is_empty() => Err(format!("檔案是空的（{e}）")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub fn check(home: &Home, folder: &Folder, config: &Config) -> Vec<Problem> {
+    let files = folder.files(config);
+    let mut found = Vec::new();
+    if !eula(&files) {
+        found.push(Problem::Eula);
+    }
+    let about = match jar::about(&folder.jar(config)) {
+        Ok(about) => Some(about),
+        Err(e) => {
+            found.push(Problem::Jar { reason: e.to_string() });
+            None
+        }
+    };
+    if let Some(about) = &about {
+        let needs = about.java.major_version;
+        match java::find(home, &about.java, config.java.as_deref()) {
+            None => found.push(Problem::NoJava { needs }),
+            Some(java) if !java.is_file() => found.push(Problem::MissingJava),
+            Some(java) => match java::major(&java) {
+                Some(major) if major < needs => found.push(Problem::OldJava { found: major, needs }),
+                _ => {}
+            },
+        }
+    }
+    let properties = Properties::parse(&fs::read(files.join("server.properties")).unwrap_or_default());
+    let port = port(&properties);
+    if port_used(port) {
+        found.push(Problem::Port { port });
+    }
+    let world = files.join(properties.get("level-name").filter(|name| !name.is_empty()).unwrap_or("world"));
+    if world.join("level.dat").exists() {
+        if world_used(&world) {
+            found.push(Problem::WorldUsed);
+        }
+        match level::read(&world) {
+            Ok(level) => {
+                if let (Some(about), Some(version)) = (&about, level.data_version)
+                    && version > about.world
+                {
+                    let world = level.version.unwrap_or_else(|| version.to_string());
+                    found.push(Problem::WorldNewer { world, server: about.version.clone() });
+                }
+            }
+            Err(e) => found.push(Problem::WorldBroken { reason: e.to_string() }),
+        }
+    }
+    for file in PLAYER_FILES {
+        if let Err(reason) = player_file(&files.join(file)) {
+            found.push(Problem::PlayerFile { file: file.into(), reason });
+        }
+    }
+    if let Ok(free) = free(&files)
+        && free < ROOM
+    {
+        found.push(Problem::Disk { free });
+    }
+    let total_mb = memory();
+    if total_mb > 0 && u64::from(config.memory_mb) + 2_048 > total_mb {
+        found.push(Problem::Memory { asked_mb: config.memory_mb, total_mb });
+    }
+    found
+}

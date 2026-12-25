@@ -2,11 +2,16 @@
 //!
 //! | 檔案 | 內容 |
 //! |---|---|
+//! | `check.rs` | 啟動前的檢查 |
+//! | `create.rs` | 建立伺服器、同意 EULA |
 //! | `folder.rs` | 一個伺服器的資料夾與 `server.json` |
 //! | `fetch.rs` | 下載一個檔案並核對雜湊，可以取消 |
 //! | `mojang.rs` | Mojang 官方清單：`server.jar` 和 Java |
+//! | `jar.rs` | `server.jar` 是哪個版本、需要哪種 Java |
 //! | `java.rs` | 找到或下載合適的 Java |
 //! | `console.rs` | 拆解主控台的一行 |
+//! | `nbt.rs`、`level.rs` | 讀 `level.dat`，只讀不寫 |
+//! | `trouble.rs` | 啟動失敗的原因 |
 //! | `phrases.rs` | 用遊戲語言檔的句子比對主控台的內容 |
 //! | `properties.rs` | 讀寫 `server.properties`，沒有改的部分原樣保留 |
 //! | `lang.rs` | 從 `server.jar` 讀語言檔 |
@@ -18,18 +23,24 @@
 //! | `link.rs` | 視窗這一邊：啟動保管程序並連上它 |
 //! | `tray.rs` | 工作列右下角的圖示，以及登出、關機時先存檔 |
 
+pub mod check;
 pub mod console;
+pub mod create;
 pub mod fetch;
 pub mod folder;
+pub mod jar;
 pub mod java;
 pub mod journal;
 pub mod keeper;
 pub mod lang;
+pub mod level;
 pub mod link;
 pub mod message;
 pub mod mojang;
+pub mod nbt;
 pub mod phrases;
 pub mod pipe;
 pub mod process;
 pub mod properties;
 pub mod tray;
+pub mod trouble;

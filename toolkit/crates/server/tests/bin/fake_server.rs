@@ -40,10 +40,22 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let _ = fs::write("ran.txt", args.join("\n"));
 
+    if args.iter().any(|arg| arg == "--initSettings") {
+        if fs::read("server.jar").is_ok_and(|jar| jar.ends_with(b"broken")) {
+            exit(1);
+        }
+        fs::write("server.properties", "#Minecraft server properties\nlevel-name=world\nmotd=A Minecraft Server\nserver-port=25565\nwhite-list=false\n").unwrap();
+        fs::write("eula.txt", "#自編的說明\neula=false\n").unwrap();
+        fs::write("started-settings.txt", args.join("\n")).unwrap();
+        let _ = fs::remove_file("ran.txt");
+        return;
+    }
+
     fake.log("Starting minecraft server");
     println!("沒有時間開頭的行");
-    if has("fail") {
-        eprintln!("它壞掉了");
+    // `fail:` 後面接主控台的句子，空白用底線代替。
+    if let Some(text) = mode.split_whitespace().find_map(|word| word.strip_prefix("fail:")) {
+        eprintln!("{}", text.replace('_', " "));
         exit(1);
     }
     if has("slow") {

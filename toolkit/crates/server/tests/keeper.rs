@@ -1,5 +1,7 @@
 //! 保管程序的驗收（更新計畫 v6.1 的 P6-T1）。用假伺服器，不需要 Java 和網路。
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -9,12 +11,14 @@ use std::time::{Duration, Instant};
 use anvilkit_component::{HOME_ENV, Home};
 use anvilkit_server::folder::{Config, Folder, Servers, read_json};
 use anvilkit_server::journal;
-use anvilkit_server::keeper::{Happened, JAVA_ENV, PATIENCE_ENV, Running, What};
+use anvilkit_server::java::JAVA_ENV;
+use anvilkit_server::keeper::{Happened, PATIENCE_ENV, Running, What};
 use anvilkit_server::link::{Link, Presence, presence};
 use anvilkit_server::message::{Ask, State, Status, Tell, encode};
 use anvilkit_server::pipe::{self, Stream};
 use anvilkit_server::process::Identity;
 use anvilkit_server::tray;
+use anvilkit_server::trouble::Trouble;
 
 const SOON: Duration = Duration::from_secs(10);
 /// 自編的句子：和官方的不同，程式只能靠鍵認出來。
@@ -40,6 +44,7 @@ impl Server {
         fs::write(files.join("eula.txt"), "#自編的測試檔\neula=true\n").unwrap();
         fs::write(files.join("fake.txt"), mode).unwrap();
         fs::write(folder.lang_file(), LANG).unwrap();
+        fs::write(files.join("server.jar"), common::jar("1.21.11", LANG)).unwrap();
         Self { folder, keeper: None, dir }
     }
 
@@ -493,10 +498,27 @@ fn crashes_are_recorded() {
     let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
     assert_eq!((last.what, last.detail.as_str()), (What::Crashed, "結束代碼 7"));
 
-    let mut server = Server::new("fail");
-    server.start();
-    server.wait();
-    assert_eq!(server.events(), [What::Started, What::Failed]);
+}
+
+/// P6-U1 第 6 條：每一種失敗都說得出原因；看不出來時留下最後幾行。
+#[test]
+fn failures_have_a_reason() {
+    for (text, trouble) in [
+        ("java.lang.UnsupportedClassVersionError:_x", Trouble::Java),
+        ("****_FAILED_TO_BIND_TO_PORT!", Trouble::Port),
+        ("Error_occurred;_Could_not_reserve_enough_space_for_object_heap", Trouble::Memory),
+        ("Exception_reading_world/level.dat", Trouble::WorldBroken),
+        ("already_locked_(possibly_by_other_Minecraft_instance?)", Trouble::WorldUsed),
+        ("它壞掉了", Trouble::Unknown),
+    ] {
+        let mut server = Server::new(&format!("fail:{text}"));
+        server.start();
+        server.wait();
+        assert_eq!(server.events(), [What::Started, What::Failed]);
+        let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
+        assert_eq!(last.trouble, Some(trouble), "{text}");
+        assert!(fs::read_to_string(server.folder.last_lines()).unwrap().contains(&text.replace('_', " ")));
+    }
 }
 
 /// 找到保管程序的視窗，送出一個訊息。傳回視窗的回答；沒有及時回答時是 `None`。

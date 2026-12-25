@@ -1,0 +1,23 @@
+//! 幾個測試共用的東西。
+
+use std::io::{Cursor, Write};
+
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
+
+pub fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, bytes) in files {
+        zip.start_file(*name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+/// 假的 `server.jar`：只有我們會讀的兩個檔案。
+pub fn jar(version: &str, lang: &str) -> Vec<u8> {
+    let about = format!(
+        r#"{{"id":"{version}","world_version":4671,"java_component":"java-runtime-delta","java_version":21}}"#
+    );
+    zip(&[("version.json", about.as_bytes()), ("assets/minecraft/lang/en_us.json", lang.as_bytes())])
+}

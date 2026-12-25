@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel};
 use std::thread::{self, sleep};
@@ -17,28 +16,29 @@ use anvilkit_component::{CREATE_NO_WINDOW, Home};
 use serde::{Deserialize, Serialize};
 
 use crate::console::{Core, Level, parse, plain};
-use crate::folder::{Config, Folder, Servers, write_json};
+use crate::folder::{Config, Folder, SERVER_JAR, Servers, write_file, write_json};
 use crate::journal::{self, now};
-use crate::lang;
 use crate::message::{Ask, PROTOCOL, Shown, State, Status, Tell, encode};
 use crate::phrases::Phrases;
 use crate::pipe::{self, Listener, Stream, read_line};
 use crate::process::{Identity, detach};
 use crate::tray::{Choice, Tray};
+use crate::trouble::{self, Trouble};
+use crate::{jar, java, lang};
 
 /// 主控台留多少；更早的看伺服器自己的 `logs/`。
 const LINES: usize = 2_000;
 const BYTES: usize = 4 << 20;
 /// 一行最長多少位元組，超過的部分不顯示。
 const WIDTH: usize = 8 << 10;
+/// 當掉或啟動失敗時留下最後幾行。
+const LAST: usize = 50;
 /// 關閉多久之後才能強制結束。
 const PATIENCE: Duration = Duration::from_secs(60);
 /// 一個視窗最多欠幾則；它不收的話就斷線，讓它重新連上來接。
 const QUEUE: usize = 1_024;
 
-/// 測試與開發用：代替 Java 的程式，以及比較短的等待時間（毫秒）。發佈版沒有。
-#[cfg(debug_assertions)]
-pub const JAVA_ENV: &str = "ANVILKIT_JAVA";
+/// 測試與開發用：比較短的等待時間（毫秒）。發佈版沒有。
 #[cfg(debug_assertions)]
 pub const PATIENCE_ENV: &str = "ANVILKIT_SERVER_PATIENCE";
 
@@ -55,6 +55,9 @@ pub struct Happened {
     pub what: What,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
+    /// 啟動失敗的原因。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trouble: Option<Trouble>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,8 +77,12 @@ pub enum What {
 }
 
 pub fn note(folder: &Folder, what: What, detail: &str) {
+    write(folder, what, detail, None);
+}
+
+fn write(folder: &Folder, what: What, detail: &str, trouble: Option<Trouble>) {
     // 寫不進去時（例如磁碟滿了）伺服器照樣要能執行。
-    let _ = journal::append(&folder.events(), &Happened { time: now(), what, detail: detail.into() });
+    let _ = journal::append(&folder.events(), &Happened { time: now(), what, detail: detail.into(), trouble });
 }
 
 /// 使用者有沒有同意 EULA。只看，不寫。
@@ -91,7 +98,7 @@ pub fn run(home: &Home, id: &str, tray: bool) -> Result<(), String> {
     let folder = Servers::new(home).folder(id).ok_or("沒有這個伺服器。")?;
     let config = folder.config().map_err(|e| e.to_string())?;
     let _lock = claim(&folder)?;
-    let result = Keeper::start(folder.clone(), config, tray).map(Keeper::work);
+    let result = Keeper::start(home, folder.clone(), config, tray).map(Keeper::work);
     if let Err(reason) = &result {
         note(&folder, What::Refused, reason);
     }
@@ -160,14 +167,6 @@ struct Keeper {
     reason: &'static str,
 }
 
-fn java(config: &Config) -> Result<PathBuf, String> {
-    #[cfg(debug_assertions)]
-    if let Some(java) = std::env::var_os(JAVA_ENV) {
-        return Ok(java.into());
-    }
-    config.java.clone().ok_or_else(|| "還沒有選 Java。".into())
-}
-
 fn patience() -> Duration {
     #[cfg(debug_assertions)]
     if let Some(short) = std::env::var(PATIENCE_ENV).ok().and_then(|text| text.parse().ok()) {
@@ -177,22 +176,24 @@ fn patience() -> Duration {
 }
 
 impl Keeper {
-    fn start(folder: Folder, config: Config, tray: bool) -> Result<Self, String> {
+    fn start(home: &Home, folder: Folder, config: Config, tray: bool) -> Result<Self, String> {
         let files = folder.files(&config);
         // 全部的啟動都經過這裡，所以沒有同意 EULA 就不可能執行 Java。
         if !eula(&files) {
             return Err("還沒有同意 Minecraft 的 EULA。".into());
         }
-        let java = java(&config)?;
+        let about = jar::about(&folder.jar(&config)).map_err(|e| format!("不能使用伺服器的 jar（{e}）。"))?;
+        let java = java::find(home, &about.java, config.java.as_deref())
+            .ok_or_else(|| format!("找不到 Java {}。", about.java.major_version))?;
         let mut listener = Listener::bind(&pipe::name(&folder.id))
             .map_err(|e| format!("不能建立和視窗溝通的管道（{e}）。"))?;
-        let phrases = phrases(&folder, &files);
+        let phrases = phrases(&folder, &folder.jar(&config));
 
         let mut child = Command::new(&java)
             .arg(format!("-Xmx{}M", config.memory_mb))
             // Windows 預設用系統的編碼，中文會變成亂碼。
             .args(["-Dfile.encoding=UTF-8", "-Dstdin.encoding=UTF-8", "-Dstdout.encoding=UTF-8"])
-            .args(["-Dstderr.encoding=UTF-8", "-jar", "server.jar", "--nogui"])
+            .args(["-Dstderr.encoding=UTF-8", "-jar", config.jar.as_deref().unwrap_or(SERVER_JAR), "--nogui"])
             .current_dir(&files)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -307,7 +308,15 @@ impl Keeper {
             State::Starting => What::Failed,
             _ => What::Crashed,
         };
-        note(&self.folder, what, if what == What::Stopped { self.reason } else { &code });
+        let mut trouble = None;
+        if matches!(what, What::Failed | What::Crashed) {
+            let last: Vec<&str> = self.lines.iter().rev().take(LAST).map(|line| line.text.as_str()).collect();
+            let last: Vec<&str> = last.into_iter().rev().collect();
+            // 看不出原因時，畫面會附上這幾行。
+            let _ = write_file(&self.folder.last_lines(), last.join("\n").as_bytes());
+            trouble = (what == What::Failed).then(|| trouble::find(last));
+        }
+        write(&self.folder, what, if what == What::Stopped { self.reason } else { &code }, trouble);
         let _ = fs::remove_file(self.folder.run_file());
         // 送完最後的內容再離開：放掉佇列，等寫的執行緒把剩下的寫完。
         let windows = self.windows.into_values().map(|window| window.stream).collect::<Vec<_>>();
@@ -613,12 +622,12 @@ fn hear(number: u64, stream: &Stream, tell: &SyncSender<Event>) {
 }
 
 /// 語言檔從 `server.jar` 讀一次就存起來，之後不必再打開幾十 MB 的 jar。
-fn phrases(folder: &Folder, files: &std::path::Path) -> Phrases {
+fn phrases(folder: &Folder, jar: &std::path::Path) -> Phrases {
     let wanted = |key: &str| ["multiplayer.player.", "commands.", "death."].iter().any(|start| key.starts_with(start));
     let cache = folder.lang_file();
     let text = fs::read(&cache).or_else(|_| -> io::Result<Vec<u8>> {
-        let text = lang::read(&files.join("server.jar"))?;
-        let _ = crate::folder::write_file(&cache, &text);
+        let text = lang::read(jar)?;
+        let _ = write_file(&cache, &text);
         Ok(text)
     });
     // 讀不到時主控台照樣能用，只是看不出玩家。

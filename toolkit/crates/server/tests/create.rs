@@ -1,0 +1,329 @@
+//! 建立、匯入伺服器和 EULA 的驗收（更新計畫 v6.1 的 P6-U1）。用假的 Mojang 網站和假伺服器，不連網路。
+
+mod common;
+#[path = "common/site.rs"]
+mod site;
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, SystemTime};
+
+use anvilkit_component::Home;
+use anvilkit_server::check::{Problem, check};
+use anvilkit_server::create::{CreateError, Step, Wish, accept_eula, adopt, create};
+use anvilkit_server::fetch::Cancel;
+use anvilkit_server::folder::{BackupPlan, Config, Folder, Servers};
+use anvilkit_server::java::{self, JAVA_ENV};
+use anvilkit_server::mojang::{MOJANG_ENV, Needs, Versions};
+use anvilkit_server::properties::Properties;
+use sha1::{Digest, Sha1};
+use site::Site;
+
+const LANG: &str = r#"{"commands.stop.stopping":"要關門了"}"#;
+
+/// 全部的測試共用一個網站：位置寫在環境變數，只能設一次。
+static SITE: LazyLock<Site> = LazyLock::new(|| {
+    let site = Site::open();
+    let good = common::jar("1.21.11", LANG);
+    // 官方程式產生設定檔時會失敗的 jar：假伺服器看結尾判斷。
+    let mut broken = common::jar("1.21.8", LANG);
+    broken.extend(b"broken");
+    let versions = [
+        ("1.21.11", "release", good.clone(), sha1(&good)),
+        ("1.21.10", "release", good.clone(), sha1(b"other")),
+        ("1.21.9", "release", b"!cut".to_vec(), sha1(b"other")),
+        ("1.21.8", "release", broken.clone(), sha1(&broken)),
+        ("26w01a", "snapshot", vec![], String::new()),
+        ("1.20.4", "release", vec![], String::new()),
+    ];
+    let mut list = Vec::new();
+    for (version, kind, jar, sum) in versions {
+        let url = site.put(&format!("/{version}/server.jar"), &jar);
+        let size = if jar == b"!cut" { 100 } else { jar.len() };
+        let info = serde_json::json!({
+            "downloads": {"server": {"url": url, "sha1": sum, "size": size}},
+            "javaVersion": {"component": "java-runtime-delta", "majorVersion": 21},
+        })
+        .to_string();
+        let url = site.put(&format!("/{version}.json"), info.as_bytes());
+        list.push(serde_json::json!({"id": version, "type": kind, "url": url, "sha1": sha1(info.as_bytes())}));
+    }
+    site.put("/version_manifest_v2.json", serde_json::json!({ "versions": list }).to_string().as_bytes());
+
+    let release = b"JAVA_VERSION=\"21.0.7\"\n";
+    let exe = site.put("/java/java.exe", b"exe");
+    let note = site.put("/java/release", release);
+    let raw = |url: &str, bytes: &[u8]| {
+        serde_json::json!({"type": "file", "downloads": {"raw": {"url": url, "sha1": sha1(bytes), "size": bytes.len()}}})
+    };
+    let kinds = [
+        ("good", serde_json::json!({"bin": {"type": "directory"}, "bin/java.exe": raw(&exe, b"exe"), "release": raw(&note, release)})),
+        ("wrong", serde_json::json!({"bin/java.exe": raw(&exe, b"exf"), "release": raw(&note, release)})),
+        ("outside", serde_json::json!({"../java.exe": raw(&exe, b"exe")})),
+    ];
+    let mut all = serde_json::Map::new();
+    for (kind, files) in kinds {
+        let text = serde_json::json!({ "files": files }).to_string();
+        let url = site.put(&format!("/java/{kind}.json"), text.as_bytes());
+        let manifest = serde_json::json!({"url": url, "sha1": sha1(text.as_bytes()), "size": text.len()});
+        all.insert(kind.into(), serde_json::json!([{ "manifest": manifest }]));
+    }
+    site.put("/all.json", serde_json::json!({ "windows-x64": all }).to_string().as_bytes());
+
+    // SAFETY: 第一次用到網站時設定，這時測試還沒有讀這兩個環境變數。
+    unsafe {
+        std::env::set_var(MOJANG_ENV, &site.url);
+        std::env::set_var(JAVA_ENV, env!("CARGO_BIN_EXE_fake-server"));
+    }
+    site
+});
+
+/// 建立時會挑沒有人用的連接埠，同時進行會互相影響。
+static TURN: Mutex<()> = Mutex::new(());
+
+fn sha1(bytes: &[u8]) -> String {
+    Sha1::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn home() -> (tempfile::TempDir, Home) {
+    LazyLock::force(&SITE);
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::at(dir.path().join("AnvilKit"));
+    (dir, home)
+}
+
+fn wish(name: &str, version: &str) -> Wish {
+    Wish { name: name.into(), version: version.into(), memory_mb: 2_048, files: None, backup: BackupPlan::default() }
+}
+
+fn make(home: &Home, wish: &Wish) -> Result<Folder, CreateError> {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    create(home, wish, &Cancel::default(), &|_| {})
+}
+
+fn files(folder: &Folder) -> PathBuf {
+    folder.files(&folder.config().unwrap())
+}
+
+/// 資料夾裡的每個檔案和修改時間。
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
+    let mut all = BTreeMap::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                all.insert(path.clone(), (fs::read(&path).unwrap(), entry.metadata().unwrap().modified().unwrap()));
+            }
+        }
+    }
+    all
+}
+
+#[test]
+fn only_supported_releases_are_offered() {
+    LazyLock::force(&SITE);
+    assert_eq!(Versions::fetch().unwrap().supported(), ["1.21.11", "1.21.10", "1.21.9", "1.21.8"]);
+    assert!(SITE.asked.lock().unwrap().contains(&"/version_manifest_v2.json".into()));
+}
+
+/// 第 2 條：按下按鈕之前是 `false`；同意 A 之後 B 仍然要問；其他內容不變。
+#[test]
+fn each_server_asks_for_the_eula() {
+    let (_dir, home) = home();
+    let steps = Mutex::new(vec![]);
+    let first = {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        create(&home, &wish(" 週末生存 ", "1.21.11"), &Cancel::default(), &|step| steps.lock().unwrap().push(step)).unwrap()
+    };
+    let steps = steps.into_inner().unwrap();
+    assert!(matches!(steps[..], [Step::List, Step::Jar { .. }, .., Step::Settings]), "{steps:?}");
+    let second = make(&home, &wish("第二個", "1.21.11")).unwrap();
+    assert_ne!(first.id, second.id);
+    assert_eq!(Servers::new(&home).list().len(), 2);
+    assert_eq!(first.config().unwrap().name, "週末生存");
+
+    let eula = |folder: &Folder| fs::read_to_string(files(folder).join("eula.txt")).unwrap();
+    for folder in [&first, &second] {
+        assert_eq!(eula(folder), "#自編的說明\neula=false\n");
+        assert!(!files(folder).join("ran.txt").exists(), "只能執行 --initSettings");
+        assert!(check(&home, folder, &folder.config().unwrap()).contains(&Problem::Eula));
+    }
+    accept_eula(&first).unwrap();
+    assert_eq!(eula(&first), "#自編的說明\neula=true\n");
+    assert_eq!(eula(&second), "#自編的說明\neula=false\n");
+    assert!(!check(&home, &first, &first.config().unwrap()).contains(&Problem::Eula));
+
+    // 兩個伺服器的連接埠不同，名稱寫進 MOTD。
+    let read = |folder: &Folder| Properties::parse(&fs::read(files(folder).join("server.properties")).unwrap());
+    assert_eq!(read(&first).get("motd"), Some("週末生存"));
+    assert_ne!(read(&first).get("server-port"), read(&second).get("server-port"));
+
+    // 沒有 `eula.txt` 時不自己做一個。
+    fs::remove_file(files(&second).join("eula.txt")).unwrap();
+    assert!(accept_eula(&second).is_err());
+    assert!(!files(&second).join("eula.txt").exists());
+}
+
+/// 第 3 條：說明原因，不留下半個伺服器，而且可以再做一次。
+#[test]
+fn failures_leave_nothing_behind() {
+    let (dir, home) = home();
+    let servers = Servers::new(&home);
+    let nothing = |wish: &Wish| {
+        assert!(servers.list().is_empty());
+        assert_eq!(fs::read_dir(servers.path()).map_or(0, Iterator::count), 0, "{}", wish.version);
+        assert!(wish.files.as_ref().is_none_or(|files| !files.exists()));
+    };
+    for (version, expected) in [
+        ("1.21.10", "和官方的不同"),
+        ("1.21.9", "沒有下載到 server.jar"),
+        ("1.21.8", "沒有產生設定檔"),
+        ("1.21.7", "官方清單上沒有這個版本"),
+    ] {
+        for custom in [None, Some(dir.path().join("自己選的 位置"))] {
+            let wish = Wish { files: custom, ..wish("a", version) };
+            let error = make(&home, &wish).unwrap_err().to_string();
+            assert!(error.contains(expected), "{version}：{error}");
+            nothing(&wish);
+        }
+    }
+    // 在每一步取消。
+    for at in 0..3 {
+        let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let (cancel, wish) = (Cancel::default(), wish("a", "1.21.11"));
+        let stop = |step| {
+            if at == match step { Step::List => 0, Step::Jar { .. } | Step::Java { .. } => 1, Step::Settings => 2 } {
+                cancel.now();
+            }
+        };
+        assert!(matches!(create(&home, &wish, &cancel, &stop), Err(CreateError::Cancelled)), "{at}");
+        nothing(&wish);
+    }
+    for name in ["", "  ", "a\nb", &"字".repeat(61)] {
+        assert!(matches!(make(&home, &wish(name, "1.21.11")), Err(CreateError::Name(_))));
+    }
+    // 已經有東西的資料夾不能用，也不會動到裡面的檔案。
+    let used = dir.path().join("used");
+    fs::create_dir_all(&used).unwrap();
+    fs::write(used.join("重要.txt"), "x").unwrap();
+    let wish = Wish { files: Some(used.clone()), ..wish("a", "1.21.11") };
+    assert!(matches!(make(&home, &wish), Err(CreateError::Name(_))));
+    assert_eq!(fs::read_to_string(used.join("重要.txt")).unwrap(), "x");
+    // 再做一次就成功。
+    let wish = Wish { files: Some(dir.path().join("自己選的 位置")), ..wish };
+    let folder = make(&home, &wish).unwrap();
+    assert_eq!(files(&folder), wish.files.unwrap());
+}
+
+/// 第 4 條：匯入時原來的檔案完全不變；不是官方原版時拒絕。
+#[test]
+fn importing_changes_nothing() {
+    let (dir, home) = home();
+    let old = dir.path().join("舊的 伺服器");
+    fs::create_dir_all(old.join("world")).unwrap();
+    let jar = common::jar("1.21.11", LANG);
+    fs::write(old.join("minecraft_server.jar"), &jar).unwrap();
+    fs::write(old.join("不是伺服器.jar"), "x").unwrap();
+    fs::write(old.join("eula.txt"), "eula=true\n").unwrap();
+    fs::write(old.join("server.properties"), "motd=舊的\n").unwrap();
+    fs::write(old.join("world/level.dat"), "x").unwrap();
+    let before = snapshot(&old);
+    let folder = adopt(&home, "舊的", &old).unwrap();
+    assert_eq!(snapshot(&old), before);
+    let config = folder.config().unwrap();
+    assert_eq!((config.jar.as_deref(), config.folder.as_deref()), (Some("minecraft_server.jar"), Some(&*old)));
+    assert_eq!(folder.jar(&config), old.join("minecraft_server.jar"));
+    assert!(matches!(adopt(&home, "再一次", &old), Err(CreateError::Name(_))));
+
+    let changed = dir.path().join("changed");
+    fs::create_dir_all(&changed).unwrap();
+    for (name, bytes) in [
+        ("paper.jar", [jar.clone(), b"changed".to_vec()].concat()),
+        ("old.jar", common::jar("1.20.4", LANG)),
+        ("mod.jar", common::zip(&[("a", b"b")])),
+    ] {
+        fs::write(changed.join(name), bytes).unwrap();
+        let before = snapshot(&changed);
+        assert!(matches!(adopt(&home, "a", &changed), Err(CreateError::Failed(_))), "{name}");
+        assert_eq!(snapshot(&changed), before);
+        fs::remove_file(changed.join(name)).unwrap();
+    }
+    assert!(adopt(&home, "a", &dir.path().join("none")).is_err());
+    assert_eq!(Servers::new(&home).list().len(), 1);
+}
+
+/// 第 12 條的自動部分：每個檔案都核對；沒做完的 Java 不會被當成裝好了。
+#[test]
+fn java_is_downloaded_and_checked() {
+    let (_dir, home) = home();
+    let needs = |component: &str| Needs { component: component.into(), major_version: 21 };
+    for bad in ["wrong", "outside", "none"] {
+        assert!(java::install(&home, &needs(bad), &Cancel::default(), &|_, _| {}).is_err(), "{bad}");
+        assert!(!home.path().join("java").join(bad).exists());
+    }
+    let last = Mutex::new((0, 0));
+    let good = java::install(&home, &needs("good"), &Cancel::default(), &|done, total| {
+        let mut last = last.lock().unwrap();
+        *last = (*last).max((done, total));
+    })
+    .unwrap();
+    assert_eq!((fs::read(&good).unwrap(), java::major(&good)), (b"exe".to_vec(), Some(21)));
+    let (done, total) = last.into_inner().unwrap();
+    assert!(done == total && total > 0);
+    assert!(!home.path().join("java/good.part").exists());
+}
+
+/// 第 5 條：好幾種問題同時發生時，一次列完。
+#[test]
+fn every_problem_is_listed_at_once() {
+    let (_dir, home) = home();
+    let folder = Servers::new(&home).folder("a").unwrap();
+    let mut config = Config::new("a", "1.21.11");
+    config.memory_mb = u32::MAX;
+    folder.save(&config).unwrap();
+    let files = files(&folder);
+    fs::create_dir_all(files.join("我的世界")).unwrap();
+    let busy = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = busy.local_addr().unwrap().port();
+    fs::write(files.join("server.properties"), format!("server-port={port}\nlevel-name=我的世界\n")).unwrap();
+    fs::write(files.join("我的世界/level.dat"), "壞掉").unwrap();
+    let lock = fs::File::create(files.join("我的世界/session.lock")).unwrap();
+    lock.lock().unwrap();
+    fs::write(files.join("ops.json"), "{}").unwrap();
+    fs::write(files.join("whitelist.json"), "[]").unwrap();
+    fs::write(files.join("banned-ips.json"), "").unwrap();
+    let before = snapshot_names(&files);
+    let found = check(&home, &folder, &config);
+    let has = |test: fn(&Problem) -> bool| found.iter().filter(|problem| test(problem)).count();
+    assert_eq!(has(|p| matches!(p, Problem::Eula)), 1);
+    assert_eq!(has(|p| matches!(p, Problem::Jar { .. })), 1);
+    assert_eq!(has(|p| matches!(p, Problem::Port { .. })), 1);
+    assert_eq!(has(|p| matches!(p, Problem::WorldUsed)), 1);
+    assert_eq!(has(|p| matches!(p, Problem::WorldBroken { .. })), 1);
+    assert_eq!(has(|p| matches!(p, Problem::PlayerFile { .. })), 2);
+    assert_eq!(has(|p| matches!(p, Problem::Memory { .. })), 1);
+    assert_eq!(snapshot_names(&files), before, "檢查不能修改任何東西");
+
+    // 都修好之後就沒有問題；Java 由假伺服器代替，沒有版本可看。
+    drop((busy, lock));
+    std::thread::sleep(Duration::from_millis(50));
+    fs::write(files.join("server.jar"), common::jar("1.21.11", LANG)).unwrap();
+    fs::write(files.join("eula.txt"), "eula=true\n").unwrap();
+    fs::remove_dir_all(files.join("我的世界")).unwrap();
+    fs::remove_file(files.join("ops.json")).unwrap();
+    fs::remove_file(files.join("banned-ips.json")).unwrap();
+    config.memory_mb = 512;
+    let found = check(&home, &folder, &config);
+    assert!(found.iter().all(|problem| matches!(problem, Problem::Memory { .. })), "{found:?}");
+}
+
+fn snapshot_names(root: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = fs::read_dir(root).unwrap().flatten().map(|entry| entry.path()).collect();
+    all.sort();
+    all
+}

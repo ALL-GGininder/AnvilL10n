@@ -42,8 +42,16 @@ fn launcher(component: &str, local: Option<&OsStr>, roaming: Option<&OsStr>) -> 
     roots.into_iter().flatten().map(|root| exe(&root.join(component).join("windows-x64").join(component))).collect()
 }
 
+/// 測試與開發用：代替 Java 的程式。發佈版沒有。
+#[cfg(debug_assertions)]
+pub const JAVA_ENV: &str = "ANVILKIT_JAVA";
+
 /// 不必下載就能用的 Java。`chosen` 是使用者指定的；它的版本太舊時由啟動前的檢查說明，不會偷偷換掉。
 pub fn find(home: &Home, needs: &Needs, chosen: Option<&Path>) -> Option<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(java) = std::env::var_os(JAVA_ENV) {
+        return Some(java.into());
+    }
     if let Some(chosen) = chosen {
         return Some(chosen.into());
     }

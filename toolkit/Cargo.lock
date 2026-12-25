@@ -135,6 +135,7 @@ version = "3.0.2"
 dependencies = [
  "anvilkit-component",
  "anvilkit-core",
+ "flate2",
  "serde",
  "serde_json",
  "sha1 0.10.6",

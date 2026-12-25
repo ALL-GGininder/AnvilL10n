@@ -14,6 +14,7 @@ use crate::console::Core;
 /// `server.json` 的格式。
 const FORMAT: u64 = 1;
 const SHARING_VIOLATION: i32 = 32;
+pub const SERVER_JAR: &str = "server.jar";
 
 /// 備份存到哪裡。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +78,9 @@ pub struct Config {
     /// 伺服器檔案的位置；`None` 是資料夾裡的 `files`。
     #[serde(default)]
     pub folder: Option<PathBuf>,
+    /// 匯入的伺服器用別的檔名；`None` 是 `server.jar`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jar: Option<String>,
     #[serde(default)]
     pub java: Option<PathBuf>,
     pub memory_mb: u32,
@@ -95,6 +99,7 @@ impl Config {
             name: name.into(),
             version: version.into(),
             folder: None,
+            jar: None,
             java: None,
             memory_mb: 2048,
             backup: BackupPlan::default(),
@@ -204,12 +209,21 @@ impl Folder {
         config.folder.clone().unwrap_or_else(|| self.path.join("files"))
     }
 
+    pub fn jar(&self, config: &Config) -> PathBuf {
+        self.files(config).join(config.jar.as_deref().unwrap_or(SERVER_JAR))
+    }
+
     pub fn run_file(&self) -> PathBuf {
         self.path.join("run.json")
     }
 
     pub fn events(&self) -> PathBuf {
         self.path.join("events.jsonl")
+    }
+
+    /// 上次當掉或啟動失敗時，主控台的最後幾行。
+    pub fn last_lines(&self) -> PathBuf {
+        self.path.join("last.txt")
     }
 
     /// 從 `server.jar` 讀出來的英文語言檔；換版本時要刪掉。
