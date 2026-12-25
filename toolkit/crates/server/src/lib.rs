@@ -12,6 +12,7 @@
 //! | `journal.rs` | 一行一筆的紀錄，例如事件 |
 //! | `keeper.rs` | 保管程序：啟動 Java，收主控台、送指令 |
 //! | `link.rs` | 視窗這一邊：啟動保管程序並連上它 |
+//! | `tray.rs` | 工作列右下角的圖示，以及登出、關機時先存檔 |
 
 pub mod console;
 pub mod folder;
@@ -23,3 +24,4 @@ pub mod message;
 pub mod phrases;
 pub mod pipe;
 pub mod process;
+pub mod tray;

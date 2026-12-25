@@ -59,6 +59,7 @@ dependencies = [
  "anvilkit-component",
  "anvilkit-core",
  "anvilkit-mcp",
+ "anvilkit-server",
  "anvilkit-theme",
  "log",
  "rfd",

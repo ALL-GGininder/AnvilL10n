@@ -23,7 +23,8 @@ use crate::lang;
 use crate::message::{Ask, PROTOCOL, Shown, State, Status, Tell, encode};
 use crate::phrases::Phrases;
 use crate::pipe::{self, Listener, Stream, read_line};
-use crate::process::Identity;
+use crate::process::{Identity, detach};
+use crate::tray::{Choice, Tray};
 
 /// 主控台留多少；更早的看伺服器自己的 `logs/`。
 const LINES: usize = 2_000;
@@ -85,12 +86,12 @@ pub fn eula(files: &std::path::Path) -> bool {
     })
 }
 
-/// 執行到伺服器停止為止。錯誤是給人看的原因，也會寫進事件。
-pub fn run(home: &Home, id: &str) -> Result<(), String> {
+/// 執行到伺服器停止為止。錯誤是給人看的原因，也會寫進事件。`tray` 是要不要放工作列的圖示。
+pub fn run(home: &Home, id: &str, tray: bool) -> Result<(), String> {
     let folder = Servers::new(home).folder(id).ok_or("沒有這個伺服器。")?;
     let config = folder.config().map_err(|e| e.to_string())?;
     let _lock = claim(&folder)?;
-    let result = Keeper::start(folder.clone(), config).map(Keeper::work);
+    let result = Keeper::start(folder.clone(), config, tray).map(Keeper::work);
     if let Err(reason) = &result {
         note(&folder, What::Refused, reason);
     }
@@ -117,6 +118,8 @@ enum Event {
     Joined(u64, Stream),
     Said(u64, String),
     Left(u64),
+    /// 工作列的圖示。
+    Chosen(Choice),
 }
 
 struct Window {
@@ -151,6 +154,10 @@ struct Keeper {
     killed: bool,
     players: Vec<String>,
     patience: Duration,
+    name: String,
+    tray: Option<Tray>,
+    /// 為什麼停止；空的是使用者要求的。
+    reason: &'static str,
 }
 
 fn java(config: &Config) -> Result<PathBuf, String> {
@@ -170,7 +177,7 @@ fn patience() -> Duration {
 }
 
 impl Keeper {
-    fn start(folder: Folder, config: Config) -> Result<Self, String> {
+    fn start(folder: Folder, config: Config, tray: bool) -> Result<Self, String> {
         let files = folder.files(&config);
         // 全部的啟動都經過這裡，所以沒有同意 EULA 就不可能執行 Java。
         if !eula(&files) {
@@ -210,6 +217,12 @@ impl Keeper {
             thread::spawn(move || listen(output, &tell));
         }
         let input = feed(child.stdin.take());
+        // 圖示放不上去時，伺服器照樣要能執行。
+        let chosen = tell.clone();
+        let tray = tray.then(|| {
+            let tip = tip(&config.name, State::Starting);
+            Tray::show(&folder.id, &tip, move |choice| _ = chosen.send(Event::Chosen(choice))).ok()
+        });
         let ended = tell.clone();
         thread::spawn(move || ended.send(Event::Ended(child.wait().ok().and_then(|status| status.code()))));
         thread::spawn(move || {
@@ -242,6 +255,9 @@ impl Keeper {
             killed: false,
             players: vec![],
             patience: patience(),
+            name: config.name,
+            tray: tray.flatten(),
+            reason: "",
         })
     }
 
@@ -291,7 +307,7 @@ impl Keeper {
             State::Starting => What::Failed,
             _ => What::Crashed,
         };
-        note(&self.folder, what, if what == What::Stopped { "" } else { &code });
+        note(&self.folder, what, if what == What::Stopped { self.reason } else { &code });
         let _ = fs::remove_file(self.folder.run_file());
         // 送完最後的內容再離開：放掉佇列，等寫的執行緒把剩下的寫完。
         let windows = self.windows.into_values().map(|window| window.stream).collect::<Vec<_>>();
@@ -355,6 +371,9 @@ impl Keeper {
     fn become_(&mut self, state: State) {
         self.state = state;
         self.since = now();
+        if let Some(tray) = &self.tray {
+            tray.set_tip(&tip(&self.name, state));
+        }
         self.announce();
     }
 
@@ -406,6 +425,19 @@ impl Keeper {
                 self.windows.insert(number, Window { stream, out, greeted: false, limited: false, deaf: false });
             }
             Event::Left(number) => _ = self.windows.remove(&number),
+            // 沒有視窗可以說明，所以做不到就算了：伺服器正在結束。
+            Event::Chosen(Choice::Stop) => _ = self.stop(),
+            Event::Chosen(Choice::Leaving) => {
+                if self.state != State::Stopping {
+                    self.reason = "Windows 要登出或關機";
+                }
+                let _ = self.stop();
+            }
+            Event::Chosen(Choice::Open) => {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = detach(&exe, &[]);
+                }
+            }
             Event::Said(number, text) => {
                 let answers = serde_json::from_str::<Ask>(&text).ok().and_then(|ask| self.answer(number, ask));
                 match (answers, self.windows.get_mut(&number)) {
@@ -508,6 +540,17 @@ impl Window {
             Err(TrySendError::Disconnected(_)) => self.deaf = true,
         }
     }
+}
+
+fn tip(name: &str, state: State) -> String {
+    let state = match state {
+        State::Starting => "啟動中",
+        State::Stopping => "關閉中",
+        _ => "執行中",
+    };
+    // 說明最長 127 個字，名稱太長時留下狀態。
+    let name: String = name.chars().take(80).collect();
+    format!("Minecraft 伺服器「{name}」：{state}")
 }
 
 /// 只接受合法的玩家名稱。

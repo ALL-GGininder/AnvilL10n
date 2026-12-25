@@ -1,16 +1,20 @@
 //! 認出、啟動和結束別的程序。
 
 use std::io;
+use std::mem::zeroed;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
-use std::os::windows::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::path::Path;
+use std::process::Child;
+use std::ptr::null;
 
 use anvilkit_component::CREATE_NO_WINDOW;
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{FILETIME, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CreateProcessW, GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_INFORMATION,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTUPINFOW, TerminateProcess,
+    WaitForSingleObject,
 };
 
 const ACCESS_DENIED: i32 = 5;
@@ -67,26 +71,92 @@ impl Identity {
     }
 }
 
-/// 啟動一個不會跟著目前程式結束的程序。
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+/// 用 [`detach`] 啟動的程序。放掉它不會結束程序。
+pub struct Detached(OwnedHandle);
+
+impl Detached {
+    /// 還在執行時是 `None`，結束了是結束代碼。
+    pub fn code(&self) -> io::Result<Option<u32>> {
+        // SAFETY: handle 還開著。
+        if unsafe { WaitForSingleObject(self.0.as_raw_handle(), 0) } == WAIT_TIMEOUT {
+            return Ok(None);
+        }
+        let mut code = 0;
+        // SAFETY: 同上，只寫入區域變數。
+        if unsafe { GetExitCodeProcess(self.0.as_raw_handle(), &mut code) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Some(code))
+    }
+}
+
+/// 啟動一個不會跟著目前程式結束的程序。`args` 不能有空白或引號。
 ///
 /// 從終端機或別的工具開啟 AnvilKit 時，可能被放在「一起結束」的 Job 裡，所以先要求離開；
 /// 那個 Job 不允許時，再用一般的方式啟動。
-pub fn detach(command: &mut Command) -> io::Result<Child> {
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    match command.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB).spawn() {
-        Err(e) if e.raw_os_error() == Some(ACCESS_DENIED) => command.creation_flags(CREATE_NO_WINDOW).spawn(),
+///
+/// 不用標準函式庫：它一定會讓新的程序繼承目前開著的檔案和管道，視窗關掉之後還會一直占著。
+pub fn detach(exe: &Path, args: &[&str]) -> io::Result<Detached> {
+    if args.iter().any(|arg| arg.is_empty() || arg.contains([' ', '\t', '"'])) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let path: Vec<u16> = exe.as_os_str().encode_wide().chain([0]).collect();
+    // 路徑裡不可能有引號。
+    let rest: String = args.iter().map(|arg| format!(" {arg}")).collect();
+    let (open, close) = (wide("\""), wide(&format!("\"{rest}\0")));
+    let line = [open, exe.as_os_str().encode_wide().collect(), close].concat();
+    let spawn = |flags| {
+        // CreateProcessW 會改寫這一段，所以每次都用新的。
+        let mut line = line.clone();
+        // SAFETY: 全部是 0 的結構是有效的初值，字串都以 0 結尾；兩個 handle 都由 `OwnedHandle` 關閉。
+        unsafe {
+            let mut start: STARTUPINFOW = zeroed();
+            start.cb = size_of::<STARTUPINFOW>() as u32;
+            let mut made: PROCESS_INFORMATION = zeroed();
+            let (no, none) = (null(), null());
+            let flags = CREATE_NO_WINDOW | flags;
+            if CreateProcessW(path.as_ptr(), line.as_mut_ptr(), no, no, 0, flags, none, null(), &start, &mut made) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            drop(OwnedHandle::from_raw_handle(made.hThread));
+            Ok(Detached(OwnedHandle::from_raw_handle(made.hProcess)))
+        }
+    };
+    match spawn(CREATE_BREAKAWAY_FROM_JOB) {
+        Err(e) if e.raw_os_error() == Some(ACCESS_DENIED) => spawn(0),
         other => other,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
     use super::*;
 
     fn sleeper() -> Child {
-        let mut command = Command::new("ping");
-        command.args(["-n", "60", "127.0.0.1"]);
-        detach(&mut command).unwrap()
+        Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap()
+    }
+
+    #[test]
+    fn a_detached_process_reports_its_code() {
+        let cmd = std::path::PathBuf::from(std::env::var_os("ComSpec").unwrap());
+        let child = detach(&cmd, &["/c", "exit", "3"]).unwrap();
+        let start = Instant::now();
+        let code = loop {
+            if let Some(code) = child.code().unwrap() {
+                break code;
+            }
+            assert!(start.elapsed().as_secs() < 10);
+        };
+        assert_eq!(code, 3);
+        assert!(detach(&cmd, &["a b"]).is_err() && detach(&cmd, &["a\"b"]).is_err() && detach(&cmd, &[""]).is_err());
+        assert!(detach(Path::new("C:/沒有 這個.exe"), &[]).is_err());
     }
 
     #[test]

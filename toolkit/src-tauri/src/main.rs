@@ -33,7 +33,7 @@ fn main() -> ExitCode {
         // 在背景管理一個伺服器，由視窗啟動。原因寫在伺服器的事件裡，這裡沒有人看得到。
         #[cfg(feature = "servers")]
         ["server", "run", id] => {
-            let done = anvilkit_server::keeper::run(&anvilkit_component::Home::locate(), id);
+            let done = anvilkit_server::keeper::run(&anvilkit_component::Home::locate(), id, true);
             return if done.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE };
         }
         // 把檔案拖到圖示上，或用「開啟檔案」選了這個程式。

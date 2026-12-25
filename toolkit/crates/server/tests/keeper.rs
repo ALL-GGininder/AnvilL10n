@@ -14,6 +14,7 @@ use anvilkit_server::link::{Link, Presence, presence};
 use anvilkit_server::message::{Ask, State, Status, Tell, encode};
 use anvilkit_server::pipe::{self, Stream};
 use anvilkit_server::process::Identity;
+use anvilkit_server::tray;
 
 const SOON: Duration = Duration::from_secs(10);
 /// 自編的句子：和官方的不同，程式只能靠鍵認出來。
@@ -489,4 +490,108 @@ fn crashes_are_recorded() {
     server.start();
     server.wait();
     assert_eq!(server.events(), [What::Started, What::Failed]);
+}
+
+/// 找到保管程序的視窗，送出一個訊息。傳回視窗的回答；沒有及時回答時是 `None`。
+fn send(server: &Server, message: u32, choice: usize, limit: Duration) -> Option<usize> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SMTO_NORMAL, SendMessageTimeoutW};
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (class, title) = (wide(tray::CLASS), wide(&server.folder.id));
+    let mut answer = 0;
+    // SAFETY: 字串以 0 結尾；`answer` 是這裡的變數。
+    unsafe {
+        let window = FindWindowW(class.as_ptr(), title.as_ptr());
+        assert!(!window.is_null(), "沒有圖示的視窗");
+        let done = SendMessageTimeoutW(window, message, choice, 0, SMTO_NORMAL, limit.as_millis() as u32, &mut answer);
+        (done != 0).then_some(answer)
+    }
+}
+
+/// 第 1、12 條的一部分：圖示的選單可以停止伺服器，停止後視窗消失。
+#[test]
+fn the_icon_can_stop_the_server() {
+    let mut server = Server::new("");
+    server.keeper = Some(server.command().arg("tray").spawn().unwrap());
+    server.open().state(State::Running);
+    assert_eq!(send(&server, tray::CHOOSE, tray::OPEN, SOON), Some(0));
+    assert_eq!(send(&server, tray::CHOOSE, 99, SOON), Some(0));
+    assert!(server.java().alive());
+    send(&server, tray::CHOOSE, tray::STOP, SOON);
+    assert!(server.wait() < Duration::from_secs(5));
+    assert_eq!(server.events().last(), Some(&What::Stopped));
+}
+
+/// 登出或關機的通知：先停止伺服器，關好了才說可以。真的登出和關機要由人試。
+#[test]
+fn leaving_windows_stops_the_server_first() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_QUERYENDSESSION;
+    let mut server = Server::new("");
+    server.keeper = Some(server.command().arg("tray").spawn().unwrap());
+    server.open().state(State::Running);
+    assert_eq!(send(&server, WM_QUERYENDSESSION, 0, SOON), Some(1));
+    server.wait();
+    let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
+    assert_eq!((last.what, last.detail.as_str()), (What::Stopped, "Windows 要登出或關機"));
+
+    // 來不及關好：請 Windows 等待，不強制結束。
+    let mut server = Server::new("deaf");
+    server.keeper = Some(server.command().arg("tray").spawn().unwrap());
+    let mut window = server.open();
+    window.state(State::Running);
+    assert_eq!(send(&server, WM_QUERYENDSESSION, 0, SOON), Some(0));
+    window.state(State::Stopping);
+    assert!(server.java().alive());
+}
+
+/// 試驗 P6-T0 第 1 項：視窗的程序被結束，連它所在的 Job 一起，伺服器還是要在。
+#[test]
+fn the_server_outlives_the_window() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::*;
+
+    let server = Server::new("");
+    let mut window = Command::new(env!("CARGO_BIN_EXE_test-keeper"))
+        .args(["window", &server.folder.id])
+        .env(HOME_ENV, server.dir.path())
+        .env(JAVA_ENV, env!("CARGO_BIN_EXE_fake-server"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // SAFETY: 指標與大小都來自同一個區域變數；handle 都還開著，只關一次。
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        let size = size_of_val(&limits) as u32;
+        assert_ne!(
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, (&raw const limits).cast(), size),
+            0
+        );
+        assert_ne!(AssignProcessToJobObject(job, window.as_raw_handle()), 0);
+        window.stdin.take().unwrap().write_all(b"go\n").unwrap();
+        let mut said = String::new();
+        BufReader::new(window.stdout.take().unwrap()).read_line(&mut said).unwrap();
+        assert_eq!(said.trim(), "ok");
+        CloseHandle(job);
+    }
+    // 它自己要等 60 秒才會結束。
+    let begin = Instant::now();
+    window.wait().unwrap();
+    assert!(begin.elapsed() < SOON, "Job 關掉時，視窗要跟著結束");
+    std::thread::sleep(Duration::from_millis(500));
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("still here").unwrap();
+    window.line("收到：still here");
+    assert!(server.java().alive());
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    let deadline = Instant::now() + SOON;
+    while presence(&server.folder).unwrap() != Presence::Stopped {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

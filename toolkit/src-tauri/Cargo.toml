@@ -10,6 +10,8 @@ publish.workspace = true
 [features]
 # tauri build 會自動開啟：介面檔案包進執行檔，不連開發伺服器。
 custom-protocol = ["tauri/custom-protocol"]
+# 伺服器管理（P6）。做完之前發佈版不開，4.0.0 才拿掉這個開關（更新計畫 v6.1 第 9 節）。
+servers = ["dep:anvilkit-server"]
 
 [build-dependencies]
 tauri-build.workspace = true
@@ -19,6 +21,7 @@ anvilkit-agent.workspace = true
 anvilkit-component.workspace = true
 anvilkit-core.workspace = true
 anvilkit-mcp.workspace = true
+anvilkit-server = { workspace = true, optional = true }
 anvilkit-theme.workspace = true
 log.workspace = true
 rfd.workspace = true

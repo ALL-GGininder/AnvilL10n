@@ -1,10 +1,8 @@
 //! 視窗這一邊：啟動保管程序、連上它，以及判斷沒有保管程序時的狀態。
 
-use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufReader, Write};
 use std::path::Path;
-use std::process::Command;
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
@@ -40,22 +38,22 @@ pub fn presence(folder: &Folder) -> io::Result<Presence> {
 }
 
 /// 用 `exe` 啟動保管程序，等到連得上或它說不能啟動。`args` 後面會接編號。
-pub fn start(folder: &Folder, exe: &Path, args: &[OsString], limit: Duration) -> Result<(), String> {
+pub fn start(folder: &Folder, exe: &Path, args: &[&str], limit: Duration) -> Result<(), String> {
     let before = journal::read::<Happened>(&folder.events()).len();
-    let mut child = detach(Command::new(exe).args(args).arg(&folder.id))
-        .map_err(|e| format!("不能啟動背景程序（{e}）。"))?;
+    let args = [args, &[&folder.id]].concat();
+    let child = detach(exe, &args).map_err(|e| format!("不能啟動背景程序（{e}）。"))?;
     let begin = Instant::now();
     loop {
         if Stream::connect(&pipe::name(&folder.id), Duration::ZERO).is_ok() {
             return Ok(());
         }
-        if let Ok(Some(status)) = child.try_wait() {
+        if let Ok(Some(code)) = child.code() {
             let events = journal::read::<Happened>(&folder.events());
             let refused = events.iter().skip(before).rfind(|event| event.what == What::Refused);
             return match refused {
                 Some(event) => Err(event.detail.clone()),
                 // 啟動了，但伺服器馬上就結束；原因在事件和主控台。
-                None if status.success() => Ok(()),
+                None if code == 0 => Ok(()),
                 None => Err("這個伺服器已經在執行，或不能使用它的資料夾。".into()),
             };
         }
