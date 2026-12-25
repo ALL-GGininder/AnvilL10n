@@ -163,7 +163,8 @@ pub struct Choices {
     data_versions: BTreeMap<&'static str, i64>,
 }
 
-/// 只有核對過的版本：除了 1.20.5，都是從官方 `server.jar` 的 `version.json` 讀的。最舊和最新的一定要有。
+/// 只有核對過的版本：除了 1.20.5，都是從官方 `server.jar` 的 `version.json` 讀的；1.20.5 和元件的版本表
+/// （`src/anvill10n/profiles.py`）相同。最舊和最新的一定要有。
 const DATA_VERSIONS: [(&str, i64); 9] = [
     ("1.20.5", 3837),
     ("1.20.6", 3839),
@@ -424,5 +425,13 @@ mod tests {
         let [oldest, .., newest] = DATA_VERSIONS;
         assert_eq!((oldest.0, newest.0), (VERSIONS[0].version, VERSIONS[VERSIONS.len() - 1].version));
         assert!(DATA_VERSIONS.is_sorted_by_key(|(_, number)| *number));
+    }
+
+    #[test]
+    fn world_numbers_agree_with_the_component() {
+        let table = include_str!("../../../../src/anvill10n/profiles.py");
+        for (version, number) in DATA_VERSIONS {
+            assert!(table.contains(&format!("(\"{version}\", {number}, ")), "{version}");
+        }
     }
 }
