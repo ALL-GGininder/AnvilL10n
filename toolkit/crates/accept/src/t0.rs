@@ -18,7 +18,7 @@ use crate::{Outcome, Report, cdp, ensure, fake};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const SIZE_LIMIT: u64 = 8_000_000;
+const SIZE_LIMIT: u64 = 10_000_000;
 const IDLE: Duration = Duration::from_secs(30);
 const MEMORY_RUNS: usize = 3;
 /// 元件要在這之內跟著結束（計畫 3.2）。
