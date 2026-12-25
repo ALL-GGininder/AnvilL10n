@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "accept"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "anvilkit-component",
  "anvilkit-core",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "anvilkit"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "anvilkit-agent",
  "anvilkit-component",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "anvilkit-agent"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "anvilkit-component",
  "anvilkit-mcp",
@@ -90,7 +90,7 @@ dependencies = [
 
 [[package]]
 name = "anvilkit-component"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "anvilkit-core",
  "fake-component",
@@ -104,7 +104,7 @@ dependencies = [
 
 [[package]]
 name = "anvilkit-core"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "schemars 1.2.3",
  "serde",
@@ -115,7 +115,7 @@ dependencies = [
 
 [[package]]
 name = "anvilkit-mcp"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "anvilkit-component",
  "anvilkit-core",
@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "anvilkit-theme"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "anvilkit-core",
  "png",
@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "fake-component"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "serde",
  "serde_json",
