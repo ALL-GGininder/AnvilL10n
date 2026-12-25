@@ -109,6 +109,11 @@ export function dialog(options: DialogOptions): HTMLDialogElement {
  * 需要使用者處理的事用 `message` 或 `dialog`。
  */
 export function toast(title: string, detail = "", seconds = 5): void {
+  setTimeout(toastUntil(title, detail), seconds * 1000);
+}
+
+/** 和 `toast` 相同，但是留到呼叫回傳的函式為止；用在正在做、不知道要多久的事。 */
+export function toastUntil(title: string, detail = ""): () => void {
   let region = document.querySelector<HTMLElement>(".kit-toasts");
   if (!region) {
     region = el("div", { className: "kit-toasts", role: "status", ariaLive: "polite" });
@@ -120,5 +125,5 @@ export function toast(title: string, detail = "", seconds = 5): void {
   [...region.children].find((other) => other.textContent === node.textContent)?.remove();
   while (region.childElementCount >= 3) region.firstElementChild!.remove();
   region.append(node);
-  setTimeout(() => node.remove(), seconds * 1000);
+  return () => node.remove();
 }

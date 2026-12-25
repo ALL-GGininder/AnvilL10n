@@ -272,12 +272,24 @@ export function createDesk(kind: Kind, panel: HTMLElement, showJob: (label: stri
     if (path !== null) await previewTable(path, [], call, sources, isLeft, onDone);
   }
 
+  /** 大整合包的表格要十秒左右；一下子還沒好就先說正在做，才不會以為沒有按到。 */
+  const noticed = async <T>(title: string, action: () => Promise<T>): Promise<T> => {
+    let done = () => {};
+    const slow = setTimeout(() => { done = kit.toastUntil(title, "筆數很多時要十幾秒。"); }, 1000);
+    return action().finally(() => {
+      clearTimeout(slow);
+      done();
+    });
+  };
+
   /** `keep`：使用者確認要保留簡體字寫法的編號。 */
   async function previewTable(path: string, keep: string[], call: Call, sources: Sources, isLeft: () => boolean, onDone: () => void): Promise<void> {
     const more = keep.length > 0 ? { keep_simplified: keep } : {};
-    const { changes, skipped, notices = [] } = await call("import_table", { path, apply: false, ...more });
-    // 沒有原文看不出是哪一筆。查不到不影響匯入。
-    const texts = changes.length ? await sources().catch(() => null) : null;
+    const { changes, skipped, notices = [], texts } = await noticed("正在讀取表格", async () => {
+      const read = await call("import_table", { path, apply: false, ...more });
+      // 沒有原文看不出是哪一筆。查不到不影響匯入。
+      return { ...read, texts: read.changes.length ? await sources().catch(() => null) : null };
+    });
     if (isLeft()) return;
     const line = ({ id, before, after }: (typeof changes)[number]) => {
       const source = texts?.get(id);
@@ -286,14 +298,14 @@ export function createDesk(kind: Kind, panel: HTMLElement, showJob: (label: stri
     };
     const apply = async () => {
       try {
-        const done = await call("import_table", { path, apply: true, ...more });
+        const done = await noticed("正在套用表格", () => call("import_table", { path, apply: true, ...more }));
         kit.toast("已匯入表格", `改了 ${done.changes.length} 筆`);
       } catch (error) {
         failed("表格沒有匯入", error);
       }
       onDone();
     };
-    const after = (id: string) => changes.find((change) => change.id === id)?.after ?? id;
+    const written = new Map(changes.map(({ id, after }) => [id, after]));
     const simplified = skipped.flatMap(({ id, reason }) => (id && isSimplified(reason) ? [id] : []));
     const again = kit.button(`保留 ${simplified.length} 筆簡體字`, () => {
       box.close();
@@ -306,7 +318,7 @@ export function createDesk(kind: Kind, panel: HTMLElement, showJob: (label: stri
         kit.text(changes.length ? `會改變 ${changes.length} 筆，視為你親自確認的譯文。` : "沒有要改變的譯文。", "soft", { wrap: true }),
         ...(changes.length ? [listed("會改變的譯文", changes.map(line))] : []),
         ...(notices.length ? [kit.message("warning", `有 ${notices.length} 個地方請看一下，套用後仍可修改：`),
-          listed("請看一下", notices.map(({ id, reason }) => `「${after(id)}」：${reason}`))] : []),
+          listed("請看一下", notices.map(({ id, reason }) => `「${written.get(id) ?? id}」：${reason}`))] : []),
         ...(skipped.length ? [kit.message("warning", `${skipped.length} 列不會套用：`),
           listed("不套用的列", skipped.map(({ sheet, row, reason }) => {
             // 元件的原因開頭就寫了是哪個工作表，不要再說一次。

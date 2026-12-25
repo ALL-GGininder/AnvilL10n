@@ -1334,6 +1334,31 @@ test.each([
   expect(document.body.textContent).toContain(expected);
 });
 
+test("匯入很大的表格：一秒還沒好就說正在讀取；很快好的不說", async () => {
+  world.answers.pick_path = () => "D:\\表格.xlsx";
+  let took = 3000;
+  world.answers.import_table = () => new Promise((done) => setTimeout(() => done({ changes: [{ id: "t1", before: null, after: "一號" }], skipped: [], notices: [{ id: "t1", reason: "看一下" }] }), took));
+  await open();
+  await wait(500);
+  button("匯入表格").click();
+  await wait(1100);
+  expect(text()).toContain("正在讀取表格");
+  await wait(2500);
+  expect(document.querySelector("dialog")!.textContent).toContain("「一號」：看一下");
+  expect(text()).not.toContain("正在讀取表格");
+  button("套用").click();
+  await wait(1100);
+  expect(text()).toContain("正在套用表格");
+  await wait(2500);
+  expect(text()).toContain("改了 1 筆");
+  expect(text()).not.toContain("正在套用表格");
+  took = 300;
+  button("匯入表格").click();
+  await wait(700);
+  expect(document.querySelector("dialog")).not.toBeNull();
+  expect(text()).not.toContain("正在讀取表格");
+});
+
 test("匯入表格的預覽列出要留意的地方；簡體字確認後才一起套用", async () => {
   await open();
   world.answers.pick_path = () => "D:\\表格.xlsx";
