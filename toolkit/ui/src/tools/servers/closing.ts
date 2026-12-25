@@ -1,6 +1,6 @@
 // 第一次關閉視窗時，如果伺服器還在執行，說明它會留在背景，也可以先停止再關閉。
 import { Channel } from "@tauri-apps/api/core";
-import { type ServerHeard, askServer, openServer, serverList } from "../../api";
+import { type ServerHeard, askServer, leaveServer, openServer, serverList } from "../../api";
 import * as kit from "../../kit";
 import { reasonOf } from "./words";
 
@@ -30,9 +30,11 @@ export async function askBeforeClosing(leave: () => void, stay: () => void): Pro
     // 伺服器可能一直停不下來，要能回去看原因。
     kit.setActions(box, [kit.button("先不關閉", () => box.close())]);
     say("info", "正在存檔並停止伺服器…");
+    const links: number[] = [];
     try {
       for (const { id } of running) {
         const link = await openServer(id, "0", 0, new Channel<ServerHeard>());
+        links.push(link);
         await askServer(link, { do: "stop", id: 1 });
       }
       while (!closed && (await look()).length) await new Promise((done) => setTimeout(done, LOOK_MS));
@@ -41,6 +43,9 @@ export async function askBeforeClosing(leave: () => void, stay: () => void): Pro
     } catch (error) {
       say("error", `沒有停止：${reasonOf(error)}`);
       kit.setActions(box, [kit.button("取消", () => box.close())]);
+    } finally {
+      // 視窗可能還開著，為了停止開的連線要收掉。
+      links.forEach((link) => void leaveServer(link));
     }
   };
   const box: HTMLDialogElement = kit.dialog({

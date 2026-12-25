@@ -2051,6 +2051,16 @@ test("停止再關閉：伺服器一直停不下來時，有按鈕可以不關�
   expect([leave.mock.calls.length, stay.mock.calls.length]).toEqual([0, 1]);
 });
 
+test("停止再關閉：改成不關閉之後，為了停止開的連線會關掉", async () => {
+  add("a", { condition: "kept", status: RUNNING });
+  const left: number[] = [];
+  world.answers.server_leave = ({ link }) => { left.push(link); };
+  await askBeforeClosing(vi.fn(), vi.fn());
+  await press("停止再關閉");
+  await press("先不關閉");
+  await vi.waitFor(() => expect(left).toHaveLength(1));
+});
+
 test("建立：先選的世界比較慢才看完時，用的是後來選的", async () => {
   const slow = later<unknown>();
   const picks = ["D:\\慢的", "D:\\快的"];

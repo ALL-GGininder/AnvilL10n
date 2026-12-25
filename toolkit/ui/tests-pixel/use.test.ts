@@ -2,6 +2,7 @@
 import { PNG } from "pngjs";
 import { afterAll, beforeAll, describe, expect, inject, test } from "vitest";
 import { type Browser, type Page, openEdge } from "./browser";
+import { sleep } from "./screen";
 
 const { url, kinds } = inject("gallery");
 /** 假遊戲的材質是雜訊，量對比沒有意義。 */
@@ -445,6 +446,161 @@ test("伺服器和世界的名稱很長時會換行，不會把按鈕擠出畫�
   expect(await reachable("刪除")).toBe(true);
   await click("刪除");
   expect(await page.eval(`document.querySelector("dialog .kit-row .t").getBoundingClientRect().right <= document.querySelector(".kit-dialog-box").getBoundingClientRect().right`)).toBe(true);
+});
+
+test("記下很多要在下次啟動後套用的玩家時，還能繼續加人，清單也看得到", async () => {
+  await page.open(`${url}?theme=builtin&page=text`, 1200, 675);
+  await page.eval(`(async () => {
+    const card = { id: "a", name: "甲", version: "1.21.11", core: "vanilla", condition: "stopped", status: null, problem: null };
+    const pending = Array.from({ length: 20 }, (_, at) => ({ act: "allow", name: "Friend" + at }));
+    const answers = { server_list: [card], server_check: [], server_events: { events: [], last: "" }, server_players: { allowed: [{ name: "Alex" }], ops: [], banned: [], banned_ips: [], broken: [], pending, whitelist: true } };
+    window.__TAURI_INTERNALS__ = { invoke: async (name) => answers[name] ?? null, transformCallback: () => 0 };
+    const { servers } = await import("/src/tools/servers/index.ts");
+    app.replaceChildren(kit.tabs([servers]));
+  })()`);
+  for (const words of ["甲", "玩家", "白名單"]) {
+    await expect.poll(() => page.eval(`(() => { const node = [...document.querySelectorAll("button")].find((node) => node.textContent.startsWith("${words}")); node?.click(); return !!node; })()`)).toBe(true);
+    await sleep(60);
+  }
+  await page.settle();
+  const unreachable = await page.eval<string[]>(`[...document.querySelectorAll("button, input")].filter((node) => node.checkVisibility()).filter((node) => {
+    node.scrollIntoView({ block: "center" });
+    const { x, y, width, height } = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+    return !(node.closest(".kit-text") ?? node).contains(hit);
+  }).map((node) => node.textContent || node.ariaLabel)`);
+  expect(unreachable).toEqual([]);
+});
+
+/** 伺服器裡的檔案、玩家和模組都可能帶著這些字：沒有空白的長字、像 HTML 的、換行、控制字元，以及由右到左的。 */
+const STRANGE = [
+  `<b class="hacked">${"W".repeat(220)}</b><img src=x onerror="window.hacked=1"><style>*{display:none}</style>&lt;`,
+  ...Array.from({ length: 12 }, (_, i) => `第 ${i} 行\t\u0007`), `\u202e${"abc مرحبا ".repeat(20)}`, "很長的說明文字".repeat(40),
+].join("\r\n");
+test("伺服器的內容像 HTML、很長或有換行時，每一頁都沒有多出元素，按鈕也按得到", async () => {
+  await page.open(`${url}?theme=builtin&page=text`, 1200, 675);
+  await page.eval(`(async () => {
+    const odd = ${JSON.stringify(STRANGE)};
+    const level = { data_version: 1, version: odd, name: odd, mode: 0, difficulty: 2, hardcore: false, seed: odd, played: 5 };
+    // 名稱最多 60 個字，不能有控制字元，存檔時就會擋下。
+    const card = { id: "a", name: [...odd.replace(/[\\u0000-\\u001f]/g, "")].slice(0, 60).join(""), version: "1.21.11", core: "fabric", condition: "stopped", status: null, problem: odd };
+    const person = { name: odd, level: 4, bypass: true, reason: odd };
+    const answers = {
+      server_list: [card], server_check: [{ what: "jar", reason: odd }, { what: "player_file", file: odd, reason: odd }, { what: "world_newer", world: odd, server: "1.21.11" }],
+      server_events: { events: [{ time: 1, what: "crashed", detail: odd, mods: [odd] }, { time: 1, what: "act_failed", detail: odd }], last: odd },
+      server_worlds: [{ name: "world", active: true, fresh: false, level, problem: null }, { name: odd, active: false, fresh: false, level: null, problem: odd }], server_world_size: 5,
+      server_place: { lan: null, port: 25565, files: odd },
+      server_settings: { groups: [{ title: "玩法", fields: [{ key: "motd", name: "說明文字", kind: "text" }, { key: "mode", name: "模式", kind: "choice", choices: [{ value: "a", label: "甲" }] }] }], values: { motd: odd, mode: odd, [odd]: odd, "resource-pack": odd, "resource-pack-prompt": odd }, secrets: [], others: [odd], stamp: "s", running: { motd: "x" + odd },
+        memory_mb: 2048, total_mb: 16384, java: odd, awake: "off", restart: false, has_icon: false },
+      server_players: { allowed: [person], ops: [person, person], banned: [person], banned_ips: [person], broken: [{ file: "ops.json", index: 0, who: odd, reason: odd }], pending: [{ act: "ban", name: odd, reason: odd, until: null }], whitelist: false },
+      server_history: [{ time: 1, act: "ban", who: odd, here: true, problem: odd }],
+      server_backups: { plan: { every: "day", number: 1, at: "04:00", keep: 10, folder: null, to: "cloud_folder", cloud_folder: odd }, folder: odd, synced: true, world: odd, core: "fabric", build: null, previous: { version: odd, core: "fabric", build: 5 },
+        saved: [{ file: odd, time: 1, world: odd, version: odd, size: 5, manual: true, here: true, there: false, local: odd, cloud: null }] },
+      server_packs: { world: odd, enabled: ["file/" + odd, "file/b"], pending: [{ pack: "disable", name: odd }], packs: [{ name: odd, about: odd, fits: false, terrain: true, problem: null }, { name: "b", about: "", fits: true, terrain: false, problem: odd }] },
+      server_addons: [{ file: odd, enabled: true, id: odd, name: odd, version: odd, game: odd, client_only: true, missing: [odd, "fabric-api"], problem: odd }],
+      server_deaths: [{ time: 1, player: odd, key: "k", args: [], text: odd, say: odd, place: { dimension: odd, x: -30000000, y: -64, z: 30000000 } }],
+      server_newer: ["26.4.1"], server_choices: { versions: ["26.4.1", "1.21.11"], memory_mb: 4096, total_mb: 16384, command_blocks: ["1.21.11"], data_versions: { "26.4.1": 5141, "1.21.11": 4671 } }, server_peek: { level, resources: true }, server_icon: new ArrayBuffer(0), pick_path: odd,
+    };
+    Object.assign(window, { card, answers, hacked: 0 });
+    let next = 0;
+    const heard = {};
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (name, args) => {
+        if (name === "server_open") {
+          const say = (index, message) => heard[args.out.id]({ index, message });
+          setTimeout(() => { say(0, { run: "1" }); say(1, { told: { is: "state", ...card.status } }); say(2, { told: { is: "lines", lines: ["info", "warn", "error"].map((level, at) => ({ number: at + 1, level, text: odd })) } }); });
+          return 1;
+        }
+        if (name === "server_rename" || name === "server_create") throw { kind: "failed", message: odd };
+        return answers[name] ?? null;
+      },
+      transformCallback: (one) => { heard[++next] = one; return next; },
+    };
+    const { servers } = await import("/src/tools/servers/index.ts");
+    app.replaceChildren(kit.tabs([servers]));
+  })()`);
+  const click = async (words: string) => {
+    await expect.poll(() => page.eval(`(() => { const found = [...document.querySelectorAll("dialog:last-of-type button, body:not(:has(dialog)) button")].find((node) => node.textContent === ${JSON.stringify(words)} && !node.disabled && node.checkVisibility()); found?.click(); return !!found; })()`), { message: `找不到「${words}」` }).toBe(true);
+    await sleep(60);
+    await page.settle();
+  };
+  /** 捲過去之後，中間按不到的按鈕和輸入框，以及被當成 HTML 的東西。 */
+  const wrong = () => page.eval<string[]>(`(() => {
+    const top = [...document.querySelectorAll("dialog")].at(-1) ?? document;
+    const bad = [...top.querySelectorAll("button, input")].filter((node) => node.checkVisibility()).flatMap((node) => {
+      node.scrollIntoView({ block: "center", inline: "nearest" });
+      const { x, y, width, height, right } = node.getBoundingClientRect();
+      const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+      const near = node.closest("label, .kit-text") ?? node;
+      if (width >= 8 && x >= -1 && right <= innerWidth + 1 && hit && (near.contains(hit) || hit.closest(".kit-toasts"))) return [];
+      return ["按不到「" + (node.textContent || node.ariaLabel || node.type).slice(0, 30) + "」" + [x, y, width, height].map(Math.round)];
+    });
+    if (window.hacked || document.querySelector(".hacked, img[src=x]")) bad.push("變成了元素");
+    return bad;
+  })()`);
+  const found: string[] = [];
+  const look = async (where: string) => found.push(...(await wrong()).map((one) => `${where}：${one}`));
+  await sleep(100);
+  await look("清單");
+  await page.eval(`document.querySelector(".kit-entry").click()`);
+  await sleep(100);
+  await look("總覽");
+  await click("改名");
+  await look("改名");
+  await click("改名");
+  await look("失敗的說明");
+  await click("知道了");
+  await click("取消");
+  await click("移除");
+  await look("移除");
+  await click("取消");
+  for (const name of ["設定", "玩家", "白名單", "OP", "封鎖", "封鎖 IP", "紀錄", "備份", "世界", "資料包與資源包", "模組", "死亡紀錄"]) {
+    await click(name);
+    await look(name);
+  }
+  // 換過種類、還沒有成功啟動時，不能再換。
+  await page.eval(`answers.server_backups.previous = null`);
+  for (const [name, button] of [["備份", "還原"], ["備份", "換成 Paper"], ["備份", "換成新的版本"], ["世界", "刪除"], ["世界", "加入 zip"], ["資料包與資源包", "移除"], ["資料包與資源包", "加入 zip"], ["模組", "移除"], ["玩家", "OP"], ["", "等級"]]) {
+    if (name) await click(name);
+    await click(button);
+    await look(`${name}的「${button}」`);
+    if (button !== "OP") await click(await page.eval(`!!document.querySelector("dialog")`) ? await page.eval(`[...document.querySelectorAll("dialog button")].some((node) => node.textContent === "取消") ? "取消" : "知道了"`) : name);
+  }
+  // 建立、匯入，以及關閉視窗前的說明。
+  await click("返回");
+  await click("匯入現有的伺服器");
+  await look("匯入");
+  await click("取消");
+  await click("建立伺服器");
+  await expect.poll(() => page.eval(`[...document.querySelectorAll("button")].some((node) => node.textContent === "選 zip")`)).toBe(true);
+  await look("建立");
+  await click("選 zip");
+  await look("建立，選了世界");
+  await click("選別的位置");
+  await click("建立");
+  await look("沒有建立");
+  await click("返回");
+  await page.eval(`(async () => {
+    Object.assign(card, { condition: "kept", status: { state: "running", since: 1, stuck: false, players: [] } });
+    answers.server_list = [card, ...Array.from({ length: 20 }, (_, at) => ({ ...card, id: "n" + at }))];
+    const { askBeforeClosing } = await import("/src/tools/servers/closing.ts");
+    await askBeforeClosing(() => {}, () => {});
+    answers.server_list = [card];
+    Object.assign(card, { condition: "stopped", status: null });
+  })()`);
+  await look("關閉視窗");
+  await click("取消");
+  await page.eval(`document.querySelector(".kit-entry").click()`);
+  await sleep(100);
+
+  // 執行中的：玩家的名稱、主控台。
+  await page.eval(`Object.assign(card, { condition: "kept", status: { state: "running", since: 1, stuck: true, players: [${JSON.stringify(STRANGE)}, "Alex"], saving: 5 } })`);
+  await expect.poll(() => page.eval(`[...document.querySelectorAll("button")].some((node) => node.textContent === "停止" && node.checkVisibility() && !node.disabled)`), { timeout: 5000 }).toBe(true);
+  for (const name of ["總覽", "主控台", "玩家", "線上", "備份"]) {
+    await click(name);
+    await look(`執行中的${name}`);
+  }
+  expect(found).toEqual([]);
 });
 
 test("內建字型沒有的字改用系統字型，不會是方框", async () => {

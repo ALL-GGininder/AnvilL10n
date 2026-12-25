@@ -29,7 +29,7 @@ export function playersSection(context: Context): Section {
   let data: ServerPlayers | null = null;
   const notes = kit.stack();
   const add = kit.stack();
-  const list = kit.scrollArea("玩家");
+  const list = kit.stack();
   const search = kit.textField("", (next) => { words = next.toLowerCase(); drawList(); }, { label: "搜尋玩家", placeholder: "搜尋" });
 
   const kept = () => context.card().condition === "kept";
@@ -100,7 +100,7 @@ export function playersSection(context: Context): Section {
       banned_ips: () => [kit.button("解除", () => act({ act: "pardon_ip", ip: name }))],
       history: () => [],
     }[view]();
-    return kit.row(kit.text(name), kit.text(note, "muted", { wrap: true }), kit.spacer(), ...actions);
+    return kit.row(kit.text(name, "normal", { wrap: true }), kit.text(note, "muted", { wrap: true }), kit.spacer(), ...actions);
   };
 
   const drawNotes = () => {
@@ -120,7 +120,7 @@ export function playersSection(context: Context): Section {
           await load();
         }), { disabled: context.card().condition !== "stopped" })];
       }),
-      ...(data.pending.length ? [kit.heading("下次啟動後套用"), ...data.pending.map((next) => kit.row(kit.text(actText(next)), kit.spacer(), kit.button("不要了", async () => {
+      ...(data.pending.length ? [kit.heading("下次啟動後套用"), ...data.pending.map((next) => kit.row(kit.text(actText(next), "normal", { wrap: true }), kit.spacer(), kit.button("不要了", async () => {
         await forgetPlayerAct(id, next).catch((error) => failed("沒有取消", error));
         await load();
       })))] : []));
@@ -192,5 +192,6 @@ export function playersSection(context: Context): Section {
   });
   context.onChange(() => void load());
   choose();
-  return { node: kit.fill(kit.row(...links.map(({ node }) => node), search), notes, add, list), shown: () => void load() };
+  // 要處理的可能很多（停止時加的人都在裡面），和清單一起捲動，才不會把加人的欄位擠出畫面。
+  return { node: kit.fill(kit.row(...links.map(({ node }) => node), search), add, kit.scrollArea("玩家", notes, list)), shown: () => void load() };
 }
