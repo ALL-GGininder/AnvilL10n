@@ -8,7 +8,7 @@ import { usageLine } from "./usage";
 import { TROUBLES, eventText, eventTone, howLong, problemText, reasonOf, timeText } from "./words";
 
 /** 伺服器結束之後才可能寫下的，和它怎麼結束的無關。 */
-const ASIDE = new Set(["backed_up", "backup_failed", "cloud_failed", "act_failed"]);
+const ASIDE = new Set(["backed_up", "backup_failed", "cloud_failed", "act_failed", "restore_undone", "records_reset"]);
 
 /** 事件先列幾筆。 */
 const EVENTS = 30;
