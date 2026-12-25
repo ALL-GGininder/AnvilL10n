@@ -2478,3 +2478,117 @@ fn an_ended_ban_is_lifted_with_the_name_in_the_list() {
         std::thread::sleep(Duration::from_millis(50));
     }
 }
+
+/// 固定的亂數順序：備份、玩家指令、大量輸出、當掉、視窗一直斷開再連上。主控台不少行，
+/// 說做到的封鎖真的在清單裡，停止就真的停，紀錄和檔案一致，什麼都沒有留下。
+/// `ANVILKIT_ROUNDS` 可以多跑幾組。
+#[test]
+fn busy_windows_and_crashes_leave_nothing_behind() {
+    let one = |seed: u64| {
+        let mut server = Server::new(if seed % 2 == 0 { "" } else { "paper" });
+        server.world(2);
+        server.configure(|config| {
+            config.restart = true;
+            config.backup.keep = 2;
+        });
+        server.start();
+        let mut window = server.open();
+        window.state(State::Running);
+        let mut random = seed.wrapping_add(77).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut next = |below: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            random % below
+        };
+        let (mut crashes, mut joined, mut done, mut banned) = (0, false, vec![], std::collections::BTreeMap::new());
+        let mut last = 0;
+        for id in 5_000..5_040 {
+            let what = next(14);
+            done.push(what);
+            let say = |text: String| Ask::Command { id, text };
+            let ask = match what {
+                0..=2 => Some(Ask::Backup { id }),
+                3 => Some(Ask::CancelBackup { id }),
+                4 | 5 => Some(say(format!("fake flood {}", next(3_000)))),
+                6 => Some(say(format!("fake join P{id}"))),
+                7 => Some(say(format!("fake leave P{}", id - 1))),
+                8 if crashes < 2 => {
+                    crashes += 1;
+                    Some(say("fake crash".into()))
+                }
+                9 => Some(Ask::Restart { id }),
+                10 | 11 => {
+                    let who = format!("Bad{}", next(3));
+                    let ban = next(3) > 0;
+                    let act = if ban { Act::Ban { name: who.clone(), reason: String::new(), until: None } } else { Act::Pardon { name: who.clone() } };
+                    match window.slow_act(act) {
+                        None => _ = banned.insert(who, ban),
+                        // 當掉了，或本來就是這樣：不知道結果。
+                        Some(_) => _ = banned.remove(&who),
+                    }
+                    None
+                }
+                _ => {
+                    // 換一個視窗，從看過的地方接著看。
+                    let (run, seen) = (window.run, window.lines.last().map_or(last, |(number, _)| *number));
+                    let lines = std::mem::take(&mut window.lines);
+                    assert!(lines.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1), "第 {seed} 組 {done:?}：少了行");
+                    joined |= lines.iter().any(|(_, line)| line.contains("歡迎"));
+                    window.link.close();
+                    window = server.open_after(run, seen);
+                    window.until(|_, message| matches!(message, Tell::Hello { .. }));
+                    assert_eq!(window.run, run, "第 {seed} 組：保管程序換了一個");
+                    last = seen;
+                    None
+                }
+            };
+            if let Some(ask) = ask {
+                window.link.send(&ask).unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(next(40)));
+        }
+        // 最後可能剛好當掉，等它重開。指令送到了、來不及回答就當掉的，也要再送一次。
+        let deadline = Instant::now() + 2 * SOON;
+        loop {
+            assert!(Instant::now() < deadline, "第 {seed} 組 {done:?}：沒有重開");
+            let mark = "end of the day";
+            if window.command(mark).is_ok() {
+                std::thread::sleep(Duration::from_millis(300));
+                window.link.send(&Ask::State { id: 5_999 }).unwrap();
+                window.until(|_, message| matches!(message, Tell::State(_)));
+                if window.lines.iter().any(|(_, line)| line.ends_with(mark)) {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(window.lines.windows(2).all(|pair| pair[1].0 == pair[0].0 + 1), "第 {seed} 組 {done:?}：少了行");
+        // 正在等重開時送的不會真的進來，所以看主控台。
+        joined |= window.lines.iter().any(|(_, line)| line.contains("歡迎"));
+        let context = format!("第 {seed} 組 {done:?}：{:?}", server.events());
+        let listed = names(&server.lists().banned);
+        for (who, is) in &banned {
+            assert_eq!(listed.contains(who), *is, "{who} {listed:?} {context}");
+        }
+        window.link.send(&Ask::Stop { id: 6_000 }).unwrap();
+        server.wait();
+        let context = format!("第 {seed} 組 {done:?}：{:?}", server.events());
+        assert_eq!(server.events().last(), Some(&What::Stopped), "{context}");
+        assert_ne!(server.autosave(), "off", "{context}");
+        assert!(!server.java_left(), "{context}");
+        let book = backup::book(&server.folder);
+        assert!(!joined || book.dirty || !book.saved.is_empty(), "有人進來過卻沒有記得：{context}");
+        let mut recorded: Vec<String> = book.saved.iter().map(|saved| saved.file.clone()).collect();
+        recorded.sort();
+        assert_eq!(server.zips(), recorded, "{context}");
+        for place in [server.folder.path().to_owned(), server.files()] {
+            let left = fs::read_dir(place).unwrap().flatten().find(|entry| entry.file_name().to_string_lossy().ends_with(".part"));
+            assert!(left.is_none(), "{left:?} {context}");
+        }
+    };
+    let rounds: u64 = std::env::var("ANVILKIT_ROUNDS").ok().and_then(|text| text.parse().ok()).unwrap_or(1);
+    for round in 0..rounds {
+        std::thread::scope(|scope| (0..4).for_each(|at| _ = scope.spawn(move || one(round * 4 + at))));
+    }
+}

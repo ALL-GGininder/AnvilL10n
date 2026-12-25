@@ -213,4 +213,51 @@ mod tests {
         }
         assert_eq!(explain(12999), "網路錯誤 12999");
     }
+
+    /// 只連到這台電腦：網站斷在任何地方、回答的開頭被弄壞時，不能把不完整的當成下載好了。
+    #[test]
+    fn broken_answers_are_never_a_finished_download() {
+        use std::io::Read;
+        let site = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/a", site.local_addr().unwrap());
+        let body: Vec<u8> = (0..100_000u32).map(|at| (at % 251) as u8).collect();
+        let mut seed = 20_261_226u64;
+        let mut next = move |below: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % below
+        };
+        for round in 0..150 {
+            // 一種先說有多大，一種分段送。
+            let mut answer = if round % 2 == 0 {
+                [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).as_bytes(), &body].concat()
+            } else {
+                let mut all = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+                for part in body.chunks(30_000) {
+                    all.extend(format!("{:x}\r\n", part.len()).bytes().chain(part.iter().copied()).chain(*b"\r\n"));
+                }
+                all.extend(b"0\r\n\r\n");
+                all
+            };
+            let (all, kind) = (answer.len(), if round < 2 { 3 } else { next(3) });
+            match kind {
+                0 => answer.truncate(next(all - 5)),
+                1 => answer.truncate(next(80)),
+                2 => answer[next(60)] = next(256) as u8,
+                _ => {}
+            }
+            let mut out = Vec::new();
+            let result = std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let (mut stream, _) = site.accept().unwrap();
+                    let _ = stream.read(&mut [0; 4_096]);
+                    let _ = stream.write_all(&answer);
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    let _ = stream.read(&mut [0; 16]);
+                });
+                download(&url, &mut out, 1 << 20, &|_| {})
+            });
+            assert!(kind != 3 || (result.is_ok() && out == body), "{result:?}");
+            assert!(kind == 2 || kind == 3 || result.is_err(), "第 {round} 次：只有 {} 就算下載好了", out.len());
+        }
+    }
 }

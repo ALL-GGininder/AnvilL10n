@@ -1022,8 +1022,7 @@ impl Keeper {
             return;
         }
         if waited {
-            let left = players::pending_packs(&self.folder).into_iter().filter(|other| *other != act).collect();
-            let _ = players::set_pending_packs(&self.folder, left);
+            let _ = players::change_pending(&self.folder, |all| all.packs.retain(|other| *other != act));
             if !problem.is_empty() {
                 note(&self.folder, What::ActFailed, &format!("資料包 {}：{problem}", act.name()));
             }
@@ -1090,8 +1089,7 @@ impl Keeper {
         if waited {
             // 有結果的就不必再送；沒有收到確認的下次啟動再試。
             if !matches!(reply, Reply::Silence) {
-                let left = players::pending(&self.folder).into_iter().filter(|other| *other != act).collect();
-                let _ = players::set_pending(&self.folder, left);
+                let _ = players::change_pending(&self.folder, |all| all.acts.retain(|other| *other != act));
             }
             if !problem.is_empty() {
                 note(&self.folder, What::ActFailed, &format!("{}：{problem}", act.who()));

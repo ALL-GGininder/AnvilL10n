@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -208,28 +208,6 @@ fn options(name: &str, size: u64) -> SimpleFileOptions {
     SimpleFileOptions::default().compression_method(method).large_file(size > u64::from(u32::MAX) - (1 << 20))
 }
 
-/// 一邊寫一邊算雜湊。zip 會回頭改寫檔頭，所以只能在寫完之後算；這裡只負責檢查取消。
-struct Out<'a> {
-    file: File,
-    cancel: &'a Cancel,
-}
-
-impl Write for Out<'_> {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self.cancel.is() { Err(cancelled()) } else { self.file.write(bytes) }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.file.flush()
-    }
-}
-
-impl Seek for Out<'_> {
-    fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
-        self.file.seek(to)
-    }
-}
-
 /// `Interrupted` 會被標準函式庫當成「再試一次」，所以用別的種類。
 fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::ConnectionAborted, "已經取消")
@@ -297,13 +275,16 @@ pub fn pack(
     // 已經有的可能是別的伺服器正在寫的，不能蓋掉。開著的時候也不讓別人寫或刪。
     let file = File::options().read(true).write(true).create_new(true).share_mode(FILE_SHARE_READ).open(&path)?;
     let mut unfinished = Unfinished(path);
-    let out = Out { file, cancel };
-    let mut zip = ZipWriter::new(out);
+    let mut zip = ZipWriter::new(file);
     zip.start_file(ABOUT, SimpleFileOptions::default())?;
     zip.write_all(&serde_json::to_vec_pretty(about)?)?;
     let mut done = 0;
     let mut buffer = vec![0; 1 << 18];
     for (path, name, size, is_folder) in &all {
+        // 只在兩次寫入之間看有沒有取消：寫到一半失敗的話，`ZipWriter` 收尾時會算錯位置而當掉。
+        if cancel.is() {
+            return Err(cancelled());
+        }
         if *is_folder {
             zip.add_directory(format!("{name}/"), SimpleFileOptions::default())?;
             continue;
@@ -323,7 +304,7 @@ pub fn pack(
             progress(done.min(total), total);
         }
     }
-    let file = zip.finish()?.file;
+    let file = zip.finish()?;
     file.sync_all()?;
     let files = all.iter().filter(|(.., is_folder)| !is_folder).count();
     let world = folders[0].file_name().unwrap_or_default().to_string_lossy();

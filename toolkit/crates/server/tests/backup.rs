@@ -898,3 +898,103 @@ fn a_world_written_with_a_dot_can_be_restored() {
     restore(&zip, &setup.files(), "./world", Core::Vanilla, &Cancel::default(), NOTHING, GO).unwrap();
     assert_eq!(fs::read_to_string(setup.files().join("world/中文 😀.json")).unwrap(), "第一版");
 }
+
+/// 視窗和保管程序同時備份、放上雲端、刪舊的、改紀錄和改設定：誰改的都要留著，紀錄和檔案一致。
+#[test]
+fn everything_at_once_loses_nothing() {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    let times: usize = std::env::var("ANVILKIT_ROUNDS").ok().and_then(|text| text.parse().ok()).unwrap_or(1);
+    let begin = std::time::Instant::now();
+    for seed in 0..times as u64 {
+        let mut setup = Setup::new();
+        let cloud = setup.cloudy();
+        setup.config.backup.keep = 3;
+        setup.folder.save(&setup.config).unwrap();
+        let setup = &setup;
+        let (changed, manual, noted) = (AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0));
+        // 保管程序一次只做一份備份，也只有一個執行緒在放上雲端和刪舊的；這兩件事會同時進行。
+        let (packing, sending) = (&Mutex::new(()), &Mutex::new(()));
+        std::thread::scope(|scope| {
+            for thread in 0..4u64 {
+                let (changed, manual, noted) = (&changed, &manual, &noted);
+                scope.spawn(move || {
+                    let mut random = (seed * 4 + thread + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+                    let mut next = |below: u64| {
+                        random ^= random << 13;
+                        random ^= random >> 7;
+                        random ^= random << 17;
+                        random % below
+                    };
+                    for _ in 0..12 {
+                        match next(8) {
+                            0 | 1 => {
+                                setup.folder.change(|config| config.memory_mb += 1).unwrap();
+                                changed.fetch_add(1, Relaxed);
+                            }
+                            2 | 3 => {
+                                let by_hand = next(3) == 0;
+                                let _one = packing.lock().unwrap();
+                                setup.save(by_hand);
+                                manual.fetch_add(by_hand.into(), Relaxed);
+                            }
+                            4 | 5 => {
+                                let _one = sending.lock().unwrap();
+                                assert_eq!(setup.settle(), (0, None));
+                            }
+                            _ => {
+                                let number = noted.fetch_add(1, Relaxed);
+                                change(&setup.folder, |book| book.waiting.push(format!("w{number}"))).unwrap();
+                            }
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(setup.settle(), (0, None), "第 {seed} 組");
+        let book = book(&setup.folder);
+        assert_eq!(setup.folder.config().unwrap().memory_mb, setup.config.memory_mb + changed.load(Relaxed));
+        assert_eq!(book.waiting.len(), noted.load(Relaxed) as usize, "第 {seed} 組");
+        assert_eq!(book.saved.iter().filter(|saved| saved.manual).count(), manual.load(Relaxed) as usize, "第 {seed} 組");
+        assert!(book.saved.iter().filter(|saved| !saved.manual).count() <= 3, "第 {seed} 組");
+        // 紀錄裡的檔案都在，磁碟上的檔案都有紀錄，也沒有半成品。
+        let mut known: Vec<PathBuf> = book.saved.iter().flat_map(|saved| [saved.local.clone(), saved.cloud.clone()]).flatten().collect();
+        let there = |place: PathBuf| fs::read_dir(place).into_iter().flatten().flatten().map(|entry| entry.path());
+        let mut files: Vec<PathBuf> = there(setup.fallback().join("a")).chain(there(cloud.join("a"))).collect();
+        known.sort();
+        files.sort();
+        assert_eq!(known, files, "第 {seed} 組");
+    }
+    assert!(begin.elapsed().as_secs() < 20 * times as u64, "太慢了：{:?}", begin.elapsed());
+}
+
+/// 在任何時候取消，壓縮都要馬上結束，而且沒有留下東西。
+#[test]
+fn cancelling_at_any_moment_leaves_nothing() {
+    let setup = Setup::new();
+    let world = setup.files().join("world");
+    for number in 0..40 {
+        fs::write(world.join(format!("{number}.json")), "{}").unwrap();
+    }
+    let rounds: u64 = std::env::var("ANVILKIT_ROUNDS").ok().and_then(|text| text.parse().ok()).unwrap_or(1);
+    let mut stopped = 0;
+    for round in 0..150 * rounds {
+        let cancel = Cancel::default();
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_micros(round * 7_919 % 12_000));
+                cancel.now();
+            });
+            save(&setup.folder, &setup.config, "world", true, false, &setup.fallback(), &cancel, NOTHING)
+        });
+        match result {
+            Ok(saved) => fs::remove_file(saved.local.unwrap()).unwrap(),
+            Err(e) => {
+                assert!(is_cancelled(&e), "{e}");
+                stopped += 1;
+            }
+        }
+        assert_eq!(fs::read_dir(setup.fallback().join("a")).map_or(0, Iterator::count), 0, "第 {round} 次");
+    }
+    assert!(stopped > 0);
+}
