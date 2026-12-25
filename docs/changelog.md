@@ -28,10 +28,19 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 - **`T`、`A` 由誰做還沒決定。** 開工前一樣先通知對方。
 - 量測工具（`P5-T4`）放進 repo 後請通知，兩台電腦各用 3.0.0 的發佈檔量一次基準。
 - 做 `P5-T1`、`P5-A2` 時會用到這次新增的：介面的 `tools/shared/away.ts`（看不看得到）、元件的 `Groups`（分好組的紀錄，名稱或原文改變後要呼叫 `regroup()`）。
+- 3.0.2 又改了 `closing.rs`、`gui.rs`、`later.ts` 附近：等了一陣子才有的說明一律用 `desk.notice`，不要直接開彈窗；`closing::forward` 拆成 `watch()`（建立視窗之前）和 `ready()`。
 
 完成條件：`T`、`A` 的分工談好，基準量完。
 
 ## 修改記錄
+
+### 2026-12-25｜elvischen0226-sudo｜主程式 3.0.2、元件 1.2.2：暴力測試找到的 25 個問題
+
+- 用 5 個子代理想辦法玩壞 3.0.1，問題、原因和測過的範圍在[測試紀錄](acceptance/v3.0.2.md)。只有一個是 3.0.1 才有的。
+- 元件：名稱表和譯文用 `switch()` 一起存；`mods.json` 多了 `away`、`strings.jsonl` 的 `anchor` 多了 `past`、工作區多了 `exported.json`，舊元件會忽略。
+- 主程式：`item_catalog` 的 `source.game` 多了 `pictures`；登出和關機時會先存打到一半的字。
+- 元件每次打包的結果偶爾會差幾個位元組：`functools.pyc` 內容相同，只有 Python 存檔時的標記不同。發佈前要比對雜湊，用和隔離驗收相同的那一份。
+- 沒做完：沒有真的登出或關機，也沒有進遊戲看。
 
 ### 2026-12-25｜elvischen0226-sudo｜更新計畫 v6.0：伺服器管理（P6）
 
