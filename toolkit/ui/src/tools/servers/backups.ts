@@ -48,7 +48,7 @@ export function backupsSection(context: Context): Section {
     }
     rows.push(...backupWarnings(status));
     if (status?.saving !== undefined) {
-      rows.push(kit.message("info", `正在備份，${status.saving}%。玩家可以繼續玩。`), kit.progress("備份", status.saving),
+      rows.push(kit.message("info", status.state === "starting" ? `正在補做錯過的備份，${status.saving}%。做完就會啟動。` : `正在備份，${status.saving}%。玩家可以繼續玩。`), kit.progress("備份", status.saving),
         kit.button("取消備份", () => {
           cancelled = true;
           return live.ask((ask) => ({ do: "cancel_backup", id: ask })).catch((error) => { cancelled = false; failed("沒有取消", error); });
@@ -163,11 +163,13 @@ export function backupsSection(context: Context): Section {
     ...changeNodes(context, view!, running(), load));
   };
 
+  let turn = 0;
   const load = async () => {
+    const mine = ++turn;
     try {
       const next = await serverBackups(id);
-      // 還有沒存好的：存好之後會再讀一次。
-      if (storing) return;
+      // 還有沒存好的：存好之後會再讀一次。晚到的是舊的，不能拿來接著改。
+      if (storing || mine !== turn) return;
       view = next;
       stored = view.plan;
       drawNow();

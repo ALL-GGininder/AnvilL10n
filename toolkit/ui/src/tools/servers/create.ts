@@ -31,20 +31,16 @@ export interface CreateParts {
 /** 填資料的一頁。會連到 Mojang 看有哪些版本。 */
 export function createPage(panel: HTMLElement, parts: CreateParts): Screen {
   let left = false;
-  /** 正在建立時要換成別的畫面：做完再換。 */
-  let making: ((go: () => void) => void) | null = null;
-  void fill(panel, parts, () => left, (next) => { making = next; });
-  return {
-    close: () => { left = true; },
-    leaving(go) {
-      making?.(go);
-      return making !== null;
-    },
-  };
+  let leaving: Leaving = () => false;
+  void fill(panel, parts, () => left, (next) => { leaving = next; });
+  return { close: () => { left = true; }, leaving: (go) => leaving(go) };
 }
 
+/** 和 `Screen.leaving` 相同：正在建立時做完再換，填到一半時先問。 */
+type Leaving = (go: () => void) => boolean;
+
 /** `left` 回答畫面是不是已經換掉了；等過之後都要先看，才不會蓋掉別的畫面。 */
-async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean, setMaking: (next: ((go: () => void) => void) | null) => void): Promise<void> {
+async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean, setLeaving: (next: Leaving) => void): Promise<void> {
   const { map, onDone, onBack } = parts;
   panel.replaceChildren(kit.page(kit.message("info", "正在向 Mojang 查有哪些版本…")));
   let choices;
@@ -53,7 +49,7 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
   } catch (error) {
     if (left()) return;
     panel.replaceChildren(kit.page(kit.message("error", reasonOf(error)),
-      kit.button("再試一次", () => fill(panel, parts, left, setMaking), { tone: "primary" }), kit.button("返回", onBack)));
+      kit.button("再試一次", () => fill(panel, parts, left, setLeaving), { tone: "primary" }), kit.button("返回", onBack)));
     return;
   }
   if (left()) return;
@@ -102,7 +98,7 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
   const ready = () => {
     const reason = memoryReason();
     memoryField.setInvalid(reason);
-    create.disabled = reason !== null || name.trim() === "" || tooNew() || (core === "paper" && !(papers && paper.usable()));
+    create.disabled = reason !== null || name.trim() === "" || tooNew() || (peeking || (core === "paper" && !(papers && paper.usable())));
     say(tooNew() ? `這個世界是 ${world!.peek.level.version ?? "比較新的版本"} 存的，不能用比較舊的 ${version} 開啟。` : reason && `記憶體：${reason}。`);
   };
 
@@ -145,9 +141,11 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
     ready();
   };
   const worldBox = kit.stack();
+  /** 還在看選的世界；這時建立的話，伺服器裡不會有它。 */
+  let peeking = false;
   const drawWorld = () => {
     const picks = [kit.button("選世界資料夾", () => pickWorld("folder")), kit.button("選 zip", () => pickWorld("open"))];
-    if (!world) return worldBox.replaceChildren(kit.row(kit.text("世界：新的"), kit.spacer(), ...picks));
+    if (!world) return worldBox.replaceChildren(kit.row(kit.text(peeking ? "正在看選的世界…" : "世界：新的"), kit.spacer(), ...picks));
     const { path, peek: { level, resources } } = world;
     const old = level.version !== null && !order.includes(level.version) && !tooNew();
     worldBox.replaceChildren(
@@ -162,7 +160,10 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
       kit.checkbox("重生點附近不保護：一般玩家才能碰機關", options.open, (next) => { options.open = next; }));
   };
   const useWorld = async (path: string) => {
-    const peek = await peekWorld(path);
+    const show = () => { if (!left()) { drawWorld(); ready(); } };
+    peeking = true;
+    show();
+    const peek = await peekWorld(path).finally(() => { peeking = false; show(); });
     if (left()) return;
     world = { path, peek };
     const { version: own } = peek.level;
@@ -214,23 +215,34 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
     source,
     problem,
     kit.row(kit.button("返回", onBack), kit.spacer(), create));
+  /** 填了什麼；和 `untouched` 不同就是使用者改過。版本不算：換地圖時本來就會重選。 */
+  const filled = () => JSON.stringify([name, memory ?? null, folder, world?.path, options, core, cloud]);
+  let untouched = "";
+  const asks: Leaving = (go) => {
+    if (filled() === untouched) return false;
+    confirm("改用剛才的地圖開伺服器？", ["現在填的內容會清掉。"], "使用地圖", go);
+    return true;
+  };
   const show = () => {
     panel.replaceChildren(form);
     nameField.input.focus();
+    setLeaving(asks);
   };
 
   const go = async () => {
     say(null);
     const label = kit.text("準備中", "normal", { wrap: true });
     const bar = kit.progress("建立伺服器", 0);
-    const cancel = kit.button("取消", () => { cancel.disabled = true; void cancelServer(); });
+    let cancelled = false;
+    const stop = () => { cancelled = cancel.disabled = true; void cancelServer(); };
+    const cancel = kit.button("取消", stop);
     const waiting = kit.message("info", "做完之後，再用剛才的地圖開另一個伺服器。");
     waiting.hidden = true;
     panel.replaceChildren(kit.page(kit.text(`正在建立「${name.trim()}」`), label, bar, waiting, cancel));
     let next: (() => void) | null = null;
-    setMaking((go) => { next = go; waiting.hidden = false; });
+    setLeaving((go) => { next = go; waiting.hidden = false; return true; });
     let bad = false;
-    const end = working(`建立「${name.trim()}」`, () => { cancel.disabled = true; void cancelServer(); });
+    const end = working(`建立「${name.trim()}」`, stop);
     const progress = new Channel<ServerStep>();
     progress.onmessage = (step) => {
       const [words, percent] = stepText(step);
@@ -239,12 +251,13 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
     };
     try {
       const id = await createServer({ core, name: name.trim(), version, memory_mb: memory!, folder, test_build: core === "paper" && paper.testBuild, statistics: core === "paper" && paper.statistics, ...(cloud === null ? {} : { backup: { to: "cloud_folder", cloud_folder: cloud } }) }, progress);
-      if (world) {
+      if (world && cancelled) kit.toast("沒有加入世界", "取消時伺服器已經建立好了");
+      else if (world) {
         cancel.disabled = false;
         kit.setText(label, "正在複製世界");
         bad = !(await bringWorld(id, world.path));
       }
-      setMaking(null);
+      setLeaving(() => false);
       if (next) {
         kit.toast(`「${name.trim()}」建立好了`, "在伺服器的清單裡");
         (next as () => void)();
@@ -252,7 +265,6 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
     } catch (error) {
       const refusal = error as ServerRefusal;
       bad = refusal.kind !== "cancelled";
-      setMaking(null);
       show();
       if (bad) say(reasonOf(error));
       if (next) confirm("改用剛才的地圖開伺服器？", ["上一個伺服器沒有建立。", "現在填的內容會清掉。"], "使用地圖", next);
@@ -288,8 +300,12 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
     }
   };
   changed();
+  untouched = filled();
   show();
-  if (map) await useWorld(map).catch((error) => { if (!left()) failed("不能使用這張地圖", error); });
+  if (!map) return;
+  await useWorld(map).catch((error) => { if (!left()) failed("不能使用這張地圖", error); });
+  // 地圖自己填的不算使用者改過。
+  untouched = filled();
 }
 
 /** 選一個現有的伺服器資料夾。不搬動、不複製，也不修改裡面的檔案。 */

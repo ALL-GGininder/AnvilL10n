@@ -32,7 +32,10 @@ export const servers: kit.Tab = {
     };
     const open = (card: ServerCard) => go(() => serverPage(panel, card, list));
     const openNew = async (id: string) => {
+      const from = screen;
       const card = (await serverList()).find((card) => card.id === id);
+      // 等的時候已經換到別的畫面。
+      if (screen !== from) return;
       if (card) open(card);
       else list();
     };

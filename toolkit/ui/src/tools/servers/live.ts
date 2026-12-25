@@ -49,14 +49,20 @@ export function live(id: string): Live {
     });
   };
 
+  /** 離開時還有要求在等回答，就等回答了才斷線，否則永遠不知道結果。 */
+  const hangUp = () => {
+    if (!closed || waiting.size || link === null) return;
+    void leaveServer(link);
+    link = null;
+  };
   const lost = () => {
     [link, status] = [null, null];
     waiting.forEach(({ failed }) => failed("和伺服器的連線中斷了。"));
     waiting.clear();
-    changed.forEach((listener) => listener());
+    if (!closed) changed.forEach((listener) => listener());
   };
   const hear = (heard: Exclude<ServerHeard, "gone">) => {
-    if (closed) return;
+    if (closed && !("told" in heard && heard.told.is === "answer")) return;
     if ("run" in heard) {
       if (heard.run !== run) {
         // 另一次執行：編號重新開始，舊的內容不要混在一起。
@@ -84,13 +90,14 @@ export function live(id: string): Live {
       waiting.delete(told.id);
       if (told.error === null) answer?.done();
       else answer?.failed(told.error);
+      hangUp();
     }
   };
 
   return {
     get status() { return status; },
     get lines() { return lines; },
-    get connected() { return link !== null; },
+    get connected() { return link !== null && !closed; },
     async open() {
       if (closed || opening || link !== null) return;
       opening = true;
@@ -101,7 +108,7 @@ export function live(id: string): Live {
         out.onmessage = (heard) => {
           if (heard !== "gone") return hear(heard);
           gone = true;
-          if (!closed && next !== null && next === link) lost();
+          if (next !== null && next === link) lost();
         };
         next = await openServer(id, run, after, out);
         if (closed || gone) void leaveServer(next);
@@ -113,11 +120,10 @@ export function live(id: string): Live {
     },
     close() {
       closed = true;
-      if (link !== null) void leaveServer(link);
-      link = null;
+      hangUp();
     },
     ask(make) {
-      const now = link;
+      const now = closed ? null : link;
       if (now === null) return Promise.reject("和伺服器沒有連線。");
       const number = ++asked;
       return new Promise<void>((done, failed) => {
@@ -125,6 +131,7 @@ export function live(id: string): Live {
         askServer(now, make(number)).catch((error) => {
           waiting.delete(number);
           failed(error);
+          hangUp();
         });
       });
     },

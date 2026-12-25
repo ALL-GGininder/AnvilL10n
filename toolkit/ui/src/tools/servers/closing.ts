@@ -13,7 +13,9 @@ const LOOK_MS = 500;
  */
 export async function askBeforeClosing(leave: () => void, stay: () => void): Promise<boolean> {
   if (localStorage.getItem(NOTICED)) return false;
-  const running = (await serverList()).filter((card) => card.condition === "kept");
+  // 正在關閉、只剩放上雲端的，在背景會自己做完；再要求停止反而會取消。
+  const look = async () => (await serverList()).filter(({ condition, status }) => condition === "kept" && !(status?.state === "stopping" && status.sending));
+  const running = await look();
   if (!running.length) return false;
   const names = running.map((card) => `「${card.name}」`).join("、");
   const problem = kit.message("info", "");
@@ -32,7 +34,7 @@ export async function askBeforeClosing(leave: () => void, stay: () => void): Pro
         const link = await openServer(id, "0", 0, new Channel<ServerHeard>());
         await askServer(link, { do: "stop", id: 1 });
       }
-      while (!closed && (await serverList()).some((card) => card.condition === "kept")) await new Promise((done) => setTimeout(done, LOOK_MS));
+      while (!closed && (await look()).length) await new Promise((done) => setTimeout(done, LOOK_MS));
       // 等的時候按 Esc 收掉說明，就是不關閉了。
       if (!closed) leave();
     } catch (error) {
