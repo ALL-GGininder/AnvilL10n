@@ -174,14 +174,10 @@ pub fn server_backup_plan(id: String, plan: BackupPlan, bring: bool, home: State
     if plan.keep == 0 || plan.number > 1_000 {
         return Err("份數和間隔要大於 0。".into());
     }
-    if config.backup.to == Place::Local && plan.to != Place::Local && !bring {
-        backup::change(&folder, |book| {
-            for saved in book.saved.iter_mut().filter(|saved| saved.cloud.is_none() && saved.google.is_none()) {
-                saved.stay = true;
-            }
-        })
-        .map_err(|e| format!("沒有存檔（{e}）。"))?;
+    if plan.to == Place::CloudFolder && backup::overlaps(&folder, &plan, &backup::fallback()) {
+        return Err("同步資料夾和本機的備份位置是同一個地方，這樣只會有一份。請換一個資料夾。".into());
     }
+    backup::plan_changed(&folder, &config.backup, &plan, bring).map_err(|e| format!("沒有存檔（{e}）。"))?;
     config.backup = plan;
     folder.save(&config).map_err(|e| format!("沒有存檔（{e}）。"))
 }

@@ -8,6 +8,8 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,6 +23,7 @@ use crate::console::Core;
 use crate::fetch::{Cancel, Sum, matches};
 use crate::folder::{BackupPlan, Config, Folder, Place, part, read_json, write_json};
 use crate::journal::now;
+use crate::keeper::{What, note};
 use crate::schedule::Local;
 use crate::unpack::{self, Entry};
 use crate::{level, nbt};
@@ -30,6 +33,8 @@ const ABOUT: &str = "anvilkit-backup.json";
 const HALF: &str = ".anvilkit-restore-";
 /// 保留的空間，不把磁碟塞滿。
 const ROOM: u64 = 512 << 20;
+/// 等別的程序改完紀錄，最多等這麼久。改一次只要幾毫秒。
+const TURN: Duration = Duration::from_secs(10);
 
 /// zip 裡的說明。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,17 +100,47 @@ fn book_file(folder: &Folder) -> PathBuf {
     folder.path().join("backups.json")
 }
 
-/// 讀不懂時當成沒有紀錄：只會少刪，不會多刪。
+/// 只看。讀不到或讀不懂時當成沒有紀錄：只會少刪，不會多刪。
 pub fn book(folder: &Folder) -> Book {
     read_json(&book_file(folder)).ok().flatten().unwrap_or_default()
 }
 
-/// 改紀錄。備份、上傳和記下「有人進來過」在不同的執行緒，一次只讓一個改，才不會互相蓋掉。
-/// 伺服器執行時只有保管程序會改；停止時由視窗改，並獨占 `run.lock`。
+/// 改之前讀的。讀不到就不能改，否則會用空的蓋掉；讀不懂的改名留著，再重新開始記。
+fn current(folder: &Folder) -> io::Result<Book> {
+    let path = book_file(folder);
+    match retry(|| read_json(&path)) {
+        Ok(book) => Ok(book.unwrap_or_default()),
+        Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {
+            let name = format!("backups.json.broken-{}", now());
+            fs::rename(&path, folder.path().join(&name))?;
+            note(folder, What::BackupFailed, &format!("讀不懂備份的紀錄（{e}），已經改名成 {name}。備份的檔案都還在，只是清單重新開始"));
+            Ok(Book::default())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// 等別的程序改完。程序不管怎麼結束，Windows 都會放開。
+fn take_turn(folder: &Folder) -> io::Result<File> {
+    let begin = Instant::now();
+    loop {
+        if let Some(held) = folder.hold("backups.lock")? {
+            return Ok(held);
+        }
+        if begin.elapsed() > TURN {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "別的程式一直占著備份的紀錄"));
+        }
+        sleep(Duration::from_millis(5));
+    }
+}
+
+/// 改紀錄。備份、上傳和記下「有人進來過」在不同的執行緒，視窗和保管程序又是不同的程序，
+/// 一次只讓一個改，才不會互相蓋掉。
 pub fn change<T>(folder: &Folder, action: impl FnOnce(&mut Book) -> T) -> io::Result<T> {
-    static TURN: Mutex<()> = Mutex::new(());
-    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
-    let before = book(folder);
+    static HERE: Mutex<()> = Mutex::new(());
+    let _here = HERE.lock().unwrap_or_else(PoisonError::into_inner);
+    let _turn = take_turn(folder)?;
+    let before = current(folder)?;
     let mut after = before.clone();
     let result = action(&mut after);
     if after != before {
@@ -373,6 +408,44 @@ pub fn local_folder(folder: &Folder, plan: &BackupPlan, fallback: &Path) -> Path
     plan.folder.clone().unwrap_or_else(|| fallback.join(&folder.id))
 }
 
+/// 這個伺服器在同步資料夾裡的位置。
+fn cloud_place(folder: &Folder, plan: &BackupPlan) -> Option<PathBuf> {
+    plan.cloud_folder.as_ref().map(|cloud| cloud.join(&folder.id))
+}
+
+/// 本機的和同步資料夾裡的其實是同一個地方：等於只有一份，不能這樣設定。
+pub fn overlaps(folder: &Folder, plan: &BackupPlan, fallback: &Path) -> bool {
+    cloud_place(folder, plan).is_some_and(|cloud| same_place(&local_folder(folder, plan, fallback), &cloud))
+}
+
+/// 兩個寫法是不是同一個位置：不分大小寫，也看穿連結和 `..`。還不存在的部分照名稱比。
+fn same_place(one: &Path, two: &Path) -> bool {
+    let real = |path: &Path| {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+        let found = path.ancestors().find_map(|up| Some((fs::canonicalize(up).ok()?, path.strip_prefix(up).ok()?)));
+        // 用 `components` 重新組合，結尾有沒有 `\` 才會相同。
+        let real: PathBuf = match found {
+            Some((real, rest)) => real.components().chain(rest.components()).collect(),
+            None => path.components().collect(),
+        };
+        real.to_string_lossy().to_lowercase()
+    };
+    real(one) == real(two)
+}
+
+/// 備份的方式從 `from` 改成 `to`，在存檔之前先改紀錄。從本機改成雲端時，`bring` 是只在本機的
+/// 舊備份要不要一起放上去；不要的一直留在本機。
+pub fn plan_changed(folder: &Folder, from: &BackupPlan, to: &BackupPlan, bring: bool) -> io::Result<()> {
+    if from.to != Place::Local || to.to == Place::Local {
+        return Ok(());
+    }
+    change(folder, |book| {
+        for saved in book.saved.iter_mut().filter(|saved| !saved.in_cloud()) {
+            saved.stay = !bring;
+        }
+    })
+}
+
 /// 做一份備份並記下來。世界要已經停下寫入。`fallback` 是預設的備份資料夾。
 #[allow(clippy::too_many_arguments)]
 pub fn save(
@@ -430,8 +503,8 @@ pub fn sweep(folder: &Folder, config: &Config, fallback: &Path) {
     };
     let half = |name: &str| name.ends_with(".zip.part");
     clear(&local_folder(folder, &config.backup, fallback), &half);
-    if let Some(cloud) = &config.backup.cloud_folder {
-        clear(&cloud.join(&folder.id), &half);
+    if let Some(cloud) = cloud_place(folder, &config.backup) {
+        clear(&cloud, &half);
     }
     clear(&folder.files(config), &|name| name.starts_with(HALF));
 }
@@ -439,7 +512,7 @@ pub fn sweep(folder: &Folder, config: &Config, fallback: &Path) {
 /// 把還沒放上去的備份放進同步資料夾，並重新讀一次核對。傳回還有幾份沒放好，以及最後的原因。
 pub fn send(folder: &Folder, plan: &BackupPlan, cancel: &Cancel) -> (usize, Option<String>) {
     let Some(cloud) = plan.cloud_folder.as_ref().filter(|_| plan.to == Place::CloudFolder) else { return (0, None) };
-    let into = cloud.join(&folder.id);
+    let Some(into) = cloud_place(folder, plan) else { return (0, None) };
     let (mut left, mut reason) = (0, None);
     let waiting: Vec<Saved> = book(folder).saved.into_iter().filter(|saved| !saved.in_cloud() && !saved.stay).collect();
     for saved in waiting {
@@ -506,8 +579,8 @@ fn copy(from: &Path, to: &Path, saved: &Saved, cancel: &Cancel) -> io::Result<Pa
 fn retry<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
     for wait in [100, 300, 1_000] {
         match action() {
-            Err(e) if e.kind() != io::ErrorKind::InvalidData => {
-                std::thread::sleep(std::time::Duration::from_millis(wait));
+            Err(e) if !matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {
+                sleep(Duration::from_millis(wait));
             }
             done => return done,
         }
@@ -518,26 +591,36 @@ fn retry<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
 /// 照保留的份數刪掉舊的。只處理有紀錄的；手動備份永遠至少留一份完整的。
 ///
 /// 選雲端硬碟時：確認放上去之後，本機每個世界只留最新的一份；沒有確認的全部留著。
+/// 選本機時：只數、也只刪本機的，以前放上雲端的不動。
 pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
     let book = book(folder);
     let cloudy = plan.to != Place::Local;
     let keep = plan.keep.max(1) as usize;
-    let mut order: Vec<(usize, &Saved)> = book.saved.iter().enumerate().collect();
-    order.sort_by_key(|(at, saved)| std::cmp::Reverse((saved.time, *at)));
-    let remove = |path: &Path| match retry(|| fs::remove_file(path)) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => false,
-        _ => true,
+    // 放它的資料夾也不在時，可能是磁碟沒有接上，不能當成已經刪掉。
+    let remove = |path: &Path| {
+        let gone = || match fs::remove_file(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+        path.parent().is_some_and(Path::is_dir) && retry(gone).is_ok()
+    };
+    // 本機和雲端的位置可能是同一個檔案，刪了一邊兩邊都沒有。
+    let one_file = |saved: &Saved| match (&saved.local, &saved.cloud) {
+        (Some(local), Some(cloud)) => same_place(local, cloud),
+        _ => false,
     };
     // 每個世界最新的一份放好了沒有。還沒放好時，本機的全部留著。
     let mut newest = HashMap::new();
     let mut autos = HashMap::<&str, usize>::new();
     // 刪掉了哪一份的哪一邊。刪檔案可能要等，所以先刪完再一次改紀錄。
     let (mut no_local, mut no_cloud) = (HashSet::new(), HashSet::new());
-    for (_, saved) in order {
+    // 紀錄只會往後加，所以後面的比較新。不看時間：電腦的時鐘可能調整過。
+    for saved in book.saved.iter().rev() {
         let first = !newest.contains_key(saved.world.as_str());
         let settled = *newest.entry(saved.world.as_str()).or_insert(saved.in_cloud());
         // 超過份數的自動備份。選雲端時數的是雲端那一份；還沒放上去的不刪。
-        if !saved.manual && !saved.hold && !saved.stay && (!cloudy || saved.in_cloud()) {
+        let counted = if cloudy { saved.in_cloud() && !saved.stay } else { saved.local.is_some() && !one_file(saved) };
+        if !saved.manual && !saved.hold && counted {
             let count = autos.entry(saved.world.as_str()).or_default();
             *count += 1;
             if *count > keep {
@@ -545,7 +628,7 @@ pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
                 if saved.local.as_deref().is_none_or(remove) {
                     no_local.insert(saved.file.clone());
                 }
-                if saved.cloud.as_deref().is_none_or(remove) {
+                if cloudy && saved.cloud.as_deref().is_none_or(remove) {
                     no_cloud.insert(saved.file.clone());
                 }
                 continue;
@@ -555,7 +638,7 @@ pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
             // 雲端那一份還在才能刪本機的。Google 的在上傳時已經核對過。
             let whole = |path: &Path| fs::metadata(path).is_ok_and(|file| file.len() == saved.size);
             let there = saved.google.is_some() || saved.cloud.as_deref().is_some_and(whole);
-            if there && saved.local.as_deref().is_none_or(remove) {
+            if there && !one_file(saved) && saved.local.as_deref().is_none_or(remove) {
                 no_local.insert(saved.file.clone());
             }
         }

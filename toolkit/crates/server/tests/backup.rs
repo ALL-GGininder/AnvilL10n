@@ -355,42 +355,69 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// data1：改回本機之後，雲端的不刪。
+/// 從雲端硬碟改成本機：只算本機的份數，以前放上雲端的不刪。
 #[test]
-fn repro_data1_cloud_copies_stay_after_going_local() {
+fn cloud_copies_stay_after_going_local() {
     let mut setup = Setup::new();
     setup.cloudy();
     setup.config.backup.keep = 2;
-    for _ in 0..2 { setup.save(false); setup.settle(); }
+    for _ in 0..2 {
+        setup.save(false);
+        setup.settle();
+    }
     assert_eq!(setup.count().1, 2);
     setup.config.backup.to = Place::Local;
-    for _ in 0..3 { setup.save(false); setup.settle(); }
-    assert_eq!(setup.count().1, 2, "雲端的被刪了");
+    for _ in 0..3 {
+        setup.save(false);
+        setup.settle();
+    }
+    assert_eq!(setup.count(), (2, 2), "雲端的不刪，本機的照份數留");
+    assert_eq!(book(&setup.folder).saved.len(), 4, "雲端的還在清單裡");
 }
 
-/// data2：讀不懂的紀錄不能被空的蓋掉。
+/// 讀不懂的紀錄改名留著，不能被空的蓋掉。暫時讀不到時不改。
 #[test]
-fn repro_data2_unreadable_records_are_not_replaced() {
+fn unreadable_records_are_not_replaced() {
     let setup = Setup::new();
     setup.save(true);
     let file = setup.folder.path().join("backups.json");
-    let text = fs::read_to_string(&file).unwrap().replace("vanilla", "forge");
-    fs::write(&file, &text).unwrap();
-    let _ = change(&setup.folder, |book| book.dirty = true);
-    let kept = fs::read_dir(setup.folder.path()).unwrap().flatten().any(|e| fs::read_to_string(e.path()).is_ok_and(|now| now == text));
-    assert!(kept, "原來的紀錄不見了：{}", fs::read_to_string(&file).unwrap());
+    let good = fs::read_to_string(&file).unwrap();
+    // 別的程式占著：不能當成空的。
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+    assert!(change(&setup.folder, |book| book.dirty = true).is_err());
+    drop(held);
+    assert_eq!(fs::read_to_string(&file).unwrap(), good);
+
+    for text in [good.replace("vanilla", "forge"), good[..good.len() / 2].to_owned(), String::new()] {
+        fs::write(&file, &text).unwrap();
+        change(&setup.folder, |book| book.dirty = true).unwrap();
+        assert!(book(&setup.folder).dirty);
+        let kept: Vec<PathBuf> = fs::read_dir(setup.folder.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.to_string_lossy().contains("backups.json.broken-"))
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(fs::read_to_string(&kept[0]).unwrap(), text);
+        fs::remove_file(&kept[0]).unwrap();
+    }
+    assert_eq!(fs::read_to_string(setup.folder.events()).unwrap().lines().count(), 3, "每一次都有說明");
 }
 
-/// data4：時鐘調過之後，剛做好的不能馬上刪掉。
+/// 哪一份比較新看紀錄的先後。電腦的時鐘調過之後，剛做好的不能馬上刪掉。
 #[test]
-fn repro_data4_the_new_one_survives_a_clock_change() {
+fn the_new_one_survives_a_clock_change() {
     let mut setup = Setup::new();
     setup.config.backup.keep = 2;
-    for _ in 0..2 { setup.save(false); }
+    for _ in 0..2 {
+        setup.save(false);
+    }
     change(&setup.folder, |book| book.saved.iter_mut().for_each(|saved| saved.time += 86_400)).unwrap();
     let new = setup.save(false);
     prune(&setup.folder, &setup.config.backup).unwrap();
     assert!(new.local.unwrap().is_file(), "最新的一份被刪了");
+    assert_eq!(setup.count().0, 2);
 }
 
 /// data5：兩個伺服器用同一個自選的資料夾。
@@ -436,17 +463,30 @@ fn repro_data7_other_unfinished_files_are_kept() {
     assert!(place.join("setup.zip.part").is_file());
 }
 
-/// data8：改回本機之後，以前選「留在本機」的自動備份也要照保留的份數刪。
+/// 選「留在本機」的舊備份：改回本機之後照樣算份數；下次改成雲端選「一起放上去」時就放上去。
 #[test]
-fn repro_data8_kept_back_copies_count_again_when_local() {
+fn copies_kept_back_can_be_brought_along_later() {
     let mut setup = Setup::new();
     setup.config.backup.keep = 2;
+    let local = setup.config.backup.clone();
     for _ in 0..4 {
         setup.save(false);
     }
-    change(&setup.folder, |book| book.saved.iter_mut().for_each(|saved| saved.stay = true)).unwrap();
-    prune(&setup.folder, &setup.config.backup).unwrap();
-    assert_eq!(setup.count().0, 2);
+    setup.cloudy();
+    let cloudy = setup.config.backup.clone();
+    plan_changed(&setup.folder, &local, &cloudy, false).unwrap();
+    assert_eq!(setup.settle(), (0, None));
+    assert_eq!(setup.count(), (4, 0));
+
+    setup.config.backup.to = Place::Local;
+    plan_changed(&setup.folder, &cloudy, &setup.config.backup, true).unwrap();
+    setup.settle();
+    assert_eq!(setup.count(), (2, 0));
+
+    plan_changed(&setup.folder, &setup.config.backup, &cloudy, true).unwrap();
+    setup.config.backup = cloudy;
+    assert_eq!(setup.settle(), (0, None));
+    assert_eq!(setup.count(), (1, 2));
 }
 
 /// data12：備份了另一個世界，不能把這一個當成也備份過。
@@ -479,10 +519,10 @@ fn repro_data14_region_files_need_their_full_size() {
 
 const CHILD: &str = "ANVILKIT_TEST_CHANGE";
 
-/// data17 用的另一個程序。
+/// 下一個測試用的另一個程序。
 #[test]
-#[ignore = "由 repro_data17 執行"]
-fn data17_child() {
+#[ignore = "由 two_processes_can_change_the_records 執行"]
+fn change_child() {
     let Some(root) = std::env::var_os(CHILD) else { return };
     let folder = Servers::new(&Home::at(PathBuf::from(root))).folder("a").unwrap();
     for _ in 0..200 {
@@ -490,13 +530,13 @@ fn data17_child() {
     }
 }
 
-/// data17：視窗和保管程序同時改紀錄，都要留下來。
+/// 視窗和保管程序同時改紀錄，兩邊的都要留下來。
 #[test]
-fn repro_data17_two_processes_change_the_records() {
+fn two_processes_can_change_the_records() {
     let setup = Setup::new();
     let go = || {
         std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "data17_child", "--ignored"])
+            .args(["--exact", "change_child", "--ignored"])
             .env(CHILD, setup.dir.path().join("home"))
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -508,9 +548,9 @@ fn repro_data17_two_processes_change_the_records() {
     assert_eq!((good, book(&setup.folder).last), ([true, true], 400));
 }
 
-/// data18：磁碟沒有接上時，不能當成已經刪掉。
+/// 磁碟沒有接上時，不能當成已經刪掉。
 #[test]
-fn repro_data18_records_stay_while_the_disk_is_away() {
+fn records_stay_while_the_disk_is_away() {
     let mut setup = Setup::new();
     let cloud = setup.cloudy();
     for _ in 0..3 {
@@ -520,22 +560,59 @@ fn repro_data18_records_stay_while_the_disk_is_away() {
     let away = setup.dir.path().join("拔掉了");
     fs::rename(&cloud, &away).unwrap();
     setup.config.backup.keep = 1;
-    let _ = prune(&setup.folder, &setup.config.backup);
+    prune(&setup.folder, &setup.config.backup).unwrap();
     fs::rename(&away, &cloud).unwrap();
     assert_eq!((setup.count().1, book(&setup.folder).saved.len()), (3, 3));
+    // 接回來之後照樣會清。
+    prune(&setup.folder, &setup.config.backup).unwrap();
+    assert_eq!((setup.count().1, book(&setup.folder).saved.len()), (1, 1));
 }
 
-/// 同步資料夾選到本機備份的上一層時，兩邊是同一個檔案，不能當成多出來的刪掉。
+/// 同步資料夾和本機的備份是同一個地方時，兩邊是同一個檔案，不能當成多出來的刪掉。
 #[test]
-fn repro_new_the_cloud_folder_is_the_local_one() {
+fn the_same_file_is_not_an_extra_copy() {
     let mut setup = Setup::new();
     fs::create_dir_all(setup.fallback()).unwrap();
     setup.config.backup.to = Place::CloudFolder;
-    setup.config.backup.cloud_folder = Some(setup.fallback());
+    // 只差大小寫，也是同一個。
+    let other = setup.dir.path().join("HOME/../備份 資料夾");
+    fs::create_dir_all(setup.dir.path().join("home")).unwrap();
+    setup.config.backup.cloud_folder = Some(other);
     for _ in 0..3 {
         setup.save(true);
         setup.settle();
     }
-    let zips = fs::read_dir(setup.fallback().join("a")).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|kind| kind == "zip")).count();
-    assert_eq!(zips, 3, "手動備份被刪掉了");
+    assert_eq!(setup.count(), (3, 3), "手動備份被刪掉了");
+    // 改回本機之後，它也是雲端的那一份。
+    setup.config.backup.to = Place::Local;
+    setup.config.backup.keep = 1;
+    setup.save(false);
+    setup.settle();
+    setup.save(false);
+    setup.settle();
+    assert_eq!(setup.count().0, 4);
+}
+
+/// 這種設定不收：不管怎麼寫，也不管資料夾建立了沒有。
+#[test]
+fn the_cloud_folder_cannot_be_the_local_one() {
+    let mut setup = Setup::new();
+    let overlaps = |setup: &Setup| overlaps(&setup.folder, &setup.config.backup, &setup.fallback());
+    assert!(!overlaps(&setup), "沒有選同步資料夾");
+    for exists in [false, true] {
+        if exists {
+            fs::create_dir_all(setup.fallback().join("a")).unwrap();
+        }
+        let root = setup.dir.path().to_string_lossy().into_owned();
+        for same in [format!("{root}/備份 資料夾"), format!("{}\\備份 資料夾\\", root.to_uppercase()), format!("{root}/x/../備份 資料夾/.")] {
+            setup.config.backup.cloud_folder = Some(same.clone().into());
+            assert!(overlaps(&setup), "{same}");
+        }
+        setup.config.backup.cloud_folder = Some(setup.dir.path().join("備份 資料夾 2"));
+        assert!(!overlaps(&setup));
+    }
+    // 自選的本機位置也一樣。
+    let place = setup.dir.path().join("一起");
+    (setup.config.backup.folder, setup.config.backup.cloud_folder) = (Some(place.clone()), Some(place));
+    assert!(overlaps(&setup));
 }

@@ -287,8 +287,13 @@ impl Folder {
 
     /// 保管程序獨占這個檔案；已經有另一個時是 `None`。程序不管怎麼結束，Windows 都會放開。
     pub fn lock(&self) -> io::Result<Option<File>> {
+        self.hold("run.lock")
+    }
+
+    /// 獨占這個資料夾裡的一個檔案，用來和別的程序輪流；正被別人獨占時是 `None`。
+    pub fn hold(&self, name: &str) -> io::Result<Option<File>> {
         fs::create_dir_all(&self.path)?;
-        let file = self.path.join("run.lock");
+        let file = self.path.join(name);
         match OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(file) {
             Ok(file) => Ok(Some(file)),
             Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Ok(None),
