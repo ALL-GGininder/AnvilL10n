@@ -305,6 +305,8 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .kit-tab[aria-selected="false"] .t { --c: #d0d0d0; }
 .kit-tab:hover .t { --c: #fff; }
 .kit-tab .kit-progress { width: 76g; }
+.kit-narrow .kit-tab { width: 70g; }
+.kit-narrow .kit-tab .kit-progress { width: 58g; }
 .kit-tools { margin-left: auto; align-self: center; display: flex; gap: 4g; }
 .kit-line-top, .kit-line-bottom { flex: none; height: 2g; background: var(--u-header) 0 0 / auto 2g; }
 .kit-line-bottom { background-image: var(--u-footer); }

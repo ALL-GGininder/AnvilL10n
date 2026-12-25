@@ -149,6 +149,8 @@ export function applyScale(): void {
   root.style.setProperty("--system", String(scale() / 2));
   // 高度不夠時，中央的物品要縮小，否則會碰到工具列。
   root.classList.toggle("kit-short", height < 320);
+  // 寬度不夠時，四個頁籤要窄一點，才放得下右上角的按鈕。
+  root.classList.toggle("kit-narrow", width < 570);
   updateFilters(g);
 }
 
