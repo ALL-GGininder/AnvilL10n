@@ -524,3 +524,18 @@ fn repro_data18_records_stay_while_the_disk_is_away() {
     fs::rename(&away, &cloud).unwrap();
     assert_eq!((setup.count().1, book(&setup.folder).saved.len()), (3, 3));
 }
+
+/// 同步資料夾選到本機備份的上一層時，兩邊是同一個檔案，不能當成多出來的刪掉。
+#[test]
+fn repro_new_the_cloud_folder_is_the_local_one() {
+    let mut setup = Setup::new();
+    fs::create_dir_all(setup.fallback()).unwrap();
+    setup.config.backup.to = Place::CloudFolder;
+    setup.config.backup.cloud_folder = Some(setup.fallback());
+    for _ in 0..3 {
+        setup.save(true);
+        setup.settle();
+    }
+    let zips = fs::read_dir(setup.fallback().join("a")).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|kind| kind == "zip")).count();
+    assert_eq!(zips, 3, "手動備份被刪掉了");
+}

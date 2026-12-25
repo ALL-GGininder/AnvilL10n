@@ -10,6 +10,7 @@ import { askBeforeClosing } from "../src/tools/servers/closing";
 import { enableHosting, hostMap } from "../src/tools/servers/host";
 import { sendDialog } from "../src/tools/servers/send";
 import { problemText } from "../src/tools/servers/words";
+import { beforeClosing, guardWindow, keep } from "../src/tools/shared/unsaved";
 
 interface Fake { card: ServerCard; problems: ServerProblem[]; events: ServerEvent[]; last: string }
 let world: {
@@ -1068,4 +1069,394 @@ test("repro ui6：世界比支援的都新時不能建立", async () => {
   await hosting("99.1");
   expect(shown()).not.toContain("會升級到");
   expect(button("建立")!.disabled).toBe(true);
+});
+
+/** 手動完成的回答。 */
+const later = <T>() => {
+  let [done, failed] = [(_: T) => {}, (_: unknown) => {}];
+  const promise = new Promise<T>((yes, no) => { [done, failed] = [yes, no]; });
+  return { promise, done, failed };
+};
+const type = async (field: HTMLInputElement, value: string) => {
+  field.value = value;
+  field.dispatchEvent(new Event("input"));
+  await settle();
+};
+const field = (value: string) => [...document.querySelectorAll<HTMLInputElement>("input")].find((input) => input.value === value)!;
+/** 停止中的伺服器，打開其中一頁。 */
+const page = async (tab: string, more: Partial<ServerCard> = {}) => {
+  const fake = add("a", more);
+  await open();
+  await enter("a");
+  if (tab) await press(tab);
+  return fake;
+};
+
+test("repro input5：找不到 Java 時，要有下載的按鈕", async () => {
+  add("a", {}, [{ what: "no_java", needs: 21 }]);
+  await open();
+  await enter("a");
+  expect(shown()).toContain("找不到 Java 21");
+  expect([...document.querySelectorAll("button")].some((node) => node.textContent?.includes("Java"))).toBe(true);
+});
+
+test("repro ui7：建立途中從地圖頁再開一次，晚到的結果不能蓋掉畫面", async () => {
+  const slow = later<string>();
+  world.answers.server_create = () => slow.promise;
+  await open();
+  enableHosting(() => {});
+  await press("建立伺服器");
+  await press("建立");
+  hostMap("D:\\地圖.zip");
+  await settle();
+  // 留在進度畫面也可以；換成新的表單，就不能再被蓋掉。
+  if (!button("建立")) return expect(shown()).toContain("正在建立");
+  await type(document.querySelector<HTMLInputElement>("input[type=text]")!, "第二個");
+  add("new", { name: "第一個" });
+  slow.done("new");
+  await settle();
+  expect(field("第二個"), `填到一半的表單不見了：${shown()}`).toBeDefined();
+});
+
+test("repro ui8：備份途中重畫，焦點要留在「取消備份」", async () => {
+  await kept("備份");
+  await status({ saving: 10 });
+  button("取消備份")!.focus();
+  await status({ saving: 20 });
+  expect(document.activeElement?.textContent).toBe("取消備份");
+});
+
+test("repro ui9：已經執行多久、幾秒後重開，都要自己更新", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  await kept("");
+  const now = Math.floor(Date.now() / 1000);
+  await status({ since: now });
+  expect(shown()).toContain("已經執行 0 分");
+  await vi.advanceTimersByTimeAsync(125_000);
+  expect.soft(shown()).toContain("已經執行 2 分");
+  await status({ state: "waiting", again: Math.floor(Date.now() / 1000) + 300 });
+  expect(shown()).toMatch(/大約 (300|299) 秒後重開/);
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(shown()).toMatch(/大約 2[34]\d 秒後重開/);
+});
+
+test("repro ui10：備份方式沒有存成功，不能說已經存檔", async () => {
+  await kept("備份");
+  world.answers.server_backup_plan = () => Promise.reject("請先選同步資料夾。");
+  await choose("每天", "每週");
+  expect(shown()).toContain("請先選同步資料夾");
+  expect(shown()).not.toContain("已經存檔");
+});
+
+test("repro ui11：換版本後，上方要顯示新的版本", async () => {
+  const { card } = await page("備份");
+  world.answers.server_upgrade = ({ version }) => { card.version = version; };
+  await press("換成新的版本");
+  await press("備份並更換");
+  await settle();
+  const header = button("返回")!.parentElement!.textContent;
+  expect(header).toContain("26.4.1");
+  expect(header).not.toContain("1.21.11");
+});
+
+test("repro ui12：切換世界後，設定頁的圖示要重讀", async () => {
+  await page("設定");
+  const before = called("server_icon").length;
+  await press("世界");
+  await press("切換過去");
+  expect(called("server_world_switch")).toHaveLength(1);
+  await press("設定");
+  expect(called("server_icon").length).toBeGreaterThan(before);
+});
+
+test("repro ui13：建立時可以選備份存到哪裡，預設是本機", async () => {
+  await open();
+  await press("建立伺服器");
+  expect(shown()).toContain("備份存到哪裡");
+  await press("建立");
+  expect(called("server_create")[0].args.wish.backup?.to ?? "local").toBe("local");
+});
+
+guardWindow();
+const notice = vi.fn(async (_leave: () => void, _stay: () => void) => false);
+beforeClosing(notice);
+const closed = () => called("answer_close").some(({ args }) => args.close);
+
+test("repro ui14：放棄沒存的設定之後，仍然要說明伺服器還在執行", async () => {
+  notice.mockClear();
+  const stop = keep({ unsaved: () => true, save: async () => {}, what: "伺服器設定" });
+  try {
+    dispatchEvent(new Event("appclosing"));
+    await settle();
+    expect(notice).not.toHaveBeenCalled();
+    await press("放棄並關閉");
+    expect(notice).toHaveBeenCalledTimes(1);
+  } finally { stop(); document.querySelector("dialog")?.close(); }
+});
+
+test("repro_new_closing_while_restoring：正在還原或換版本時關閉視窗，要先問", async () => {
+  const slow = later<void>();
+  world.answers.server_upgrade = () => slow.promise;
+  await page("備份");
+  await press("換成新的版本");
+  await press("備份並更換");
+  expect(document.querySelector("dialog")).not.toBeNull();
+  dispatchEvent(new Event("appclosing"));
+  await settle();
+  const left = closed();
+  slow.done();
+  await settle();
+  expect(left, "做到一半就關閉了").toBe(false);
+});
+
+test("repro ui15：連按兩下「存檔」只存一次", async () => {
+  await page("設定");
+  const slow = later<void>();
+  world.answers.server_save_settings = () => slow.promise;
+  await type(field("20"), "30");
+  button("存檔")!.click();
+  await settle();
+  button("存檔")!.click();
+  await settle();
+  expect(called("server_save_settings")).toHaveLength(1);
+  slow.done();
+  await settle();
+});
+
+test("repro ui16：分頁藏著時有新內容，回來後要在最下面，而且繼續跟著", async () => {
+  add("a", { condition: "kept", status: RUNNING });
+  const all = tabs([servers, { id: "other", title: "別的分頁", mount: () => {} }]);
+  document.body.append(all);
+  await settle();
+  await enter("a");
+  await told({ run: "1" });
+  await status({});
+  await press("主控台");
+  // 這裡沒有版面，照瀏覽器的規則模擬：每行 20，看得到 100；藏著時全部是 0，也不能捲動。
+  const log = document.querySelector<HTMLElement>(".kit-log")!;
+  let top = 0;
+  const away = () => log.closest("[hidden]") !== null;
+  const most = () => Math.max(0, log.childElementCount * 20 - 100);
+  Object.defineProperties(log, {
+    scrollHeight: { get: () => (away() ? 0 : log.childElementCount * 20) },
+    clientHeight: { get: () => (away() ? 0 : 100) },
+    scrollTop: { get: () => (away() ? 0 : Math.min(top, most())), set: (next: number) => { if (!away()) { top = Math.max(0, Math.min(next, most())); log.dispatchEvent(new Event("scroll")); } } },
+  });
+  const say = async (from: number) => {
+    await told({ told: { is: "lines", lines: Array.from({ length: 50 }, (_, at) => ({ number: from + at, level: "info", text: `第 ${from + at} 行` })) } });
+    await frame();
+  };
+  await say(1);
+  expect(log.scrollTop).toBe(most());
+  all.select("other");
+  await say(51);
+  all.select("servers");
+  await frame();
+  await say(101);
+  expect(log.scrollTop, "不再跟著捲動").toBe(most());
+});
+
+test("repro ui17：剛連上就斷線，之後要能重新連線", async () => {
+  add("a", { condition: "kept", status: RUNNING });
+  let first = true;
+  world.answers.server_open = (args) => {
+    if (first) { first = false; args.out.onmessage("gone"); return 77; }
+    return COMMANDS.server_open(args);
+  };
+  await open();
+  await enter("a");
+  await settle();
+  expect(called("server_open").length).toBeGreaterThan(1);
+});
+
+// ---------- 新找到的 ----------
+
+test("repro_new_console_lines_are_not_doubled：內容還沒畫出來時搜尋或打開主控台，不能重複", async () => {
+  await kept("");
+  await told({ run: "1" });
+  // 同一個畫面更新之前：先收到，再打開主控台。
+  world.out.at(-1)!.send({ told: { is: "lines", lines: [{ number: 1, level: "info", text: "甲" }, { number: 2, level: "info", text: "乙" }] } });
+  button("主控台")!.click();
+  await frame();
+  expect([...document.querySelectorAll(".kit-log > div")].map((node) => node.textContent)).toEqual(["甲", "乙"]);
+});
+
+test("repro_new_paper_versions_pending_create：還在查 Paper 的版本時，不能按「建立」", async () => {
+  const slow = later<string[]>();
+  world.answers.server_paper_versions = () => slow.promise;
+  await open();
+  await press("建立伺服器");
+  await choose("原版", "Paper");
+  expect(button("建立")!.disabled).toBe(true);
+  slow.done(["1.21.11"]);
+  await settle();
+});
+
+test("repro_new_paper_versions_pending_map：還在查 Paper 的版本時選世界，不能說世界不能用", async () => {
+  const slow = later<string[]>();
+  world.answers.server_paper_versions = () => slow.promise;
+  world.answers.pick_path = () => "D:\\地圖.zip";
+  await open();
+  await press("建立伺服器");
+  await choose("原版", "Paper");
+  await press("選 zip");
+  const said = document.querySelector("dialog")?.textContent ?? "";
+  slow.done(["1.21.11"]);
+  await settle();
+  expect(said).toBe("");
+});
+
+test("repro_new_paper_versions_late_failure：改選 Fabric 之後才查失敗，不能換成原版", async () => {
+  const slow = later<string[]>();
+  world.answers.server_paper_versions = () => slow.promise;
+  await open();
+  await press("建立伺服器");
+  await choose("原版", "Paper");
+  await choose("Paper", "Fabric");
+  slow.failed("沒有網路。");
+  await settle();
+  document.querySelector("dialog")?.close();
+  await settle();
+  await press("建立");
+  expect(called("server_create")[0].args.wish.core).toBe("fabric");
+});
+
+test("repro_new_edits_while_saving：存檔途中再改的欄位不能不見", async () => {
+  await page("設定");
+  const slow = later<void>();
+  world.answers.server_save_settings = ({ changes }) => slow.promise.then(() => { Object.assign(world.values, changes); });
+  await type(field("20"), "30");
+  await press("存檔");
+  await type(field("1"), "改過的");
+  slow.done();
+  await settle();
+  expect(field("改過的"), "剛才打的不見了").toBeDefined();
+  expect(button("存檔")!.disabled).toBe(false);
+});
+
+test("repro_new_failed_check_is_not_ready：檢查失敗時，不能說準備好了", async () => {
+  add("a");
+  world.answers.server_check = () => Promise.reject("讀不到設定檔。");
+  await open();
+  await enter("a");
+  expect(shown()).toContain("讀不到設定檔");
+  expect(shown()).not.toContain("準備好了，可以啟動");
+});
+
+test("repro_new_field_reasons_are_shown：資源包頁存檔被拒絕時，要說得出原因", async () => {
+  await page("資料包與資源包");
+  world.answers.server_set_resource = () => Promise.reject({ kind: "fields", fields: { "rcon.port": "和伺服器的連接埠相同" } });
+  await type(document.querySelector<HTMLInputElement>("input[placeholder^=https]")!, "https://example.test/a.zip");
+  await press("檢查");
+  await press("使用這個資源包");
+  expect(shown()).not.toContain("[object Object]");
+  expect(shown()).toContain("和伺服器的連接埠相同");
+});
+
+test("repro_new_prompt_starting_with_a_bracket：文字以「[」開頭時，也要存成遊戲讀得懂的", async () => {
+  world.values["resource-pack"] = "https://example.test/a.zip";
+  await page("資料包與資源包");
+  const prompt = [...document.querySelectorAll<HTMLInputElement>("input[type=text]")].at(-1)!;
+  await type(prompt, "[活動伺服器] 請使用資源包");
+  prompt.dispatchEvent(new Event("change"));
+  await settle();
+  const saved = called("server_save_settings").at(-1)!.args.changes["resource-pack-prompt"];
+  expect(() => JSON.parse(saved), saved).not.toThrow();
+});
+
+test("repro_new_two_quick_plan_changes：連續改兩項備份設定，前一項不能被改回去", async () => {
+  await page("備份");
+  const slow = later<void>();
+  let first = true;
+  world.answers.server_backup_plan = async ({ plan }) => {
+    if (first) { first = false; await slow.promise; }
+    world.plan = plan;
+  };
+  for (const [now, next] of [["04:00", "05:30"], ["10", "3"]]) {
+    const input = field(now);
+    await type(input, next);
+    input.dispatchEvent(new Event("change"));
+  }
+  slow.done();
+  await settle();
+  const last = called("server_backup_plan").at(-1)!.args.plan;
+  expect({ at: last.at, keep: last.keep }).toEqual({ at: "05:30", keep: 3 });
+});
+
+test("repro_new_escaping_the_cloud_question：問「一起放上去嗎」時按 Esc，選單要回到本機", async () => {
+  world.plan.cloud_folder = "D:\\同步";
+  world.saved = [{ file: "a.zip", world: "world", version: "1.21.11", core: "vanilla", time: 1, manual: true, size: 1, sha256: "", local: "D:\\a.zip", cloud: null, here: true, there: false } as unknown as ServerBackup];
+  await page("備份");
+  await choose("本機", "雲端硬碟（同步資料夾）");
+  expect(shown()).toContain("舊的備份要一起放上去嗎");
+  document.querySelector("dialog")!.close();
+  await settle();
+  expect(called("server_backup_plan")).toHaveLength(0);
+  expect(button("雲端硬碟（同步資料夾）"), "選單顯示雲端，實際是本機").toBeUndefined();
+});
+
+test("repro_new_late_dialog_after_leaving：離開伺服器後，晚到的「換遊戲版本」不能跳出來", async () => {
+  const slow = later<string[]>();
+  world.answers.server_newer = () => slow.promise;
+  add("b");
+  await page("備份");
+  await press("換成新的版本");
+  await press("返回");
+  await enter("b");
+  slow.done(["26.4.1"]);
+  await settle();
+  expect(document.querySelector("dialog")?.textContent ?? "", "這時看的是伺服器 b，換的卻是 a").toBe("");
+});
+
+test("repro_new_old_resource_check_error：改了網址之後，不能顯示上一個網址的錯誤", async () => {
+  await page("資料包與資源包");
+  const slow = later<never>();
+  world.answers.server_check_resource = () => slow.promise;
+  const url = document.querySelector<HTMLInputElement>("input[placeholder^=https]")!;
+  await type(url, "https://example.test/a.zip");
+  await press("檢查");
+  await type(url, "https://example.test/b.zip");
+  slow.failed({ kind: "failed", message: "這個網址不是 zip。" });
+  await settle();
+  expect(shown()).not.toContain("這個網址不是 zip");
+});
+
+test("repro_new_required_pack_not_saved：「一定要使用」沒有存成功時，勾選要改回來", async () => {
+  world.values["resource-pack"] = "https://example.test/a.zip";
+  await page("資料包與資源包");
+  world.answers.server_save_settings = () => Promise.reject({ kind: "failed", message: "磁碟滿了。" });
+  await tick("一定要使用");
+  expect(shown()).toContain("磁碟滿了");
+  expect(document.querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).toBe(false);
+});
+
+test("repro_new_size_of_a_deleted_world：刪掉世界再建立同名的，不能顯示舊的大小", async () => {
+  await page("世界");
+  const worlds = COMMANDS.server_worlds({}) as any[];
+  expect(shown()).toContain("5.0 GB");
+  world.answers.server_worlds = () => worlds.map((one) => (one.name === "壞的" ? { ...one, fresh: true, problem: null } : one));
+  const list = () => [...document.querySelectorAll<HTMLElement>(".kit-row")].find((node) => node.textContent?.startsWith("壞的"))!;
+  [...list().querySelectorAll("button")].find((node) => node.textContent === "刪除")!.click();
+  await settle();
+  await press("刪除");
+  expect(list().textContent).not.toContain("5.0 GB");
+});
+
+test("repro_new_undo_a_waiting_pack：停止時停用資料包之後，要能反悔", async () => {
+  await page("資料包與資源包");
+  world.answers.server_pack_later = ({ act }) => { world.packs.pending = [act]; };
+  await press("停用");
+  expect(shown()).toContain("下次啟動後停用");
+  const row = [...document.querySelectorAll<HTMLElement>(".kit-row")].find((node) => node.textContent?.startsWith("a.zip"))!;
+  expect([...row.querySelectorAll("button")].map((node) => node.textContent)).toEqual(expect.arrayContaining([expect.stringMatching(/啟用|不要了|取消/)]));
+});
+
+test("repro_new_world_was_added_but_settings_failed：世界加入了，只是設定沒存，不能說沒有加入世界", async () => {
+  await hosting("1.21.8");
+  await tick("冒險模式");
+  world.answers.server_save_settings = () => Promise.reject({ kind: "failed", message: "磁碟滿了。" });
+  await press("建立");
+  expect(called("server_world_switch")).toHaveLength(1);
+  expect(shown()).toContain("磁碟滿了");
+  expect(shown()).not.toContain("沒有加入世界");
 });
