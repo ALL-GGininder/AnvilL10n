@@ -21,6 +21,14 @@ export function keep(next: Keeper): () => void {
   return () => keepers.delete(next);
 }
 
+/**
+ * 關閉視窗前要先說明的事，例如伺服器還在背景執行。傳回 `true` 時由它決定：呼叫 `leave` 才會關閉，
+ * 使用者選擇留下時呼叫 `stay`。
+ */
+export type Notice = (leave: () => void, stay: () => void) => Promise<boolean>;
+const notices: Notice[] = [];
+export const beforeClosing = (notice: Notice) => void notices.push(notice);
+
 const store = () => Promise.all([...keepers].filter((keeper) => keeper.unsaved()).map((keeper) => keeper.save()));
 
 /** 說明出現多久之後，再按一次關閉才算「真的不要了」；連按兩下時，第二下還沒看到說明。 */
@@ -34,16 +42,29 @@ export function guardWindow(): void {
   let since = 0;
   /** 正在存檔；存好會自己關閉。 */
   let busy = false;
+  /** 沒有要存的了：還有要說明的就先說，否則關閉。`told` 是已經回答過主程式先不要關。 */
+  const finish = async (told: boolean) => {
+    if (!notices.length) return answerClose(true);
+    busy = true;
+    // 主程式只等 2 秒，看伺服器的狀態可能更久，所以先回答。
+    if (!told) await answerClose(false);
+    for (const notice of notices) {
+      const shown = await notice(() => void answerClose(true), () => { busy = false; }).catch(() => false);
+      if (shown) return;
+    }
+    busy = false;
+    return answerClose(true);
+  };
   const closing = async () => {
     if (busy) return answerClose(false);
     if (warned) return answerClose(performance.now() - since > SEEN_MS);
-    if (!unsaved()) return answerClose(true);
+    if (!unsaved()) return finish(false);
     busy = true;
     try {
       await answerClose(false);
       await Promise.race([store(), new Promise((done) => setTimeout(done, STORE_MS))]);
     } finally { busy = false; }
-    if (!unsaved()) return answerClose(true);
+    if (!unsaved()) return finish(true);
     since = performance.now();
     warned = dialog({
       title: "還有譯文沒有存檔", calm: true,

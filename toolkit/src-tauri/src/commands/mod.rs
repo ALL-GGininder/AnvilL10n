@@ -1,12 +1,14 @@
 //! 介面呼叫的 command。只包裝 `anvilkit-core` 等 crate，不寫指令語法。
 //!
-//! `items.rs` 由 T2 負責，`entities.rs`（村民商人與生怪磚）由 T4 負責，`map.rs`（地圖翻譯、設定、連接 Agent）由 J1 負責，`library.rs` 是存檔（P4-U1），`agent.rs` 是在這裡叫 Claude Code 翻譯（P4-U3）。新增後要登記到 `gui.rs`。
+//! `items.rs` 由 T2 負責，`entities.rs`（村民商人與生怪磚）由 T4 負責，`map.rs`（地圖翻譯、設定、連接 Agent）由 J1 負責，`library.rs` 是存檔（P4-U1），`agent.rs` 是在這裡叫 Claude Code 翻譯（P4-U3），`server.rs` 是伺服器管理（P6，做完之前用 feature `servers` 關著）。新增後要登記到 `gui.rs`。
 
 pub mod agent;
 pub mod entities;
 pub mod items;
 pub mod library;
 pub mod map;
+#[cfg(feature = "servers")]
+pub mod server;
 
 use anvilkit_component::Home;
 use serde::Serialize;
@@ -22,6 +24,8 @@ pub struct AppInfo {
     game: GameInfo,
     /// 設定檔有讀不懂的地方時，給人看的說明。
     settings_problem: Option<String>,
+    /// 有沒有伺服器管理（P6）。
+    servers: bool,
 }
 
 #[derive(Serialize)]
@@ -48,5 +52,11 @@ pub fn app_info(home: State<'_, Home>) -> AppInfo {
         Err(e) => GameInfo::Missing { reason: e.to_string() },
     };
     let settings_problem = home.checked_settings().1;
-    AppInfo { version: env!("CARGO_PKG_VERSION"), home: home.path().display().to_string(), game, settings_problem }
+    AppInfo {
+        version: env!("CARGO_PKG_VERSION"),
+        home: home.path().display().to_string(),
+        game,
+        settings_problem,
+        servers: cfg!(feature = "servers"),
+    }
 }

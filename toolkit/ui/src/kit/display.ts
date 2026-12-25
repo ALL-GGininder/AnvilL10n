@@ -363,3 +363,35 @@ export function dropTarget(
   });
 }
 
+// ---------- 主控台 ----------
+
+export interface LogLine { text: string; tone: "normal" | "warning" | "error" }
+
+export interface LogControl extends HTMLDivElement {
+  /** 全部換掉，並捲到最下面。 */
+  setLines(lines: LogLine[]): void;
+  /** 接在後面。原本停在最下面時跟著往下捲；使用者往上看時不動。 */
+  addLines(lines: LogLine[]): void;
+}
+
+/** 很多行的紀錄，用系統字型，可以選取和用鍵盤捲動。只留最後 `limit` 行。 */
+export function logView(label: string, limit = 2000): LogControl {
+  const node = el("div", { className: "kit-scroll kit-log", tabIndex: 0, role: "log", ariaLabel: label });
+  // 一直有新內容，唸出來會停不下來；要聽的人自己捲動。
+  node.ariaLive = "off";
+  const rows = (lines: LogLine[]) => lines.slice(-limit).map(({ text, tone }) => el("div", { className: `kit-log-${tone}` }, text || "\u00a0"));
+  const down = () => { node.scrollTop = node.scrollHeight; };
+  return Object.assign(node, {
+    setLines(lines: LogLine[]) {
+      node.replaceChildren(...rows(lines));
+      down();
+    },
+    addLines(lines: LogLine[]) {
+      // 差一點點也算在最下面：縮放時的位置不是整數。
+      const following = node.scrollHeight - node.scrollTop - node.clientHeight < 8;
+      node.append(...rows(lines));
+      while (node.childElementCount > limit) node.firstElementChild!.remove();
+      if (following) down();
+    },
+  });
+}

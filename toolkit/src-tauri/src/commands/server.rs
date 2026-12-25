@@ -1,0 +1,367 @@
+//! 伺服器管理的 command（P6）。做法都在 `anvilkit-server`，這裡只轉送。
+//!
+//! 不給 Agent 用：伺服器指令可以刪掉世界，所以 `mcp` 模式沒有任何相同的工具。
+
+use std::collections::HashMap;
+use std::fs;
+use std::net::{IpAddr, UdpSocket};
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use anvilkit_component::Home;
+use anvilkit_component::library::recycle;
+use anvilkit_server::check::{self, Problem};
+use anvilkit_server::console::Core;
+use anvilkit_server::create::{self, CreateError, Step, Wish};
+use anvilkit_server::fetch::Cancel;
+use anvilkit_server::folder::{BackupPlan, Config, Folder, Servers};
+use anvilkit_server::journal;
+use anvilkit_server::keeper::Happened;
+use anvilkit_server::link::{self, Link, Presence};
+use anvilkit_server::message::{Ask, Status, Tell};
+use anvilkit_server::mojang::Versions;
+use anvilkit_server::properties::Properties;
+use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, State};
+
+/// 等保管程序啟動多久；第一次可能要從 `server.jar` 讀語言檔。
+const START: Duration = Duration::from_secs(30);
+const SOON: Duration = Duration::from_secs(2);
+
+/// 介面目前開著的連線，以及正在建立的伺服器。
+#[derive(Default)]
+pub struct Desk {
+    next: AtomicU32,
+    links: Mutex<HashMap<u32, Link>>,
+    making: Mutex<Option<Cancel>>,
+}
+
+fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+type Reply<T> = Result<T, String>;
+
+fn folder(home: &Home, id: &str) -> Reply<Folder> {
+    let folder = Servers::new(home).folder(id).filter(|folder| folder.path().is_dir());
+    folder.ok_or_else(|| "找不到這個伺服器，可能已經被移走。".into())
+}
+
+fn configured(home: &Home, id: &str) -> Reply<(Folder, Config)> {
+    let folder = folder(home, id)?;
+    let config = folder.config().map_err(|e| e.to_string())?;
+    Ok((folder, config))
+}
+
+/// 只有完全停止時才能做的事。
+fn stopped(folder: &Folder) -> Reply<()> {
+    match link::presence(folder) {
+        Ok(Presence::Stopped) => Ok(()),
+        Ok(_) => Err("請先停止伺服器。".into()),
+        Err(e) => Err(format!("不能確認伺服器有沒有在執行（{e}）。")),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Condition {
+    Stopped,
+    Kept,
+    /// 保管程序不見了，Java 還在。
+    Lost,
+    /// 世界正被別的程式使用。
+    Outside,
+    /// 設定檔讀不懂，或是新版做的。
+    Unusable,
+}
+
+#[derive(Serialize)]
+pub struct Card {
+    id: String,
+    name: String,
+    version: String,
+    core: Option<Core>,
+    condition: Condition,
+    /// 有保管程序時才有。
+    status: Option<Status>,
+    problem: Option<String>,
+}
+
+fn world(folder: &Folder, config: &Config) -> PathBuf {
+    let files = folder.files(config);
+    let properties = Properties::parse(&fs::read(files.join("server.properties")).unwrap_or_default());
+    files.join(properties.get("level-name").filter(|name| !name.is_empty()).unwrap_or("world"))
+}
+
+fn card(folder: &Folder) -> Card {
+    let config = match folder.config() {
+        Ok(config) => config,
+        Err(e) => {
+            return Card {
+                id: folder.id.clone(),
+                name: folder.id.clone(),
+                version: String::new(),
+                core: None,
+                condition: Condition::Unusable,
+                status: None,
+                problem: Some(e.to_string()),
+            };
+        }
+    };
+    let mut status = None;
+    let condition = match link::presence(folder) {
+        Ok(Presence::Kept) => {
+            status = link::glance(folder, SOON);
+            Condition::Kept
+        }
+        Ok(Presence::Lost(_)) => Condition::Lost,
+        _ if check::world_used(&world(folder, &config)) => Condition::Outside,
+        _ => Condition::Stopped,
+    };
+    let Config { name, version, core, .. } = config;
+    Card { id: folder.id.clone(), name, version, core: Some(core), condition, status, problem: None }
+}
+
+#[tauri::command(async)]
+pub fn server_list(home: State<'_, Home>) -> Vec<Card> {
+    Servers::new(&home).list().iter().map(card).collect()
+}
+
+#[derive(Serialize)]
+pub struct Choices {
+    /// 可以建立的版本，新的在前。
+    versions: Vec<String>,
+    memory_mb: u32,
+    /// 這台電腦有多少記憶體。
+    total_mb: u64,
+}
+
+/// 按了「建立伺服器」才呼叫：會連到 Mojang 看有哪些版本。
+#[tauri::command(async)]
+pub fn server_choices() -> Reply<Choices> {
+    let list = Versions::fetch().map_err(|e| e.to_string())?;
+    let versions = list.supported().into_iter().map(str::to_owned).collect();
+    Ok(Choices { versions, memory_mb: create::suggested_memory(), total_mb: check::memory() })
+}
+
+#[derive(Deserialize)]
+pub struct NewServer {
+    name: String,
+    version: String,
+    memory_mb: u32,
+    folder: Option<PathBuf>,
+    #[serde(default)]
+    backup: BackupPlan,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", content = "message", rename_all = "snake_case")]
+pub enum Refusal {
+    Cancelled,
+    /// 填的內容要改。
+    Name(String),
+    Failed(String),
+}
+
+impl From<CreateError> for Refusal {
+    fn from(error: CreateError) -> Self {
+        match error {
+            CreateError::Cancelled => Self::Cancelled,
+            CreateError::Name(reason) => Self::Name(reason),
+            CreateError::Failed(reason) => Self::Failed(reason),
+        }
+    }
+}
+
+/// 做好才回來，傳回編號。一次只能建立一個。
+#[tauri::command]
+pub async fn server_create(app: AppHandle, wish: NewServer, progress: Channel<Step>) -> Result<String, Refusal> {
+    let cancel = Cancel::default();
+    {
+        let desk = app.state::<Desk>();
+        let mut making = lock(&desk.making);
+        if making.is_some() {
+            return Err(Refusal::Failed("正在建立另一個伺服器，請等它完成。".into()));
+        }
+        *making = Some(cancel.clone());
+    }
+    let worker = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let NewServer { name, version, memory_mb, folder, backup } = wish;
+        let wish = Wish { name, version, memory_mb, files: folder, backup };
+        create::create(&worker.state::<Home>(), &wish, &cancel, &|step| _ = progress.send(step))
+    })
+    .await;
+    lock(&app.state::<Desk>().making).take();
+    match result {
+        Ok(made) => made.map(|folder| folder.id).map_err(Refusal::from),
+        Err(e) => Err(Refusal::Failed(format!("建立時程式出錯（{e}）。"))),
+    }
+}
+
+#[tauri::command]
+pub fn server_cancel(desk: State<'_, Desk>) {
+    if let Some(cancel) = &*lock(&desk.making) {
+        cancel.now();
+    }
+}
+
+#[tauri::command(async)]
+pub fn server_adopt(name: String, path: PathBuf, home: State<'_, Home>) -> Result<String, Refusal> {
+    Ok(create::adopt(&home, &name, &path)?.id)
+}
+
+/// 使用者自己按了「我已閱讀並同意」。
+#[tauri::command(async)]
+pub fn server_accept_eula(id: String, home: State<'_, Home>) -> Reply<()> {
+    create::accept_eula(&folder(&home, &id)?).map_err(|e| format!("沒有寫入 eula.txt（{e}）。"))
+}
+
+/// 在瀏覽器開啟官方的 EULA。網址是固定的，介面不能指定別的。
+#[tauri::command(async)]
+pub fn server_show_eula() -> Reply<()> {
+    let page = "https://aka.ms/MinecraftEULA";
+    let opened = Command::new("explorer.exe").arg(page).spawn();
+    opened.map(drop).map_err(|e| format!("不能開啟瀏覽器（{e}）。網址是 {page}"))
+}
+
+#[tauri::command(async)]
+pub fn server_check(id: String, home: State<'_, Home>) -> Reply<Vec<Problem>> {
+    let (folder, config) = configured(&home, &id)?;
+    Ok(check::check(&home, &folder, &config))
+}
+
+#[tauri::command(async)]
+pub fn server_start(id: String, home: State<'_, Home>) -> Reply<()> {
+    let (folder, _) = configured(&home, &id)?;
+    let exe = std::env::current_exe().map_err(|e| format!("找不到主程式的位置（{e}）。請重新開啟程式。"))?;
+    link::start(&folder, &exe, &["server", "run"], START)
+}
+
+/// 介面收到的：保管程序說的話，最後是斷線。
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Heard {
+    /// 第一則：這次執行的編號。它比 JavaScript 能精確表示的數字大，所以用文字。
+    Run(String),
+    Told(Tell),
+    Gone,
+}
+
+/// 連上執行中的伺服器，傳回連線的編號。`run`、`after` 是上次收到哪裡。
+#[tauri::command(async)]
+pub fn server_open(
+    id: String,
+    run: String,
+    after: u64,
+    out: Channel<Heard>,
+    home: State<'_, Home>,
+    desk: State<'_, Desk>,
+) -> Reply<u32> {
+    let run = run.parse().unwrap_or(0);
+    let (link, told) =
+        Link::open(&folder(&home, &id)?, run, after, SOON).map_err(|e| format!("連不上伺服器（{e}）。"))?;
+    let number = desk.next.fetch_add(1, Relaxed);
+    lock(&desk.links).insert(number, link);
+    thread::spawn(move || {
+        for tell in told {
+            let heard = match tell {
+                Tell::Hello { run, .. } => Heard::Run(run.to_string()),
+                other => Heard::Told(other),
+            };
+            if out.send(heard).is_err() {
+                return;
+            }
+        }
+        let _ = out.send(Heard::Gone);
+    });
+    Ok(number)
+}
+
+/// 送出一個要求；做到了沒有，由 `server_open` 的 `out` 收到 `answer`。
+#[tauri::command(async)]
+pub fn server_ask(link: u32, ask: Ask, desk: State<'_, Desk>) -> Reply<()> {
+    let link = lock(&desk.links).get(&link).cloned().ok_or("已經沒有連線了。")?;
+    link.send(&ask).map_err(|e| format!("沒有送出（{e}）。"))
+}
+
+#[tauri::command(async)]
+pub fn server_leave(link: u32, desk: State<'_, Desk>) {
+    if let Some(link) = lock(&desk.links).remove(&link) {
+        link.close();
+    }
+}
+
+/// 結束失去控制的 Java。`sure` 是使用者確認過了。
+#[tauri::command(async)]
+pub fn server_end_lost(id: String, sure: bool, home: State<'_, Home>) -> Reply<()> {
+    match link::presence(&folder(&home, &id)?) {
+        Ok(Presence::Lost(java)) if sure => {
+            java.end().map(drop).map_err(|e| format!("沒有結束（{e}）。"))
+        }
+        _ => Err("這個伺服器沒有失去控制。".into()),
+    }
+}
+
+#[derive(Serialize)]
+pub struct Diary {
+    /// 新的在前。
+    events: Vec<Happened>,
+    /// 上次當掉或啟動失敗時，主控台的最後幾行。
+    last: String,
+}
+
+#[tauri::command(async)]
+pub fn server_events(id: String, home: State<'_, Home>) -> Reply<Diary> {
+    let folder = folder(&home, &id)?;
+    let mut events: Vec<Happened> = journal::read(&folder.events());
+    events.reverse();
+    Ok(Diary { events, last: fs::read_to_string(folder.last_lines()).unwrap_or_default() })
+}
+
+#[derive(Serialize)]
+pub struct Place {
+    /// 區域網路的位址；沒有網路時是 `None`。
+    lan: Option<String>,
+    port: u16,
+    files: PathBuf,
+}
+
+#[tauri::command(async)]
+pub fn server_place(id: String, home: State<'_, Home>) -> Reply<Place> {
+    let (folder, config) = configured(&home, &id)?;
+    let files = folder.files(&config);
+    let properties = Properties::parse(&fs::read(files.join("server.properties")).unwrap_or_default());
+    Ok(Place { lan: lan(), port: check::port(&properties), files })
+}
+
+/// 這台電腦在區域網路的位址。UDP 的「連線」只決定要走哪一張網路卡，不會送出任何資料。
+fn lan() -> Option<String> {
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("192.0.2.1:9").ok()?;
+    match socket.local_addr().ok()?.ip() {
+        // 公開的位址不是區域網路，給別人反而有風險。
+        IpAddr::V4(address) if address.is_private() => Some(address.to_string()),
+        _ => None,
+    }
+}
+
+#[tauri::command(async)]
+pub fn server_rename(id: String, name: String, home: State<'_, Home>) -> Reply<()> {
+    let (folder, mut config) = configured(&home, &id)?;
+    config.name = create::check_name(&name).map_err(|e| e.to_string())?.into();
+    folder.save(&config).map_err(|e| format!("沒有存檔（{e}）。"))
+}
+
+/// 移到資源回收筒。檔案放在別的位置時（匯入的，或自己選的資料夾），只從清單拿掉，不動那些檔案。
+#[tauri::command(async)]
+pub fn server_remove(id: String, home: State<'_, Home>) -> Reply<()> {
+    let folder = folder(&home, &id)?;
+    stopped(&folder)?;
+    recycle(folder.path()).map_err(|e| format!("沒有移除，檔案還在（{e}）。"))
+}

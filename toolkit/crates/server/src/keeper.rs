@@ -476,7 +476,8 @@ impl Keeper {
             let app = env!("CARGO_PKG_VERSION").into();
             let mut answers = vec![Tell::Hello { protocol: PROTOCOL, app, run: mine }, self.status()];
             if !limited {
-                let after = if run == mine { after } else { 0 };
+                // 最大的數字是「不要主控台」，只看一眼狀態時用。
+                let after = if run == mine || after == u64::MAX { after } else { 0 };
                 let lines: Vec<Shown> = self.lines.iter().filter(|line| line.number > after).cloned().collect();
                 answers.extend(lines.chunks(64).map(|lines| Tell::Lines { lines: lines.to_vec() }));
             }

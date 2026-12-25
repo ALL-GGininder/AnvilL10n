@@ -1,14 +1,16 @@
 // 外殼：設定、頁籤，第一次啟動時的非官方聲明。
 import { DISCLAIMER } from "./about";
-import { getSettings } from "../api";
+import { appInfo, getSettings } from "../api";
 import { setScale, tabs, toast } from "../kit";
 import { settingsButton } from "./settings";
 import { remindMoved } from "../tools/shared/agent";
 import { items } from "../tools/items";
 import { map } from "../tools/map";
 import { mods } from "../tools/mods";
+import { servers } from "../tools/servers";
+import { askBeforeClosing } from "../tools/servers/closing";
 import { watchWindow } from "../tools/shared/away";
-import { guardWindow } from "../tools/shared/unsaved";
+import { beforeClosing, guardWindow } from "../tools/shared/unsaved";
 
 const NOTICED = "shell-noticed";
 
@@ -18,7 +20,10 @@ export async function start(root: HTMLElement): Promise<void> {
   guardWindow();
   void watchWindow();
   const settings = settingsButton();
-  root.replaceChildren(tabs([items, map, mods], settings));
+  // 伺服器管理做完之前，發佈版沒有這個分頁（更新計畫 v6.1 第 9 節）。
+  const hosting = await appInfo().then((info) => info.servers ?? false, () => false);
+  if (hosting) beforeClosing(askBeforeClosing);
+  root.replaceChildren(tabs([items, map, mods, ...(hosting ? [servers] : [])], settings));
   // 工具換了遊戲資料夾之後送出這個事件。
   addEventListener("gamechange", () => void settings.refresh());
   const problem = await settings.refresh();

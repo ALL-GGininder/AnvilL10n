@@ -101,6 +101,9 @@ export const columns = (...children: Child[]): HTMLDivElement => el("div", { cla
 /** 置中的一欄，太高時自己捲動。用在還沒進入主要畫面的步驟，例如安裝、選地圖。 */
 export const page = (...children: Child[]): HTMLDivElement => el("div", { className: "kit-page" }, panel("menu", ...children));
 
+/** 占滿畫面中央的一欄，例如伺服器的主控台。裡面的 `scrollArea`、`logView` 會用掉剩下的高度。 */
+export const fill = (...children: Child[]): HTMLDivElement => el("div", { className: "kit-fill" }, ...children.map((c) => content(c)));
+
 export const spacer = (): HTMLDivElement => el("div", { className: "kit-spacer" });
 
 /** 可以捲動的區域，捲軸是像素樣式。能用鍵盤捲動，所以要給 `label`。 */

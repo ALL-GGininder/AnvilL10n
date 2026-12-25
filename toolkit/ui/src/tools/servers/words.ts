@@ -1,0 +1,71 @@
+// 伺服器管理的句子：狀態、啟動前的問題、事件。後端只給代碼和數字，說明都寫在這裡。
+import type { ServerCard, ServerCore, ServerEvent, ServerProblem, ServerState, ServerTrouble } from "../../api";
+import type { Tone } from "../../kit";
+
+export const CORES: Record<ServerCore, string> = { vanilla: "原版", fabric: "Fabric", paper: "Paper" };
+const STATES: Record<ServerState, string> = { starting: "啟動中", running: "執行中", stopping: "關閉中", unknown: "執行中" };
+
+/** 一個伺服器現在的狀態，以及用什麼語氣顯示。 */
+export function stateOf(card: ServerCard): { label: string; tone: Tone } {
+  switch (card.condition) {
+    case "kept": return { label: STATES[card.status?.state ?? "starting"], tone: card.status?.state === "running" ? "done" : "warning" };
+    case "lost": return { label: "失去控制", tone: "error" };
+    case "outside": return { label: "在外面開啟", tone: "warning" };
+    case "unusable": return { label: "不能使用", tone: "error" };
+    default: return { label: "停止", tone: "muted" };
+  }
+}
+
+const gigabytes = (bytes: number) => (bytes / 2 ** 30).toFixed(1);
+
+/** 啟動前的問題：說明原因和下一步。 */
+export function problemText(problem: ServerProblem): string {
+  switch (problem.what) {
+    case "eula": return "還沒有同意 Minecraft 的 EULA。";
+    case "jar": return `伺服器的檔案不能用（${problem.reason}）。`;
+    case "no_java": return `找不到 Java ${problem.needs}。`;
+    case "old_java": return `指定的 Java 是第 ${problem.found} 版，這個伺服器需要第 ${problem.needs} 版以上。`;
+    case "missing_java": return "指定的 Java 已經不在那個位置。";
+    case "port": return `連接埠 ${problem.port} 已經有別的程式在用。請關掉那個程式，或在設定裡換一個連接埠。`;
+    case "world_used": return "世界正被別的程式使用。請先關閉開著這個世界的遊戲或伺服器。";
+    case "world_newer": return `世界是 ${problem.world} 存的，比伺服器的 ${problem.server} 新。請用相同或更新的版本開啟，否則世界會壞掉。`;
+    case "world_broken": return `讀不到世界的 level.dat（${problem.reason}）。可以從備份還原。`;
+    case "player_file": return `${problem.file} 的內容壞了（${problem.reason}）。伺服器可能會把它當成空的，讓不該進來的人進來。`;
+    case "disk": return `磁碟只剩 ${gigabytes(problem.free)} GB，至少要有 2 GB。`;
+    case "memory": return `設定要用 ${problem.asked_mb} MB 記憶體，這台電腦總共只有 ${problem.total_mb} MB。請調低，留 2 GB 給 Windows。`;
+  }
+}
+
+/** 啟動失敗的下一步。 */
+export const TROUBLES: Record<ServerTrouble, string> = {
+  eula: "還沒有同意 Minecraft 的 EULA。",
+  java: "Java 的版本太舊。請改用自動選擇的 Java。",
+  port: "連接埠已經有別的程式在用。請關掉那個程式，或換一個連接埠。",
+  memory: "記憶體不夠。請把記憶體調低，或先關掉其他程式。",
+  world_used: "世界正被別的程式使用。請先關閉它再啟動。",
+  world_broken: "世界的檔案讀不到。可以從備份還原。",
+  world_newer: "世界是比較新的版本存的，不能用這個版本開啟。",
+  unknown: "看不出原因。下面是主控台的最後幾行，可以複製去問別人。",
+};
+
+const EVENTS: Record<ServerEvent["what"], string> = {
+  refused: "沒有啟動", started: "開始啟動", ready: "可以加入了", stopped: "停止了",
+  failed: "啟動失敗", crashed: "自己當掉了", killed: "由你強制結束", unknown: "其他",
+};
+export const eventText = (event: ServerEvent) => EVENTS[event.what] + (event.detail && event.what !== "started" ? `：${event.detail}` : "");
+export const eventTone = (event: ServerEvent): Tone =>
+  ["failed", "crashed", "refused"].includes(event.what) ? "error" : event.what === "killed" ? "warning" : "soft";
+
+export const timeText = (seconds: number) => new Date(seconds * 1000).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+
+/** 已經多久，例如「2 小時 5 分」。 */
+export function howLong(seconds: number): string {
+  const minutes = Math.floor(Math.max(0, seconds) / 60);
+  const [days, hours] = [Math.floor(minutes / 1440), Math.floor(minutes / 60) % 24];
+  if (days) return `${days} 天 ${hours} 小時`;
+  return hours ? `${hours} 小時 ${minutes % 60} 分` : `${minutes} 分`;
+}
+
+/** 後端丟出的原因：文字，或帶有 `message` 的物件。 */
+export const reasonOf = (error: unknown): string =>
+  typeof error === "string" ? error : (error as { message?: string } | null)?.message ?? String(error);

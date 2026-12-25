@@ -43,7 +43,10 @@ pub fn run() -> Result<(), String> {
     }
     let webview: PathBuf = home.webview();
     let exe = std::env::current_exe().map_err(|e| format!("找不到主程式的位置（{e}）。請重新開啟。"))?;
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(feature = "servers")]
+    let builder = builder.manage(commands::server::Desk::default());
+    builder
         .manage(mcasset::Assets::default())
         .manage(theme::Themes::default())
         .manage(commands::items::Translations::default())
@@ -104,6 +107,40 @@ pub fn run() -> Result<(), String> {
             commands::map::agent_setup,
             commands::map::agent_copied,
             commands::map::test_connection,
+            #[cfg(feature = "servers")]
+            commands::server::server_list,
+            #[cfg(feature = "servers")]
+            commands::server::server_choices,
+            #[cfg(feature = "servers")]
+            commands::server::server_create,
+            #[cfg(feature = "servers")]
+            commands::server::server_cancel,
+            #[cfg(feature = "servers")]
+            commands::server::server_adopt,
+            #[cfg(feature = "servers")]
+            commands::server::server_accept_eula,
+            #[cfg(feature = "servers")]
+            commands::server::server_show_eula,
+            #[cfg(feature = "servers")]
+            commands::server::server_check,
+            #[cfg(feature = "servers")]
+            commands::server::server_start,
+            #[cfg(feature = "servers")]
+            commands::server::server_open,
+            #[cfg(feature = "servers")]
+            commands::server::server_ask,
+            #[cfg(feature = "servers")]
+            commands::server::server_leave,
+            #[cfg(feature = "servers")]
+            commands::server::server_end_lost,
+            #[cfg(feature = "servers")]
+            commands::server::server_events,
+            #[cfg(feature = "servers")]
+            commands::server::server_place,
+            #[cfg(feature = "servers")]
+            commands::server::server_rename,
+            #[cfg(feature = "servers")]
+            commands::server::server_remove,
         ])
         .setup(|app| {
             closing::watch();

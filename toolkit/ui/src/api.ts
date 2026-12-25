@@ -82,6 +82,8 @@ export interface AppInfo {
   game: { found: { version: string } } | { missing: { reason: string } };
   /** 設定檔有讀不懂的地方時的說明。 */
   settings_problem?: string | null;
+  /** 有沒有伺服器管理；做完之前的發佈版沒有。 */
+  servers?: boolean;
 }
 
 export const appInfo = () => invoke<AppInfo>("app_info");
@@ -404,6 +406,86 @@ export const closeTerminal = () => invoke<void>("terminal_close");
 
 /** 主程式照 Agent 的方式啟動自己並呼叫一次工具。 */
 export const testConnection = (server: "map" | "mods" | "items") => invoke<{ ok: boolean; message: string }>("test_connection", { server });
+
+// ---------- 伺服器管理（P6） ----------
+
+export type ServerCore = "vanilla" | "fabric" | "paper";
+/** 保管程序說的狀態；`unknown` 是新版才有的。 */
+export type ServerState = "starting" | "running" | "stopping" | "unknown";
+export interface ServerStatus {
+  state: ServerState;
+  /** 這個狀態從什麼時候開始（1970 年起的秒數）。 */
+  since: number;
+  /** 關閉太久了，可以強制結束。 */
+  stuck: boolean;
+  players: string[];
+}
+/** `kept` 有保管程序；`lost` 是保管程序不見了、Java 還在；`outside` 是世界正被別的程式使用；`unusable` 是設定讀不懂。 */
+export type ServerCondition = "stopped" | "kept" | "lost" | "outside" | "unusable";
+export interface ServerCard {
+  id: string;
+  name: string;
+  version: string;
+  core: ServerCore | null;
+  condition: ServerCondition;
+  status: ServerStatus | null;
+  problem: string | null;
+}
+export interface ServerWish { name: string; version: string; memory_mb: number; folder: string | null }
+export type ServerStep = { step: "list" | "settings" } | { step: "jar" | "java"; done: number; total: number };
+/** 沒有建立的原因。`name` 是填的內容要改。 */
+export type ServerRefusal = { kind: "cancelled" } | { kind: "name" | "failed"; message: string };
+export type ServerProblem =
+  | { what: "eula" | "missing_java" | "world_used" }
+  | { what: "jar" | "world_broken"; reason: string }
+  | { what: "no_java"; needs: number }
+  | { what: "old_java"; found: number; needs: number }
+  | { what: "port"; port: number }
+  | { what: "world_newer"; world: string; server: string }
+  | { what: "player_file"; file: string; reason: string }
+  | { what: "disk"; free: number }
+  | { what: "memory"; asked_mb: number; total_mb: number };
+/** 主控台的一行。拆不開的行沒有等級。 */
+export interface ServerLine { number: number; level: "info" | "warn" | "error" | null; text: string }
+/** 保管程序送來的。 */
+export type ServerTell =
+  | ({ is: "state" } & ServerStatus)
+  | { is: "lines"; lines: ServerLine[] }
+  | { is: "answer"; id: number; error: string | null };
+/** `run` 是這次執行的編號，重新連線時和 `openServer` 的 `after` 一起送回去。 */
+export type ServerHeard = { run: string } | { told: ServerTell } | "gone";
+export type ServerAsk = { do: "state" | "stop"; id: number } | { do: "command"; id: number; text: string } | { do: "kill"; id: number; sure: boolean };
+export type ServerTrouble = "eula" | "java" | "port" | "memory" | "world_used" | "world_broken" | "world_newer" | "unknown";
+export interface ServerEvent {
+  time: number;
+  what: "refused" | "started" | "ready" | "stopped" | "failed" | "crashed" | "killed" | "unknown";
+  detail?: string;
+  trouble?: ServerTrouble;
+}
+
+export const serverList = () => invoke<ServerCard[]>("server_list");
+/** 會連到 Mojang 看有哪些版本，所以按了「建立伺服器」才呼叫。 */
+export const serverChoices = () => invoke<{ versions: string[]; memory_mb: number; total_mb: number }>("server_choices");
+/** 做好才回來，傳回編號。失敗時丟出 `ServerRefusal`。 */
+export const createServer = (wish: ServerWish, progress: Channel<ServerStep>) => invoke<string>("server_create", { wish, progress });
+export const cancelServer = () => invoke<void>("server_cancel");
+/** 匯入現有的伺服器，不搬動也不修改。失敗時丟出 `ServerRefusal`。 */
+export const adoptServer = (name: string, path: string) => invoke<string>("server_adopt", { name, path });
+/** 只能由使用者按「我已閱讀並同意」時呼叫。 */
+export const acceptEula = (id: string) => invoke<void>("server_accept_eula", { id });
+/** 在瀏覽器開啟 Minecraft 的 EULA。 */
+export const showEula = () => invoke<void>("server_show_eula");
+export const checkServer = (id: string) => invoke<ServerProblem[]>("server_check", { id });
+export const startServer = (id: string) => invoke<void>("server_start", { id });
+export const openServer = (id: string, run: string, after: number, out: Channel<ServerHeard>) => invoke<number>("server_open", { id, run, after, out });
+export const askServer = (link: number, ask: ServerAsk) => invoke<void>("server_ask", { link, ask });
+export const leaveServer = (link: number) => invoke<void>("server_leave", { link });
+export const endLostServer = (id: string, sure: boolean) => invoke<void>("server_end_lost", { id, sure });
+export const serverEvents = (id: string) => invoke<{ events: ServerEvent[]; last: string }>("server_events", { id });
+export const serverPlace = (id: string) => invoke<{ lan: string | null; port: number; files: string }>("server_place", { id });
+export const renameServer = (id: string, name: string) => invoke<void>("server_rename", { id, name });
+/** 移到資源回收筒；檔案在別的位置時只從清單拿掉。 */
+export const removeServer = (id: string) => invoke<void>("server_remove", { id });
 
 /** 遊戲 jar 裡的檔案，例如 `assetUrl("assets/minecraft/textures/item/apple.png")`。沒有時是 404。 */
 export const assetUrl = (path: string, version = "latest") => `http://mcasset.localhost/${encodeURIComponent(version)}/${path}`;

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::folder::{Folder, read_json};
 use crate::journal;
 use crate::keeper::{Happened, Running, What};
-use crate::message::{Ask, PROTOCOL, Tell, encode};
+use crate::message::{Ask, PROTOCOL, Status, Tell, encode};
 use crate::pipe::{self, Stream, read_line};
 use crate::process::{Identity, detach};
 
@@ -62,6 +62,21 @@ pub fn start(folder: &Folder, exe: &Path, args: &[&str], limit: Duration) -> Res
         }
         sleep(Duration::from_millis(30));
     }
+}
+
+/// 看一眼現在的狀態，不收主控台。連不上時是 `None`。
+pub fn glance(folder: &Folder, limit: Duration) -> Option<Status> {
+    let (link, told) = Link::open(folder, 0, u64::MAX, limit).ok()?;
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match told.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Tell::State(status)) => break Some(status),
+            Ok(_) => {}
+            Err(_) => break None,
+        }
+    };
+    link.close();
+    status
 }
 
 /// 連上保管程序的一個視窗。

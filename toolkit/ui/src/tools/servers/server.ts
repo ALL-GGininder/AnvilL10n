@@ -1,0 +1,153 @@
+// 一個伺服器的畫面：上面是狀態和啟動、停止，左邊選要看什麼。
+import { type ServerCard, checkServer, serverList, startServer } from "../../api";
+import * as kit from "../../kit";
+import { isAway } from "../shared/away";
+import { consoleSection } from "./console";
+import { failed } from "./desk";
+import { type Live, live as connect } from "./live";
+import { overviewSection } from "./overview";
+import { CORES, stateOf } from "./words";
+
+/** 多久看一次有沒有在別的地方啟動或停止（毫秒）。 */
+const POLL_MS = 2000;
+
+export interface Section {
+  node: HTMLElement;
+  /** 切到這一頁時呼叫。 */
+  shown?(): void;
+}
+
+export interface Context {
+  id: string;
+  live: Live;
+  /** 最近一次看到的狀態。 */
+  card(): ServerCard;
+  /** 馬上再看一次狀態。 */
+  refresh(): void;
+  /** 狀態改變時呼叫。 */
+  onChange(listener: () => void): void;
+  /** 回到伺服器清單。 */
+  leave(): void;
+}
+
+const SECTIONS: { id: string; title: string; make(context: Context): Section }[] = [
+  { id: "overview", title: "總覽", make: overviewSection },
+  { id: "console", title: "主控台", make: consoleSection },
+];
+
+/** 傳回離開時要呼叫的函式。 */
+export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () => void): () => void {
+  let card = first;
+  let left = false;
+  const listeners: (() => void)[] = [];
+  const line = connect(first.id);
+  const title = kit.text(first.name);
+  const state = kit.text("");
+  const start = kit.button("啟動", () => void begin(), { tone: "primary" });
+  const stop = kit.button("停止", () => line.ask((id) => ({ do: "stop", id })).catch((error) => failed("沒有停止", error)));
+  let busy = false;
+
+  const begin = async () => {
+    busy = true;
+    update();
+    try {
+      const problems = await checkServer(card.id);
+      if (problems.length) {
+        select("overview");
+        kit.toast("還不能啟動", "請看總覽列出的問題");
+      } else {
+        await startServer(card.id);
+        select(now === "overview" ? "overview" : now);
+      }
+    } catch (error) {
+      failed("沒有啟動", error);
+    } finally {
+      busy = false;
+      await look();
+    }
+  };
+  const update = () => {
+    const status = line.status ?? card.status;
+    const shown = stateOf({ ...card, status });
+    kit.setText(title, card.name);
+    kit.setText(state, shown.label);
+    state.className = `t kit-tone-${shown.tone}`;
+    const kept = card.condition === "kept";
+    start.hidden = kept;
+    start.disabled = busy || card.condition !== "stopped";
+    stop.hidden = !kept;
+    stop.disabled = !line.connected || status?.state === "stopping";
+  };
+
+  /** 一次只看一次；看的時候又有人要求，看完再看一次。 */
+  let [looking, again] = [false, false];
+  const look = async () => {
+    if (looking) { again = true; return; }
+    looking = true;
+    try {
+      const next = (await serverList()).find(({ id }) => id === card.id);
+      if (left) return;
+      if (!next) return leave();
+      const changed = next.condition !== card.condition || next.name !== card.name;
+      card = next;
+      if (card.condition === "kept") await line.open();
+      update();
+      if (changed) listeners.forEach((listener) => listener());
+    } catch {
+      // 這次看不到就等下一次。
+    } finally {
+      looking = false;
+      if (again) { again = false; void look(); }
+    }
+  };
+  const leave = () => {
+    close();
+    onLeave();
+  };
+  const context: Context = {
+    id: card.id, live: line, card: () => card, refresh: () => void look(),
+    onChange: (listener) => void listeners.push(listener), leave,
+  };
+
+  const made = new Map<string, Section>();
+  const main = kit.fill();
+  let now = "";
+  const links = SECTIONS.map(({ id, title }) => {
+    const node = kit.button(title, () => select(id));
+    return { id, node };
+  });
+  const select = (id: string) => {
+    if (!made.has(id)) made.set(id, SECTIONS.find((section) => section.id === id)!.make(context));
+    now = id;
+    links.forEach(({ id: other, node }) => {
+      node.classList.toggle("kit-on", other === id);
+      if (other === id) node.setAttribute("aria-current", "page");
+      else node.removeAttribute("aria-current");
+    });
+    const section = made.get(id)!;
+    main.replaceChildren(section.node);
+    section.shown?.();
+  };
+
+  line.onStatus(() => {
+    update();
+    // 斷線時可能是停止了，也可能只是跟不上；看一次才知道。
+    if (!line.connected) void look();
+  });
+  panel.replaceChildren(kit.screen({
+    header: kit.row(kit.button("返回", leave), title, kit.text(`${card.core ? CORES[card.core] : ""} ${card.version}`, "muted"), state, kit.spacer(), start, stop),
+    left: kit.panel("menu", ...links.map(({ node }) => node)),
+    leftWidth: 90,
+    main,
+  }));
+  select("overview");
+  update();
+  void look();
+  const timer = setInterval(() => { if (panel.isConnected && !isAway(panel)) void look(); }, POLL_MS);
+  const close = () => {
+    left = true;
+    clearInterval(timer);
+    line.close();
+  };
+  return close;
+}

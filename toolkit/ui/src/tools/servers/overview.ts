@@ -1,0 +1,135 @@
+// 總覽：狀態、啟動前的問題、EULA、怎麼加入、最近的事件。
+import { type ServerProblem, acceptEula, checkServer, endLostServer, removeServer, renameServer, serverEvents, serverPlace, showEula, showInFolder } from "../../api";
+import * as kit from "../../kit";
+import { confirm, failed } from "./desk";
+import type { Context, Section } from "./server";
+import { TROUBLES, eventText, eventTone, howLong, problemText, timeText } from "./words";
+
+/** 事件先列幾筆。 */
+const EVENTS = 30;
+
+export function overviewSection(context: Context): Section {
+  const { id, live } = context;
+  const state = kit.stack();
+  const events = kit.stack();
+  const node = kit.scrollArea("總覽", state, kit.text("最近的事件"), events);
+  let turn = 0;
+
+  const eula = () => kit.panel("menu",
+    kit.text("使用前要先同意 Minecraft 的 EULA", "warning", { wrap: true }),
+    kit.text("這是 Mojang 的使用條款，內容請看官方頁面。只對這個伺服器有效，AnvilKit 不會替你同意。", "soft", { wrap: true }),
+    kit.row(kit.button("看官方的 EULA", () => showEula().catch((error) => failed("沒有開啟", error))),
+      kit.button("我已閱讀並同意", async () => {
+        await acceptEula(id).catch((error) => failed("沒有同意", error));
+        void draw();
+      })));
+
+  /** 停止時：問題，或可以啟動了。 */
+  const idle = (problems: ServerProblem[]): HTMLElement[] => {
+    const others = problems.filter((problem) => problem.what !== "eula");
+    return [
+      ...(others.length < problems.length ? [eula()] : []),
+      ...others.map((problem) => kit.message("error", problemText(problem))),
+      ...(problems.length ? [] : [kit.message("done", "準備好了，可以啟動。")]),
+    ];
+  };
+
+  const address = async (): Promise<HTMLElement[]> => {
+    const { lan, port } = await serverPlace(id);
+    const copy = (text: string) => kit.button(text, async () => {
+      await navigator.clipboard.writeText(text);
+      kit.toast("已複製", text);
+    });
+    const suffix = port === 25565 ? "" : `:${port}`;
+    return [
+      kit.row("這台電腦：", copy(`localhost${suffix}`)),
+      lan === null
+        ? kit.message("info", "這台電腦現在沒有連上區域網路，別人還不能加入。")
+        : kit.row("同一個網路的朋友：", copy(lan + suffix)),
+    ];
+  };
+
+  const draw = async () => {
+    const mine = ++turn;
+    const card = context.card();
+    const { condition } = card;
+    const status = live.status ?? card.status;
+    let body: HTMLElement[];
+    if (condition === "unusable") body = [kit.message("error", card.problem ?? "不能使用這個伺服器。")];
+    else if (condition === "outside") body = [kit.message("warning", "這個世界正被別的程式使用，可能是在外面開的伺服器或遊戲。關掉它之後才能從這裡啟動。")];
+    else if (condition === "lost") {
+      body = [
+        kit.message("error", "背景程序不見了，但伺服器還在執行。AnvilKit 收不到主控台，也不能送指令。"),
+        kit.text("請先請有管理權限的玩家在遊戲裡輸入 /stop，它會存檔後關閉。沒有人在線上時，才用下面的按鈕。備份途中發生的話，自動存檔可能是關著的。", "soft", { wrap: true }),
+        kit.button("強制結束", () => confirm("強制結束伺服器？", ["上次存檔之後的改變會不見，世界也可能壞掉。"], "強制結束", async () => {
+          await endLostServer(id, true).catch((error) => failed("沒有結束", error));
+          context.refresh();
+        })),
+      ];
+    } else if (condition === "kept") {
+      const starting = status?.state !== "running";
+      body = [
+        ...(status?.stuck ? [
+          kit.message("warning", "關閉太久了。可以再等一下，或強制結束。"),
+          kit.button("強制結束", () => confirm("強制結束伺服器？", ["還沒存檔的改變會不見，世界也可能壞掉。先看看主控台有沒有在存檔。"], "強制結束", () =>
+            live.ask((ask) => ({ do: "kill", id: ask, sure: true })).catch((error) => failed("沒有結束", error)))),
+        ] : []),
+        ...(status?.state === "running" ? [kit.message("done", `可以加入了，已經執行 ${howLong(Date.now() / 1000 - status.since)}。`)] : []),
+        ...(status?.state === "starting" ? [kit.message("info", "正在啟動。第一次要產生世界，可能要一兩分鐘。Windows 詢問防火牆時，要讓同一個網路的朋友加入就選「允許」。")] : []),
+        ...(status?.state === "stopping" ? [kit.message("info", "正在存檔並關閉…")] : []),
+        ...(starting ? [] : await address().catch(() => [])),
+        ...(starting ? [] : [kit.text(status!.players.length ? `線上 ${status!.players.length} 人：${status!.players.join("、")}` : "現在沒有人在線上", "soft", { wrap: true })]),
+      ];
+    } else {
+      body = idle(await checkServer(id).catch((error) => { failed("不能檢查", error); return []; }));
+    }
+    if (mine !== turn) return;
+    state.replaceChildren(...body);
+    const { events: all, last } = await serverEvents(id).catch(() => ({ events: [], last: "" }));
+    if (mine !== turn) return;
+    const [latest] = all;
+    const broken = condition === "stopped" && (latest?.what === "failed" || latest?.what === "crashed");
+    if (broken) {
+      const lines = kit.logView("主控台的最後幾行");
+      lines.setLines(last.split("\n").map((text) => ({ text, tone: "normal" })));
+      lines.style.maxHeight = "40vh";
+      state.prepend(kit.message("error", latest.what === "failed" ? `上次沒有啟動成功：${TROUBLES[latest.trouble ?? "unknown"]}` : `上次自己當掉了（${latest.detail}）。`),
+        ...(latest.what === "crashed" || (latest.trouble ?? "unknown") === "unknown" ? [lines, kit.button("複製這幾行", () => navigator.clipboard.writeText(last).then(() => kit.toast("已複製")))] : []));
+    }
+    events.replaceChildren(...(all.length ? all.slice(0, EVENTS).map((event) => kit.text(`${timeText(event.time)}　${eventText(event)}`, eventTone(event), { wrap: true })) : [kit.text("還沒有", "muted")]));
+  };
+
+  const rename = () => {
+    let name = context.card().name;
+    const ok = kit.button("改名", async () => {
+      try {
+        await renameServer(id, name);
+        box.close();
+        context.refresh();
+      } catch (error) { failed("沒有改名", error); }
+    }, { tone: "primary" });
+    const box = kit.dialog({
+      title: "改名", body: [kit.field("名稱", kit.textField(name, (next) => { name = next; ok.disabled = next.trim() === ""; }))],
+      actions: [kit.button("取消", () => box.close()), ok],
+    });
+  };
+  const remove = () => confirm(`移除「${context.card().name}」？`, [
+    "伺服器的檔案和裡面全部的世界會移到資源回收筒。",
+    "匯入的伺服器，或放在自己選的資料夾時，只從清單拿掉，那些檔案不動。",
+    "備份不會刪除。",
+  ], "移除", async () => {
+    try {
+      await removeServer(id);
+      context.leave();
+    } catch (error) { failed("沒有移除", error); }
+  });
+  const files = kit.row(
+    kit.button("打開資料夾", () => serverPlace(id).then(({ files }) => showInFolder(files)).catch((error) => failed("沒有開啟", error))),
+    kit.button("改名", rename), kit.button("移除", remove));
+  node.append(files);
+
+  live.onStatus(() => void draw());
+  context.onChange(() => void draw());
+  void draw();
+  return { node, shown: () => void draw() };
+}
