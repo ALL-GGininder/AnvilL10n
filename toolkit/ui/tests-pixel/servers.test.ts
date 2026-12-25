@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { type Browser, openApp } from "./browser";
 import { writeFakeGame, zip } from "./fake-game";
 import { STYLES, cargo, root } from "./host";
-import { Screen, alive, sleep } from "./screen";
+import { Screen, alive, invoke, sleep } from "./screen";
 
 const sha1 = (bytes: Buffer) => createHash("sha1").update(bytes).digest("hex");
 const LANG = { "commands.stop.stopping": "要關門了", "multiplayer.player.joined": "歡迎 %s 光臨", "multiplayer.player.left": "%s 回家了" };
@@ -122,6 +122,10 @@ describe.each(STYLES)("從建立到停止，%s 風格（%s）", (theme) => {
     await screen.click("啟動");
     await screen.shows("還不能啟動");
     expect(running(home)).toEqual([]);
+    // 不經過畫面，直接呼叫主程式也一樣。
+    const [id] = readdirSync(join(home, "servers"));
+    await expect(invoke(app.page, "server_start", { id })).rejects.toThrow("EULA");
+    expect(existsSync(join(files, "ran.txt"))).toBe(false);
     await screen.click("我已閱讀並同意");
     await screen.shows("準備好了，可以啟動。");
     expect(readFileSync(join(files, "eula.txt"), "utf8")).toBe("#自編的說明\neula=true\n");
@@ -149,6 +153,13 @@ describe.each(STYLES)("從建立到停止，%s 風格（%s）", (theme) => {
     expect(await app.page.eval<number>(`document.querySelector(".kit-log").childElementCount`)).toBeLessThanOrEqual(2000);
     await screen.click("總覽");
     await screen.shows("可以加入了，已經執行");
+    // 執行中不能改的，直接呼叫主程式也會被拒絕。
+    const [id] = readdirSync(join(home, "servers"));
+    const refused: [string, object][] = [
+      ["server_addon_add", { id, paths: [] }], ["server_addon_toggle", { id, file: "a.jar", on: false }], ["server_addon_remove", { id, file: "a.jar" }],
+      ["server_world_switch", { id, world: "a" }], ["server_remove", { id }],
+    ];
+    for (const [command, args] of refused) await expect(invoke(app.page, command, args), command).rejects.toThrow("停止");
   });
 
   test("關掉視窗後繼續執行；重開之後接回狀態和主控台", async () => {
