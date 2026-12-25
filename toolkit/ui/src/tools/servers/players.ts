@@ -12,7 +12,7 @@ type View = (typeof VIEWS)[number][0];
 const FILES: Record<string, string> = { "whitelist.json": "白名單", "ops.json": "OP", "banned-players.json": "封鎖的玩家", "banned-ips.json": "封鎖的 IP" };
 const DONE: Record<PlayerActKind, string> = {
   allow: "加進白名單", disallow: "從白名單移除", op: "設成 OP", deop: "取消 OP", ban: "封鎖", pardon: "解除封鎖", ban_ip: "封鎖 IP", pardon_ip: "解除封鎖 IP",
-  kick: "踢出", level: "改 OP 等級", gate_on: "打開白名單", gate_off: "關閉白名單", unknown: "其他",
+  kick: "踢出", level: "改 OP 等級", gate_on: "打開白名單", gate_off: "關閉白名單", deliver: "送東西給", unknown: "其他",
 };
 const LIMITS = [["0", "一直封鎖"], ["3600", "1 小時"], ["86400", "1 天"], ["604800", "7 天"], ["2592000", "30 天"]] as const;
 

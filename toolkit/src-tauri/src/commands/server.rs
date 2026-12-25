@@ -25,6 +25,7 @@ use anvilkit_server::link::{self, Link, Presence};
 use anvilkit_server::message::{Ask, Status, Tell};
 use anvilkit_server::mojang::Versions;
 use anvilkit_server::properties::Properties;
+use anvilkit_server::settings;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -156,14 +157,18 @@ pub struct Choices {
     memory_mb: u32,
     /// 這台電腦有多少記憶體。
     total_mb: u64,
+    /// 哪些版本可以設定指令方塊有沒有作用；之後的版本沒有這個欄位。
+    command_blocks: Vec<String>,
 }
 
 /// 按了「建立伺服器」才呼叫：會連到 Mojang 看有哪些版本。
 #[tauri::command(async)]
 pub fn server_choices() -> Reply<Choices> {
     let list = Versions::fetch().map_err(|e| e.to_string())?;
-    let versions = list.supported().into_iter().map(str::to_owned).collect();
-    Ok(Choices { versions, memory_mb: create::suggested_memory(), total_mb: check::memory() })
+    let versions: Vec<String> = list.supported().into_iter().map(str::to_owned).collect();
+    let has = |version: &&String| settings::table(version).iter().any(|group| group.fields.iter().any(|field| field.key == "enable-command-block"));
+    let command_blocks = versions.iter().filter(has).cloned().collect();
+    Ok(Choices { versions, memory_mb: create::suggested_memory(), total_mb: check::memory(), command_blocks })
 }
 
 #[derive(Deserialize)]

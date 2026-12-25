@@ -303,6 +303,31 @@ pub fn import(
     write_json(&own_file(folder, name), &Own { settings, icon: false, fresh: true })
 }
 
+/// 還沒加入的世界：哪個版本、有沒有附資源包。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Peek {
+    pub level: Level,
+    /// 世界裡有 `resources.zip`：單人遊戲會自動使用，伺服器不會。
+    pub resources: bool,
+}
+
+pub fn peek(path: &Path) -> io::Result<Peek> {
+    if path.is_dir() {
+        let world = find_world(path)?;
+        return Ok(Peek { level: level::read(&world)?, resources: world.join("resources.zip").is_file() });
+    }
+    let (mut zip, entries) = unpack::open(path)?;
+    let mut worlds = entries.iter().filter(|entry| !entry.folder && entry.path.last().is_some_and(|last| last == "level.dat"));
+    let (Some(only), None) = (worlds.next(), worlds.next()) else {
+        return Err(refused("裡面要剛好有一個世界（level.dat）。"));
+    };
+    let folder = &only.path[..only.path.len() - 1];
+    let beside = |entry: &&unpack::Entry| entry.path.split_last().is_some_and(|(last, before)| last == "resources.zip" && before == folder);
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut io::Read::take(zip.by_index(only.index)?, 32 << 20), &mut bytes)?;
+    Ok(Peek { level: level::parse(&bytes)?, resources: entries.iter().any(|entry| beside(&entry)) })
+}
+
 fn find_world(folder: &Path) -> io::Result<PathBuf> {
     if folder.join("level.dat").is_file() {
         return Ok(folder.into());

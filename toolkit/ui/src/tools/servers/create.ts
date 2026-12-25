@@ -1,6 +1,6 @@
 // 建立伺服器、匯入現有的伺服器。
 import { Channel } from "@tauri-apps/api/core";
-import { type ServerRefusal, type ServerStep, adoptServer, cancelServer, createServer, pickPath, serverChoices } from "../../api";
+import { type ServerRefusal, type ServerStep, type WorldPeek, adoptServer, cancelServer, createServer, importWorld, peekWorld, pickPath, saveServerSettings, serverChoices, switchWorld } from "../../api";
 import * as kit from "../../kit";
 import { failed } from "./desk";
 import { reasonOf } from "./words";
@@ -18,24 +18,32 @@ function stepText(step: ServerStep): [string, number] {
 }
 
 export interface CreateParts {
+  /** 從地圖翻譯來的：世界先選好。 */
+  map?: string;
   onDone(id: string): void;
   onBack(): void;
 }
 
 /** 填資料的一頁。會連到 Mojang 看有哪些版本。 */
-export async function createPage(panel: HTMLElement, { onDone, onBack }: CreateParts): Promise<void> {
+export async function createPage(panel: HTMLElement, { map, onDone, onBack }: CreateParts): Promise<void> {
   panel.replaceChildren(kit.page(kit.message("info", "正在向 Mojang 查有哪些版本…")));
   let choices;
   try {
     choices = await serverChoices();
   } catch (error) {
     panel.replaceChildren(kit.page(kit.message("error", reasonOf(error)),
-      kit.button("再試一次", () => createPage(panel, { onDone, onBack }), { tone: "primary" }), kit.button("返回", onBack)));
+      kit.button("再試一次", () => createPage(panel, { map, onDone, onBack }), { tone: "primary" }), kit.button("返回", onBack)));
     return;
   }
   let [name, version, memory] = ["我的伺服器", choices.versions[0], choices.memory_mb as number | undefined];
   let folder: string | null = null;
   const most = Math.max(1024, choices.total_mb - 2048);
+  /** 要用的世界；`null` 是新的。 */
+  let world: { path: string; peek: WorldPeek } | null = null;
+  const options = { adventure: false, blocks: false, open: false };
+  const order = choices.versions;
+  /** 世界比選的版本新，不能用。 */
+  const tooNew = () => world !== null && world.peek.level.version !== null && order.includes(world.peek.level.version) && order.indexOf(world.peek.level.version) < order.indexOf(version);
   const problem = kit.message("error", "");
   problem.hidden = true;
   const say = (reason: string | null) => {
@@ -57,14 +65,52 @@ export async function createPage(panel: HTMLElement, { onDone, onBack }: CreateP
   const ready = () => {
     const reason = memoryReason();
     memoryField.setInvalid(reason);
-    create.disabled = reason !== null || name.trim() === "";
-    say(reason && `記憶體：${reason}。`);
+    create.disabled = reason !== null || name.trim() === "" || tooNew();
+    say(tooNew() ? `這個世界是 ${world!.peek.level.version} 存的，不能用比較舊的 ${version} 開啟。` : reason && `記憶體：${reason}。`);
+  };
+
+  const versions = kit.dropdown(order.map((value) => ({ value, label: value })), version, (next) => { version = next; drawWorld(); ready(); });
+  const worldBox = kit.stack();
+  const drawWorld = () => {
+    const picks = [kit.button("選世界資料夾", () => pickWorld("folder")), kit.button("選 zip", () => pickWorld("open"))];
+    if (!world) return worldBox.replaceChildren(kit.row(kit.text("世界：新的"), kit.spacer(), ...picks));
+    const { path, peek: { level, resources } } = world;
+    const old = level.version !== null && !order.includes(level.version);
+    worldBox.replaceChildren(
+      kit.row(kit.text(`世界：${path}`, "normal", { wrap: true }), kit.spacer(), ...picks, kit.button("改用新的", () => { world = null; drawWorld(); ready(); })),
+      kit.text("會複製一份，原來的檔案不會改變。", "muted", { wrap: true }),
+      ...(level.version === null ? [kit.message("warning", "看不出這個世界是哪個版本存的，請自己選相同的版本。")] : []),
+      ...(old ? [kit.message("warning", `這個世界是 ${level.version} 存的，沒有相同的版本可以選。它會升級到 ${version}，地圖的機關可能壞掉。`)] : []),
+      ...(resources ? [kit.message("info", "這個世界附有資源包。伺服器不會自動給玩家：要先放到網路上，再到「資料包與資源包」填網址。公開之前請先看地圖的授權。")] : []),
+      kit.text("地圖常用的設定（看不出需不需要，請看地圖的說明）", "soft", { wrap: true }),
+      kit.checkbox("冒險模式：不能亂拆方塊", options.adventure, (next) => { options.adventure = next; }),
+      ...(choices.command_blocks.includes(version) ? [kit.checkbox("指令方塊有作用", options.blocks, (next) => { options.blocks = next; })] : []),
+      kit.checkbox("重生點附近不保護：一般玩家才能碰機關", options.open, (next) => { options.open = next; }));
+  };
+  const useWorld = async (path: string) => {
+    const peek = await peekWorld(path);
+    world = { path, peek };
+    const { version: own } = peek.level;
+    // 版本預設和世界相同；比支援的都舊時，用最接近的。
+    if (own !== null) version = order.includes(own) ? own : order.at(-1)!;
+    versions.setValue(version);
+    if (name === "我的伺服器") {
+      name = (path.split(/[\\/]/).filter(Boolean).at(-1) ?? name).replace(/\.zip$/i, "").slice(0, 60);
+      nameField.setValue(name);
+    }
+    drawWorld();
+    ready();
+  };
+  const pickWorld = async (kind: "folder" | "open") => {
+    const path = await pickPath(kind === "folder" ? { kind, title: "選擇世界的資料夾" } : { kind, title: "選擇世界的 zip", extensions: ["zip"] }).catch(() => null);
+    if (path !== null) await useWorld(path).catch((error) => failed("不能使用這個世界", error));
   };
 
   const form = kit.page(
     kit.text("建立伺服器"),
     kit.field("名稱", nameField),
-    kit.field("遊戲版本", kit.dropdown(choices.versions.map((value) => ({ value, label: value })), version, (next) => { version = next; })),
+    kit.field("遊戲版本", versions),
+    worldBox,
     kit.field("記憶體（MB）", memoryField),
     kit.row(kit.button("選別的位置", pick), place),
     kit.message("info", "伺服器檔案（約 60 MB）直接從 Mojang 下載並核對。電腦上沒有合適的 Java 時，也會從 Mojang 下載一份（約 100 MB）。"),
@@ -88,15 +134,37 @@ export async function createPage(panel: HTMLElement, { onDone, onBack }: CreateP
       bar.value = percent;
     };
     try {
-      onDone(await createServer({ name: name.trim(), version, memory_mb: memory!, folder }, progress));
+      const id = await createServer({ name: name.trim(), version, memory_mb: memory!, folder }, progress);
+      if (world) {
+        cancel.disabled = false;
+        kit.setText(label, "正在複製世界");
+        await bringWorld(id, world.path).catch((error) => {
+          if ((error as ServerRefusal).kind !== "cancelled") failed("伺服器建立好了，但是沒有加入世界", `${reasonOf(error)}可以到「世界」頁再試一次。`);
+        });
+      }
+      onDone(id);
     } catch (error) {
       const refusal = error as ServerRefusal;
       show();
       if (refusal.kind !== "cancelled") say(reasonOf(error));
     }
   };
+  /** 複製世界、切換過去，再套用勾選的設定。 */
+  const bringWorld = async (id: string, path: string) => {
+    const own = (path.split(/[\\/]/).filter(Boolean).at(-1) ?? "").replace(/\.zip$/i, "").replace(/[<>:"/\\|?*]/g, " ").replace(/[. ]+$/, "").trim() || "map";
+    const folder = own.toLowerCase() === "world" ? "map" : own;
+    await importWorld(id, path, folder, new Channel());
+    await switchWorld(id, folder);
+    const changes = {
+      ...(options.adventure ? { gamemode: "adventure" } : {}), ...(options.open ? { "spawn-protection": "0" } : {}),
+      ...(options.blocks && choices.command_blocks.includes(version) ? { "enable-command-block": "true" } : {}),
+    };
+    if (Object.keys(changes).length) await saveServerSettings(id, changes, null);
+  };
+  drawWorld();
   ready();
   show();
+  if (map) await useWorld(map).catch((error) => failed("不能使用這張地圖", error));
 }
 
 /** 選一個現有的伺服器資料夾。不搬動、不複製，也不修改裡面的檔案。 */

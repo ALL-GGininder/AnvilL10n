@@ -8,6 +8,7 @@ import { deathsSection } from "./deaths";
 import { failed } from "./desk";
 import { type Live, live as connect } from "./live";
 import { overviewSection } from "./overview";
+import { packsSection } from "./packs";
 import { playersSection } from "./players";
 import { settingsSection } from "./settings";
 import { CORES, stateOf } from "./words";
@@ -46,6 +47,7 @@ const SECTIONS: { id: string; title: string; make(context: Context): Section }[]
   { id: "players", title: "玩家", make: playersSection },
   { id: "backups", title: "備份", make: backupsSection },
   { id: "worlds", title: "世界", make: worldsSection },
+  { id: "packs", title: "資料包與資源包", make: packsSection },
   { id: "deaths", title: "死亡紀錄", make: deathsSection },
 ];
 
@@ -152,7 +154,7 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
   panel.replaceChildren(kit.screen({
     header: kit.row(kit.button("返回", () => { if (!made.get(now)?.leaving?.(leave)) leave(); }), title, kit.text(`${card.core ? CORES[card.core] : ""} ${card.version}`, "muted"), state, kit.spacer(), start, stop),
     left: kit.panel("menu", ...links.map(({ node }) => node)),
-    leftWidth: 90,
+    leftWidth: 100,
     main,
   }));
   select("overview");

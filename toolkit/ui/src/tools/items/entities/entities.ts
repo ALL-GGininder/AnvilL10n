@@ -188,7 +188,7 @@ export function entityPage<T extends object>(shell: Shell, type: EntityKind<T>):
     for (let waiting; waiting !== loading;) await (waiting = loading);
     await preview.settled();
   };
-  const bottom = output(clear, ready, (text) => (form !== "nbt" && text.length > CHAT ? "請貼到指令方塊執行。" : ""));
+  const bottom = output(shell, clear, ready, (text) => (form !== "nbt" && text.length > CHAT ? "請貼到指令方塊執行。" : ""));
 
   const kinds = kindMenu(shell, type.kind);
   const node = kit.screen({

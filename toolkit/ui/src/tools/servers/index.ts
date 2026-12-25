@@ -6,12 +6,14 @@
 // | `server.ts` | 一個伺服器的外框：狀態、啟動與停止、左邊的選單 |
 // | `overview.ts`、`console.ts` | 左邊選單的每一頁 |
 // | `live.ts` | 和背景程序的連線 |
+// | `host.ts`、`send.ts` | 從其他分頁來的：用地圖開伺服器、送出物品 |
 // | `closing.ts` | 關閉視窗前的說明 |
 // | `words.ts`、`desk.ts` | 句子、共用的彈窗 |
 import { type ServerCard, serverList } from "../../api";
 import * as kit from "../../kit";
 import { isAway } from "../shared/away";
 import { adopt, adoptFailed, createPage } from "./create";
+import { takeMap } from "./host";
 import { serverPage } from "./server";
 import { CORES, reasonOf, stateOf } from "./words";
 
@@ -33,12 +35,14 @@ export const servers: kit.Tab = {
       if (card) open(card);
       else list();
     };
-    const create = () => go(() => {
-      void createPage(panel, { onDone: (id) => void openNew(id), onBack: list });
+    const create = (map?: string) => go(() => {
+      void createPage(panel, { map, onDone: (id) => void openNew(id), onBack: list });
       return () => {};
     });
-    const list = () => go(() => listPage(panel, open, create, (id) => void openNew(id)));
+    const list = () => go(() => listPage(panel, open, () => create(), (id) => void openNew(id)));
     list();
+    // 地圖翻譯匯出之後按了「用這張地圖開伺服器」。
+    takeMap(create);
   },
 };
 

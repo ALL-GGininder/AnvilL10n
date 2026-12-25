@@ -193,6 +193,20 @@ pub fn run() -> Result<(), String> {
             commands::realms::server_deaths,
             #[cfg(feature = "servers")]
             commands::realms::server_usage,
+            #[cfg(feature = "servers")]
+            commands::packs::server_packs,
+            #[cfg(feature = "servers")]
+            commands::packs::server_pack_add,
+            #[cfg(feature = "servers")]
+            commands::packs::server_pack_later,
+            #[cfg(feature = "servers")]
+            commands::packs::server_pack_remove,
+            #[cfg(feature = "servers")]
+            commands::packs::server_check_resource,
+            #[cfg(feature = "servers")]
+            commands::packs::server_set_resource,
+            #[cfg(feature = "servers")]
+            commands::packs::server_peek,
         ])
         .setup(|app| {
             closing::watch();

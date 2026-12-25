@@ -223,15 +223,20 @@ fn importing_copies() {
     let level = common::level(100);
     for name in ["level.dat", "地圖/level.dat", "外面/裡面/level.dat"] {
         fs::write(&zip, common::zip(&[(name, &level), ("說明.txt", b"x")])).unwrap();
+        assert_eq!(peek(&zip).unwrap().level.data_version, Some(100));
         let world = format!("從 {}", name.len());
         setup.import(&zip, &world).unwrap();
         assert!(setup.files().join(world).join("level.dat").is_file());
     }
+    assert!(!peek(&from).unwrap().resources);
+    fs::write(&zip, common::zip(&[("a/level.dat", &level), ("a/resources.zip", b"")])).unwrap();
+    assert!(peek(&zip).unwrap().resources);
     let count = setup.names().len();
     let new = common::level(9_999);
     for files in [vec![("level.dat", &new[..])], vec![("a/level.dat", &level[..]), ("b/level.dat", &level[..])], vec![("a", b"x" as &[u8])], vec![("../level.dat", &level[..])]] {
         fs::write(&zip, common::zip(&files)).unwrap();
         assert!(setup.import(&zip, "不收").is_err());
+        assert_eq!(peek(&zip).is_ok(), files.len() == 1 && files[0].0 == "level.dat", "{:?}", files[0].0);
     }
     assert_eq!(setup.names().len(), count);
     assert!(fs::read_dir(setup.files()).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().starts_with('.')), "沒有留下半成品");

@@ -179,7 +179,7 @@ export async function itemPage(shell: Shell): Promise<ItemPage> {
     for (let waiting; waiting !== loading;) await (waiting = loading);
     await preview.settled();
   };
-  const bottom = output(clear, ready, (value) => (draft.form === "command" && value.length > 256 ? "請貼到指令方塊執行。" : ""));
+  const bottom = output(shell, clear, ready, (value) => (draft.form === "command" && value.length > 256 ? "請貼到指令方塊執行。" : ""));
 
   // ---------- 借給其他畫面 ----------
 

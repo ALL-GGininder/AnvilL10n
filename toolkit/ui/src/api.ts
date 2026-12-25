@@ -463,10 +463,12 @@ export interface ServerLine { number: number; level: "info" | "warn" | "error" |
 export type ServerTell =
   | ({ is: "state" } & ServerStatus)
   | { is: "lines"; lines: ServerLine[] }
+  | { is: "packs"; enabled: string[] }
   | { is: "answer"; id: number; error: string | null };
 /** `run` 是這次執行的編號，重新連線時和 `openServer` 的 `after` 一起送回去。 */
 export type ServerHeard = { run: string } | { told: ServerTell } | "gone";
-export type ServerAsk = { do: "state" | "stop" | "backup" | "cancel_backup" | "restart"; id: number } | { do: "command"; id: number; text: string } | { do: "kill"; id: number; sure: boolean } | { do: "player"; id: number; act: PlayerAct };
+export type ServerAsk = { do: "state" | "stop" | "backup" | "cancel_backup" | "restart"; id: number } | { do: "command"; id: number; text: string } | { do: "kill"; id: number; sure: boolean } | { do: "player"; id: number; act: PlayerAct }
+  | { do: "packs"; id: number } | { do: "pack"; id: number; act: PackAct } | { do: "deliver"; id: number; command: string; version: string; to: string | null };
 export type ServerTrouble = "eula" | "java" | "port" | "memory" | "world_used" | "world_broken" | "world_newer" | "unknown";
 export interface ServerEvent {
   time: number;
@@ -477,7 +479,7 @@ export interface ServerEvent {
 
 export const serverList = () => invoke<ServerCard[]>("server_list");
 /** 會連到 Mojang 看有哪些版本，所以按了「建立伺服器」才呼叫。 */
-export const serverChoices = () => invoke<{ versions: string[]; memory_mb: number; total_mb: number }>("server_choices");
+export const serverChoices = () => invoke<{ versions: string[]; memory_mb: number; total_mb: number; command_blocks: string[] }>("server_choices");
 /** 做好才回來，傳回編號。失敗時丟出 `ServerRefusal`。 */
 export const createServer = (wish: ServerWish, progress: Channel<ServerStep>) => invoke<string>("server_create", { wish, progress });
 export const cancelServer = () => invoke<void>("server_cancel");
@@ -585,7 +587,7 @@ export type PlayerAct =
   | { act: "kick"; name: string; reason: string }
   | { act: "gate"; on: boolean }
   | { act: "level"; name: string; level: number; bypass: boolean };
-export type PlayerActKind = Exclude<PlayerAct["act"], "gate"> | "gate_on" | "gate_off" | "unknown";
+export type PlayerActKind = Exclude<PlayerAct["act"], "gate"> | "gate_on" | "gate_off" | "deliver" | "unknown";
 export interface PlayerEntry { name: string; level?: number; bypass?: boolean; reason?: string; until?: number }
 export interface ServerPlayers {
   allowed: PlayerEntry[]; ops: PlayerEntry[]; banned: PlayerEntry[]; banned_ips: PlayerEntry[];
@@ -634,6 +636,31 @@ export const deleteWorld = (id: string, world: string) => invoke<void>("server_w
 export const serverDeaths = (id: string) => invoke<ServerDeath[]>("server_deaths", { id });
 /** 沒有在執行時是 `null`。 */
 export const serverUsage = (id: string) => invoke<ServerUsage | null>("server_usage", { id });
+
+/** `after` 是 `null` 時排到最前面。後面的會蓋掉前面的。 */
+export type PackAct = { pack: "enable" | "disable"; name: string } | { pack: "move"; name: string; after: string | null };
+export interface DataPack {
+  name: string; about: string;
+  /** 支援這個伺服器的版本；`null` 是看不出來。 */
+  fits: boolean | null;
+  /** 有世界生成的內容，重新啟動後才生效。 */
+  terrain: boolean;
+  problem: string | null;
+}
+export interface ServerPacks { world: string; packs: DataPack[]; enabled: string[] | null; pending: PackAct[] }
+export interface CheckedPack { sha1: string; id: string; size: number; about: string; fits: boolean | null }
+export interface WorldPeek { level: NonNullable<ServerWorld["level"]>; /** 附有資源包，伺服器不會自動給玩家。 */ resources: boolean }
+
+export const serverPacks = (id: string) => invoke<ServerPacks>("server_packs", { id });
+export const addPack = (id: string, path: string) => invoke<DataPack>("server_pack_add", { id, path });
+/** 停止時記下來，下次啟動後送出。執行中用 `askServer`。 */
+export const packLater = (id: string, act: PackAct) => invoke<void>("server_pack_later", { id, act });
+export const removePack = (id: string, name: string) => invoke<void>("server_pack_remove", { id, name });
+/** 會連到這個網址下載一次，所以按了「檢查」才呼叫。 */
+export const checkResourcePack = (id: string, url: string) => invoke<CheckedPack>("server_check_resource", { id, url });
+export const setResourcePack = (id: string, pack: { url: string; checked: CheckedPack } | null) =>
+  invoke<void>("server_set_resource", { id, url: pack?.url ?? null, sha1: pack?.checked.sha1 ?? null, uuid: pack?.checked.id ?? null });
+export const peekWorld = (path: string) => invoke<WorldPeek>("server_peek", { path });
 
 /** 遊戲 jar 裡的檔案，例如 `assetUrl("assets/minecraft/textures/item/apple.png")`。沒有時是 404。 */
 export const assetUrl = (path: string, version = "latest") => `http://mcasset.localhost/${encodeURIComponent(version)}/${path}`;

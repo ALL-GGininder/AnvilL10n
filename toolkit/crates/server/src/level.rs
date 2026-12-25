@@ -37,7 +37,7 @@ pub fn read(world: &Path) -> io::Result<Level> {
     parse(&fs::read(path)?)
 }
 
-fn parse(bytes: &[u8]) -> io::Result<Level> {
+pub fn parse(bytes: &[u8]) -> io::Result<Level> {
     let tag = nbt::read(bytes)?;
     let Some(data @ Tag::Map(_)) = tag.get(&["Data"]) else {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "level.dat 裡沒有 Data"));

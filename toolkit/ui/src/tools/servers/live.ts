@@ -19,6 +19,8 @@ export interface Live {
   onStatus(listener: () => void): void;
   /** 主控台有新的內容；`all` 是要全部重畫（換了一次執行）。 */
   onLines(listener: (added: ServerLine[], all: boolean) => void): void;
+  /** 伺服器說啟用了哪些資料包。 */
+  onPacks(listener: (enabled: string[]) => void): void;
 }
 
 export function live(id: string): Live {
@@ -31,6 +33,7 @@ export function live(id: string): Live {
   let asked = 0;
   const waiting = new Map<number, { done(): void; failed(reason: string): void }>();
   const changed: (() => void)[] = [];
+  const packed: ((enabled: string[]) => void)[] = [];
   const written: ((added: ServerLine[], all: boolean) => void)[] = [];
 
   /** 一次收到很多行時合在一起畫，畫面才不會卡住。 */
@@ -75,6 +78,8 @@ export function live(id: string): Live {
       lines = [...lines, ...added].slice(-LINES);
       fresh = [...fresh, ...added].slice(-LINES);
       draw();
+    } else if (told.is === "packs") {
+      packed.forEach((listener) => listener(told.enabled));
     } else {
       const answer = waiting.get(told.id);
       waiting.delete(told.id);
@@ -119,5 +124,6 @@ export function live(id: string): Live {
     },
     onStatus(listener) { changed.push(listener); },
     onLines(listener) { written.push(listener); },
+    onPacks(listener) { packed.push(listener); },
   };
 }

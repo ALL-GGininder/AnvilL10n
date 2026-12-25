@@ -1,6 +1,8 @@
 // 物品、村民商人、生怪磚三個畫面共用的部分：切換、版本選單、指令列、搜尋欄。
 import { type Catalog, type Found, type Item, type VersionInfo, describeItem, describeMob, searchItems, searchMobs } from "../../../api";
 import * as kit from "../../../kit";
+import { canHost } from "../../servers/host";
+import { sendDialog } from "../../servers/send";
 import { notesDialog } from "./dialogs";
 import type { Note } from "./draft";
 import type { Library } from "./library";
@@ -79,7 +81,7 @@ export interface Output {
 }
 
 /** `ready` 等畫面追上最後一次修改；`hint` 是複製後要提醒的事。 */
-export function output(clear: HTMLElement, ready: () => Promise<void>, hint: (text: string) => string): Output {
+export function output(shell: Shell, clear: HTMLElement, ready: () => Promise<void>, hint: (text: string) => string): Output {
   const command = kit.textField("", () => {}, { label: "指令", readOnly: true });
   const said = kit.el("div");
   const copyCommand = async () => {
@@ -97,12 +99,18 @@ export function output(clear: HTMLElement, ready: () => Promise<void>, hint: (te
     }
   };
   const copy = kit.button("複製指令", () => void copyCommand(), { tone: "primary" });
+  const send = kit.button("送到伺服器", async () => {
+    await ready();
+    if (command.input.value) sendDialog(command.input.value, shell.version);
+  });
   const write = (text: string) => {
     command.setValue(text);
     copy.disabled = text === "";
+    // 只有 NBT 或物品參數時不是指令，送了也沒有用。
+    send.disabled = !/^\/?(give|summon|setblock) /.test(text);
   };
   return {
-    nodes: [said, kit.row(clear, command, copy)],
+    nodes: [said, kit.row(clear, command, ...(canHost() ? [send] : []), copy)],
     show(text, all) {
       write(text);
       const [first] = all;

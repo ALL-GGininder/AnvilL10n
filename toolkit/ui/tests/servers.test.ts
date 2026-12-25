@@ -3,16 +3,18 @@
 // 背景程序由假的後端扮演；真的程序在 crates/server 的測試裡。
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { BackupPlan, ServerBackup, ServerCard, ServerEvent, ServerField, ServerHeard, ServerPlayers, ServerProblem, ServerStatus } from "../src/api";
+import type { BackupPlan, ServerBackup, ServerCard, ServerEvent, ServerField, ServerHeard, ServerPacks, ServerPlayers, ServerProblem, ServerStatus } from "../src/api";
 import { tabs } from "../src/kit";
 import { servers } from "../src/tools/servers";
 import { askBeforeClosing } from "../src/tools/servers/closing";
+import { canHost, enableHosting, hostMap } from "../src/tools/servers/host";
+import { sendDialog } from "../src/tools/servers/send";
 import { problemText } from "../src/tools/servers/words";
 
 interface Fake { card: ServerCard; problems: ServerProblem[]; events: ServerEvent[]; last: string }
 let world: {
   servers: Map<string, Fake>; lan: string | null; calls: { name: string; args: any }[];
-  values: Record<string, string>; running: Record<string, string>; plan: BackupPlan; saved: ServerBackup[]; players: ServerPlayers;
+  values: Record<string, string>; running: Record<string, string>; plan: BackupPlan; saved: ServerBackup[]; players: ServerPlayers; packs: ServerPacks; map: string | null;
   answers: Record<string, (args: any) => unknown>; out: { send(heard: ServerHeard): void; run: string; after: number }[];
 };
 const called = (name: string) => world.calls.filter((call) => call.name === name);
@@ -25,7 +27,7 @@ const add = (id: string, more: Partial<ServerCard> = {}, problems: ServerProblem
 
 const COMMANDS: Record<string, (args: any) => unknown> = {
   server_list: () => [...world.servers.values()].map(({ card }) => structuredClone(card)),
-  server_choices: () => ({ versions: ["26.4.1", "1.21.11"], memory_mb: 4096, total_mb: 16384 }),
+  server_choices: () => ({ versions: ["26.4.1", "1.21.11", "1.21.8"], memory_mb: 4096, total_mb: 16384, command_blocks: ["1.21.8"] }),
   server_create: ({ wish }) => { add("new", { name: wish.name, version: wish.version }, [{ what: "eula" }]); return "new"; },
   server_accept_eula: ({ id }) => { const fake = world.servers.get(id)!; fake.problems = fake.problems.filter((p) => p.what !== "eula"); },
   server_check: ({ id }) => world.servers.get(id)!.problems,
@@ -63,6 +65,10 @@ const COMMANDS: Record<string, (args: any) => unknown> = {
     { time: 2, player: "Alex", key: "k", args: [], text: "Alex fell", say: "Alex 摔死了", place: { dimension: "minecraft:the_nether", x: 1, y: -2, z: 3 } },
     { time: 1, player: "Steve", key: "k", args: [], text: "Steve burned", say: "Steve 燒死了" },
   ],
+  server_packs: () => structuredClone(world.packs),
+  server_pack_add: ({ path }) => ({ name: path.split("\\").at(-1), about: "", fits: true, terrain: false, problem: null }),
+  server_check_resource: ({ url }) => ({ sha1: "a".repeat(40), id: "u-u-i-d", size: 5e6, about: url, fits: true }),
+  server_peek: () => ({ level: { data_version: 1, version: world.map, name: null, mode: null, difficulty: null, hardcore: null, seed: null, played: null }, resources: world.map === "1.21.11" }),
   server_usage: () => ({ cpu_ms: (usage += 4000), memory: 3 * 2 ** 30, cores: 4 }),
 };
 let usage = 0;
@@ -79,6 +85,11 @@ beforeEach(() => {
   world = {
     servers: new Map(), lan: "192.168.0.7", calls: [], answers: {}, out: [], running: {}, saved: [],
     values: { "online-mode": "true", "max-players": "20", difficulty: "easy", "my-key": "1" },
+    map: "1.21.11",
+    packs: { world: "world", enabled: ["vanilla", "file/a.zip", "file/b.zip"], pending: [], packs: [
+      { name: "a.zip", about: "第一個", fits: true, terrain: false, problem: null }, { name: "b.zip", about: "", fits: false, terrain: true, problem: null },
+      { name: "壞的.zip", about: "", fits: null, terrain: false, problem: "裡面沒有 pack.mcmeta" },
+    ] },
     players: { allowed: [{ name: "Alex" }], ops: [{ name: "Alex", level: 4, bypass: false }], banned: [{ name: "Rude", reason: "吵", until: 1_800_000_000 }], banned_ips: [{ name: "10.0.0.1" }], broken: [], pending: [], whitelist: true },
     plan: { every: "day", number: 1, at: "04:00", keep: 10, folder: null, to: "local", cloud_folder: null },
   };
@@ -681,4 +692,131 @@ test("等待重開時可以現在重開或不要重開；放棄之後說明原�
   await told("gone");
   expect(shown()).toContain("不再自動重開：一小時內已經重開 3 次");
   expect(shown()).toContain("上次自己當掉了");
+});
+
+test("資料包：說明狀態；停止時記下來，執行中送給伺服器並照它說的顯示", async () => {
+  const { card } = add("a");
+  await open();
+  await enter("a");
+  await press("資料包與資源包");
+  for (const text of ["第一個", "不支援這個遊戲版本", "已經產生的地形不會改變", "裡面沒有 pack.mcmeta"]) expect(shown()).toContain(text);
+  await press("停用");
+  expect(called("server_pack_later")[0].args.act).toEqual({ pack: "disable", name: "a.zip" });
+  await press("往後");
+  expect(called("server_pack_later")[1].args.act).toEqual({ pack: "move", name: "a.zip", after: "file/b.zip" });
+  await press("往前");
+  expect(called("server_pack_later")[2].args.act).toEqual({ pack: "move", name: "b.zip", after: "vanilla" });
+
+  await press("移除");
+  expect(shown()).toContain("資源回收筒");
+  expect(called("server_pack_remove")).toHaveLength(0);
+  await press("取消");
+  card.condition = "kept";
+  card.status = RUNNING;
+  await press("返回");
+  await enter("a");
+  await status({});
+  await press("資料包與資源包");
+  await told({ told: { is: "packs", enabled: ["vanilla", "file/b.zip"] } });
+  await press("啟用");
+  expect(called("server_ask").at(-1)!.args.ask).toMatchObject({ do: "pack", act: { pack: "enable", name: "a.zip" } });
+});
+
+test("資源包：按了檢查才連線；換網址之後要重新檢查；清空時一起清掉", async () => {
+  add("a");
+  world.values["resource-pack"] = "https://old/a.zip";
+  await open();
+  await enter("a");
+  await press("資料包與資源包");
+  expect(shown()).toContain("先看地圖或模組的授權");
+  const field = [...document.querySelectorAll<HTMLInputElement>("input")].find((input) => input.placeholder.includes("直接下載"))!;
+  const type = (value: string) => { field.value = value; field.dispatchEvent(new Event("input")); };
+  type("https://new/b.zip");
+  expect(called("server_check_resource")).toHaveLength(0);
+  expect(button("使用這個資源包")!.disabled).toBe(true);
+  await press("檢查");
+  expect(button("使用這個資源包")!.disabled).toBe(false);
+  type("https://new/c.zip");
+  expect(button("使用這個資源包")!.disabled).toBe(true);
+  world.answers.server_check_resource = () => Promise.reject({ kind: "failed", message: "這是一個網頁，不是檔案。" });
+  await press("檢查");
+  expect(shown()).toContain("這是一個網頁");
+  delete world.answers.server_check_resource;
+  await press("檢查");
+  await press("使用這個資源包");
+  expect(called("server_set_resource").at(-1)!.args).toEqual({ id: "a", url: "https://new/c.zip", sha1: "a".repeat(40), uuid: "u-u-i-d" });
+  await press("不用資源包");
+  expect(called("server_set_resource").at(-1)!.args).toEqual({ id: "a", url: null, sha1: null, uuid: null });
+});
+
+const hosting = async (map: string | null) => {
+  world.map = map;
+  await open();
+  enableHosting(() => {});
+  hostMap("D:\\匯出 的\\冒險地圖-中文.zip");
+  await settle();
+};
+
+test("用翻譯好的地圖開伺服器：先填好，常用設定預設都不勾，勾了哪些只改哪些", async () => {
+  expect(canHost()).toBe(false);
+  await hosting("1.21.8");
+  expect(document.querySelector<HTMLInputElement>("input[type=text]")!.value).toBe("冒險地圖-中文");
+  expect(shown()).toContain("1.21.8");
+  const checks = [...document.querySelectorAll<HTMLInputElement>("input[type=checkbox]")];
+  expect(checks.map((check) => check.checked)).toEqual([false, false, false]);
+  box("指令方塊有作用").click();
+  await press("建立");
+  expect(called("server_create")[0].args.wish).toMatchObject({ name: "冒險地圖-中文", version: "1.21.8" });
+  expect(called("server_world_import")[0].args).toMatchObject({ id: "new", path: "D:\\匯出 的\\冒險地圖-中文.zip", name: "冒險地圖-中文" });
+  expect(called("server_world_switch")[0].args).toEqual({ id: "new", world: "冒險地圖-中文" });
+  expect(called("server_save_settings").map(({ args }) => args.changes)).toEqual([{ "enable-command-block": "true" }]);
+});
+
+test("地圖的版本：沒有指令方塊的欄位就不顯示；太舊、太新、看不出來都說明", async () => {
+  await hosting("1.21.11");
+  expect(shown()).not.toContain("指令方塊有作用");
+  expect(shown()).toContain("附有資源包");
+  // 選比世界舊的版本：不能繼續。
+  [...document.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent === "1.21.11")!.click();
+  await settle();
+  [...document.querySelectorAll<HTMLElement>("[role=option]")].find((node) => node.textContent === "1.21.8")!.click();
+  await settle();
+  expect(shown()).toContain("不能用比較舊的 1.21.8 開啟");
+  expect(button("建立")!.disabled).toBe(true);
+  world.map = "1.19.3";
+  hostMap("D:\\old");
+  await settle();
+  expect(shown()).toContain("沒有相同的版本可以選");
+  expect(button("建立")!.disabled).toBe(false);
+  world.map = null;
+  hostMap("D:\\unknown");
+  await settle();
+  expect(shown()).toContain("看不出這個世界是哪個版本");
+});
+
+test("送到伺服器：版本不同、沒有伺服器、沒有人在線上都不送，並說明原因", async () => {
+  await sendDialog("/give @p a", "1.21.11");
+  expect(shown()).toContain("沒有執行中的伺服器");
+  document.querySelectorAll("dialog").forEach((node) => node.remove());
+  const { card } = add("a", { condition: "kept", status: { ...RUNNING, players: [] }, version: "26.4.1" });
+  await sendDialog("/give @p a", "1.21.11");
+  expect(shown()).toContain("執行中的是 26.4.1，指令是 1.21.11");
+  document.querySelectorAll("dialog").forEach((node) => node.remove());
+  card.version = "1.21.11";
+  await sendDialog("/give @p a", "1.21.11");
+  expect(shown()).toContain("現在沒有人在線上");
+  expect(button("送出")!.disabled).toBe(true);
+  expect(called("server_ask")).toHaveLength(0);
+  document.querySelectorAll("dialog").forEach((node) => node.remove());
+
+  card.status = { ...RUNNING, players: ["Alex", "Steve"] };
+  await sendDialog("/setblock ~ ~ ~2 b", "1.21.11");
+  expect(shown()).toContain("會蓋掉玩家旁邊的方塊");
+  await press("送出");
+  expect(called("server_ask").at(-1)!.args.ask).toEqual({ do: "deliver", id: 1, command: "/setblock ~ ~ ~2 b", version: "1.21.11", to: "Alex" });
+  await told({ told: { is: "answer", id: 1, error: "這位玩家現在不在線上。" } });
+  expect(shown()).toContain("這位玩家現在不在線上");
+  await press("送出");
+  await told({ told: { is: "answer", id: 1, error: null } });
+  expect(document.querySelector("dialog")).toBeNull();
 });
