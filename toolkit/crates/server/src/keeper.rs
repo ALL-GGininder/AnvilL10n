@@ -7,21 +7,22 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError, channel, sync_channel};
-use std::thread::{self, JoinHandle, sleep};
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant, SystemTime};
 
 use anvilkit_component::{CREATE_NO_WINDOW, Home};
 use serde::{Deserialize, Serialize};
 
 use crate::backup::{self, Saved};
-use crate::console::{Core, Level, parse, plain};
+use crate::console::{Core, Level, by_player, parse, plain};
 use crate::deaths::{self, Death, Place, Sentences};
 use crate::fetch::Cancel;
-use crate::folder::{Config, Folder, Servers, write_file, write_json};
+use crate::folder::{Config, Folder, Place as Where, Servers, write_file, write_json};
 use crate::journal::{self, now};
 use crate::message::{Ask, PROTOCOL, Shown, State, Status, Tell, encode};
 use crate::phrases::Phrases;
@@ -44,6 +45,13 @@ const RELOAD: Duration = Duration::from_secs(120);
 /// 等指令的回覆多久；`save-all flush` 要把整個世界寫進磁碟，所以久一點。
 const REPLY: Duration = Duration::from_secs(10);
 const FLUSH: Duration = Duration::from_secs(180);
+/// 不是這裡要求的關閉：等多久之後用 `list` 問一次，還會回答就是假的。真的在關閉時不會再處理指令。
+const DOUBT: Duration = Duration::from_secs(3);
+/// 逾時的指令最多記幾個，等它們晚到的回覆。
+const LATE: usize = 32;
+/// `save-on` 一直沒有回覆時，先連續試幾次，之後隔久一點。
+const EAGER: usize = 3;
+const PAUSE: Duration = Duration::from_secs(60);
 /// 死亡的座標最多查幾次，隔多久再查。
 const TRIES: u32 = 3;
 const AGAIN: Duration = Duration::from_secs(5);
@@ -53,6 +61,9 @@ const LOOK: Duration = Duration::from_secs(1);
 const LAST: usize = 50;
 /// 關閉多久之後才能強制結束。
 const PATIENCE: Duration = Duration::from_secs(60);
+/// 主控台的內容一則最多幾行、多少位元組；要比管道的上限（1 MB）小很多。
+const PAGE: usize = 64;
+const PAGE_BYTES: usize = 256 << 10;
 /// 一個視窗最多欠幾則；它不收的話就斷線，讓它重新連上來接。
 const QUEUE: usize = 1_024;
 
@@ -131,7 +142,7 @@ pub fn run(home: &Home, id: &str, tray: bool) -> Result<(), String> {
     let folder = Servers::new(home).folder(id).ok_or("沒有這個伺服器。")?;
     let config = folder.config().map_err(|e| e.to_string())?;
     let _lock = claim(&folder)?;
-    let result = Keeper::start(home, folder.clone(), config, tray).map(Keeper::work);
+    let result = Keeper::start(home, folder.clone(), config, tray).and_then(Keeper::work);
     if let Err(reason) = &result {
         note(&folder, What::Refused, reason);
     }
@@ -211,7 +222,22 @@ enum Goal {
     },
 }
 
+impl Goal {
+    /// 「做到了」的句子裡有名稱時，要是這一個指令說的那一位。
+    fn fits(&self, key: &str, args: &[&str]) -> bool {
+        let has = |arg: Option<&&str>, name: &str| arg.is_some_and(|arg| arg.contains(name));
+        match self {
+            Self::Player { act, .. } => act.answered(args),
+            Self::Pack { act, .. } => has(args.first(), act.name()),
+            Self::Place(name) => has(args.first(), name),
+            Self::Deliver { who, .. } if key == "commands.give.success.single" => has(args.last(), who),
+            _ => true,
+        }
+    }
+}
+
 /// 指令的結果。
+#[derive(Clone, Copy)]
 enum Reply {
     Good,
     /// 哪一種沒做到（語言檔的鍵）。
@@ -220,14 +246,11 @@ enum Reply {
     Silence,
 }
 
-/// 不管哪一種指令都可能出現的錯誤。
-const TROUBLES: [&str; 5] = [
-    "argument.player.unknown",
-    "argument.entity.notfound.player",
-    "argument.entity.notfound.entity",
-    "command.unknown.command",
-    "command.unknown.argument",
-];
+const INTERRUPTED: &str = "伺服器在備份途中停止了";
+
+/// 不管哪一種指令都可能出現的錯誤。寫錯的指令看最後一行，見 [`pointed`]。
+const TROUBLES: [&str; 3] =
+    ["argument.player.unknown", "argument.entity.notfound.player", "argument.entity.notfound.entity"];
 
 /// 死亡訊息已經看到，還不知道在哪裡。
 struct Dying {
@@ -243,9 +266,25 @@ struct Saving {
     cancel: Cancel,
     /// 百分之幾。
     percent: Arc<AtomicU8>,
-    packing: Option<JoinHandle<()>>,
+    /// 正在另一個執行緒壓縮。
+    packing: bool,
     /// 做完了沒有，以及原因；`None` 是還在做。
     result: Option<Result<String, String>>,
+    /// 伺服器關閉或當掉才取消的，不是使用者取消的。
+    interrupted: bool,
+}
+
+impl Saving {
+    fn new(manual: bool) -> Self {
+        Self {
+            manual,
+            cancel: Cancel::default(),
+            percent: Arc::default(),
+            packing: false,
+            result: None,
+            interrupted: false,
+        }
+    }
 }
 
 struct Window {
@@ -267,24 +306,38 @@ struct Keeper {
     tell: SyncSender<Event>,
     orders: VecDeque<Order>,
     waiting: Option<(Order, Instant)>,
+    /// 等太久、已經回答「沒有收到確認」的，早送出的在前。它們的回覆可能晚一點才到。
+    late: VecDeque<(Order, Instant)>,
     saving: Option<Saving>,
-    /// 正在放上雲端。
-    sending: Option<(Cancel, JoinHandle<()>)>,
+    /// 正在放上雲端，以及做完之後還要再做一次：途中又多了新的備份。
+    sending: Option<Cancel>,
+    send_again: bool,
     not_in_cloud: usize,
     autosave_off: bool,
     /// 上次看要不要自動備份，以及上次重送 `save-on` 是什麼時候。
     looked: Instant,
     /// 這次執行已經記過有玩家進來。
     dirty: bool,
+    /// 名單在備份之前核對過了。
+    counted: bool,
+    /// 有人進來或離開，但是看不出是誰，要用 `list` 核對。
+    recount: bool,
     /// 備份收好之後才送 `stop`。
     stop_after: bool,
+    /// 真的送出 `stop` 了。主控台說要關閉的可能是假的，不能當成送過。
+    asked: bool,
     /// 玩家的清單，和四個檔案最後改過的時間。
     lists: Lists,
     touched: [Option<SystemTime>; 4],
+    /// 哪幾個檔案讀懂過。
+    known: [bool; 4],
     revision: u64,
     /// 剛剛由這裡做的，看到檔案改變時才知道不是在遊戲裡做的。
     mine: Vec<(Kind, String, Instant)>,
     timers: BTreeMap<String, u64>,
+    /// `server.properties` 最後的內容和改過的時間：遊戲改白名單的開關時會蓋掉執行中存的設定。
+    kept: BTreeMap<String, String>,
+    kept_at: Option<SystemTime>,
     waiting_acts: Vec<Act>,
     sentences: Sentences,
     /// 等著查座標的死亡，最早的在前。
@@ -293,10 +346,21 @@ struct Keeper {
     phrases: Phrases,
     /// 這個保管程序的編號；重開 Java 之後主控台接著編號，所以不變。
     run: u64,
-    java: Identity,
+    /// `None` 是還沒啟動，或已經結束了。
+    java: Option<Identity>,
     input: Sender<String>,
-    /// 第幾次啟動 Java。
+    /// 第幾次啟動 Java，從 1 開始。
     round: u32,
+    /// 正在補做錯過的備份，做完才啟動 Java。
+    catching_up: bool,
+    /// Java 不會再啟動了，等備份和雲端收好就離開。
+    over: bool,
+    /// Windows 要登出或關機。
+    hurry: bool,
+    /// 什麼時候取消了放上雲端。
+    cancelled: Option<Instant>,
+    /// 沒有啟動的原因。
+    refused: Option<String>,
     /// 什麼時候重開；`None` 是沒有要重開。
     again: Option<Instant>,
     /// 連續重開過幾次，以及這一次什麼時候啟動完成。
@@ -332,17 +396,22 @@ fn patience() -> Duration {
     PATIENCE
 }
 
+/// 能不能啟動，以及用哪一個 Java。
+fn needs(home: &Home, folder: &Folder, config: &Config) -> Result<PathBuf, String> {
+    if !eula(&folder.files(config)) {
+        return Err("還沒有同意 Minecraft 的 EULA。".into());
+    }
+    let about = jar::about(&folder.game_jar(config)).map_err(|e| format!("不能使用伺服器的 jar（{e}）。"))?;
+    java::find(home, &about.java, config.java.as_deref())
+        .ok_or_else(|| format!("找不到 Java {}。", about.java.major_version))
+}
+
 /// 啟動 Java，並開始收它的輸出。第一次啟動和重開都走這裡，所以沒有同意 EULA 就不可能執行 Java。
 fn launch(
     home: &Home, folder: &Folder, config: &Config, round: u32, tell: &SyncSender<Event>,
 ) -> Result<(Identity, Sender<String>), String> {
     let files = folder.files(config);
-    if !eula(&files) {
-        return Err("還沒有同意 Minecraft 的 EULA。".into());
-    }
-    let about = jar::about(&folder.game_jar(config)).map_err(|e| format!("不能使用伺服器的 jar（{e}）。"))?;
-    let java = java::find(home, &about.java, config.java.as_deref())
-        .ok_or_else(|| format!("找不到 Java {}。", about.java.major_version))?;
+    let java = needs(home, folder, config)?;
     let mut child = Command::new(&java)
         .arg(format!("-Xmx{}M", config.memory_mb))
         // Windows 預設用系統的編碼，中文會變成亂碼。
@@ -391,20 +460,15 @@ fn restarts() -> ([Duration; 3], Duration) {
 impl Keeper {
     fn start(home: &Home, folder: Folder, config: Config, tray: bool) -> Result<Self, String> {
         // 先看一次，才不會為了啟動不了的伺服器做備份。真正啟動時 `launch` 會再看。
-        if !eula(&folder.files(&config)) {
-            return Err("還沒有同意 Minecraft 的 EULA。".into());
-        }
+        needs(home, &folder, &config)?;
         let mut listener = Listener::bind(&pipe::name(&folder.id))
             .map_err(|e| format!("不能建立和視窗溝通的管道（{e}）。"))?;
         let phrases = phrases(&folder, &folder.game_jar(&config));
         worlds::sweep(&folder, &config);
-        catch_up(&folder, &config);
-        let waiting_acts = players::before_start(&folder, &config);
 
         // 有上限：伺服器輸出太快時讓它等一下，不會一直占用記憶體。
         let (tell, events) = sync_channel(4_096);
         let own = tell.clone();
-        let (java, input) = launch(home, &folder, &config, 0, &tell)?;
         // 圖示放不上去時，伺服器照樣要能執行。
         let chosen = tell.clone();
         let tray = tray.then(|| {
@@ -429,27 +493,41 @@ impl Keeper {
             tell: own,
             orders: VecDeque::new(),
             waiting: None,
+            late: VecDeque::new(),
             saving: None,
             sending: None,
+            send_again: false,
             not_in_cloud: 0,
             autosave_off: false,
             looked: Instant::now(),
             dirty: false,
+            counted: false,
+            recount: false,
             stop_after: false,
+            asked: false,
             lists: Lists::default(),
             touched: [None; 4],
+            known: [false; 4],
             revision: 0,
             mine: vec![],
             timers: BTreeMap::new(),
-            waiting_acts,
+            kept: BTreeMap::new(),
+            kept_at: None,
+            waiting_acts: vec![],
             sentences: Sentences::new(&phrases),
             dying: VecDeque::new(),
             death_count: 0,
             phrases,
-            run: java.started,
-            java,
-            input,
+            run: Identity::own().map_err(|e| format!("不能使用背景程序（{e}）。"))?.started,
+            java: None,
+            // 還沒有 Java，送進去的會說不收。
+            input: channel().0,
             round: 0,
+            catching_up: false,
+            over: false,
+            hurry: false,
+            cancelled: None,
+            refused: None,
             again: None,
             tries: 0,
             ready: None,
@@ -473,20 +551,39 @@ impl Keeper {
             reason: "",
         };
         keeper.stay_awake();
+        if keeper.missed() {
+            // 視窗已經連得上，可以看進度，也可以停止。
+            keeper.catching_up = true;
+            keeper.saving = Some(Saving::new(false));
+            keeper.pack();
+        } else {
+            keeper.boot()?;
+        }
         Ok(keeper)
+    }
+
+    /// 上次停止之後錯過了自動備份，要在啟動之前補做。做不成也照樣啟動，並記下原因。
+    fn missed(&self) -> bool {
+        due(&self.folder, &self.config)
+            && self.folder.files(&self.config).join(world(&self.folder, &self.config)).join("level.dat").exists()
     }
 
     /// 等待的時間到了，或使用者說現在就重開。
     fn relaunch(&mut self) -> Result<(), String> {
         self.again = None;
-        self.round += 1;
         // 等待的時候可能改過設定。
         self.config = self.folder.config().map_err(|e| e.to_string())?;
         worlds::sweep(&self.folder, &self.config);
+        self.boot()
+    }
+
+    fn boot(&mut self) -> Result<(), String> {
+        self.round += 1;
         self.waiting_acts = players::before_start(&self.folder, &self.config);
-        (self.java, self.input) = launch(&self.home, &self.folder, &self.config, self.round, &self.tell)?;
+        let (java, input) = launch(&self.home, &self.folder, &self.config, self.round, &self.tell)?;
+        (self.java, self.input) = (Some(java), input);
         (self.closing, self.stuck, self.killed, self.autosave_off) = (None, false, false, false);
-        (self.ready, self.dirty, self.stop_after) = (None, false, false);
+        (self.ready, self.dirty, self.stop_after, self.asked) = (None, false, false, false);
         self.become_(State::Starting);
         Ok(())
     }
@@ -495,7 +592,8 @@ impl Keeper {
         self.power.set(power::wanted(self.config.awake, self.state, self.players.len()));
     }
 
-    fn work(mut self) {
+    /// 做到可以離開為止。錯誤是沒有啟動的原因。
+    fn work(mut self) -> Result<(), String> {
         let mut silent = 0;
         let mut ended: Option<(Option<i32>, Instant)> = None;
         loop {
@@ -519,7 +617,7 @@ impl Keeper {
                     self.broadcast_lines();
                 }
                 Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
             self.tick();
             if self.closing.is_some_and(|since| since.elapsed() >= self.patience) && !self.stuck {
@@ -529,36 +627,92 @@ impl Keeper {
             // Java 結束後再等最後的輸出；它開的程式可能還占著，所以最多等 2 秒。
             if let Some((code, at)) = ended
                 && (silent == 2 || at.elapsed() > Duration::from_secs(2))
+                && self.stop_packing()
             {
                 (silent, ended) = (0, None);
-                if !self.ended(code) {
-                    return self.leave();
+                self.ended(code);
+            }
+            if self.catching_up && self.saving.is_none() {
+                self.catching_up = false;
+                if self.state == State::Stopping {
+                    note(&self.folder, What::Stopped, self.reason);
+                    self.finish();
+                } else if let Err(reason) = self.boot() {
+                    self.refused = Some(reason);
+                    self.finish();
                 }
             }
-            if self.state == State::Waiting {
+            if self.state == State::Waiting && !self.over {
                 match self.again {
                     // 使用者說不要重開。
-                    None => return self.leave(),
+                    None => self.finish(),
                     Some(at) if at <= Instant::now() => {
                         if let Err(reason) = self.relaunch() {
                             note(&self.folder, What::GaveUp, &reason);
-                            return self.leave();
+                            self.finish();
                         }
                     }
                     Some(_) => {}
                 }
             }
+            if self.over && self.settled() {
+                let refused = self.refused.take();
+                self.leave();
+                return refused.map_or(Ok(()), Err);
+            }
         }
+    }
+
+    /// 備份壓縮到一半就取消，等它收好自己的檔案；途中照樣收訊息。傳回 `true` 是沒有在壓縮了。
+    fn stop_packing(&mut self) -> bool {
+        let Some(saving) = self.saving.as_mut().filter(|saving| saving.packing) else { return true };
+        saving.interrupted = true;
+        saving.cancel.now();
+        false
+    }
+
+    /// 不會再啟動 Java 了。還在放上雲端的繼續做；Windows 要關機、或沒有啟動成功時，下次再放。
+    fn finish(&mut self) {
+        self.over = true;
+        (self.closing, self.stuck) = (None, false);
+        if self.hurry || self.refused.is_some() {
+            self.cancel_sending();
+        }
+        if self.settled() {
+            return;
+        }
+        self.become_(State::Stopping);
+    }
+
+    fn cancel_sending(&mut self) {
+        self.send_again = false;
+        if let Some(cancel) = &self.sending {
+            cancel.now();
+            self.cancelled.get_or_insert_with(Instant::now);
+        }
+    }
+
+    /// 可以離開了。核對雲端的檔案時不會看有沒有取消，所以取消之後最多等 2 秒；沒放好的下次再放。
+    fn settled(&self) -> bool {
+        self.sending.is_none() || self.cancelled.is_some_and(|at| at.elapsed() > Duration::from_secs(2))
     }
 
     /// 每隔一下就看的事：指令等太久、該自動備份了、重送 `save-on`。
     fn tick(&mut self) {
-        if let Some((order, _)) = self.waiting.take_if(|(order, since)| since.elapsed() >= order.limit) {
-            self.replied(order.goal, Reply::Silence);
+        if let Some((order, since)) = self.waiting.take_if(|(order, since)| since.elapsed() >= order.limit) {
+            let goal = order.goal.clone();
+            if self.late.len() == LATE {
+                self.late.pop_front();
+            }
+            self.late.push_back((order, since));
+            self.replied(goal, Reply::Silence);
         }
         if self.waiting.is_none()
             && let Some(order) = self.orders.pop_front()
         {
+            if matches!(order.goal, Goal::Player { act: Act::Gate { .. }, .. }) {
+                self.keep_settings();
+            }
             // 送不出去時，等一下就會當成沒有收到確認。
             let _ = self.say(&order.command);
             self.waiting = Some((order, Instant::now()));
@@ -568,15 +722,30 @@ impl Keeper {
         }
         self.looked = Instant::now();
         self.watch_lists();
+        self.watch_settings();
         self.expire();
         self.look_for_places();
+        let doubtful = self.state == State::Stopping
+            && !self.asked
+            && !self.stop_after
+            && self.closing.is_some_and(|since| since.elapsed() >= DOUBT);
+        if doubtful || std::mem::take(&mut self.recount) {
+            self.look_at_players();
+        }
         if self.saving.is_some() {
             self.announce();
         } else if self.state == State::Running {
             if self.autosave_off {
-                self.order_save_on();
-            } else if due(&self.folder, &self.config) {
-                let _ = self.back_up(false);
+                let sent = self.late.iter().filter(|(order, _)| order.goal == Goal::SaveOn);
+                if sent.clone().count() < EAGER || sent.last().is_some_and(|(_, at)| at.elapsed() >= PAUSE) {
+                    self.order_save_on();
+                }
+            } else if due(&self.folder, &self.config)
+                && let Err(reason) = self.back_up(false)
+            {
+                // 等下一次排定的時間，不要每秒都試。
+                let _ = backup::change(&self.folder, |book| book.last = now());
+                note(&self.folder, What::BackupFailed, &reason);
             }
         }
     }
@@ -587,21 +756,46 @@ impl Keeper {
         if touched == self.touched {
             return;
         }
-        let lists = players::read(&self.folder, &self.config);
+        let mut lists = players::read(&self.folder, &self.config);
+        lists.carry_over(&mut self.lists, &mut self.known);
         self.mine.retain(|(.., at)| at.elapsed() < Duration::from_secs(10));
-        // 第一次只是讀進來。
-        if self.revision > 0 {
-            for (act, who) in players::changes(&self.lists, &lists) {
-                let same = |(kind, name, _): &(Kind, String, Instant)| *kind == act && (name.is_empty() || name.eq_ignore_ascii_case(&who));
-                match self.mine.iter().position(same) {
-                    Some(at) => _ = self.mine.remove(at),
-                    None => players::record(&self.folder, act, &who, false, ""),
-                }
+        let before = self.timers.clone();
+        for (act, who) in players::changes(&self.lists, &lists) {
+            // 用名稱封鎖位址時，檔案裡只有位址，所以有一邊沒有名稱就只比種類。
+            let same = |(kind, name, _): &(Kind, String, Instant)| {
+                *kind == act && (name.is_empty() || who.is_empty() || name.eq_ignore_ascii_case(&who))
+            };
+            match self.mine.iter().position(same) {
+                Some(at) => _ = self.mine.remove(at),
+                None => players::record(&self.folder, act, &who, false, ""),
             }
+            // 已經解除了，期限不能留給以後的封鎖。
+            if act == Kind::Pardon {
+                self.timers.remove(&who.to_lowercase());
+            }
+        }
+        if self.timers != before {
+            let _ = players::set_timers(&self.folder, &self.timers);
         }
         (self.lists, self.touched) = (lists, touched);
         self.revision += 1;
         self.announce();
+    }
+
+    /// 白名單的指令送出之後先不看，等 `put_back` 放回來。
+    fn watch_settings(&mut self) {
+        let gate = |order: &Order| matches!(order.goal, Goal::Player { act: Act::Gate { .. }, .. });
+        if !self.waiting.as_ref().is_some_and(|(order, _)| gate(order)) {
+            self.keep_settings();
+        }
+    }
+
+    fn keep_settings(&mut self) {
+        let file = self.folder.files(&self.config).join("server.properties");
+        let at = fs::metadata(file).and_then(|file| file.modified()).ok();
+        if at != self.kept_at {
+            (self.kept, self.kept_at) = (settings::all(&self.folder, &self.config), at);
+        }
     }
 
     /// 有人死了：先記在這裡，查到座標（或查不到）再寫進紀錄。
@@ -615,6 +809,11 @@ impl Keeper {
             }
         }
         let death = Death { time: now(), player, key, args, text: text.into(), place: None };
+        // 不能放進指令的名稱查不了座標。
+        if !is_plain(&death.player) {
+            self.bury(death);
+            return true;
+        }
         self.dying.push_back(Dying { death, tries: 0, next: Instant::now() });
         self.look_for_places();
         true
@@ -781,6 +980,7 @@ impl Keeper {
         }
         match to {
             Some(name) if !self.players.iter().any(|other| other == name) => return Err("這位玩家現在不在線上。".into()),
+            Some(name) if !is_plain(name) => return Err("這位玩家的名稱不能用在指令裡。".into()),
             None if self.players.is_empty() => return Err("現在沒有人在線上。".into()),
             _ => {}
         }
@@ -798,8 +998,11 @@ impl Keeper {
             // 指令送出去了，但不知道結果；以伺服器的檔案為準。
             Reply::Silence => "沒有收到伺服器的確認，請看清單有沒有改變。",
         };
-        if matches!(reply, Reply::Good) {
-            self.mine.push((act.kind(), act.who().into(), Instant::now()));
+        let lifted = matches!((&act, reply), (Act::Pardon { .. }, Reply::Bad("commands.pardon.failed")));
+        if matches!(reply, Reply::Good) || lifted {
+            if !lifted {
+                self.mine.push((act.kind(), act.who().into(), Instant::now()));
+            }
             let before = self.timers.clone();
             match &act {
                 Act::Ban { name, until: Some(until), .. } => _ = self.timers.insert(name.to_lowercase(), *until),
@@ -811,6 +1014,10 @@ impl Keeper {
                 // 期限不在遊戲的檔案裡，所以要自己通知視窗。
                 self.touched = [None; 4];
             }
+        }
+        // 限時封鎖到期時已經有人解除了：沒有要做的事，也不是失敗。
+        if lifted && asked.is_none() && !waited {
+            return;
         }
         players::record(&self.folder, act.kind(), act.who(), true, problem);
         if waited {
@@ -858,29 +1065,19 @@ impl Keeper {
         Some(*wait)
     }
 
-    /// 這一次的 Java 結束了。傳回 `true` 是正在等著重開。
-    fn ended(&mut self, code: Option<i32>) -> bool {
+    /// 這一次的 Java 結束了：等著重開，或準備離開。備份已經沒有在壓縮。
+    fn ended(&mut self, code: Option<i32>) {
+        self.java = None;
         for dying in std::mem::take(&mut self.dying) {
             self.bury(dying.death);
         }
         // 期限寫進遊戲的檔案，之後不用 AnvilKit 啟動也會到期。
         let _ = players::write_expiry(&self.folder, &self.config);
-        // 備份做到一半就停下來，等它收好自己的檔案；已經做好的繼續放上雲端。
-        if let Some(saving) = self.saving.take() {
-            saving.cancel.now();
-            if let Some(packing) = saving.packing {
-                let _ = packing.join();
-            }
-            if saving.result.is_none() {
-                note(&self.folder, What::BackupFailed, "伺服器在備份途中停止了");
-            }
-        }
-        if let Some((cancel, sending)) = self.sending.take() {
-            if !self.reason.is_empty() {
-                // Windows 要關機了，下次再放。
-                cancel.now();
-            }
-            let _ = sending.join();
+        // 還沒開始壓縮的就不做了；已經做好的照常記下來，放上雲端。
+        if let Some(saving) = &mut self.saving {
+            saving.interrupted = true;
+            saving.result.get_or_insert_with(|| Err(INTERRUPTED.into()));
+            self.saved();
         }
         let code = code.map_or("沒有結束代碼".into(), |code| format!("結束代碼 {code}"));
         let what = match self.state {
@@ -906,6 +1103,7 @@ impl Keeper {
         write(&self.folder, what, if what == What::Stopped { self.reason } else { &code }, trouble, mods);
         let _ = fs::remove_file(self.folder.run_file());
         // 還在等回覆的要求不會有結果了。
+        self.late.clear();
         let left = self.waiting.take().map(|(order, _)| order).into_iter().chain(std::mem::take(&mut self.orders));
         for order in left.collect::<Vec<_>>() {
             let asked = match order.goal {
@@ -916,10 +1114,14 @@ impl Keeper {
             self.reply_to(asked, Some("伺服器停止了，沒有收到結果。"));
         }
         self.players.clear();
-        let Some(wait) = self.next_try(what, trouble) else { return false };
-        self.again = Some(Instant::now() + wait);
-        self.become_(State::Waiting);
-        true
+        match self.next_try(what, trouble) {
+            Some(wait) => {
+                self.again = Some(Instant::now() + wait);
+                (self.closing, self.stuck) = (None, false);
+                self.become_(State::Waiting);
+            }
+            None => self.finish(),
+        }
     }
 
     fn leave(self) {
@@ -948,44 +1150,26 @@ impl Keeper {
         }
     }
 
-    /// 從系統訊息看狀態。聊天以 `<`、`[` 或 `* ` 開頭，而且要整句相符，所以玩家假裝不了。
+    /// 從系統訊息看狀態。聊天、玩家打的指令和物品名稱裡的換行都是玩家控制得了的，
+    /// 所以假冒的句子最多讓顯示不準；停止、備份和封鎖不能只憑這裡看到的就當成做好了。
     fn understand(&mut self, text: &str) {
-        if let Some((order, _)) = &self.waiting {
-            let said = |keys: &[&'static str]| keys.iter().copied().find(|key| self.phrases.is(key, text).is_some());
-            let reply = match said(order.good) {
-                Some(_) => Some(Reply::Good),
-                None => said(order.bad).or_else(|| said(&TROUBLES)).map(Reply::Bad),
-            };
-            // 指令寫錯時的種類很多，但最後一行一定指出錯在哪裡：「…<--[HERE]」。
-            let pointed = || self.phrases.text("command.context.here").is_some_and(|here| !here.is_empty() && text.ends_with(here));
-            let reply = reply.or_else(|| pointed().then_some(Reply::Bad("command.unknown.argument")));
-            if let Some(reply) = reply {
-                let goal = order.goal.clone();
-                if goal == Goal::List {
-                    self.online(text);
-                }
-                if let Goal::Packs(_) = &goal
-                    && let Some(args) = self.phrases.is("commands.datapack.list.enabled.success", text)
-                {
-                    let enabled = args.last().map(|list| packs::names(list)).unwrap_or_default();
-                    self.broadcast(&encode(&Tell::Packs { enabled }), false);
-                }
-                if let Goal::Place(player) = &goal {
-                    let found = self.phrases.is("commands.data.entity.query", text).and_then(|args| deaths::place(args.last()?));
-                    let gone = matches!(reply, Reply::Bad("argument.entity.notfound.entity" | "argument.entity.notfound.player"));
-                    self.located(&player.clone(), found, gone);
-                }
-                self.waiting = None;
-                self.replied(goal, reply);
-                return;
-            }
+        if self.answered(text) {
+            return;
+        }
+        // 遊戲改白名單的開關時，蓋掉了執行中存的設定。
+        if self.announced("commands.whitelist.enabled", text) || self.announced("commands.whitelist.disabled", text) {
+            self.put_settings_back();
         }
         if self.state == State::Starting && text.starts_with("Done (") {
-            self.become_(State::Running);
             note(&self.folder, What::Ready, "");
+            self.become_(State::Running);
+            // 上次沒放上雲端的再試一次。
+            if self.sending.is_none() && waits_for_cloud(&self.folder, &self.config) {
+                self.settle();
+            }
             self.ready = Some(Instant::now());
             // 接回來的、或在啟動途中就進來的人，用清單核對一次。
-            self.orders.push_back(Order { command: "list".into(), good: &["commands.list.players"], bad: &[], limit: REPLY, goal: Goal::List });
+            self.look_at_players();
             self.timers = players::timers(&self.folder);
             for act in std::mem::take(&mut self.waiting_acts) {
                 self.act(act, None, true);
@@ -1000,38 +1184,168 @@ impl Keeper {
             }
             return;
         }
-        if self.phrases.is("commands.stop.stopping", text).is_some() && self.state != State::Stopping {
+        if self.announced("commands.stop.stopping", text) && self.state != State::Stopping {
+            // 世界要開始存檔了，這時壓縮的備份不可靠。
+            if let Some(saving) = &mut self.saving {
+                saving.interrupted = true;
+                saving.cancel.now();
+            }
             self.stopping();
             return;
         }
+        let typed = by_player(text);
         for key in ["multiplayer.player.joined", "multiplayer.player.joined.renamed"] {
-            if let Some(name) = self.phrases.is(key, text).and_then(|found| player(found.first()?)) {
-                if !std::mem::replace(&mut self.dirty, true) {
-                    let _ = backup::change(&self.folder, |book| book.dirty = true);
-                }
-                if !self.players.contains(&name) {
-                    self.players.push(name);
+            let Some(found) = self.phrases.is(key, text) else { continue };
+            // 認不出是誰也算有人進來過，否則不會自動備份。
+            if !std::mem::replace(&mut self.dirty, true) {
+                let _ = backup::change(&self.folder, |book| book.dirty = true);
+            }
+            match found.first().filter(|name| !typed && is_shown(name)) {
+                Some(name) if !self.players.iter().any(|other| other == name) => {
+                    self.players.push((*name).to_owned());
                     self.announce();
                 }
-                return;
+                Some(_) => {}
+                None => self.recount = true,
             }
+            return;
         }
         if self.died(text) {
             return;
         }
-        if let Some(name) = self.phrases.is("multiplayer.player.left", text).and_then(|found| player(found.first()?)) {
+        if let Some(name) = self
+            .phrases
+            .is("multiplayer.player.left", text)
+            .and_then(|found| found.first().map(|name| (*name).to_owned()))
+        {
             let before = self.players.len();
             self.players.retain(|other| *other != name);
             if self.players.len() != before {
                 self.announce();
+            } else {
+                self.recount = true;
             }
         }
     }
 
-    /// `list` 的回覆：最後一個參數是逗號分開的名稱。
+    /// 這一句是不是正在等的回覆。先送出的先回答，所以逾時的先比對。
+    fn answered(&mut self, text: &str) -> bool {
+        if by_player(text) {
+            return false;
+        }
+        let late = self.late.iter().enumerate().find_map(|(at, (order, _))| Some((at, self.reply(order, text)?)));
+        if let Some((at, reply)) = late {
+            if let Some((order, _)) = self.late.remove(at) {
+                self.replied_late(order.goal, reply, text);
+            }
+            return true;
+        }
+        let Some(reply) = self.waiting.as_ref().and_then(|(order, _)| self.reply(order, text)) else { return false };
+        let Some((order, _)) = self.waiting.take() else { return false };
+        if matches!(reply, Reply::Good) {
+            // 指令依序執行，所以更早的不會再有回覆了。
+            self.late.clear();
+        }
+        self.heard(&order.goal, reply, text);
+        self.replied(order.goal, reply);
+        true
+    }
+
+    fn reply(&self, order: &Order, text: &str) -> Option<Reply> {
+        let good = |key: &&str| self.phrases.is(key, text).is_some_and(|args| order.goal.fits(key, &args));
+        if order.good.iter().any(good) {
+            return Some(Reply::Good);
+        }
+        let bad = order.bad.iter().chain(&TROUBLES).copied().find(|key| self.phrases.is(key, text).is_some());
+        // 指令寫錯時的種類很多，但最後一行一定指出錯在哪裡：「…<--[HERE]」。
+        let here = || self.phrases.text("command.context.here").is_some_and(|here| pointed(text, here, &order.command));
+        bad.or_else(|| here().then_some("command.unknown.argument")).map(Reply::Bad)
+    }
+
+    /// 回覆的內容。
+    fn heard(&mut self, goal: &Goal, reply: Reply, text: &str) {
+        match goal {
+            Goal::List => self.online(text),
+            Goal::Packs(_) => {
+                if let Some(args) = self.phrases.is("commands.datapack.list.enabled.success", text) {
+                    let enabled = args.last().map(|list| packs::names(list)).unwrap_or_default();
+                    self.broadcast(&encode(&Tell::Packs { enabled }), false);
+                }
+            }
+            Goal::Place(player) => {
+                let found =
+                    self.phrases.is("commands.data.entity.query", text).and_then(|args| deaths::place(args.last()?));
+                let gone =
+                    matches!(reply, Reply::Bad("argument.entity.notfound.entity" | "argument.entity.notfound.player"));
+                self.located(player, found, gone);
+            }
+            Goal::Player { act: Act::Gate { .. }, .. } if matches!(reply, Reply::Good) => self.put_settings_back(),
+            _ => {}
+        }
+    }
+
+    /// 已經回答過「沒有收到確認」的，現在知道結果了：補上紀錄和期限。
+    fn replied_late(&mut self, goal: Goal, reply: Reply, text: &str) {
+        self.heard(&goal, reply, text);
+        match goal {
+            Goal::Player { act, waited, .. } => self.acted(act, None, waited, &reply),
+            // 調整順序的第一步已經停用了，後面的要接著做。
+            Goal::Pack { act, rest, waited, undoing, .. } if matches!(reply, Reply::Good) => {
+                self.packed(act, rest, None, waited, undoing, &reply)
+            }
+            Goal::Difficulty { .. } => self.replied(goal, reply),
+            Goal::SaveOn if self.saving.is_none() => self.replied(goal, reply),
+            // 備份已經當成沒有做成了。
+            _ => {}
+        }
+    }
+
+    /// 主控台說了這一句，或是玩家在遊戲裡做的：「[名稱: 這一句]」。
+    fn announced(&self, key: &str, text: &str) -> bool {
+        self.phrases.is(key, text).is_some()
+            || self.phrases.is("chat.type.admin", text).is_some_and(
+                |args| matches!(args[..], [who, said] if balanced(who) && self.phrases.is(key, said).is_some()),
+            )
+    }
+
+    fn put_settings_back(&mut self) {
+        let _ = settings::put_back(&self.folder, &self.config, &self.kept);
+        self.kept_at = None;
+        self.keep_settings();
+    }
+
+    /// `list uuids` 的名稱沒有隊伍的前後綴。
+    fn look_at_players(&mut self) {
+        if self.waiting.iter().map(|(order, _)| order).chain(&self.orders).any(|order| order.goal == Goal::List) {
+            return;
+        }
+        self.orders.push_back(Order {
+            command: "list uuids".into(),
+            good: &["commands.list.players"],
+            bad: &[],
+            limit: REPLY,
+            goal: Goal::List,
+        });
+    }
+
+    /// `list uuids` 的回覆：最後一個參數是逗號分開的「名稱 (UUID)」。
     fn online(&mut self, text: &str) {
         let Some(found) = self.phrases.is("commands.list.players", text) else { return };
-        let names: Vec<String> = found.last().map(|all| all.split(", ").filter_map(|name| player(&name)).collect()).unwrap_or_default();
+        let bare = |one: &str| one.split_once(" (").map_or(one, |(name, _)| name).to_owned();
+        let names: Vec<String> = found
+            .last()
+            .map(|all| all.split(", ").map(bare).filter(|name| is_shown(name)).collect())
+            .unwrap_or_default();
+        self.counted = true;
+        if self.state == State::Stopping
+            && !self.asked
+            && !self.stop_after
+            && self.closing.is_some_and(|since| since.elapsed() >= DOUBT)
+        {
+            // 還在處理指令，所以剛才說要關閉的是假的。
+            (self.closing, self.stuck) = (None, false);
+            self.become_(State::Running);
+        }
         if names != self.players {
             self.players = names;
             self.announce();
@@ -1082,9 +1396,8 @@ impl Keeper {
             return;
         }
         let lines: Vec<Shown> = self.lines.iter().filter(|line| line.number > sent).cloned().collect();
-        // 一則訊息有長度上限，所以分批。
-        for lines in lines.chunks(64) {
-            self.broadcast(&encode(&Tell::Lines { lines: lines.to_vec() }), false);
+        for lines in pages(lines) {
+            self.broadcast(&encode(&Tell::Lines { lines }), false);
         }
     }
 
@@ -1112,28 +1425,37 @@ impl Keeper {
             // 沒有視窗可以說明，所以做不到就算了：伺服器正在結束。
             Event::Chosen(Choice::Stop) => _ = self.stop(),
             Event::Chosen(Choice::Leaving) => {
-                if self.state != State::Stopping {
+                self.hurry = true;
+                if !self.asked && !self.stop_after && !self.over {
                     self.reason = "Windows 要登出或關機";
                 }
                 let _ = self.stop();
             }
             Event::Packed(result) => {
+                // 壓縮途中有人進來：備份做好時清掉的記號要放回來，否則之後不會再自動備份。
+                if self.dirty {
+                    let _ = backup::change(&self.folder, |book| book.dirty = true);
+                }
                 if let Some(saving) = &mut self.saving {
-                    saving.packing = None;
+                    saving.packing = false;
                     saving.result = Some(match result {
                         Ok(saved) => Ok(saved.file),
+                        Err(e) if backup::is_cancelled(&e) && saving.interrupted => Err(INTERRUPTED.into()),
                         Err(e) if backup::is_cancelled(&e) => Err("取消了".into()),
                         Err(e) if e.kind() == io::ErrorKind::StorageFull => Err("放備份的磁碟空間不夠".into()),
                         Err(e) => Err(e.to_string()),
                     });
-                    self.order_save_on();
+                    if self.catching_up { self.saved() } else { self.order_save_on() }
                 }
             }
             Event::Settled(left, reason) => {
                 self.sending = None;
                 self.not_in_cloud = left;
-                if let Some(reason) = reason {
+                if let Some(reason) = reason.filter(|_| self.cancelled.is_none()) {
                     note(&self.folder, What::CloudFailed, &reason);
+                }
+                if std::mem::take(&mut self.send_again) {
+                    self.settle();
                 }
                 self.announce();
             }
@@ -1174,7 +1496,7 @@ impl Keeper {
                 // 最大的數字是「不要主控台」，只看一眼狀態時用。
                 let after = if run == mine || after == u64::MAX { after } else { 0 };
                 let lines: Vec<Shown> = self.lines.iter().filter(|line| line.number > after).cloned().collect();
-                answers.extend(lines.chunks(64).map(|lines| Tell::Lines { lines: lines.to_vec() }));
+                answers.extend(pages(lines).into_iter().map(|lines| Tell::Lines { lines }));
             }
             return Some(answers);
         }
@@ -1237,7 +1559,12 @@ impl Keeper {
     }
 
     fn stop(&mut self) -> Result<(), String> {
-        if self.state == State::Stopping {
+        if self.over {
+            // 只剩雲端還沒放好：不等了，下次啟動再放。
+            self.cancel_sending();
+            return Ok(());
+        }
+        if self.asked || self.stop_after {
             return Ok(());
         }
         if self.state == State::Waiting {
@@ -1249,8 +1576,15 @@ impl Keeper {
         if let Some(saving) = &self.saving {
             saving.cancel.now();
             self.stop_after = true;
-        } else {
+        }
+        if self.catching_up {
+            // 還沒有 Java，備份收好就離開。
+            self.become_(State::Stopping);
+            return Ok(());
+        }
+        if !self.stop_after {
             self.say("stop")?;
+            self.asked = true;
         }
         self.stopping();
         Ok(())
@@ -1279,7 +1613,10 @@ impl Keeper {
         if !self.phrases.has("commands.save.success") {
             return Err("讀不到遊戲的語言檔，不能在執行中備份。請先停止伺服器再備份。".into());
         }
-        self.saving = Some(Saving { manual, cancel: Cancel::default(), percent: Arc::default(), packing: None, result: None });
+        self.saving = Some(Saving::new(manual));
+        // 線上的名單可能被假的訊息改過，先核對：有人在線上時，備份之後世界還會改變。
+        self.counted = false;
+        self.look_at_players();
         self.orders.push_back(Order {
             command: "save-off".into(),
             good: &["commands.save.disabled", "commands.save.alreadyOff"],
@@ -1292,13 +1629,15 @@ impl Keeper {
     }
 
     fn order_save_on(&mut self) {
-        self.orders.push_back(Order {
+        let order = Order {
             command: "save-on".into(),
             good: &["commands.save.enabled", "commands.save.alreadyOn"],
             bad: &[],
             limit: REPLY,
             goal: Goal::SaveOn,
-        });
+        };
+        // 要關閉時，排在其他的指令前面。
+        if self.stop_after { self.orders.push_front(order) } else { self.orders.push_back(order) }
     }
 
     fn replied(&mut self, goal: Goal, reply: Reply) {
@@ -1355,6 +1694,7 @@ impl Keeper {
             (Goal::SaveAll, Reply::Good) if !stopped => self.pack(),
             (Goal::SaveOff | Goal::SaveAll, reply) => {
                 saving.result = Some(Err(match reply {
+                    _ if saving.interrupted => INTERRUPTED.into(),
                     _ if stopped => "取消了".into(),
                     Reply::Bad(_) => "伺服器說沒有存檔成功，磁碟空間可能不夠".into(),
                     _ => "伺服器沒有確認存檔".into(),
@@ -1363,7 +1703,10 @@ impl Keeper {
             }
             (Goal::SaveOn, reply) => {
                 self.autosave_off = !matches!(reply, Reply::Good);
-                self.saved();
+                // 備份開始之前重送的，不是這次備份的最後一步。
+                if saving.result.is_some() {
+                    self.saved();
+                }
             }
             _ => {}
         }
@@ -1375,17 +1718,14 @@ impl Keeper {
         let (folder, config, tell) = (self.folder.clone(), self.config.clone(), self.tell.clone());
         let (manual, cancel, percent) = (saving.manual, saving.cancel.clone(), saving.percent.clone());
         // 還在線上的人會繼續改變世界；沒有人時，下一位進來才算。
-        self.dirty = !self.players.is_empty();
-        let playing = self.dirty;
-        saving.packing = Some(thread::spawn(move || {
+        self.dirty = self.java.is_some() && (!self.players.is_empty() || !self.counted);
+        saving.packing = true;
+        thread::spawn(move || {
             let world = world(&folder, &config);
             let progress = |done: u64, total: u64| percent.store((done * 100 / total.max(1)) as u8, Relaxed);
             let result = backup::save(&folder, &config, &world, manual, false, &backup::fallback(), &cancel, &progress);
-            if playing {
-                let _ = backup::change(&folder, |book| book.dirty = true);
-            }
             let _ = tell.send(Event::Packed(result));
-        }));
+        });
     }
 
     /// 自動存檔恢復之後：記下結果，再放上雲端、刪掉舊的。
@@ -1397,39 +1737,48 @@ impl Keeper {
                 self.settle();
             }
             Some(Err(reason)) => {
-                // 自動備份失敗時，等下一次排定的時間，不要一直重試。
-                if !saving.manual {
+                // 自動備份失敗時，等下一次排定的時間，不要一直重試。因為停止或當掉才沒做成的，下次啟動再補做。
+                if !saving.manual && !saving.interrupted && !self.stop_after {
                     let _ = backup::change(&self.folder, |book| book.last = now());
                 }
                 note(&self.folder, What::BackupFailed, &reason);
             }
             None => {}
         }
-        if std::mem::take(&mut self.stop_after) {
+        if std::mem::take(&mut self.stop_after) && self.java.is_some() {
             let _ = self.say("stop");
-            self.closing = Some(Instant::now());
+            self.asked = true;
+            // 現在才開始關閉，重新計時。
+            (self.closing, self.stuck) = (Some(Instant::now()), false);
         }
         self.announce();
     }
 
     fn settle(&mut self) {
+        if self.hurry {
+            return;
+        }
         if self.sending.is_some() {
+            self.send_again = true;
             return;
         }
         let (folder, plan, tell) = (self.folder.clone(), self.config.backup.clone(), self.tell.clone());
         let cancel = Cancel::default();
         let mine = cancel.clone();
-        let work = thread::spawn(move || {
+        thread::spawn(move || {
             let (left, reason) = backup::send(&folder, &plan, &mine);
             let _ = backup::prune(&folder, &plan);
             let _ = tell.send(Event::Settled(left, reason));
         });
-        self.sending = Some((cancel, work));
+        self.sending = Some(cancel);
     }
 
     fn command(&mut self, text: &str) -> Result<(), String> {
         if self.state == State::Waiting {
             return Err("伺服器當掉了，正在等著重開。".into());
+        }
+        if self.java.is_none() {
+            return Err("伺服器沒有在執行。".into());
         }
         let text = text.trim();
         let text = text.strip_prefix('/').unwrap_or(text);
@@ -1440,6 +1789,9 @@ impl Keeper {
         if text.chars().any(char::is_control) {
             return Err("指令裡不能有換行或控制字元。".into());
         }
+        if text.starts_with("whitelist ") {
+            self.keep_settings();
+        }
         if text == "stop" { self.stop() } else { self.say(text) }
     }
 
@@ -1448,11 +1800,11 @@ impl Keeper {
     }
 
     fn kill(&mut self, sure: bool) -> Result<(), String> {
-        if !sure || !self.stuck {
+        let Some(java) = self.java.filter(|_| sure && self.stuck) else {
             return Err("先等伺服器自己關閉。".into());
-        }
+        };
         self.killed = true;
-        self.java.end().map(|_| ()).map_err(|e| format!("沒有結束（{e}）。"))
+        java.end().map(|_| ()).map_err(|e| format!("沒有結束（{e}）。"))
     }
 }
 
@@ -1493,23 +1845,36 @@ fn due(folder: &Folder, config: &Config) -> bool {
     book.dirty && schedule::due(&config.backup, book.last, now)
 }
 
-/// 上次停止之後錯過了自動備份，就在啟動之前補做。做不成也照樣啟動，並記下原因。
-fn catch_up(folder: &Folder, config: &Config) {
-    if !due(folder, config) {
-        return;
-    }
-    let (world, cancel) = (world(folder, config), Cancel::default());
-    if !folder.files(config).join(&world).join("level.dat").exists() {
-        return;
-    }
-    match backup::save(folder, config, &world, false, false, &backup::fallback(), &cancel, &|_, _| {}) {
-        Ok(saved) => {
-            note(folder, What::BackedUp, &saved.file);
-            backup::send(folder, &config.backup, &cancel);
-            let _ = backup::prune(folder, &config.backup);
+/// 有備份還沒放進同步資料夾。
+fn waits_for_cloud(folder: &Folder, config: &Config) -> bool {
+    config.backup.to == Where::CloudFolder
+        && backup::book(folder).saved.iter().any(|saved| saved.cloud.is_none() && saved.google.is_none() && !saved.stay)
+}
+
+/// 一則訊息有長度上限，所以分批。控制字元跳脫之後是 6 個字，不能只看行數。
+fn pages(lines: Vec<Shown>) -> Vec<Vec<Shown>> {
+    let width = |c: char| {
+        if c.is_control() {
+            6
+        } else if matches!(c, '"' | '\\') {
+            2
+        } else {
+            c.len_utf8()
         }
-        Err(e) => note(folder, What::BackupFailed, &e.to_string()),
+    };
+    let (mut all, mut bytes) = (vec![], 0);
+    for line in lines {
+        let more: usize = line.text.chars().map(width).sum();
+        match all.last_mut() {
+            Some(page) if Vec::len(page) < PAGE && bytes + more <= PAGE_BYTES => page.push(line),
+            _ => {
+                all.push(vec![line]);
+                bytes = 0;
+            }
+        }
+        bytes += more;
     }
+    all
 }
 
 fn explain_pack(key: &str) -> &'static str {
@@ -1535,10 +1900,36 @@ fn tip(name: &str, state: State) -> String {
     format!("Minecraft 伺服器「{name}」：{state}")
 }
 
-/// 只接受合法的玩家名稱。
-fn player(name: &&str) -> Option<String> {
-    let valid = (1..=16).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    valid.then(|| (*name).to_owned())
+/// 可以放進指令的玩家名稱。
+fn is_plain(name: &str) -> bool {
+    (1..=16).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// 可以顯示的玩家名稱。手機版的玩家用 `.` 開頭，所以比 [`is_plain`] 寬；不能放進指令。
+fn is_shown(name: &str) -> bool {
+    (1..=32).contains(&name.chars().count())
+        && !name.chars().any(|c| c.is_whitespace() || c.is_control() || "<>[]".contains(c))
+}
+
+/// 方括號成對，才是「[名稱: …]」裡的名稱。「[Not Secure] <名稱> …」是聊天，切出來的不成對。
+fn balanced(name: &str) -> bool {
+    let depth = name.chars().try_fold(0u32, |depth, c| match c {
+        '[' => Some(depth + 1),
+        ']' => depth.checked_sub(1),
+        _ => Some(depth),
+    });
+    depth == Some(0)
+}
+
+/// 這一行指出錯在 `command` 的哪裡。遊戲只顯示錯誤前面的 10 個字，更長時用「...」開頭。
+fn pointed(text: &str, here: &str, command: &str) -> bool {
+    let Some(shown) = text.strip_suffix(here).filter(|shown| !here.is_empty() && !shown.is_empty()) else {
+        return false;
+    };
+    match shown.strip_prefix("...") {
+        Some(shown) => !shown.is_empty() && command.contains(shown),
+        None => command.starts_with(shown),
+    }
 }
 
 fn boxed(output: impl Read + Send + 'static) -> Box<dyn Read + Send> {
@@ -1596,13 +1987,81 @@ fn hear(number: u64, stream: &Stream, tell: &SyncSender<Event>) {
 
 /// 語言檔從 `server.jar` 讀一次就存起來，之後不必再打開幾十 MB 的 jar。
 fn phrases(folder: &Folder, jar: &std::path::Path) -> Phrases {
-    let wanted = |key: &str| ["multiplayer.player.", "commands.", "command.", "argument.", "death."].iter().any(|start| key.starts_with(start));
+    let wanted = |key: &str| {
+        ["multiplayer.player.", "commands.", "command.", "argument.", "death.", "chat.type.admin"]
+            .iter()
+            .any(|start| key.starts_with(start))
+    };
+    let read = |text: &[u8]| {
+        Phrases::read(text, wanted)
+            .ok()
+            .filter(|all| ["commands.save.success", "multiplayer.player.joined"].iter().all(|key| all.has(key)))
+    };
     let cache = folder.lang_file();
-    let text = fs::read(&cache).or_else(|_| -> io::Result<Vec<u8>> {
-        let text = lang::read(jar)?;
+    // 存起來的壞掉時，從 jar 重讀。
+    if let Some(all) = fs::read(&cache).ok().and_then(|text| read(&text)) {
+        return all;
+    }
+    let Ok(text) = lang::read(jar) else { return Phrases::default() };
+    let all = read(&text);
+    if all.is_some() {
         let _ = write_file(&cache, &text);
-        Ok(text)
-    });
+    }
     // 讀不到時主控台照樣能用，只是看不出玩家。
-    text.ok().and_then(|text| Phrases::read(&text, wanted).ok()).unwrap_or_default()
+    all.unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_our_own_mistakes_are_pointed_out() {
+        let command = "execute at Alex run give x";
+        let is = |text: &str| pointed(text, "<--[HERE]", command);
+        for ours in [
+            "...un give x<--[HERE]",
+            "...at Alex run give x<--[HERE]",
+            "execute at Alex run give x<--[HERE]",
+            "execute at<--[HERE]",
+        ] {
+            assert!(is(ours), "{ours}");
+        }
+        for other in [
+            "<--[HERE]",
+            "...<--[HERE]",
+            "...whitelist<--[HERE]",
+            "Alex issued server command: /execute at<--[HERE]",
+            "execute at",
+            "at Alex<--[HERE]",
+        ] {
+            assert!(!is(other), "{other}");
+        }
+        assert!(!pointed("execute", "", command));
+    }
+
+    #[test]
+    fn brackets_come_in_pairs() {
+        for name in ["Alex", "[紅] Alex", "Alex [a[b]]"] {
+            assert!(balanced(name), "{name}");
+        }
+        for name in ["Not Secure] <Alex> x", "a] [b", "[a"] {
+            assert!(!balanced(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn messages_stay_below_the_limit() {
+        let line = |text: String| Shown { number: 1, level: None, text };
+        let wide = pages((0..200).map(|_| line("\u{1}".repeat(WIDTH))).collect());
+        assert_eq!(wide.iter().map(Vec::len).sum::<usize>(), 200);
+        for lines in wide {
+            assert!(encode(&Tell::Lines { lines }).len() < PAGE_BYTES + (16 << 10));
+        }
+        assert_eq!(
+            pages((0..130).map(|_| line("a".into())).collect()).iter().map(Vec::len).collect::<Vec<_>>(),
+            [64, 64, 2]
+        );
+        assert!(pages(vec![]).is_empty());
+    }
 }

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::console::by_player;
 use crate::folder::Folder;
 use crate::phrases::{Phrase, Phrases};
 
@@ -61,13 +62,39 @@ impl Sentences {
         }
         // 26.4 起有些句子是兇手在前面。這時開頭可以是任何字，所以要擋下聊天（`<`、`[`、`* `），
         // 以及有名字的生物死亡時伺服器自己寫的紀錄。
-        let others = ["<", "[", "* ", "Named entity ", "Villager "].iter().any(|start| text.starts_with(start));
-        self.0.iter().filter(|(_, phrase)| !others || phrase.starts_with_first()).find_map(|(key, phrase)| {
-            let args = phrase.read(text)?;
-            let player = args.first()?;
-            online.iter().any(|name| name == player).then(|| (key.clone(), args.into_iter().map(str::to_owned).collect()))
-        })
+        let others = by_player(text) || ["Named entity ", "Villager "].iter().any(|start| text.starts_with(start));
+        let find = |who: &dyn Fn(&str) -> Option<String>| {
+            self.0.iter().filter(|(_, phrase)| !others || phrase.starts_with_first()).find_map(|(key, phrase)| {
+                let args = phrase.read(text)?;
+                let player = who(args.first()?)?;
+                Some((
+                    key.clone(),
+                    std::iter::once(player).chain(args.into_iter().skip(1).map(str::to_owned)).collect(),
+                ))
+            })
+        };
+        let exact = |shown: &str| online.iter().find(|name| *name == shown).cloned();
+        find(&exact).or_else(|| find(&|shown| in_team(shown, online)))
     }
+}
+
+/// 隊伍可以在名稱前後加字，例如「[紅] Alex」。傳回是線上的哪一位。
+/// 聊天和 `/say` 也會有「誰」和「說了什麼」，所以有 `<`、前面是別人的名稱時不算。
+fn in_team(shown: &str, online: &[String]) -> Option<String> {
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    if shown.starts_with("* ")
+        || shown.contains(" issued server command: ")
+        || shown.starts_with("Named entity ")
+        || shown.starts_with("Villager ")
+        || shown.contains(['<', '>'])
+    {
+        return None;
+    }
+    let names: Vec<&str> = shown.split(|c| !part(c)).filter(|word| !word.is_empty()).collect();
+    let mut found = online.iter().filter(|name| names.contains(&name.as_str()));
+    let speaker = ["[Not Secure]", "[Server]", "[Rcon]", "[@]"].iter().any(|start| shown.starts_with(start));
+    let only = found.next().filter(|name| names.iter().filter(|word| *word == name).count() == 1)?;
+    (found.next().is_none() && !speaker).then(|| only.clone())
 }
 
 /// 從 `data get entity … LastDeathLocation` 的回覆讀出座標：
@@ -103,6 +130,28 @@ mod tests {
         assert_eq!(read("Al was slain by [Big] Zombie"), Some(("death.attack.mob".into(), vec!["Al".into(), "[Big] Zombie".into()])));
         assert_eq!(read("Magma Cube showed Alex the floor"), Some(("death.attack.hot".into(), vec!["Alex".into(), "Magma Cube".into()])));
         for text in ["<Bob> I showed Alex the floor", "[Not Secure] <Bob> I showed Alex the floor", "* Bob showed Alex the floor", "Named entity X died: Bob showed Alex the floor", "<Alex> Alex hit the ground too hard", "Zed hit the ground too hard", "Alex hit the ground too hard!", "Alexa hit the ground too hard", "Named entity Villager['Alex'] died: Alex hit the ground too hard"] {
+            assert_eq!(read(text), None, "{text}");
+        }
+    }
+
+    /// 隊伍的前後綴不影響紀錄；聊天和別人說的話不算。
+    #[test]
+    fn players_in_a_team_are_recognised() {
+        let lang =
+            r#"{"death.attack.fall":"%1$s hit the ground too hard","death.attack.mob":"%1$s was slain by %2$s"}"#;
+        let all = Sentences::new(&Phrases::read(lang.as_bytes(), |_| true).unwrap());
+        let read = |text: &str| all.read(text, &online(&["Alex", "Al", "Bob"])).map(|(_, args)| args[0].clone());
+        for text in ["[紅] Alex hit the ground too hard", "★ Alex [VIP] was slain by Zombie"] {
+            assert_eq!(read(text).as_deref(), Some("Alex"), "{text}");
+        }
+        for text in [
+            "[Bob] Alex hit the ground too hard",
+            "[Server] Alex hit the ground too hard",
+            "[Not Secure] [x] Alex hit the ground too hard",
+            "* Bob Alex hit the ground too hard",
+            "Alex issued server command: /me hit the ground too hard",
+            "[紅] Alexa hit the ground too hard",
+        ] {
             assert_eq!(read(text), None, "{text}");
         }
     }

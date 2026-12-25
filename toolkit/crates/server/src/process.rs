@@ -12,9 +12,9 @@ use anvilkit_component::CREATE_NO_WINDOW;
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{FILETIME, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CreateProcessW, GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_INFORMATION,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTUPINFOW, TerminateProcess,
-    WaitForSingleObject,
+    CREATE_BREAKAWAY_FROM_JOB, CreateProcessW, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess,
+    PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTUPINFOW,
+    TerminateProcess, WaitForSingleObject,
 };
 
 const ACCESS_DENIED: i32 = 5;
@@ -37,6 +37,12 @@ fn started(process: RawHandle) -> io::Result<u64> {
 }
 
 impl Identity {
+    /// 這個程序自己。
+    pub fn own() -> io::Result<Self> {
+        // SAFETY: 目前程序的假 handle 一直有效，不必關。
+        Ok(Self { id: std::process::id(), started: started(unsafe { GetCurrentProcess() })? })
+    }
+
     pub fn of(child: &Child) -> io::Result<Self> {
         Ok(Self { id: child.id(), started: started(child.as_raw_handle())? })
     }

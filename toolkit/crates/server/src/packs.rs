@@ -260,6 +260,7 @@ pub enum Act {
     Enable { name: String },
     Disable { name: String },
     /// 排到 `after` 的後面；`None` 是最前面。後面的會蓋掉前面的。
+    /// `after` 是伺服器清單裡的完整名稱，例如 `file/a.zip`；內建的沒有 `file/`。
     Move { name: String, after: Option<String> },
 }
 
@@ -285,7 +286,7 @@ impl Act {
             Self::Move { name, after } => vec![
                 format!("datapack disable {}", quoted(name)),
                 match after {
-                    Some(after) => format!("datapack enable {} after {}", quoted(name), quoted(after)),
+                    Some(after) => format!("datapack enable {} after \"{after}\"", quoted(name)),
                     None => format!("datapack enable {} first", quoted(name)),
                 },
             ],

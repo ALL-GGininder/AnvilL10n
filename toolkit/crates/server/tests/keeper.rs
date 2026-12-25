@@ -33,7 +33,7 @@ const LANG: &str = r#"{"commands.stop.stopping":"要關門了","multiplayer.play
     "commands.save.failed":"存不了","commands.save.alreadyOn":"本來就可以存","commands.save.alreadyOff":"本來就不存",
     "commands.whitelist.add.success":"讓 %s 進來","commands.whitelist.add.failed":"早就可以進來",
     "commands.whitelist.remove.success":"不讓 %s 進來","commands.whitelist.remove.failed":"本來就進不來",
-    "commands.whitelist.enabled":"開始檢查","commands.op.success":"%s 當管理員","commands.op.failed":"早就是管理員",
+    "commands.whitelist.enabled":"開始檢查","commands.whitelist.disabled":"不檢查了","commands.op.success":"%s 當管理員","commands.op.failed":"早就是管理員",
     "commands.deop.success":"%s 不當管理員","commands.deop.failed":"本來就不是","commands.ban.success":"趕走 %s",
     "commands.ban.failed":"早就趕走了","commands.pardon.success":"原諒 %s","commands.pardon.failed":"沒有趕走過",
     "commands.banip.success":"擋下 %s","commands.pardonip.success":"放行 %s","argument.player.unknown":"沒這個人",
@@ -1475,7 +1475,7 @@ impl Window {
 }
 
 #[test]
-fn repro_keeper1_joining_during_a_backup_counts() {
+fn joining_during_a_backup_counts() {
     let mut server = Server::new("");
     server.world(150);
     server.start();
@@ -1492,7 +1492,7 @@ fn repro_keeper1_joining_during_a_backup_counts() {
 }
 
 #[test]
-fn repro_keeper2_stopping_from_the_game_is_not_a_crash() {
+fn stopping_from_the_game_is_not_a_crash() {
     let mut server = Server::new("");
     server.configure(|config| config.restart = true);
     server.start();
@@ -1505,7 +1505,7 @@ fn repro_keeper2_stopping_from_the_game_is_not_a_crash() {
 }
 
 #[test]
-fn repro_keeper3_a_crash_while_copying_to_the_cloud_restarts_at_once() {
+fn a_crash_while_copying_to_the_cloud_restarts_at_once() {
     let mut server = Server::new("");
     server.world(150);
     let cloud = server.dir.path().join("雲端");
@@ -1528,7 +1528,7 @@ fn repro_keeper3_a_crash_while_copying_to_the_cloud_restarts_at_once() {
 }
 
 #[test]
-fn repro_keeper5_a_late_reply_is_not_for_the_next_order() {
+fn a_late_reply_is_not_for_the_next_order() {
     let mut server = Server::new("");
     server.start();
     let mut window = server.open();
@@ -1541,7 +1541,7 @@ fn repro_keeper5_a_late_reply_is_not_for_the_next_order() {
 }
 
 #[test]
-fn repro_keeper6_save_on_is_not_piled_up() {
+fn save_on_is_not_piled_up() {
     let mut server = Server::new("");
     server.world(1);
     server.start();
@@ -1560,7 +1560,7 @@ fn repro_keeper6_save_on_is_not_piled_up() {
 }
 
 #[test]
-fn repro_keeper7_killing_is_not_offered_right_after_stop() {
+fn killing_is_not_offered_right_after_stop() {
     let mut server = Server::new("");
     server.world(1);
     server.start();
@@ -1577,18 +1577,23 @@ fn repro_keeper7_killing_is_not_offered_right_after_stop() {
 }
 
 #[test]
-fn repro_input1_players_in_a_team_are_seen() {
+fn players_in_a_team_are_seen() {
     let mut server = Server::new("");
     server.start();
     let mut window = server.open();
     window.state(State::Running);
+    window.command("fake online Alex").unwrap();
     window.command("fake log 歡迎 [紅] Alex 光臨").unwrap();
-    std::thread::sleep(Duration::from_millis(1_500));
+    window.players(&["Alex"]);
     assert!(backup::book(&server.folder).dirty, "不會自動備份");
+    window.command("fake log [紅] Alex 摔扁了").unwrap();
+    window.command("fake online Steve").unwrap();
+    window.command("fake log [紅] Alex 回家了").unwrap();
+    window.players(&["Steve"]);
 }
 
 #[test]
-fn repro_input2a_a_later_ban_is_not_lifted() {
+fn a_later_ban_is_not_lifted() {
     let mut server = Server::new("");
     server.start();
     let mut window = server.open();
@@ -1602,7 +1607,7 @@ fn repro_input2a_a_later_ban_is_not_lifted() {
 }
 
 #[test]
-fn repro_input2b_an_ended_ban_is_forgotten() {
+fn an_ended_ban_is_forgotten() {
     let mut server = Server::new("");
     server.start();
     let mut window = server.open();
@@ -1615,7 +1620,7 @@ fn repro_input2b_an_ended_ban_is_forgotten() {
 }
 
 #[test]
-fn repro_input4_chat_does_not_answer_for_the_server() {
+fn chat_does_not_answer_for_the_server() {
     let mut server = Server::new("");
     server.world(1);
     server.start();
@@ -1676,7 +1681,7 @@ impl Server {
 }
 
 #[test]
-fn repro_keeper4_the_window_connects_during_the_first_backup() {
+fn the_window_connects_during_the_first_backup() {
     let mut server = Server::new("");
     server.world(150);
     server.overdue();
@@ -1686,8 +1691,66 @@ fn repro_keeper4_the_window_connects_during_the_first_backup() {
     assert_eq!(server.count(What::BackedUp), 0, "備份做完之前都看不到狀態，也不能停止");
 }
 
+/// 補做備份時可以停止：不啟動伺服器，下次再補做。
 #[test]
-fn repro_keeper8_the_reason_is_right_after_many_events() {
+fn the_first_backup_can_be_stopped() {
+    let mut server = Server::new("");
+    server.world(60);
+    server.overdue();
+    server.start();
+    let mut window = server.open();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some()));
+    assert!(window.command("say hi").is_err());
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    assert!(server.wait() < Duration::from_secs(5));
+    assert_eq!(server.events(), [What::BackupFailed, What::Stopped]);
+    assert!(!ran(&server.files()) && server.zips().is_empty());
+    server.start();
+    server.event(What::BackedUp);
+    server.event(What::Ready);
+}
+
+/// 補做備份時不小心改壞了：啟動不了的原因寫進事件，保管程序也會結束。
+#[test]
+fn a_failure_after_the_first_backup_is_recorded() {
+    let mut server = Server::new("");
+    server.world(60);
+    server.overdue();
+    server.start();
+    let mut window = server.open();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some()));
+    fs::write(server.files().join("server.jar"), "壞掉").unwrap();
+    assert!(server.event(What::Refused).contains("jar"));
+    server.wait();
+}
+
+/// 伺服器停止後還在放上雲端：這時要關機就不等了，下次啟動再放。
+#[test]
+fn leaving_windows_does_not_wait_for_the_cloud() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_QUERYENDSESSION;
+    let mut server = Server::new("");
+    server.world(100);
+    let cloud = server.dir.path().join("雲端");
+    fs::create_dir_all(&cloud).unwrap();
+    server.configure(|config| {
+        config.backup.to = anvilkit_server::folder::Place::CloudFolder;
+        config.backup.cloud_folder = Some(cloud.clone());
+    });
+    server.keeper = Some(server.command().arg("tray").spawn().unwrap());
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    server.event(What::BackedUp);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.event(What::Stopped);
+    assert_eq!(zips(&cloud), 0, "太快了，沒有測到");
+    assert_eq!(send(&server, WM_QUERYENDSESSION, 0, SOON), Some(1));
+    assert!(server.wait() < Duration::from_secs(4));
+    assert_eq!((zips(&cloud), server.count(What::CloudFailed)), (0, 0));
+}
+
+#[test]
+fn the_reason_is_right_after_many_events() {
     let server = Server::new("");
     let event = serde_json::to_string(&Happened { time: 1, what: What::Ready, detail: String::new(), trouble: None, mods: vec![] }).unwrap();
     fs::write(server.folder.events(), format!("{event}\n").repeat(1_000)).unwrap();
@@ -1697,9 +1760,9 @@ fn repro_keeper8_the_reason_is_right_after_many_events() {
 }
 
 #[test]
-fn repro_keeper9_a_finished_backup_is_reported_when_the_server_ends() {
+fn a_finished_backup_is_reported_when_the_server_ends() {
     let mut server = Server::new("");
-    server.world(80);
+    server.world(15);
     server.start();
     let mut window = server.open();
     window.state(State::Running);
@@ -1718,7 +1781,7 @@ fn repro_keeper9_a_finished_backup_is_reported_when_the_server_ends() {
 }
 
 #[test]
-fn repro_data13_waiting_copies_are_sent_after_the_start() {
+fn waiting_copies_are_sent_after_the_start() {
     let mut server = Server::new("");
     server.world(1);
     let cloud = server.dir.path().join("雲端");
@@ -1733,6 +1796,12 @@ fn repro_data13_waiting_copies_are_sent_after_the_start() {
     server.event(What::CloudFailed);
     window.ask(|id| Ask::Stop { id }).unwrap();
     server.wait();
+    // 資料夾還是不在：繼續說有一份沒放上去。
+    server.start();
+    let mut window = server.open();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.not_in_cloud == 1));
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
     fs::create_dir_all(&cloud).unwrap();
     server.start();
     server.open().state(State::Running);
@@ -1741,7 +1810,7 @@ fn repro_data13_waiting_copies_are_sent_after_the_start() {
 }
 
 #[test]
-fn repro_input3_saved_settings_survive_the_whitelist_switch() {
+fn saved_settings_survive_the_whitelist_switch() {
     let mut server = Server::new("");
     let file = server.files().join("server.properties");
     fs::write(&file, "max-players=20\nwhite-list=false\n").unwrap();
@@ -1755,10 +1824,20 @@ fn repro_input3_saved_settings_survive_the_whitelist_switch() {
     std::thread::sleep(Duration::from_millis(1_500));
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains("max-players=50") && text.contains("white-list=true"), "{text}");
+    // 在主控台打，或玩家在遊戲裡打，也一樣。
+    window.command("whitelist off").unwrap();
+    std::thread::sleep(Duration::from_millis(1_500));
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("max-players=50") && text.contains("white-list=false"), "{text}");
+    fs::write(&file, "max-players=20\nwhite-list=true\n").unwrap();
+    window.command("fake log [Alex: 開始檢查]").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("max-players=50") && text.contains("white-list=true"), "{text}");
 }
 
 #[test]
-fn repro_input6_lists_saved_by_notepad_are_readable() {
+fn lists_saved_by_notepad_are_readable() {
     let server = Server::new("");
     let row = r#"[{"uuid":"00000000-0000-0000-0000-000000000001","name":"Alex"}]"#;
     fs::write(server.files().join("banned-players.json"), format!("\u{feff}{row}")).unwrap();
@@ -1767,10 +1846,15 @@ fn repro_input6_lists_saved_by_notepad_are_readable() {
     assert_eq!(names(&lists.banned), ["Alex"]);
     assert!(players::offline(&server.folder, &server.folder.config().unwrap(), &Act::Pardon { name: name("Alex") }).unwrap());
     assert!(server.lists().banned.is_empty());
+    // 啟動前的檢查也讀得懂。
+    fs::write(server.files().join("banned-players.json"), format!("\u{feff}{row}")).unwrap();
+    let home = Home::at(server.dir.path());
+    let problems = format!("{:?}", anvilkit_server::check::check(&home, &server.folder, &server.folder.config().unwrap()));
+    assert!(!problems.contains("banned-players.json"), "{problems}");
 }
 
 #[test]
-fn repro_input7_reasons_do_not_select_players() {
+fn reasons_do_not_select_players() {
     let reason = || name("申訴請找 @admin");
     for act in [
         Act::Ban { name: name("Alex"), reason: reason(), until: None },
@@ -1782,7 +1866,7 @@ fn repro_input7_reasons_do_not_select_players() {
 }
 
 #[test]
-fn repro_input8_numbers_are_saved_without_spaces() {
+fn numbers_are_saved_without_spaces() {
     let server = Server::new("");
     let file = server.files().join("server.properties");
     fs::write(&file, "server-port=25565\n").unwrap();
@@ -1793,7 +1877,7 @@ fn repro_input8_numbers_are_saved_without_spaces() {
 }
 
 #[test]
-fn repro_input9_banning_an_address_by_name_is_recorded_once() {
+fn banning_an_address_by_name_is_recorded_once() {
     let mut server = Server::new("");
     fs::write(server.files().join("banned-ips.json"), "[]").unwrap();
     server.start();
@@ -1807,14 +1891,14 @@ fn repro_input9_banning_an_address_by_name_is_recorded_once() {
 }
 
 #[test]
-fn repro_input10_packs_move_behind_built_in_ones() {
+fn packs_move_behind_built_in_ones() {
     let act = anvilkit_server::packs::Act::Move { name: name("b.zip"), after: Some(name("minecart_improvements")) };
     assert_eq!(act.commands()[1], "datapack enable \"file/b.zip\" after \"minecart_improvements\"");
 }
 
 /// 64 行合成一則訊息；控制字元跳脫之後變成 6 倍，超過管道的上限，視窗會一直斷線。
 #[test]
-fn repro_new_wide_lines_do_not_cut_the_window_off() {
+fn wide_lines_do_not_cut_the_window_off() {
     let mut server = Server::new("");
     server.start();
     let mut window = server.open();
@@ -1830,7 +1914,7 @@ fn repro_new_wide_lines_do_not_cut_the_window_off() {
 
 /// 物品名稱裡有換行時，玩家可以讓主控台多出一整行假的系統訊息。
 #[test]
-fn repro_new_a_forged_stop_does_not_block_the_real_one() {
+fn a_forged_stop_does_not_block_the_real_one() {
     let mut server = Server::new("");
     server.start();
     let mut window = server.open();
@@ -1841,9 +1925,22 @@ fn repro_new_a_forged_stop_does_not_block_the_real_one() {
     server.wait();
 }
 
+/// 伺服器還會回答，就知道剛才說要關閉的是假的。
+#[test]
+fn a_forged_stop_is_noticed() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake log 要關門了").unwrap();
+    window.state(State::Stopping);
+    window.state(State::Running);
+    assert!(!window.status.last().unwrap().stuck);
+}
+
 /// Paper 把玩家打的每個指令寫進主控台，開頭不是 `<`、`[` 或 `* `，也不需要權限。
 #[test]
-fn repro_new_commands_typed_by_players_do_not_answer() {
+fn commands_typed_by_players_do_not_answer() {
     let mut server = Server::new("paper");
     server.world(1);
     server.start();
@@ -1861,7 +1958,7 @@ fn repro_new_commands_typed_by_players_do_not_answer() {
 }
 
 #[test]
-fn repro_new_a_slowly_confirmed_ban_still_ends() {
+fn a_slowly_confirmed_ban_still_ends() {
     let mut server = Server::new("");
     server.start();
     let mut window = server.open();
@@ -1878,19 +1975,19 @@ fn repro_new_a_slowly_confirmed_ban_still_ends() {
 
 /// 手機版玩家（Floodgate）的名稱以 `.` 開頭。
 #[test]
-fn repro_new_players_with_a_dot_count() {
+fn players_with_a_dot_count() {
     let mut server = Server::new("paper");
     server.start();
     let mut window = server.open();
     window.state(State::Running);
     window.command("fake join .Steve").unwrap();
-    std::thread::sleep(Duration::from_millis(1_500));
+    window.players(&[".Steve"]);
     assert!(backup::book(&server.folder).dirty, "不會自動備份");
 }
 
 /// 看到寫到一半或壞掉的清單時，不能記成每個人都被解除。
 #[test]
-fn repro_new_an_unreadable_list_is_not_a_pardon() {
+fn an_unreadable_list_is_not_a_pardon() {
     let mut server = Server::new("");
     server.start();
     let mut window = server.open();
@@ -1909,9 +2006,9 @@ fn repro_new_an_unreadable_list_is_not_a_pardon() {
 
 /// 關機或停止打斷的自動備份，下次啟動要補做；當掉打斷的已經會補。
 #[test]
-fn repro_new_a_backup_interrupted_by_stop_is_made_up() {
+fn a_backup_interrupted_by_stop_is_made_up() {
     let mut server = Server::new("");
-    server.world(150);
+    server.world(60);
     server.configure(|config| config.backup.every = anvilkit_server::folder::Every::Hours);
     server.start();
     let mut window = server.open();
@@ -1930,7 +2027,7 @@ fn repro_new_a_backup_interrupted_by_stop_is_made_up() {
 
 /// 存起來的語言檔壞了，jar 裡還有好的。
 #[test]
-fn repro_new_a_damaged_phrase_file_is_read_again() {
+fn a_damaged_phrase_file_is_read_again() {
     let mut server = Server::new("");
     server.world(1);
     fs::write(server.folder.lang_file(), "{\"commands").unwrap();
@@ -1944,7 +2041,7 @@ fn repro_new_a_damaged_phrase_file_is_read_again() {
 
 /// `[時間] [執行緒/等級] (模組) 內容`：後面的 `]: ` 是玩家打的，不是開頭。
 #[test]
-fn repro_new_chat_is_not_part_of_the_heading() {
+fn chat_is_not_part_of_the_heading() {
     use anvilkit_server::console::parse;
     let line = "[12:00:00] [Server thread/INFO] (Chat) <Alex> 哈]: 要關門了";
     let read = parse(Core::Fabric, line).map(|line| line.text);
@@ -1953,7 +2050,7 @@ fn repro_new_chat_is_not_part_of_the_heading() {
 
 /// 管道一建立就算啟動成功，之後才發現不能啟動。
 #[test]
-fn repro_new_a_late_refusal_is_told() {
+fn a_late_refusal_is_told() {
     let server = Server::new("");
     server.world(80);
     server.overdue();
@@ -1965,7 +2062,7 @@ fn repro_new_a_late_refusal_is_told() {
 
 /// 當掉時還在放上雲端：主執行緒等它，它又在等主執行緒收訊息。
 #[test]
-fn repro_new_many_messages_do_not_lock_up_the_end() {
+fn many_messages_do_not_lock_up_the_end() {
     let mut server = Server::new("");
     server.world(60);
     let cloud = server.dir.path().join("雲端");

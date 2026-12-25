@@ -52,12 +52,23 @@ pub fn parse(core: Core, line: &str) -> Option<Line<'_>> {
         // [12:00:00 INFO]: 內容
         Core::Paper => head.split_once(' ')?,
     };
+    // 開頭只有大寫的等級。不是的話，這個「]: 」在內容裡，可能是玩家打的字。
+    if level.is_empty() || !level.bytes().all(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
     if time.len() != 8 || !time.bytes().all(|b| b.is_ascii_digit() || b == b':') {
         return None;
     }
     // 26.4 起，指令的回覆前面多了「System chat: 」。
     let text = text.strip_prefix("System chat: ").unwrap_or(text);
     Some(Line { level: Level::parse(level), text })
+}
+
+/// 這一句是玩家打的字：聊天、`/say`、`/me`，以及 Paper 寫下的「誰打了什麼指令」。
+/// 裡面可以是任何內容，不能當成指令的回覆。
+pub fn by_player(text: &str) -> bool {
+    ["<", "[", "* "].iter().any(|start| text.starts_with(start))
+        || text.split_once(' ').is_some_and(|(_, rest)| rest.starts_with("issued server command: "))
 }
 
 /// 拿掉終端機的色碼；沒有時不複製。
@@ -114,6 +125,23 @@ mod tests {
             for core in [Core::Vanilla, Core::Fabric, Core::Paper] {
                 assert_eq!(parse(core, line), None, "{line}");
             }
+        }
+    }
+
+    /// 內容裡的「]: 」是玩家打的，不能當成開頭。
+    #[test]
+    fn chat_is_not_part_of_the_heading() {
+        assert_eq!(parse(Core::Fabric, "[12:00:00] [Server thread/INFO] (Chat) <Alex> 哈]: 要關門了"), None);
+        assert_eq!(parse(Core::Paper, "[12:00:00 INFO] <Alex> 哈]: 要關門了"), None);
+    }
+
+    #[test]
+    fn typed_words_are_told_apart() {
+        for text in ["<Alex> a", "[Not Secure] <Alex> a", "[Alex: a]", "* Alex a", "Alex issued server command: /a"] {
+            assert!(by_player(text), "{text}");
+        }
+        for text in ["Alex joined the game", "...a<--[HERE]", "*a"] {
+            assert!(!by_player(text), "{text}");
         }
     }
 

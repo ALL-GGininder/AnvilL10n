@@ -198,14 +198,28 @@ fn main() {
                     fake.say(if line.contains(" summon ") { "commands.summon.success" } else { "commands.setblock.success" }, &["x", "y", "z"]);
                 }
             }
-            ["list"] => fake.say("commands.list.players", &["1", "20", &online]),
+            // 和真的伺服器一樣，名稱後面有 UUID。
+            ["list", "uuids"] => {
+                let all: Vec<String> = online
+                    .split(", ")
+                    .filter(|name| !name.is_empty())
+                    .map(|name| format!("{name} (00000000-0000-0000-0000-000000000001)"))
+                    .collect();
+                fake.say("commands.list.players", &[&all.len().to_string(), "20", &all.join(", ")]);
+            }
             ["fake", "online", names] => online = names.into(),
             ["fake", "pause", ms] => sleep(Duration::from_millis(ms.parse().unwrap_or(0))),
             ["fake", "mute"] => mute = true,
             ["fake", "speak"] => mute = false,
             ["fake", "broken"] => broken = true,
-            ["fake", "join", name] => fake.say("multiplayer.player.joined", &[name]),
-            ["fake", "leave", name] => fake.say("multiplayer.player.left", &[name]),
+            ["fake", "join", name] => {
+                online = online.split(", ").filter(|one| !one.is_empty()).chain([name]).collect::<Vec<_>>().join(", ");
+                fake.say("multiplayer.player.joined", &[name]);
+            }
+            ["fake", "leave", name] => {
+                online = online.split(", ").filter(|one| *one != name).collect::<Vec<_>>().join(", ");
+                fake.say("multiplayer.player.left", &[name]);
+            }
             ["fake", "log", text] => fake.log(text),
             ["fake", "raw", text] => println!("{text}"),
             // 名稱裡有換行的物品：主控台會真的換行。這裡用 `|` 代替。

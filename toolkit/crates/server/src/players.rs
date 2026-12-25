@@ -90,7 +90,8 @@ impl Act {
     /// 送給伺服器的指令，以及成功和失敗的句子。`Level` 沒有指令。
     pub fn command(&self) -> Option<(String, &'static [&'static str], &'static [&'static str])> {
         let with = |start: String, reason: &str| {
-            let reason = reason.trim();
+            // 遊戲會把 `@a`、`@e` 等換成玩家或生物的名稱，所以改用全形的。
+            let reason = reason.trim().replace('@', "＠");
             if reason.is_empty() { start } else { format!("{start} {reason}") }
         };
         Some(match self {
@@ -109,6 +110,19 @@ impl Act {
             Self::Gate { on: false } => ("whitelist off".into(), &["commands.whitelist.disabled", "commands.whitelist.alreadyOff"], &[]),
             Self::Level { .. } => return None,
         })
+    }
+
+    /// 做到了的那一句說的是這一件事。`args` 是句子的參數，第一個是名稱或位址。
+    pub fn answered(&self, args: &[&str]) -> bool {
+        let first = args.first().copied().unwrap_or_default();
+        match self {
+            // 踢出時說的是顯示的名稱，可能有隊伍的前後綴。
+            Self::Kick { name, .. } => first.to_ascii_lowercase().contains(&name.to_ascii_lowercase()),
+            Self::PardonIp { ip } => first == ip,
+            Self::BanIp { target, .. } => is_name(target) || first == target,
+            Self::Gate { .. } => true,
+            _ => first.eq_ignore_ascii_case(self.who()),
+        }
     }
 
     /// 和誰有關；封鎖 IP 的不寫位址。
@@ -295,10 +309,12 @@ fn rows(path: &Path) -> Result<Vec<Value>, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(e.to_string()),
     };
+    // 記事本可能在開頭加上 BOM，伺服器照樣讀得懂。
+    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
     if text.is_empty() {
         return Err("檔案是空的".into());
     }
-    match serde_json::from_slice(&text) {
+    match serde_json::from_slice(text) {
         Ok(Value::Array(rows)) => Ok(rows),
         Ok(_) => Err("內容不是清單".into()),
         Err(e) => Err(format!("格式壞了（第 {} 行）", e.line())),
@@ -539,6 +555,27 @@ pub fn repair(folder: &Folder, config: &Config, file: &str, remove: Option<&[usi
         })?,
     }
     Ok(copy)
+}
+
+impl Lists {
+    /// 和 [`FILES`] 的順序相同。
+    fn each(&mut self) -> [&mut Vec<Entry>; 4] {
+        [&mut self.allowed, &mut self.ops, &mut self.banned, &mut self.banned_ips]
+    }
+
+    /// 整個讀不懂的檔案沿用 `before` 的內容；第一次讀懂的只是讀進來，不算改變。
+    /// 這樣 [`changes`] 才不會把壞掉的檔案當成每個人都被解除。
+    pub fn carry_over(&mut self, before: &mut Self, known: &mut [bool; 4]) {
+        let unreadable =
+            FILES.map(|file| self.broken.iter().any(|broken| broken.file == file && broken.index.is_none()));
+        for (at, (new, old)) in self.each().into_iter().zip(before.each()).enumerate() {
+            if unreadable[at] {
+                new.clone_from(old);
+            } else if !std::mem::replace(&mut known[at], true) {
+                old.clone_from(new);
+            }
+        }
+    }
 }
 
 /// 從前後兩份清單看出改了什麼：在遊戲裡或主控台做的。

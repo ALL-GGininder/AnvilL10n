@@ -92,7 +92,9 @@ fn player_file(path: &Path) -> Result<(), String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.to_string()),
     };
-    match serde_json::from_slice::<Value>(&text) {
+    // 記事本可能在開頭加上 BOM，伺服器照樣讀得懂。
+    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
+    match serde_json::from_slice::<Value>(text) {
         Ok(Value::Array(_)) => Ok(()),
         Ok(_) => Err("內容不是清單".into()),
         Err(e) if text.is_empty() => Err(format!("檔案是空的（{e}）")),
