@@ -134,8 +134,11 @@ name = "anvilkit-server"
 version = "3.0.2"
 dependencies = [
  "anvilkit-component",
+ "anvilkit-core",
  "serde",
  "serde_json",
+ "sha1 0.10.6",
+ "sha2",
  "tempfile",
  "windows-sys 0.61.2",
  "zip",

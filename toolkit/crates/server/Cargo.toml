@@ -9,8 +9,11 @@ publish.workspace = true
 
 [dependencies]
 anvilkit-component.workspace = true
+anvilkit-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
 zip.workspace = true
 windows-sys = { workspace = true, features = [
   "Win32_Foundation",

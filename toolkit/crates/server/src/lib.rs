@@ -3,6 +3,9 @@
 //! | 檔案 | 內容 |
 //! |---|---|
 //! | `folder.rs` | 一個伺服器的資料夾與 `server.json` |
+//! | `fetch.rs` | 下載一個檔案並核對雜湊，可以取消 |
+//! | `mojang.rs` | Mojang 官方清單：`server.jar` 和 Java |
+//! | `java.rs` | 找到或下載合適的 Java |
 //! | `console.rs` | 拆解主控台的一行 |
 //! | `phrases.rs` | 用遊戲語言檔的句子比對主控台的內容 |
 //! | `lang.rs` | 從 `server.jar` 讀語言檔 |
@@ -15,12 +18,15 @@
 //! | `tray.rs` | 工作列右下角的圖示，以及登出、關機時先存檔 |
 
 pub mod console;
+pub mod fetch;
 pub mod folder;
+pub mod java;
 pub mod journal;
 pub mod keeper;
 pub mod lang;
 pub mod link;
 pub mod message;
+pub mod mojang;
 pub mod phrases;
 pub mod pipe;
 pub mod process;

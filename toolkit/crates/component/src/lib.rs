@@ -9,7 +9,7 @@
 //! | `log.rs` | 元件的記錄檔 |
 //! | `settings.rs` | 使用者的設定 |
 
-mod download;
+pub mod download;
 mod install;
 pub mod library;
 mod log;
