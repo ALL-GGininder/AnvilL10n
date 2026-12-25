@@ -7,10 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::thread;
+use std::time::Duration;
 
 use anvilkit_component::Home;
 
+use crate::backup::retry;
 use crate::fetch::{Cancel, FetchError, fetch};
+use crate::folder::hold;
 use crate::mojang::{self, Needs};
 
 /// 微軟商店版的啟動器把 Java 放在自己的資料夾裡。
@@ -69,6 +72,18 @@ pub fn install(
     let files = mojang::java(&needs.component, cancel)?;
     let total = files.iter().map(|file| file.remote.size).sum();
     let to = own(home, &needs.component);
+    // 別的視窗正在下載同一種時等它做完，兩邊寫進同一個檔案會壞掉。
+    fs::create_dir_all(home.path().join("java")).map_err(FetchError::Disk)?;
+    let _turn = loop {
+        cancel.check()?;
+        match hold(&to.with_extension("lock")).map_err(FetchError::Disk)? {
+            Some(held) => break held,
+            None => thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    if major(&exe(&to)).is_some_and(|major| major >= needs.major_version) && exe(&to).is_file() {
+        return Ok(exe(&to));
+    }
     // 沒做完的留著，下次只下載還沒有的。
     let part = to.with_extension("part");
     let (queue, done) = (Mutex::new(files.into_iter().collect::<VecDeque<_>>()), AtomicU64::new(0));
@@ -100,7 +115,7 @@ pub fn install(
     if to.exists() {
         fs::remove_dir_all(&to).map_err(FetchError::Disk)?;
     }
-    fs::rename(&part, &to).map_err(FetchError::Disk)?;
+    retry(|| fs::rename(&part, &to)).map_err(FetchError::Disk)?;
     Ok(exe(&to))
 }
 

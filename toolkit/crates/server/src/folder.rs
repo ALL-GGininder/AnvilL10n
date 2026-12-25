@@ -4,6 +4,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use anvilkit_component::Home;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -14,6 +16,8 @@ use crate::console::Core;
 /// `server.json` 的格式。
 const FORMAT: u64 = 1;
 const SHARING_VIOLATION: i32 = 32;
+/// 等別的程序改完，最多等這麼久。改一次只要幾毫秒。
+const TURN: Duration = Duration::from_secs(10);
 pub const SERVER_JAR: &str = "server.jar";
 
 /// 備份存到哪裡。
@@ -253,6 +257,18 @@ impl Folder {
         write_json(&self.config_file(), config)
     }
 
+    /// 讀出設定、改好再寫回去。視窗和保管程序是不同的程序，一次只讓一個改，才不會蓋掉對方剛改的。
+    pub fn change<T>(&self, action: impl FnOnce(&mut Config) -> T) -> io::Result<T> {
+        let _turn = self.turn("config.lock")?;
+        let before = self.config().map_err(io::Error::other)?;
+        let mut after = before.clone();
+        let result = action(&mut after);
+        if after != before {
+            write_json(&self.config_file(), &after)?;
+        }
+        Ok(result)
+    }
+
     /// 伺服器本身的檔案。
     pub fn files(&self, config: &Config) -> PathBuf {
         config.folder.clone().unwrap_or_else(|| self.path.join("files"))
@@ -293,12 +309,30 @@ impl Folder {
     /// 獨占這個資料夾裡的一個檔案，用來和別的程序輪流；正被別人獨占時是 `None`。
     pub fn hold(&self, name: &str) -> io::Result<Option<File>> {
         fs::create_dir_all(&self.path)?;
-        let file = self.path.join(name);
-        match OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(file) {
-            Ok(file) => Ok(Some(file)),
-            Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Ok(None),
-            Err(e) => Err(e),
+        hold(&self.path.join(name))
+    }
+
+    /// 和 [`Self::hold`] 相同，但是等別的程序放開。
+    pub fn turn(&self, name: &str) -> io::Result<File> {
+        let begin = Instant::now();
+        loop {
+            if let Some(held) = self.hold(name)? {
+                return Ok(held);
+            }
+            if begin.elapsed() > TURN {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "別的程式一直占著伺服器的紀錄"));
+            }
+            sleep(Duration::from_millis(5));
         }
+    }
+}
+
+/// 獨占一個檔案；正被別人獨占時是 `None`。程序不管怎麼結束，Windows 都會放開。
+pub fn hold(path: &Path) -> io::Result<Option<File>> {
+    match OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(e) if e.raw_os_error() == Some(SHARING_VIOLATION) => Ok(None),
+        Err(e) => Err(e),
     }
 }
 
@@ -409,6 +443,26 @@ mod tests {
         assert!(folder.lock().unwrap().is_none());
         drop(first);
         assert!(folder.lock().unwrap().is_some());
+    }
+
+    /// 視窗存備份的方式時，保管程序可能正好在記下新版啟動成功：兩邊改的都要留著。
+    #[test]
+    fn settings_changed_at_the_same_time_are_both_kept() {
+        let (_dir, servers) = servers();
+        let folder = servers.folder("a").unwrap();
+        folder.save(&Config::new("0", "1.21.11")).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for number in 1..=100 {
+                    folder.change(|config| config.name = number.to_string()).unwrap();
+                    assert_eq!(folder.config().unwrap().name, number.to_string());
+                }
+            });
+            for number in 1..=100 {
+                folder.change(|config| config.memory_mb = number).unwrap();
+                assert_eq!(folder.config().unwrap().memory_mb, number);
+            }
+        });
     }
 
     #[test]

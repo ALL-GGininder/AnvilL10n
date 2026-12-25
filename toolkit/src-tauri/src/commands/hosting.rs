@@ -10,7 +10,7 @@ use anvilkit_server::check;
 use anvilkit_server::console::Core;
 use anvilkit_server::create::Step;
 use anvilkit_server::fetch::Cancel;
-use anvilkit_server::folder::{Awake, BackupPlan, Folder, Place, Servers};
+use anvilkit_server::folder::{Awake, BackupPlan, Config, Folder, Place, Servers};
 use anvilkit_server::keeper;
 use anvilkit_server::mojang::Versions;
 use anvilkit_server::settings::{self, Refused, View};
@@ -68,7 +68,7 @@ pub fn server_save_settings(
 #[tauri::command(async)]
 pub fn server_configure(id: String, machine: Machine, home: State<'_, Home>) -> Reply<()> {
     let Machine { memory_mb, java, awake, restart } = machine;
-    let (folder, mut config) = configured(&home, &id)?;
+    let (folder, _) = configured(&home, &id)?;
     let total = check::memory();
     if memory_mb < 1_024 || (total > 0 && u64::from(memory_mb) + 2_048 > total) {
         return Err("記憶體最少 1024 MB，而且要留 2 GB 給 Windows。".into());
@@ -78,8 +78,10 @@ pub fn server_configure(id: String, machine: Machine, home: State<'_, Home>) -> 
     {
         return Err("請選 java.exe。".into());
     }
-    (config.memory_mb, config.java, config.awake, config.restart) = (memory_mb, java, awake, restart);
-    folder.save(&config).map_err(|e| format!("沒有存檔（{e}）。"))
+    let set = |config: &mut Config| {
+        (config.memory_mb, config.java, config.awake, config.restart) = (memory_mb, java, awake, restart);
+    };
+    folder.change(set).map_err(|e| format!("沒有存檔（{e}）。"))
 }
 
 /// 目前的圖示（PNG）。沒有時是空的。
@@ -167,7 +169,7 @@ pub fn server_backups(id: String, home: State<'_, Home>) -> Reply<Backups> {
 /// 改備份的方式。從本機改成雲端時，`bring` 是舊的要不要一起放上去；不要的一直留在本機。
 #[tauri::command(async)]
 pub fn server_backup_plan(id: String, plan: BackupPlan, bring: bool, home: State<'_, Home>) -> Reply<()> {
-    let (folder, mut config) = configured(&home, &id)?;
+    let (folder, config) = configured(&home, &id)?;
     if plan.to == Place::CloudFolder && !plan.cloud_folder.as_ref().is_some_and(|folder| folder.is_dir()) {
         return Err("請先選同步資料夾。".into());
     }
@@ -178,8 +180,7 @@ pub fn server_backup_plan(id: String, plan: BackupPlan, bring: bool, home: State
         return Err("同步資料夾和本機的備份位置是同一個地方，這樣只會有一份。請換一個資料夾。".into());
     }
     backup::plan_changed(&folder, &config.backup, &plan, bring).map_err(|e| format!("沒有存檔（{e}）。"))?;
-    config.backup = plan;
-    folder.save(&config).map_err(|e| format!("沒有存檔（{e}）。"))
+    folder.change(|config| config.backup = plan).map_err(|e| format!("沒有存檔（{e}）。"))
 }
 
 /// 做到哪裡。數字是位元組。
@@ -216,11 +217,11 @@ pub async fn work<T: Send + 'static>(
 }
 
 /// 確認已經停止，並先整理上次還原到一半的世界，否則接下來的工作會以為沒有世界。
-pub fn at_rest(app: &AppHandle, id: &str) -> Result<(Folder, anvilkit_server::folder::Config), Refusal> {
+pub fn at_rest(app: &AppHandle, id: &str) -> Result<(Folder, Config), Refusal> {
     let (folder, config) = configured(&app.state::<Home>(), id).map_err(Refusal::Failed)?;
     stopped(&folder).map_err(Refusal::Failed)?;
     let _lock = folder.lock().ok().flatten().ok_or_else(|| Refusal::Failed("請先停止伺服器。".into()))?;
-    backup::recover(&folder.files(&config)).map_err(|e| Refusal::Failed(format!("{e}。")))?;
+    backup::tidy(&folder, &config).map_err(|e| Refusal::Failed(format!("{e}。")))?;
     Ok((folder, config))
 }
 
@@ -247,6 +248,8 @@ pub async fn server_restore(app: AppHandle, id: String, file: String, progress: 
     work(app, move |app, cancel| {
         let (folder, config) = at_rest(app, &id)?;
         let _lock = folder.lock().ok().flatten().ok_or_else(|| Refusal::Failed("請先停止伺服器。".into()))?;
+        // 換回去做到一半時會記著「世界已經還原好」；世界要換成別的了，那個紀錄不能再用。
+        upgrade::recover(&folder).map_err(refused("上次換到一半的檔案整理不好"))?;
         let book = backup::book(&folder);
         let saved = book.saved.iter().find(|saved| saved.file == file);
         let zip = saved.and_then(|saved| [&saved.local, &saved.cloud].into_iter().flatten().find(|path| path.is_file()));

@@ -212,8 +212,8 @@ fn unused(files: &Path, name: &str, end: &str) -> io::Result<String> {
         .ok_or_else(|| io::ErrorKind::AlreadyExists.into())
 }
 
-/// 下載好、還沒有換過去的 jar。
-const NEW_JAR: &str = "server-new.jar";
+/// 下載好、還沒有換過去的 jar。匯入的資料夾裡可能有使用者自己的檔案，所以用不會撞到的名稱。
+const NEW_JAR: &str = "anvilkit-new.jar";
 /// 換回去時，新的 jar 先放在這裡。
 const BACK_JAR: &str = "server-back";
 
@@ -227,6 +227,7 @@ impl Drop for Unused<'_> {
     fn drop(&mut self) {
         if !marker(self.folder).exists() {
             let _ = fs::remove_file(&self.jar);
+            release(self.folder);
         }
     }
 }
@@ -301,7 +302,17 @@ impl Replacing {
             retry(|| fs::rename(files.join(new), files.join(now)))?;
             step(Stage::Moved)?;
         }
-        folder.save(next)?;
+        folder.change(|now| {
+            // 下載和備份要好幾分鐘，這段時間改過的名稱、記憶體和備份方式要留著。
+            *now = Config {
+                name: now.name.clone(),
+                memory_mb: now.memory_mb,
+                backup: now.backup.clone(),
+                awake: now.awake,
+                restart: now.restart,
+                ..next.clone()
+            };
+        })?;
         step(Stage::Saved)
     }
 
@@ -334,7 +345,10 @@ impl Replacing {
 pub fn recover(folder: &Folder) -> io::Result<()> {
     let config = folder.config().map_err(io::Error::other)?;
     let files = folder.files(&config);
-    let Some(marked) = read_json::<Replacing>(&marker(folder))? else { return mend(folder, &config, &files) };
+    let Some(marked) = read_json::<Replacing>(&marker(folder))? else {
+        release(folder);
+        return mend(folder, &config, &files);
+    };
     if !files.is_dir() {
         // 隨身碟沒有插上之類的：先不要動，紀錄留著。
         return Err(io::Error::new(io::ErrorKind::NotFound, "找不到伺服器的資料夾"));
@@ -349,9 +363,24 @@ pub fn recover(folder: &Folder) -> io::Result<()> {
     fs::remove_file(marker(folder))?;
     if undone && !marked.back {
         cores::drop_new(folder);
-        let _ = fs::remove_file(files.join(NEW_JAR));
+        if let Some(swap) = &marked.swap {
+            let _ = fs::remove_file(files.join(&swap.new));
+        }
     }
+    release(folder);
     Ok(())
+}
+
+/// 換回去用不到的備份，不必再特別留在本機。寫不進去時下次再做。
+fn release(folder: &Folder) {
+    let Ok(config) = folder.config() else { return };
+    let needed = config.previous.and_then(|previous| previous.backup);
+    let done = |saved: &backup::Saved| saved.hold && Some(&saved.file) != needed.as_ref();
+    if backup::book(folder).saved.iter().any(done) {
+        let _ = backup::change(folder, |book| {
+            book.saved.iter_mut().filter(|saved| done(saved)).for_each(|saved| saved.hold = false);
+        });
+    }
 }
 
 /// 沒有紀錄，檔案卻停在一半：找得到留著的舊檔案時放回去。
@@ -367,18 +396,11 @@ fn mend(folder: &Folder, config: &Config, files: &Path) -> io::Result<()> {
 
 /// 新的成功啟動了：舊的 jar 和那份備份不必再特別留著。
 pub fn settled(folder: &Folder) -> io::Result<()> {
-    let mut config = folder.config().map_err(io::Error::other)?;
-    let Some(previous) = config.previous.take() else { return Ok(()) };
+    let (previous, config) = folder.change(|config| (config.previous.take(), config.clone()))?;
+    let Some(previous) = previous else { return Ok(()) };
     let files = folder.files(&config);
-    folder.save(&config)?;
     cores::forget(folder, config.core);
-    if let Some(file) = previous.backup {
-        backup::change(folder, |book| {
-            if let Some(saved) = book.saved.iter_mut().find(|saved| saved.file == file) {
-                saved.hold = false;
-            }
-        })?;
-    }
+    release(folder);
     if previous.core == Some(Core::Paper) && previous.version != config.version {
         let _ = fs::remove_file(paper::game_jar(&files, &previous.version));
     }
@@ -466,6 +488,10 @@ fn put_away(folder: &Folder, files: &Path, config: &Config, previous: &Previous)
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
 
 #[cfg(test)]
 mod tests {
@@ -647,5 +673,167 @@ mod tests {
         assert!(marker(&setup.folder).exists());
         fs::rename(&away, &setup.files).unwrap();
         assert_eq!(setup.recovered(), side(Core::Vanilla, "1.21.11", "舊"));
+    }
+
+    /// 固定種子的亂數，失敗時可以重現。
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 20) as usize % sides
+        }
+    }
+
+    fn copy_all(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap().flatten() {
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy_all(&entry.path(), &target);
+            } else if entry.path().extension().is_none_or(|kind| kind != "lock") {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
+    /// 全部的 `內容` 檔案，不管在哪個資料夾。
+    fn contents(root: &Path) -> Vec<String> {
+        let mut found = vec![];
+        for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+            if entry.path().is_dir() {
+                found.extend(contents(&entry.path()));
+            } else if entry.file_name() == "內容" {
+                found.push(fs::read_to_string(entry.path()).unwrap());
+            }
+        }
+        found
+    }
+
+    /// 換版本、換回去、換世界、還原照任意的順序做，隨時斷電：使用中的世界一定在，設定和 jar 是同一版，
+    /// 每個世界最後的內容和使用者自己的檔案都沒有少。
+    #[test]
+    fn any_order_of_interrupted_work_keeps_everything() {
+        let mut returned = 0;
+        for seed in 1..=15u64 {
+            let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let setup = Setup::new(if seed % 2 == 0 { Core::Fabric } else { Core::Vanilla });
+            let (folder, files) = (&setup.folder, &setup.files);
+            let outside = tempfile::tempdir().unwrap();
+            let (backups, image) = (outside.path().join("備份"), outside.path().join("斷電"));
+            fs::remove_file(files.join(NEW_JAR)).unwrap();
+            fs::write(files.join(SERVER_JAR), "0").unwrap();
+            folder.save(&Config { version: "0".into(), ..setup.config() }).unwrap();
+            fs::write(files.join("server.properties"), "level-name=甲\nmotd=x\n").unwrap();
+            fs::write(files.join("使用者的.txt"), "x").unwrap();
+            for world in ["甲", "乙"] {
+                fs::create_dir_all(files.join(world)).unwrap();
+                fs::write(files.join(world).join("level.dat"), common::level(1)).unwrap();
+                fs::write(files.join(world).join("內容"), format!("{world} 0")).unwrap();
+            }
+            let (go, cancel) = (|_: u64, _: u64| {}, Cancel::default());
+            let mut log = vec![];
+            for round in 1..=25 {
+                let before = contents(files);
+                // 斷電：做到選中的那一步時留下整個資料夾的樣子，做完之後換成那個樣子。
+                let cut = dice.roll(12);
+                let step = std::cell::Cell::new(0);
+                let shot = || {
+                    if step.get() == cut {
+                        copy_all(folder.path(), &image);
+                    }
+                    step.set(step.get() + 1);
+                };
+                let config = setup.config();
+                let world = crate::keeper::world(folder, &config);
+                let what = dice.roll(6);
+                log.push((round, what, cut));
+                match what {
+                    // 玩一下：啟動前整理，世界的內容改變；有時候新版啟動成功。
+                    0 | 1 => {
+                        worlds::sweep(folder, &config).unwrap();
+                        let config = setup.config();
+                        let world = crate::keeper::world(folder, &config);
+                        fs::write(files.join(&world).join("內容"), format!("{world} {round}")).unwrap();
+                        if what == 0 {
+                            settled(folder).unwrap();
+                        }
+                        backup::save(folder, &config, &world, false, false, &backups, &cancel, &go).unwrap();
+                    }
+                    2 => {
+                        recover(folder).unwrap();
+                        let config = setup.config();
+                        if config.previous.is_some() {
+                            continue;
+                        }
+                        let world = crate::keeper::world(folder, &config);
+                        let Ok(saved) = backup::save(folder, &config, &world, true, true, &backups, &cancel, &go) else {
+                            panic!("{seed} {log:?}")
+                        };
+                        fs::write(files.join(NEW_JAR), round.to_string()).unwrap();
+                        cores::clear(folder).unwrap();
+                        let (marked, mut next) = setup.forward();
+                        next.version = round.to_string();
+                        next.previous.as_mut().unwrap().backup = Some(saved.file);
+                        let stop = |stage| {
+                            if STAGES.get(cut) == Some(&stage) { Err(io::ErrorKind::Other.into()) } else { Ok(()) }
+                        };
+                        if marked.steps(folder, &next, &stop).is_ok() {
+                            recover(folder).unwrap();
+                        }
+                    }
+                    3 => {
+                        returned += usize::from(go_back(folder, &cancel, &|_, _| shot()).is_ok());
+                    }
+                    4 => {
+                        let to = if world == "甲" { "乙" } else { "甲" };
+                        let _ = worlds::switch(folder, &config, to, &|_| {
+                            shot();
+                            Ok(())
+                        });
+                    }
+                    _ => {
+                        let saved = backup::book(folder).saved;
+                        let Some(saved) = saved.get(dice.roll(saved.len().max(1))) else { continue };
+                        let zip = saved.local.as_ref().unwrap();
+                        let step = |_| {
+                            shot();
+                            Ok(())
+                        };
+                        backup::restore(zip, files, &world, config.core, &cancel, &go, &step).unwrap();
+                    }
+                }
+                if image.exists() {
+                    fs::remove_dir_all(folder.path()).unwrap();
+                    copy_all(&image, folder.path());
+                    fs::remove_dir_all(&image).unwrap();
+                    // 解到一半的資料夾名稱是秒數；測試做得太快，下一次還原會用到同一個。
+                    if !files.join(".anvilkit-restoring.json").exists() {
+                        for entry in fs::read_dir(files).unwrap().flatten() {
+                            if entry.file_name().to_string_lossy().starts_with(".anvilkit-restore-") {
+                                fs::remove_dir_all(entry.path()).unwrap();
+                            }
+                        }
+                    }
+                }
+                // 有時候不整理就接著做下一件事。
+                if dice.roll(2) == 0 {
+                    continue;
+                }
+                worlds::sweep(folder, &setup.config()).unwrap_or_else(|e| panic!("{seed} {log:?}：{e}"));
+                let config = setup.config();
+                let world = crate::keeper::world(folder, &config);
+                assert!(files.join(&world).join("level.dat").is_file(), "{seed} {log:?}");
+                assert_eq!(fs::read_to_string(folder.jar(&config)).unwrap(), config.version, "{seed} {log:?}");
+                assert!(files.join("使用者的.txt").is_file() && files.join("甲").is_dir() && files.join("乙").is_dir());
+                if what > 1 {
+                    let after = contents(files);
+                    assert!(before.iter().all(|text| after.contains(text)), "{seed} {log:?}：{before:?} {after:?}");
+                }
+            }
+        }
+        assert!(returned > 5, "換回去只做了 {returned} 次");
     }
 }

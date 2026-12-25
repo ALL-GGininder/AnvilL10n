@@ -439,7 +439,7 @@ fn paper_replaces_only_after_a_backup() {
     assert!(switch(Core::Paper, stable()).is_err());
     SITE.put("/paper-11.jar", &paper_jar(11));
     assert_eq!((config().core, jar() == official), (Core::Vanilla, true));
-    assert!(!files.join("server-new.jar").exists());
+    assert!(!files.join("anvilkit-new.jar").exists());
 
     switch(Core::Paper, stable()).unwrap();
     assert_eq!((config().core, config().build, jar() == paper_jar(11)), (Core::Paper, Some(11), true));

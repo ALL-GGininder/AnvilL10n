@@ -767,3 +767,66 @@ fn the_cloud_folder_cannot_be_the_local_one() {
     (setup.config.backup.folder, setup.config.backup.cloud_folder) = (Some(place.clone()), Some(place));
     assert!(overlaps(&setup));
 }
+
+/// 兩台電腦的伺服器編號相同，又用同一個同步資料夾：同名的備份不能蓋掉另一台的。
+#[test]
+fn a_cloud_copy_never_replaces_another_one() {
+    let mut setup = Setup::new();
+    let cloud = setup.cloudy();
+    let saved = setup.save(true);
+    let theirs = cloud.join("a").join(&saved.file);
+    fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    fs::write(&theirs, "另一台電腦的").unwrap();
+    assert_eq!(setup.settle(), (0, None));
+    assert_eq!(fs::read_to_string(&theirs).unwrap(), "另一台電腦的");
+    let mine = book(&setup.folder).saved[0].cloud.clone().unwrap();
+    assert_ne!(mine, theirs);
+    assert_eq!(sha256(&mine, &Cancel::default()).unwrap(), saved.sha256);
+}
+
+/// 使用者自己刪掉的備份沒有東西可以放上雲端，不能一直說還有一份沒放好。
+#[test]
+fn deleted_backups_are_not_waiting_for_the_cloud() {
+    let mut setup = Setup::new();
+    let gone = setup.save(true);
+    setup.save(true);
+    fs::remove_file(gone.local.unwrap()).unwrap();
+    setup.cloudy();
+    assert_eq!(setup.settle(), (0, None));
+    assert_eq!(setup.count().1, 1);
+    // 整個資料夾不在，可能只是磁碟沒有接上：還是要說。
+    setup.save(true);
+    fs::rename(setup.fallback(), setup.dir.path().join("拔掉")).unwrap();
+    assert!(setup.settle().0 > 0);
+}
+
+/// 還原到一半就中斷、之後放回原來的世界：要留下說明，使用者才知道那次還原沒有生效。
+#[test]
+fn an_undone_restore_is_told() {
+    let setup = Setup::new();
+    cut_off(&setup);
+    let told = || fs::read_to_string(setup.folder.events()).unwrap_or_default();
+    sweep(&setup.folder, &setup.config, &setup.fallback()).unwrap();
+    assert!(told().contains("restore_undone"), "{}", told());
+    sweep(&setup.folder, &setup.config, &setup.fallback()).unwrap();
+    assert_eq!(told().lines().count(), 1, "只說一次");
+}
+
+/// 紀錄讀不懂和備份失敗是兩件事：備份照樣做好了。
+#[test]
+fn unreadable_records_are_not_a_failed_backup() {
+    let setup = Setup::new();
+    fs::write(setup.folder.path().join("backups.json"), "{").unwrap();
+    setup.save(true);
+    let told = fs::read_to_string(setup.folder.events()).unwrap();
+    assert!(told.contains("records_reset") && !told.contains("backup_failed"), "{told}");
+}
+
+/// 記號檔本身壞掉時程式不能猜；要說出是哪一個檔案，使用者才有辦法繼續。
+#[test]
+fn a_broken_restore_mark_is_named() {
+    let setup = Setup::new();
+    fs::write(setup.files().join(".anvilkit-restoring.json"), "").unwrap();
+    let error = sweep(&setup.folder, &setup.config, &setup.fallback()).unwrap_err().to_string();
+    assert!(error.contains(".anvilkit-restoring.json"), "{error}");
+}

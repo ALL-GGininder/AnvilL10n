@@ -183,6 +183,22 @@ fn sweep(servers: &Servers) {
     }
 }
 
+/// 選的資料夾裡只有上次建立到一半留下的 `anvilkit-new-<編號>` 時清掉。有別的東西就都不動。
+fn sweep_chosen(servers: &Servers, chosen: &Path) {
+    let Ok(all) = fs::read_dir(chosen).and_then(Iterator::collect::<io::Result<Vec<_>>>) else { return };
+    let ours = |entry: &fs::DirEntry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let number = name.strip_prefix("anvilkit-new-s")?;
+        let plain = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+        // 還有這個檔案時，別的視窗可能正在做。
+        let busy = servers.path().join(format!("new-s{number}.lock")).exists();
+        (plain && !busy && entry.path().is_dir()).then(|| entry.path())
+    };
+    for path in all.iter().map(ours).collect::<Option<Vec<_>>>().unwrap_or_default() {
+        let _ = fs::remove_dir_all(path);
+    }
+}
+
 fn is_empty(folder: &Path) -> bool {
     fs::read_dir(folder).is_ok_and(|mut all| all.next().is_none())
 }
@@ -199,6 +215,9 @@ pub fn create(
     let making = servers.folder(&format!("new-{id}")).ok_or_else(|| CreateError::Failed("編號不對。".into()))?;
     let _making = Making::new(&servers, &making.id).map_err(failed("不能建立伺服器的資料夾"))?;
     let mut unfinished = Unfinished::new(making.path());
+    if let Some(files) = &wish.files {
+        sweep_chosen(&servers, files);
+    }
     fs::create_dir_all(making.path()).map_err(failed("不能建立伺服器的資料夾"))?;
     let files = match &wish.files {
         Some(files) if files.exists() && !is_empty(files) => {
@@ -270,7 +289,8 @@ pub fn create(
     }
     // 有 `server.json` 就代表做好了，所以最後才寫。
     making.save(&config).map_err(failed("寫不進檔案"))?;
-    fs::rename(making.path(), folder.path()).map_err(failed("不能建立伺服器的資料夾"))?;
+    // 防毒軟體可能正在看剛寫好的檔案。
+    retry(|| fs::rename(making.path(), folder.path())).map_err(failed("不能建立伺服器的資料夾"))?;
     unfinished.keep();
     Ok(folder)
 }

@@ -218,7 +218,8 @@ fn once(
     if !hasher.matches(&remote.sum) {
         return Err((FetchError::Mismatch { what: what.into() }, false));
     }
-    fs::rename(&part.0, to).map_err(disk)
+    // 防毒軟體可能正在看剛寫好的檔案。
+    crate::backup::retry(|| fs::rename(&part.0, to)).map_err(disk)
 }
 
 /// 不管怎麼離開，都不留下寫到一半的檔案。

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -174,7 +174,8 @@ fn measure(files: &Path, config: &Config, world: &str, cancel: &Cancel) -> io::R
 }
 
 /// 伺服器自己要用的資料夾和檔案，現在可能還沒有。
-const TAKEN: [&str; 29] = [
+const TAKEN: [&str; 30] = [
+    "anvilkit-new.jar",
     "banned-ips.json",
     "banned-players.json",
     "bukkit.yml",
@@ -246,11 +247,15 @@ pub enum Stage {
 pub fn switch(
     folder: &Folder, config: &Config, to: &str, step: &dyn Fn(Stage) -> io::Result<()>,
 ) -> io::Result<()> {
-    backup::recover(&folder.files(config))?;
+    backup::tidy(folder, config)?;
     recover(folder, config)?;
     let from = current(folder, config);
     if same_world(&from, to) {
         return Ok(());
+    }
+    // 設定用世界的名稱存檔，指到外面時會寫到別的地方，甚至蓋掉 `server.json`。
+    if Path::new(&from).components().any(|part| !matches!(part, Component::Normal(_) | Component::CurDir)) {
+        return Err(refused(format!("目前的世界「{from}」放在伺服器的資料夾外面，不能從這裡切換。")));
     }
     let to = &find(folder, config, to)?;
     // 先記下現在的樣子，才寫記號：看到記號時，紀錄一定是這一次的，不會放回以前的圖示。
@@ -346,7 +351,7 @@ pub fn import(
     folder: &Folder, config: &Config, from: &Path, name: &str, cancel: &Cancel, progress: &dyn Fn(u64, u64),
 ) -> io::Result<()> {
     let files = folder.files(config);
-    backup::recover(&files)?;
+    backup::tidy(folder, config)?;
     check_name(folder, config, name)?;
     let half = HalfWay(files.join(format!(".anvilkit-restore-import-{}", crate::journal::now())));
     let unpacked = half.0.join("world");
@@ -522,7 +527,7 @@ impl Drop for HalfWay {
 /// 移到資源回收筒。正在使用的不能刪。`recycle` 平常是移到資源回收筒，測試時換成別的。
 pub fn delete(folder: &Folder, config: &Config, world: &str, recycle: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     let files = folder.files(config);
-    backup::recover(&files)?;
+    backup::tidy(folder, config)?;
     if same_world(&current(folder, config), world) {
         return Err(refused("這個世界正在使用。請先切換到別的世界。"));
     }

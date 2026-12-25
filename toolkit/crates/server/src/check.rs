@@ -1,4 +1,5 @@
-//! 啟動前的檢查：一次列出全部的問題（計畫 6.4）。只看，不修改任何檔案。
+//! 啟動前的檢查：一次列出全部的問題（計畫 6.4）。只看，不修改檔案；
+//! 唯一的例外是找不到 jar 時，先把上次換到一半的版本整理好。
 
 use std::fs::{self, File};
 use std::io;
@@ -17,7 +18,7 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 use crate::folder::{Config, Folder};
 use crate::keeper::eula;
 use crate::properties::Properties;
-use crate::{jar, java, level};
+use crate::{jar, java, level, upgrade};
 
 /// 剩下不到這麼多就不啟動。
 const ROOM: u64 = 2 << 30;
@@ -108,7 +109,15 @@ pub fn check(home: &Home, folder: &Folder, config: &Config) -> Vec<Problem> {
     if !eula(&files) {
         found.push(Problem::Eula);
     }
-    let about = match jar::about(&folder.game_jar(config)) {
+    let mut about = jar::about(&folder.game_jar(config));
+    // 換版本時在兩次改名之間斷電，jar 就不在原來的名稱。不先整理的話，永遠不能按「啟動」。
+    if about.is_err()
+        && let Ok(Some(_lock)) = folder.lock()
+        && upgrade::recover(folder).is_ok()
+    {
+        about = jar::about(&folder.game_jar(config));
+    }
+    let about = match about {
         Ok(about) => Some(about),
         Err(e) => {
             found.push(Problem::Jar { reason: e.to_string() });

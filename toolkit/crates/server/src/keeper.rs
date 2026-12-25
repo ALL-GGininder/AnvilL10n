@@ -110,6 +110,10 @@ pub enum What {
     /// 備份好了；`detail` 是檔名。
     BackedUp,
     BackupFailed,
+    /// 上次還原到一半就中斷了，已經放回原來的世界。
+    RestoreUndone,
+    /// 讀不懂備份的紀錄，已經重新開始記。
+    RecordsReset,
     /// 備份好了，但是沒有放上雲端。
     CloudFailed,
     /// 停止時記下來的玩家管理，啟動後沒有做到。

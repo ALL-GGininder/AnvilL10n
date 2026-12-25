@@ -400,9 +400,9 @@ fn lan() -> Option<String> {
 
 #[tauri::command(async)]
 pub fn server_rename(id: String, name: String, home: State<'_, Home>) -> Reply<()> {
-    let (folder, mut config) = configured(&home, &id)?;
-    config.name = create::check_name(&name).map_err(|e| e.to_string())?.into();
-    folder.save(&config).map_err(|e| format!("沒有存檔（{e}）。"))
+    let (folder, _) = configured(&home, &id)?;
+    let name = create::check_name(&name).map_err(|e| e.to_string())?.to_owned();
+    folder.change(|config| config.name = name).map_err(|e| format!("沒有存檔（{e}）。"))
 }
 
 /// 移到資源回收筒。檔案放在別的位置時（匯入的，或自己選的資料夾），只從清單拿掉，不動那些檔案。

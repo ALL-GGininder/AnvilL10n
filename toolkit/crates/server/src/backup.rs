@@ -10,7 +10,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -38,8 +38,6 @@ const HALF: &str = ".anvilkit-restore-";
 const RESTORING: &str = ".anvilkit-restoring.json";
 /// 保留的空間，不把磁碟塞滿。
 const ROOM: u64 = 512 << 20;
-/// 等別的程序改完紀錄，最多等這麼久。改一次只要幾毫秒。
-const TURN: Duration = Duration::from_secs(10);
 
 /// zip 裡的說明。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,7 +121,7 @@ fn current(folder: &Folder) -> io::Result<Book> {
             fs::rename(&path, folder.path().join(&name))?;
             note(
                 folder,
-                What::BackupFailed,
+                What::RecordsReset,
                 &format!("讀不懂備份的紀錄（{e}），已經改名成 {name}。備份的檔案都還在，只是清單重新開始"),
             );
             Ok(Book::default())
@@ -132,26 +130,12 @@ fn current(folder: &Folder) -> io::Result<Book> {
     }
 }
 
-/// 等別的程序改完。程序不管怎麼結束，Windows 都會放開。
-fn take_turn(folder: &Folder) -> io::Result<File> {
-    let begin = Instant::now();
-    loop {
-        if let Some(held) = folder.hold("backups.lock")? {
-            return Ok(held);
-        }
-        if begin.elapsed() > TURN {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "別的程式一直占著備份的紀錄"));
-        }
-        sleep(Duration::from_millis(5));
-    }
-}
-
 /// 改紀錄。備份、上傳和記下「有人進來過」在不同的執行緒，視窗和保管程序又是不同的程序，
 /// 一次只讓一個改，才不會互相蓋掉。
 pub fn change<T>(folder: &Folder, action: impl FnOnce(&mut Book) -> T) -> io::Result<T> {
     static HERE: Mutex<()> = Mutex::new(());
     let _here = HERE.lock().unwrap_or_else(PoisonError::into_inner);
-    let _turn = take_turn(folder)?;
+    let _turn = folder.turn("backups.lock")?;
     let before = current(folder)?;
     let mut after = before.clone();
     let result = action(&mut after);
@@ -486,7 +470,7 @@ pub fn save(
     progress: &dyn Fn(u64, u64),
 ) -> io::Result<Saved> {
     let files = folder.files(config);
-    recover(&files)?;
+    tidy(folder, config)?;
     let time = now();
     let into = local_folder(folder, &config.backup, fallback);
     let known = book(folder);
@@ -556,7 +540,7 @@ pub fn offline_locked(
 /// 清掉上次當掉時留下的 `.part` 和還原到一半的資料夾。只處理這裡會產生的名稱。
 /// 還原到一半、又放不回原來的世界時是錯誤，這時不能啟動。
 pub fn sweep(folder: &Folder, config: &Config, fallback: &Path) -> io::Result<()> {
-    recover(&folder.files(config))?;
+    tidy(folder, config)?;
     let clear = |place: &Path, wanted: &dyn Fn(&str) -> bool| {
         for entry in fs::read_dir(place).into_iter().flatten().flatten() {
             if entry.file_name().to_str().is_some_and(wanted) {
@@ -585,6 +569,10 @@ pub fn send(folder: &Folder, plan: &BackupPlan, cancel: &Cancel) -> (usize, Opti
     let (mut left, mut reason) = (0, None);
     let waiting: Vec<Saved> = book(folder).saved.into_iter().filter(|saved| !saved.in_cloud() && !saved.stay).collect();
     for saved in waiting {
+        // 使用者自己刪掉了，沒有東西可以放。放它的資料夾也不在時，可能是磁碟沒有接上，下次再試。
+        if saved.local.as_ref().is_some_and(|path| !path.exists() && path.parent().is_some_and(Path::is_dir)) {
+            continue;
+        }
         let done = saved.local.as_ref().ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)).and_then(|from| {
             // 整個同步資料夾不見了（磁碟拔掉、改了位置）時，不能自己建一個新的。
             if !cloud.is_dir() {
@@ -611,9 +599,19 @@ pub fn send(folder: &Folder, plan: &BackupPlan, cancel: &Cancel) -> (usize, Opti
 
 fn copy(from: &Path, to: &Path, saved: &Saved, cancel: &Cancel) -> io::Result<PathBuf> {
     let sum = Sum::Sha256(saved.sha256.clone());
-    if matches(to, &sum).unwrap_or(false) {
-        return Ok(to.into());
+    // 內容不同的同名檔案可能是另一台電腦的備份，不能蓋掉，換一個名稱。
+    let name = to.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let mut to = to.to_path_buf();
+    for number in 2.. {
+        if matches(&to, &sum).unwrap_or(false) {
+            return Ok(to);
+        }
+        if !to.is_file() {
+            break;
+        }
+        to.set_file_name(format!("{name}-{number}.zip"));
     }
+    let to = to.as_path();
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
         if free(parent).is_ok_and(|free| free < saved.size + ROOM) {
@@ -769,11 +767,19 @@ fn inside(root: &Path, name: &str) -> io::Result<PathBuf> {
 
 /// 上次還原到一半就停了：已經全部換好的算完成，其他的放回原來的世界。
 /// 做不到時是錯誤，而且不刪任何東西；這時不能啟動，否則遊戲會產生全新的世界。
-pub fn recover(files: &Path) -> io::Result<()> {
+/// 傳回 `true` 是放回去了，也就是那次還原沒有生效。
+pub fn recover(files: &Path) -> io::Result<bool> {
     let marked = match read_json::<Restoring>(&files.join(RESTORING)) {
-        Ok(None) => return Ok(()),
+        Ok(None) => return Ok(false),
         Ok(Some(marked)) => settle(files, &marked, true),
-        Err(e) => Err(e),
+        Err(e) => {
+            // 只有使用者看得出現在的世界對不對，所以說出是哪一個檔案。
+            let reason = format!(
+                "讀不懂上次還原的紀錄（{e}）。請打開伺服器的資料夾，確認世界還在；不見了的話，把名稱有「還原前」的改回原來的名稱。\
+                 然後刪掉「{RESTORING}」，就能繼續"
+            );
+            return Err(io::Error::new(e.kind(), reason));
+        }
     };
     marked.map_err(|e| {
         let reason = format!(
@@ -783,8 +789,17 @@ pub fn recover(files: &Path) -> io::Result<()> {
     })
 }
 
+/// [`recover`]，放回去時留下說明，使用者才知道要再還原一次。
+pub fn tidy(folder: &Folder, config: &Config) -> io::Result<()> {
+    if recover(&folder.files(config))? {
+        note(folder, What::RestoreUndone, "還原到一半就中斷了，已經放回原來的世界。需要的話請再還原一次");
+    }
+    Ok(())
+}
+
 /// 換到一半的資料夾整理成其中一邊的樣子，並刪掉記號。`finished` 是全部換好時要不要算完成。
-fn settle(files: &Path, marked: &Restoring, finished: bool) -> io::Result<()> {
+/// 傳回 `true` 是放回去了。
+fn settle(files: &Path, marked: &Restoring, finished: bool) -> io::Result<bool> {
     if !marked.half.starts_with(HALF) {
         return Err(invalid("紀錄的內容不對"));
     }
@@ -799,7 +814,8 @@ fn settle(files: &Path, marked: &Restoring, finished: bool) -> io::Result<()> {
         new.as_ref().map_or(!to.exists(), |new| !new.exists() && to.exists())
             && old.as_ref().is_none_or(|old| old.exists())
     };
-    if !(finished && places.iter().all(moved)) {
+    let undo = !(finished && places.iter().all(moved));
+    if undo {
         for (new, to, old) in places.iter().rev() {
             // 已經換成還原的那一個：先收回去。
             if let Some(new) = new
@@ -825,7 +841,7 @@ fn settle(files: &Path, marked: &Restoring, finished: bool) -> io::Result<()> {
     }
     retry(|| fs::remove_file(files.join(RESTORING)))?;
     let _ = fs::remove_dir_all(half);
-    Ok(())
+    Ok(undo)
 }
 
 /// 從一份 zip 還原，伺服器要已經停止。現在的世界改名成 `<世界>-還原前-<時間>` 留著。

@@ -599,3 +599,153 @@ fn cancelling_a_stalled_download_is_quick() {
     }
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
 }
+
+/// 匯入的伺服器自己的 jar 剛好叫 `server-new.jar`，或旁邊有這個檔案：換版本沒有做成時不能刪掉或蓋掉它。
+#[test]
+fn a_failed_upgrade_keeps_a_jar_named_like_the_new_one() {
+    let (dir, home) = home();
+    for (at, own) in ["server-new.jar", "minecraft_server.jar"].into_iter().enumerate() {
+        let old = dir.path().join(format!("匯入 {at}"));
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("server-new.jar"), "使用者自己的").unwrap();
+        fs::write(old.join(own), common::jar("1.21.11", LANG)).unwrap();
+        let folder = adopt(&home, "甲", &old).unwrap();
+        let before = snapshot(&old);
+        // 26.2 的內容和官方的不同；26.1 下載好之後才取消。
+        assert!(upgrade(&home, &folder, "26.2", None, &Cancel::default(), &|_| {}).is_err());
+        assert_eq!(snapshot(&old), before, "{own}");
+        let cancel = Cancel::default();
+        assert!(upgrade(&home, &folder, "26.1", None, &cancel, &|_| cancel.now()).is_err());
+        assert_eq!(snapshot(&old), before, "{own}");
+        upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
+        go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
+        assert_eq!(snapshot(&old), before, "{own}");
+    }
+}
+
+/// 沒有換成，或換回去之後，那一份備份不必再一直留在本機。
+#[test]
+fn a_backup_is_not_held_after_the_change_is_over() {
+    let (_dir, home) = home();
+    let (folder, _) = upgraded(&home);
+    let held = || backup::book(&folder).saved.iter().filter(|saved| saved.hold).count();
+    let cancel = Cancel::default();
+    let stop = |step| {
+        if let anvilkit_server::upgrade::Progress::Backup(done, total) = step
+            && done == total
+        {
+            // 最後一次進度之後還要核對，等備份記好了才取消。
+            let (cancel, folder) = (cancel.clone(), folder.clone());
+            std::thread::spawn(move || {
+                while backup::book(&folder).saved.is_empty() {
+                    std::thread::yield_now();
+                }
+                cancel.now();
+            });
+        }
+    };
+    let _ = upgrade(&home, &folder, "26.1", None, &cancel, &stop);
+    if folder.config().unwrap().previous.is_none() {
+        assert_eq!(held(), 0, "取消了");
+        upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
+    }
+    assert_eq!(held(), 1, "還可以換回去，要留著");
+    go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
+    assert_eq!(held(), 0, "已經換回去了");
+}
+
+/// 上次在選的資料夾裡建立到一半就斷電：再選同一個資料夾要能用，不必自己去刪。
+#[test]
+fn a_chosen_folder_can_be_used_again_after_a_power_cut() {
+    let (dir, home) = home();
+    let place = dir.path().join("使用者的");
+    let half = place.join("anvilkit-new-s1");
+    fs::create_dir_all(half.join("cache")).unwrap();
+    fs::write(half.join("server.jar"), "一半").unwrap();
+    fs::create_dir_all(Servers::new(&home).path().join("new-s1")).unwrap();
+    let wish = Wish { files: Some(place.clone()), ..wish("甲", "1.21.11") };
+    // 裡面還有別的東西時照樣不能用，也什麼都不刪。
+    fs::write(place.join("重要.txt"), "x").unwrap();
+    assert!(matches!(make(&home, &wish), Err(CreateError::Name(_))));
+    assert!(half.join("server.jar").exists());
+    fs::remove_file(place.join("重要.txt")).unwrap();
+    make(&home, &wish).map_err(|e| e.to_string()).unwrap();
+    assert!(!half.exists() && place.join("server.jar").is_file());
+}
+
+/// 防毒軟體正在看剛寫好的檔案時，資料夾暫時不能改名：等一下就好，不必整個重做。
+#[test]
+fn a_finished_server_waits_for_a_busy_file() {
+    let (_dir, home) = home();
+    let servers = Servers::new(&home).path().to_path_buf();
+    let (seen, stop) = (servers.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let over = stop.clone();
+    let watcher = std::thread::spawn(move || {
+        while !over.load(std::sync::atomic::Ordering::Relaxed) {
+            let making = fs::read_dir(&seen).into_iter().flatten().flatten().map(|entry| entry.path());
+            let Some(done) = making.into_iter().find(|path| path.join("server.json").exists()) else { continue };
+            let Ok(held) = fs::File::open(done.join("lang.json")) else { continue };
+            std::thread::sleep(Duration::from_millis(250));
+            drop(held);
+            return true;
+        }
+        false
+    });
+    let made = make(&home, &wish("甲", "1.21.11")).map_err(|e| e.to_string());
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    watcher.join().unwrap();
+    made.unwrap();
+}
+
+/// 兩個視窗同時下載同一種 Java：一個取消，另一個照樣裝好完整的一份。
+#[test]
+fn two_windows_can_install_the_same_java() {
+    let (_dir, home) = home();
+    let needs = Needs { component: "good".into(), major_version: 21 };
+    for _ in 0..20 {
+        let _ = fs::remove_dir_all(home.path().join("java"));
+        let install = || java::install(&home, &needs, &Cancel::default(), &|_, _| {}).map_err(|e| e.to_string());
+        let (one, two) = std::thread::scope(|scope| {
+            let (one, two) = (scope.spawn(install), scope.spawn(install));
+            (one.join().unwrap(), two.join().unwrap())
+        });
+        for java in [one, two] {
+            assert_eq!(fs::read(java.unwrap()).unwrap(), b"exe");
+        }
+    }
+}
+
+/// 換版本時在兩次改名之間斷電：檢查不能只說找不到 jar，要先整理，才能啟動。
+#[test]
+fn the_check_before_a_start_settles_an_interrupted_upgrade() {
+    let (_dir, home) = home();
+    let (folder, place) = upgraded(&home);
+    let jar = fs::read(place.join("server.jar")).unwrap();
+    fs::rename(place.join("server.jar"), place.join("server-1.21.11.jar")).unwrap();
+    fs::write(place.join("server-new.jar"), common::jar("26.1", LANG)).unwrap();
+    let mark = serde_json::json!({
+        "from": {"version": "1.21.11", "core": "vanilla", "build": null}, "back": false,
+        "swap": {"old": "server.jar", "kept": "server-1.21.11.jar", "new": "server-new.jar", "now": "server.jar"},
+    });
+    fs::write(folder.path().join("replacing.json"), mark.to_string()).unwrap();
+    let missing = || check(&home, &folder, &folder.config().unwrap()).iter().any(|p| matches!(p, Problem::Jar { .. }));
+    let lock = folder.lock().unwrap();
+    assert!(missing(), "正在執行或換版本時不整理");
+    drop(lock);
+    assert!(!missing());
+    assert_eq!(fs::read(place.join("server.jar")).unwrap(), jar);
+    assert!(!place.join("server-new.jar").exists() && !folder.path().join("replacing.json").exists());
+}
+
+/// 換版本要好幾分鐘，這段時間改的名稱和備份方式要留著。
+#[test]
+fn settings_changed_during_an_upgrade_are_kept() {
+    let (_dir, home) = home();
+    let (folder, _) = upgraded(&home);
+    let edit = |_| {
+        folder.change(|config| (config.name, config.backup.keep) = ("新名稱".into(), 3)).unwrap();
+    };
+    upgrade(&home, &folder, "26.1", None, &Cancel::default(), &edit).unwrap();
+    let config = folder.config().unwrap();
+    assert_eq!((config.version.as_str(), config.name.as_str(), config.backup.keep), ("26.1", "新名稱", 3));
+}

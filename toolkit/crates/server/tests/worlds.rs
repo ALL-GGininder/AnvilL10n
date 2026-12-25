@@ -557,3 +557,21 @@ fn size_stays_inside_the_server() {
         assert!(found.is_err(), "{name}：{found:?}");
     }
 }
+
+/// 匯入的伺服器把世界放在外面：切換時不能把紀錄寫到 `worlds` 外面，尤其不能蓋掉 `server.json`。
+#[test]
+fn a_world_outside_the_server_is_not_recorded() {
+    let setup = Setup::new();
+    setup.world("other", 4_671);
+    let outside = setup.dir.path().join("外面");
+    fs::create_dir_all(&outside).unwrap();
+    for name in ["../server".to_owned(), outside.join("world").to_string_lossy().replace('\\', "/")] {
+        setup.set("level-name", &name);
+        let before = fs::read(setup.folder.path().join("server.json")).unwrap();
+        let error = switch(&setup.folder, &setup.config, "other", GO).unwrap_err().to_string();
+        assert!(error.contains("外面"), "{error}");
+        assert_eq!(fs::read(setup.folder.path().join("server.json")).unwrap(), before);
+        assert_eq!(setup.get("level-name"), Some(name));
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    }
+}
