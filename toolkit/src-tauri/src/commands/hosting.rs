@@ -277,7 +277,7 @@ pub async fn server_upgrade(
 ) -> Result<(), Refusal> {
     work(app, move |app, cancel| {
         let (folder, config) = at_rest(app, &id)?;
-        let build = choose(config.core, &version, test_build)?;
+        let build = choose(config.core, &version, test_build, cancel)?;
         Ok(upgrade::upgrade(&app.state::<Home>(), &folder, &version, build, cancel, &doing(progress))?)
     })
     .await

@@ -8,10 +8,11 @@ use anvilkit_component::Home;
 use anvilkit_component::library::recycle;
 use anvilkit_server::addons::{self, Addon};
 use anvilkit_server::console::Core;
-use anvilkit_server::create::CreateError;
+use anvilkit_server::create::{CreateError, Step};
+use anvilkit_server::fetch::Cancel;
 use anvilkit_server::folder::{Config, Folder};
 use anvilkit_server::paper::{self, Build, Builds};
-use anvilkit_server::upgrade;
+use anvilkit_server::{jar, java, upgrade};
 use serde::Deserialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -39,11 +40,11 @@ pub fn server_paper_newer(id: String, home: State<'_, Home>) -> Reply<Option<Bui
 }
 
 /// 要用哪一次建置。測試版要使用者勾選過才會用。
-pub fn choose(core: Core, version: &str, test_build: bool) -> Result<Option<Build>, Refusal> {
+pub fn choose(core: Core, version: &str, test_build: bool, cancel: &Cancel) -> Result<Option<Build>, Refusal> {
     if core != Core::Paper {
         return Ok(None);
     }
-    let builds = paper::builds(version).map_err(CreateError::from)?;
+    let builds = paper::builds_until(version, cancel).map_err(CreateError::from)?;
     let build = if test_build { builds.test.or(builds.stable) } else { builds.stable };
     build.map(Some).ok_or_else(|| Refusal::Failed(format!("{version} 的 Paper 還沒有穩定版。")))
 }
@@ -55,7 +56,7 @@ pub async fn server_switch_core(
 ) -> Result<(), Refusal> {
     work(app, move |app, cancel| {
         let (folder, config) = at_rest(app, &id)?;
-        let build = choose(core, &config.version, test_build)?;
+        let build = choose(core, &config.version, test_build, cancel)?;
         let files = folder.files(&config);
         let choice = files.join("plugins/bStats/config.yml");
         let fresh = core == Core::Paper && !statistics && !choice.exists();
@@ -78,9 +79,26 @@ pub async fn server_switch_core(
 pub async fn server_update_paper(app: AppHandle, id: String, progress: Channel<Doing>) -> Result<(), Refusal> {
     work(app, move |app, cancel| {
         let (folder, config) = at_rest(app, &id)?;
-        let builds = paper::builds(&config.version).map_err(CreateError::from)?;
+        let builds = paper::builds_until(&config.version, cancel).map_err(CreateError::from)?;
         let build = paper::newer(&config, &builds).ok_or_else(|| Refusal::Failed("已經是最新的 Paper。".into()))?;
         Ok(upgrade::update_paper(&app.state::<Home>(), &folder, build, cancel, &doing(progress))?)
+    })
+    .await
+}
+
+/// 找不到合適的 Java 時，下載這個伺服器需要的。已經有就不下載。進度和建立伺服器時相同。
+#[tauri::command]
+pub async fn server_install_java(app: AppHandle, id: String, progress: Channel<Step>) -> Result<(), Refusal> {
+    work(app, move |app, cancel| {
+        let home = app.state::<Home>();
+        let (folder, config) = configured(&home, &id).map_err(Refusal::Failed)?;
+        let about =
+            jar::about(&folder.game_jar(&config)).map_err(refused("讀不到伺服器的 jar，不知道需要哪一種 Java"))?;
+        if java::find(&home, &about.java, None).is_none() {
+            let report = |done, total| _ = progress.send(Step::Java { done, total });
+            java::install(&home, &about.java, cancel, &report).map_err(CreateError::from)?;
+        }
+        Ok(())
     })
     .await
 }

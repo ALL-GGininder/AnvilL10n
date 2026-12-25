@@ -161,6 +161,7 @@ pub fn run() -> Result<(), String> {
             commands::cores::server_paper_newer,
             commands::cores::server_switch_core,
             commands::cores::server_update_paper,
+            commands::cores::server_install_java,
             commands::cores::server_addons,
             commands::cores::server_addon_add,
             commands::cores::server_addon_toggle,
