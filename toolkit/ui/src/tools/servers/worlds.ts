@@ -38,7 +38,7 @@ export function worldsSection(context: Context): Section {
   };
   const row = (world: ServerWorld): HTMLElement => {
     const note = kit.text(about(world), world.problem ? "error" : "muted", { wrap: true });
-    const amount = kit.text(sizes.get(world.name) ?? "", "muted");
+    const amount = kit.text(world.fresh ? "" : sizes.get(world.name) ?? "", "muted");
     if (!world.fresh && !sizes.has(world.name)) {
       void worldSize(id, world.name).then((bytes) => { sizes.set(world.name, size(bytes)); kit.setText(amount, size(bytes)); }).catch(() => {});
     }
@@ -48,7 +48,7 @@ export function worldsSection(context: Context): Section {
           kit.button("切換過去", () => change("沒有切換", () => switchWorld(id, world.name), `換成「${world.name}」了`), { disabled: !stopped() }),
           kit.button("刪除", () => confirm(`刪除「${world.name}」？`, [
             `大小：${sizes.get(world.name) ?? "還在計算"}。會移到資源回收筒。`, "這個世界的備份不會刪除。", "太大放不進資源回收筒時，Windows 會先問；按取消就不會刪。",
-          ], "刪除", () => change("沒有刪除", () => deleteWorld(id, world.name), "已經移到資源回收筒")), { disabled: !stopped() }),
+          ], "刪除", () => change("沒有刪除", () => deleteWorld(id, world.name).then(() => sizes.delete(world.name)), "已經移到資源回收筒")), { disabled: !stopped() }),
         ])),
       note);
   };
@@ -81,7 +81,7 @@ export function worldsSection(context: Context): Section {
   };
   const bring = async (kind: "folder" | "open") => {
     const path = await pickPath(kind === "folder" ? { kind, title: "選擇世界的資料夾" } : { kind, title: "選擇世界的 zip", extensions: ["zip"] }).catch(() => null);
-    if (path !== null) await addWorld(id, path, load);
+    if (path !== null && !context.left()) await addWorld(id, path, load);
   };
 
   const load = async () => {

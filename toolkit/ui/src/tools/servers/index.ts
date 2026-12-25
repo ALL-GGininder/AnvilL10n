@@ -15,7 +15,7 @@ import * as kit from "../../kit";
 import { isAway } from "../shared/away";
 import { adopt, adoptFailed, createPage } from "./create";
 import { takeMap } from "./host";
-import { serverPage } from "./server";
+import { type Screen, serverPage } from "./server";
 import { CORES, reasonOf, stateOf } from "./words";
 
 const POLL_MS = 3000;
@@ -24,11 +24,11 @@ export const servers: kit.Tab = {
   id: "servers",
   title: "伺服器",
   mount(panel) {
-    let leave = () => {};
+    let screen: Screen = { close: () => {} };
     /** 換一個畫面之前，先收掉原本的。 */
-    const go = (show: () => () => void) => {
-      leave();
-      leave = show();
+    const go = (show: () => Screen) => {
+      screen.close();
+      screen = show();
     };
     const open = (card: ServerCard) => go(() => serverPage(panel, card, list));
     const openNew = async (id: string) => {
@@ -36,18 +36,15 @@ export const servers: kit.Tab = {
       if (card) open(card);
       else list();
     };
-    const create = (map?: string) => go(() => {
-      void createPage(panel, { map, onDone: (id) => void openNew(id), onBack: list });
-      return () => {};
-    });
+    const create = (map?: string) => go(() => createPage(panel, { map, onDone: (id) => void openNew(id), onBack: list }));
     const list = () => go(() => listPage(panel, open, () => create(), (id) => void openNew(id)));
     list();
     // 地圖翻譯匯出之後按了「用這張地圖開伺服器」。
-    takeMap(create);
+    takeMap((map) => { if (!screen.leaving?.(() => create(map))) create(map); });
   },
 };
 
-function listPage(panel: HTMLElement, onOpen: (card: ServerCard) => void, onCreate: () => void, onAdopted: (id: string) => void): () => void {
+function listPage(panel: HTMLElement, onOpen: (card: ServerCard) => void, onCreate: () => void, onAdopted: (id: string) => void): Screen {
   let left = false;
   let drawn = "";
   const found = kit.stack();
@@ -76,8 +73,10 @@ function listPage(panel: HTMLElement, onOpen: (card: ServerCard) => void, onCrea
   };
   void look();
   const timer = setInterval(() => { if (panel.isConnected && !isAway(panel)) void look(); }, POLL_MS);
-  return () => {
-    left = true;
-    clearInterval(timer);
+  return {
+    close() {
+      left = true;
+      clearInterval(timer);
+    },
   };
 }

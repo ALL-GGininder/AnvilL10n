@@ -23,7 +23,7 @@ export function problemText(problem: ServerProblem): string {
   switch (problem.what) {
     case "eula": return "還沒有同意 Minecraft 的 EULA。";
     case "jar": return `伺服器的檔案不能用（${problem.reason}）。`;
-    case "no_java": return `找不到 Java ${problem.needs}。`;
+    case "no_java": return `找不到 Java ${problem.needs}。可以從 Mojang 下載，或在「設定」選自己安裝的 java.exe。`;
     case "old_java": return `指定的 Java 是第 ${problem.found} 版，這個伺服器需要第 ${problem.needs} 版以上。`;
     case "missing_java": return "指定的 Java 已經不在那個位置。";
     case "port": return `連接埠 ${problem.port} 已經有別的程式在用。請關掉那個程式，或在設定裡換一個連接埠。`;
@@ -69,6 +69,11 @@ export function howLong(seconds: number): string {
   return hours ? `${hours} 小時 ${minutes % 60} 分` : `${minutes} 分`;
 }
 
-/** 後端丟出的原因：文字，或帶有 `message` 的物件。 */
-export const reasonOf = (error: unknown): string =>
-  typeof error === "string" ? error : (error as { message?: string } | null)?.message ?? String(error);
+/** 後端丟出的原因：文字、帶有 `message` 的物件，或 `SettingsRefusal`。 */
+export function reasonOf(error: unknown): string {
+  if (typeof error === "string") return error;
+  const { kind, fields, message } = (error ?? {}) as { kind?: string; fields?: Record<string, string>; message?: string };
+  if (fields) return `${Object.entries(fields).map(([key, reason]) => `${key}：${reason}`).join("；")}。`;
+  if (kind === "changed") return "設定檔在外面被改過。請再試一次。";
+  return message ?? String(error);
+}

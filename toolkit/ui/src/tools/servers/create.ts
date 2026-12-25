@@ -3,7 +3,9 @@ import { Channel } from "@tauri-apps/api/core";
 import { type ServerCore, type ServerRefusal, type ServerStep, type WorldPeek, adoptServer, cancelServer, createServer, importWorld, paperVersions, peekWorld, pickPath, saveServerSettings, serverChoices, switchWorld } from "../../api";
 import * as kit from "../../kit";
 import { ABOUT, paperChoice } from "./cores";
-import { failed } from "./desk";
+import { confirm, failed } from "./desk";
+import { working } from "../shared/unsaved";
+import type { Screen } from "./server";
 import { CORES, reasonOf } from "./words";
 
 const megabytes = (bytes: number) => Math.round(bytes / 1e6);
@@ -27,16 +29,34 @@ export interface CreateParts {
 }
 
 /** 填資料的一頁。會連到 Mojang 看有哪些版本。 */
-export async function createPage(panel: HTMLElement, { map, onDone, onBack }: CreateParts): Promise<void> {
+export function createPage(panel: HTMLElement, parts: CreateParts): Screen {
+  let left = false;
+  /** 正在建立時要換成別的畫面：做完再換。 */
+  let making: ((go: () => void) => void) | null = null;
+  void fill(panel, parts, () => left, (next) => { making = next; });
+  return {
+    close: () => { left = true; },
+    leaving(go) {
+      making?.(go);
+      return making !== null;
+    },
+  };
+}
+
+/** `left` 回答畫面是不是已經換掉了；等過之後都要先看，才不會蓋掉別的畫面。 */
+async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean, setMaking: (next: ((go: () => void) => void) | null) => void): Promise<void> {
+  const { map, onDone, onBack } = parts;
   panel.replaceChildren(kit.page(kit.message("info", "正在向 Mojang 查有哪些版本…")));
   let choices;
   try {
     choices = await serverChoices();
   } catch (error) {
+    if (left()) return;
     panel.replaceChildren(kit.page(kit.message("error", reasonOf(error)),
-      kit.button("再試一次", () => createPage(panel, { map, onDone, onBack }), { tone: "primary" }), kit.button("返回", onBack)));
+      kit.button("再試一次", () => fill(panel, parts, left, setMaking), { tone: "primary" }), kit.button("返回", onBack)));
     return;
   }
+  if (left()) return;
   let [name, version, memory] = ["我的伺服器", choices.versions[0], choices.memory_mb as number | undefined];
   let folder: string | null = null;
   const most = Math.max(1024, choices.total_mb - 2048);
@@ -46,9 +66,21 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
   let core: ServerCore = "vanilla";
   /** 有 Paper 的版本；選了 Paper 才查。 */
   let papers: string[] | null = null;
+  let asking: Promise<string[]> | null = null;
+  /** 備份要放的同步資料夾；`null` 是只放在本機。 */
+  let cloud: string | null = null;
   const order = choices.versions;
+  /** 開得了這個世界的最舊版本；`undefined` 是全部都太舊，`null` 是看不出來。 */
+  const oldest = ({ version: own, data_version: data }: WorldPeek["level"]): string | null | undefined => {
+    if (own !== null && order.includes(own)) return own;
+    if (data === null) return null;
+    return order.findLast((value) => (choices.data_versions[value] ?? -1) >= data);
+  };
   /** 世界比選的版本新，不能用。 */
-  const tooNew = () => world !== null && world.peek.level.version !== null && order.includes(world.peek.level.version) && order.indexOf(world.peek.level.version) < order.indexOf(version);
+  const tooNew = () => {
+    const needs = world && oldest(world.peek.level);
+    return needs === undefined || (needs !== null && order.indexOf(needs) < order.indexOf(version));
+  };
   const problem = kit.message("error", "");
   problem.hidden = true;
   const say = (reason: string | null) => {
@@ -70,8 +102,8 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
   const ready = () => {
     const reason = memoryReason();
     memoryField.setInvalid(reason);
-    create.disabled = reason !== null || name.trim() === "" || tooNew() || (core === "paper" && !paper.usable());
-    say(tooNew() ? `這個世界是 ${world!.peek.level.version} 存的，不能用比較舊的 ${version} 開啟。` : reason && `記憶體：${reason}。`);
+    create.disabled = reason !== null || name.trim() === "" || tooNew() || (core === "paper" && !(papers && paper.usable()));
+    say(tooNew() ? `這個世界是 ${world!.peek.level.version ?? "比較新的版本"} 存的，不能用比較舊的 ${version} 開啟。` : reason && `記憶體：${reason}。`);
   };
 
   const paper = paperChoice(() => ready());
@@ -82,18 +114,22 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
     core = next;
     kit.setText(coreAbout, ABOUT[core]);
     if (core === "paper" && !papers) {
-      try { papers = await paperVersions(); } catch (error) {
+      changed();
+      try { papers = await (asking ??= paperVersions()); } catch (error) {
+        asking = null;
+        // 等的時候已經改選別的，或換了畫面。
+        if (left() || core !== "paper") return;
         failed("查不到 Paper 的版本", error);
         core = "vanilla";
         coreField.setValue(core);
         kit.setText(coreAbout, ABOUT[core]);
       }
     }
-    changed();
+    if (!left()) changed();
   });
   /** 種類或版本換了：Paper 沒有的版本不列出來。 */
   const changed = () => {
-    const has = core === "paper" ? order.filter((value) => papers!.includes(value)) : order;
+    const has = core === "paper" && papers ? order.filter((value) => papers!.includes(value)) : order;
     const without = order.filter((value) => !has.includes(value));
     versions.setOptions(has.map((value) => ({ value, label: value })));
     if (!has.includes(version)) {
@@ -102,9 +138,9 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
       versions.setValue(version);
     }
     source.replaceChildren(
-      ...(core === "paper" ? [...(without.length ? [kit.text(`沒有 Paper 的版本：${without.join("、")}`, "muted", { wrap: true })] : []), paper.node] : []),
+      ...(core === "paper" ? [...(without.length ? [kit.text(`沒有 Paper 的版本：${without.join("、")}`, "muted", { wrap: true })] : []), papers ? paper.node : kit.text("正在向 PaperMC 查有哪些版本…", "muted")] : []),
       kit.message("info", `伺服器檔案（約 60 MB）直接從 Mojang 下載並核對。${{ vanilla: "", fabric: "Fabric 的檔案從 FabricMC 下載。", paper: "Paper（約 55 MB）從 PaperMC 下載。" }[core]}電腦上沒有合適的 Java 時，也會從 Mojang 下載一份（約 100 MB）。`));
-    if (core === "paper") void paper.load(version);
+    if (core === "paper" && papers) void paper.load(version);
     drawWorld();
     ready();
   };
@@ -113,7 +149,7 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
     const picks = [kit.button("選世界資料夾", () => pickWorld("folder")), kit.button("選 zip", () => pickWorld("open"))];
     if (!world) return worldBox.replaceChildren(kit.row(kit.text("世界：新的"), kit.spacer(), ...picks));
     const { path, peek: { level, resources } } = world;
-    const old = level.version !== null && !order.includes(level.version);
+    const old = level.version !== null && !order.includes(level.version) && !tooNew();
     worldBox.replaceChildren(
       kit.row(kit.text(`世界：${path}`, "normal", { wrap: true }), kit.spacer(), ...picks, kit.button("改用新的", () => { world = null; drawWorld(); ready(); })),
       kit.text("會複製一份，原來的檔案不會改變。", "muted", { wrap: true }),
@@ -127,10 +163,14 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
   };
   const useWorld = async (path: string) => {
     const peek = await peekWorld(path);
+    if (left()) return;
     world = { path, peek };
     const { version: own } = peek.level;
-    // 版本預設和世界相同；比支援的都舊時，用最接近的。
-    if (own !== null) version = order.includes(own) ? own : order.at(-1)!;
+    // 版本預設和世界相同；沒有相同的，用最接近而且開得了的。都開不了就用最新的，由 `ready` 說明。
+    const needs = oldest(peek.level);
+    if (needs) version = needs;
+    else if (needs === undefined) version = order[0];
+    else if (own !== null) version = order.at(-1)!;
     versions.setValue(version);
     changed();
     if (name === "我的伺服器") {
@@ -142,8 +182,25 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
   };
   const pickWorld = async (kind: "folder" | "open") => {
     const path = await pickPath(kind === "folder" ? { kind, title: "選擇世界的資料夾" } : { kind, title: "選擇世界的 zip", extensions: ["zip"] }).catch(() => null);
-    if (path !== null) await useWorld(path).catch((error) => failed("不能使用這個世界", error));
+    if (path !== null && !left()) await useWorld(path).catch((error) => { if (!left()) failed("不能使用這個世界", error); });
   };
+
+  const cloudBox = kit.stack();
+  const drawCloud = () => cloudBox.replaceChildren(...(cloud === null
+    ? [kit.text("每天備份一次，放在這台電腦。之後可以在「備份」頁改。", "muted", { wrap: true })]
+    : [kit.row(kit.text(`先存在這台電腦，再放進 ${cloud}。`, "muted", { wrap: true }), kit.button("換同步資料夾", () => pickCloud()))]));
+  const pickCloud = async () => {
+    const next = await pickPath({ kind: "folder", title: "選擇雲端硬碟軟體的同步資料夾" }).catch(() => null);
+    if (next !== null) cloud = next;
+    backup.setValue(cloud === null ? "local" : "cloud_folder");
+    drawCloud();
+  };
+  const backup = kit.dropdown([{ value: "local", label: "本機" }, { value: "cloud_folder", label: "雲端硬碟（同步資料夾）" }], "local", (to) => {
+    if (to === "cloud_folder") return void pickCloud();
+    cloud = null;
+    drawCloud();
+  });
+  drawCloud();
 
   const form = kit.page(
     kit.text("建立伺服器"),
@@ -153,6 +210,7 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
     worldBox,
     kit.field("記憶體（MB）", memoryField),
     kit.row(kit.button("選別的位置", pick), place),
+    kit.field("備份存到哪裡", backup), cloudBox,
     source,
     problem,
     kit.row(kit.button("返回", onBack), kit.spacer(), create));
@@ -166,7 +224,13 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
     const label = kit.text("準備中", "normal", { wrap: true });
     const bar = kit.progress("建立伺服器", 0);
     const cancel = kit.button("取消", () => { cancel.disabled = true; void cancelServer(); });
-    panel.replaceChildren(kit.page(kit.text(`正在建立「${name.trim()}」`), label, bar, cancel));
+    const waiting = kit.message("info", "做完之後，再用剛才的地圖開另一個伺服器。");
+    waiting.hidden = true;
+    panel.replaceChildren(kit.page(kit.text(`正在建立「${name.trim()}」`), label, bar, waiting, cancel));
+    let next: (() => void) | null = null;
+    setMaking((go) => { next = go; waiting.hidden = false; });
+    let bad = false;
+    const end = working(`建立「${name.trim()}」`, () => { cancel.disabled = true; void cancelServer(); });
     const progress = new Channel<ServerStep>();
     progress.onmessage = (step) => {
       const [words, percent] = stepText(step);
@@ -174,36 +238,58 @@ export async function createPage(panel: HTMLElement, { map, onDone, onBack }: Cr
       bar.value = percent;
     };
     try {
-      const id = await createServer({ core, name: name.trim(), version, memory_mb: memory!, folder, test_build: core === "paper" && paper.testBuild, statistics: core === "paper" && paper.statistics }, progress);
+      const id = await createServer({ core, name: name.trim(), version, memory_mb: memory!, folder, test_build: core === "paper" && paper.testBuild, statistics: core === "paper" && paper.statistics, ...(cloud === null ? {} : { backup: { to: "cloud_folder", cloud_folder: cloud } }) }, progress);
       if (world) {
         cancel.disabled = false;
         kit.setText(label, "正在複製世界");
-        await bringWorld(id, world.path).catch((error) => {
-          if ((error as ServerRefusal).kind !== "cancelled") failed("伺服器建立好了，但是沒有加入世界", `${reasonOf(error)}可以到「世界」頁再試一次。`);
-        });
+        bad = !(await bringWorld(id, world.path));
       }
-      onDone(id);
+      setMaking(null);
+      if (next) {
+        kit.toast(`「${name.trim()}」建立好了`, "在伺服器的清單裡");
+        (next as () => void)();
+      } else onDone(id);
     } catch (error) {
       const refusal = error as ServerRefusal;
+      bad = refusal.kind !== "cancelled";
+      setMaking(null);
       show();
-      if (refusal.kind !== "cancelled") say(reasonOf(error));
-    }
+      if (bad) say(reasonOf(error));
+      if (next) confirm("改用剛才的地圖開伺服器？", ["上一個伺服器沒有建立。", "現在填的內容會清掉。"], "使用地圖", next);
+    } finally { end(bad); }
   };
-  /** 複製世界、切換過去，再套用勾選的設定。 */
-  const bringWorld = async (id: string, path: string) => {
+  /** 複製世界、切換過去，再套用勾選的設定。傳回 `false` 是有一步沒做到，已經說明了。 */
+  const bringWorld = async (id: string, path: string): Promise<boolean> => {
     const own = (path.split(/[\\/]/).filter(Boolean).at(-1) ?? "").replace(/\.zip$/i, "").replace(/[<>:"/\\|?*]/g, " ").replace(/[. ]+$/, "").trim() || "map";
     const folder = own.toLowerCase() === "world" ? "map" : own;
-    await importWorld(id, path, folder, new Channel());
-    await switchWorld(id, folder);
+    try {
+      await importWorld(id, path, folder, new Channel());
+    } catch (error) {
+      if ((error as ServerRefusal).kind === "cancelled") return true;
+      failed("伺服器建立好了，但是沒有加入世界", `${reasonOf(error)}可以到「世界」頁再試一次。`);
+      return false;
+    }
+    try {
+      await switchWorld(id, folder);
+    } catch (error) {
+      failed("世界加入了，但是還沒有切換過去", `${reasonOf(error)}可以到「世界」頁切換到「${folder}」。`);
+      return false;
+    }
     const changes = {
       ...(options.adventure ? { gamemode: "adventure" } : {}), ...(options.open ? { "spawn-protection": "0" } : {}),
       ...(options.blocks && choices.command_blocks.includes(version) ? { "enable-command-block": "true" } : {}),
     };
-    if (Object.keys(changes).length) await saveServerSettings(id, changes, null);
+    try {
+      if (Object.keys(changes).length) await saveServerSettings(id, changes, null);
+      return true;
+    } catch (error) {
+      failed("世界加入了，但是勾選的設定沒有存檔", `${reasonOf(error)}可以到「設定」頁再改一次。`);
+      return false;
+    }
   };
   changed();
   show();
-  if (map) await useWorld(map).catch((error) => failed("不能使用這張地圖", error));
+  if (map) await useWorld(map).catch((error) => { if (!left()) failed("不能使用這張地圖", error); });
 }
 
 /** 選一個現有的伺服器資料夾。不搬動、不複製，也不修改裡面的檔案。 */

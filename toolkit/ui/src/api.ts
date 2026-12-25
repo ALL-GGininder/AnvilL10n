@@ -445,6 +445,8 @@ export interface ServerWish {
   core: ServerCore; name: string; version: string; memory_mb: number; folder: string | null;
   /** Paper：勾選過測試版、要送匿名統計。 */
   test_build: boolean; statistics: boolean;
+  /** 沒有給就是每天備份到本機。 */
+  backup?: Pick<BackupPlan, "to" | "cloud_folder">;
 }
 export type ServerStep = { step: "list" | "core" | "settings" } | { step: "jar" | "java"; done: number; total: number };
 /** 沒有建立的原因。`name` 是填的內容要改。 */
@@ -483,7 +485,16 @@ export interface ServerEvent {
 
 export const serverList = () => invoke<ServerCard[]>("server_list");
 /** 會連到 Mojang 看有哪些版本，所以按了「建立伺服器」才呼叫。 */
-export const serverChoices = () => invoke<{ versions: string[]; memory_mb: number; total_mb: number; command_blocks: string[] }>("server_choices");
+export interface ServerChoices {
+  /** 可以建立的版本，新的在前。 */
+  versions: string[];
+  memory_mb: number;
+  total_mb: number;
+  command_blocks: string[];
+  /** 各版本存的世界編號，用來比新舊。只有核對過的版本。 */
+  data_versions: Record<string, number>;
+}
+export const serverChoices = () => invoke<ServerChoices>("server_choices");
 /** 做好才回來，傳回編號。失敗時丟出 `ServerRefusal`。 */
 export const createServer = (wish: ServerWish, progress: Channel<ServerStep>) => invoke<string>("server_create", { wish, progress });
 export const cancelServer = () => invoke<void>("server_cancel");
@@ -494,6 +505,8 @@ export const acceptEula = (id: string) => invoke<void>("server_accept_eula", { i
 /** 在瀏覽器開啟 Minecraft 的 EULA。 */
 export const showEula = () => invoke<void>("server_show_eula");
 export const checkServer = (id: string) => invoke<ServerProblem[]>("server_check", { id });
+/** 下載伺服器需要的 Java。可以用 `cancelServer` 取消；失敗時丟出 `ServerRefusal`。 */
+export const installServerJava = (id: string, progress: Channel<ServerDoing>) => invoke<void>("server_install_java", { id, progress });
 export const startServer = (id: string) => invoke<void>("server_start", { id });
 export const openServer = (id: string, run: string, after: number, out: Channel<ServerHeard>) => invoke<number>("server_open", { id, run, after, out });
 export const askServer = (link: number, ask: ServerAsk) => invoke<void>("server_ask", { link, ask });
@@ -661,6 +674,8 @@ export const serverPacks = (id: string) => invoke<ServerPacks>("server_packs", {
 export const addPack = (id: string, path: string) => invoke<DataPack>("server_pack_add", { id, path });
 /** 停止時記下來，下次啟動後送出。執行中用 `askServer`。 */
 export const packLater = (id: string, act: PackAct) => invoke<void>("server_pack_later", { id, act });
+/** 不要送出還在等的那一件。 */
+export const forgetPack = (id: string, act: PackAct) => invoke<void>("server_pack_forget", { id, act });
 export const removePack = (id: string, name: string) => invoke<void>("server_pack_remove", { id, name });
 /** 會連到這個網址下載一次，所以按了「檢查」才呼叫。 */
 export const checkResourcePack = (id: string, url: string) => invoke<CheckedPack>("server_check_resource", { id, url });

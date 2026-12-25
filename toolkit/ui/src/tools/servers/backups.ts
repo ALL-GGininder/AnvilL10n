@@ -4,7 +4,7 @@ import {
 } from "../../api";
 import * as kit from "../../kit";
 import { changeNodes, fullName } from "./cores";
-import { confirm, failed, job, size } from "./desk";
+import { backUpRunning, backupWarnings, confirm, failed, job, redraw, size } from "./desk";
 import type { Context, Section } from "./server";
 import { reasonOf, timeText } from "./words";
 
@@ -18,9 +18,17 @@ export function backupsSection(context: Context): Section {
   let view: ServerBackups | null = null;
 
   const running = () => context.card().condition !== "stopped";
+  let cancelled = false;
   const backUp = async () => {
     if (context.card().condition === "kept") {
-      await live.ask((ask) => ({ do: "backup", id: ask })).catch((error) => failed("沒有備份", error));
+      cancelled = false;
+      try {
+        await backUpRunning(context);
+        kit.toast("備份好了");
+      } catch (error) {
+        // 自己取消的不用說明；離開之後，結果在總覽最近的事件。
+        if (!cancelled && !context.left()) failed("沒有備份好", error);
+      }
     } else if (await job("備份", (progress) => backupServer(id, progress))) {
       kit.toast("備份好了");
       await load();
@@ -38,39 +46,57 @@ export function backupsSection(context: Context): Section {
           if (await job("換回原來的", (progress) => goBackServer(id, progress))) { kit.toast("換回去了"); context.refresh(); await load(); }
         }), { disabled: running() }));
     }
-    if (status?.autosave_off) rows.push(kit.message("error", "備份之後，沒有收到自動存檔已經恢復的確認。AnvilKit 會一直重試；停止伺服器時照樣會存檔。"));
-    if (status?.not_in_cloud) rows.push(kit.message("warning", `有 ${status.not_in_cloud} 份還沒放到雲端，下次備份或啟動時再試。本機的都留著。`));
+    rows.push(...backupWarnings(status));
     if (status?.saving !== undefined) {
       rows.push(kit.message("info", `正在備份，${status.saving}%。玩家可以繼續玩。`), kit.progress("備份", status.saving),
-        kit.button("取消備份", () => live.ask((ask) => ({ do: "cancel_backup", id: ask })).catch((error) => failed("沒有取消", error))));
+        kit.button("取消備份", () => {
+          cancelled = true;
+          return live.ask((ask) => ({ do: "cancel_backup", id: ask })).catch((error) => { cancelled = false; failed("沒有取消", error); });
+        }));
     } else rows.push(kit.button("馬上備份", backUp, { tone: "primary", disabled: context.card().condition === "kept" ? status?.state !== "running" : running() }));
-    now.replaceChildren(...rows);
+    redraw(now, rows);
   };
 
+  /** 還沒存好的有幾次。一次只存一個，後面的接著前面存好的改，才不會蓋掉。 */
+  let storing = 0;
+  let queue = Promise.resolve();
+  let stored: BackupPlan;
   /** 改了就存。從本機改成雲端時，先問舊的要不要一起放上去。 */
-  const change = async (next: BackupPlan) => {
-    const store = async (bring: boolean) => {
-      try { await saveBackupPlan(id, next, bring); } catch (error) { failed("沒有存檔", error); }
-      if (running()) kit.toast("已經存檔", "重新啟動伺服器後生效");
-      await load();
+  const change = (next: Partial<BackupPlan>) => {
+    const store = (bring: boolean) => {
+      storing++;
+      queue = queue.then(async () => {
+        const plan = { ...stored, ...next };
+        try {
+          await saveBackupPlan(id, plan, bring);
+          stored = plan;
+          if (running()) kit.toast("已經存檔", "重新啟動伺服器後生效");
+        } catch (error) { failed("沒有存檔", error); }
+        if (--storing === 0) await load();
+      });
     };
     const olds = view!.saved.filter((saved) => saved.here && !saved.there).length;
-    if (view!.plan.to !== "local" || next.to === "local" || !olds) return store(true);
+    if (view!.plan.to !== "local" || (next.to ?? "local") === "local" || !olds) return store(true);
+    let answered = false;
+    const answer = (bring: boolean) => { answered = true; box.close(); store(bring); };
     const box = kit.dialog({
       title: "舊的備份要一起放上去嗎？",
       body: [kit.text(`這個伺服器有 ${olds} 份備份只在這台電腦。放上去並確認之後，每個世界在本機只留最新的一份。`, "normal", { wrap: true }),
         kit.text("不放的會一直留在這台電腦，不會自動刪除。", "soft", { wrap: true })],
-      actions: [kit.button("不要，留在本機", () => { box.close(); void store(false); }), kit.button("一起放上去", () => { box.close(); void store(true); }, { tone: "primary" })],
+      actions: [kit.button("不要，留在本機", () => answer(false)), kit.button("一起放上去", () => answer(true), { tone: "primary" })],
+      // 沒有回答就是不改，選單要換回來。
+      onClose: () => { if (!answered) drawPlan(); },
     });
   };
   const pickCloud = async () => {
     const folder = await pickPath({ kind: "folder", title: "選擇雲端硬碟軟體的同步資料夾" }).catch(() => null);
-    if (folder !== null) await change({ ...view!.plan, to: "cloud_folder", cloud_folder: folder });
+    if (folder !== null) change({ to: "cloud_folder", cloud_folder: folder });
+    else drawPlan();
   };
 
   const drawPlan = () => {
     const { plan: current, folder, synced } = view!;
-    const set = (next: Partial<BackupPlan>) => void change({ ...current, ...next });
+    const set = change;
     const every = current.every;
     const number = (label: string, value: number, from: number, to: number, key: "number" | "keep") => {
       const node = kit.numberField(value, () => {}, { min: from, max: to });
@@ -139,7 +165,11 @@ export function backupsSection(context: Context): Section {
 
   const load = async () => {
     try {
-      view = await serverBackups(id);
+      const next = await serverBackups(id);
+      // 還有沒存好的：存好之後會再讀一次。
+      if (storing) return;
+      view = next;
+      stored = view.plan;
       drawNow();
       drawPlan();
       drawList();
