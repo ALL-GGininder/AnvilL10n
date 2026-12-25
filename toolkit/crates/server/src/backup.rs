@@ -3,9 +3,10 @@
 //! 每一份先寫成 `.part`，重新開啟檢查過才換成正式的檔名，所以看得到的 zip 一定是完整的。
 //! 自動刪除只刪這裡記錄過的自動備份，使用者自己放的檔案不動。
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -18,7 +19,7 @@ use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath};
 use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, ZipWriter};
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::check::free;
 use crate::console::Core;
@@ -308,9 +309,14 @@ pub fn pack(
     file.sync_all()?;
     let files = all.iter().filter(|(.., is_folder)| !is_folder).count();
     let world = folders[0].file_name().unwrap_or_default().to_string_lossy();
-    verify(&unfinished.0, &world, Some(files), cancel)?;
-    let sum = sha256(&unfinished.0, cancel)?;
     let size = fs::metadata(&unfinished.0)?.len();
+    let hashing = Cell::new(false);
+    let written = Hashed { file: File::open(&unfinished.0)?, at: 0, done: 0, hasher: Sha256::new(), on: &hashing };
+    let (mut written, entries) = unpack::open_in(written, size)?;
+    // 開啟時會先跳到檔尾讀清單，之後才照順序讀內容。
+    hashing.set(true);
+    verify(&mut written, &entries, &world, Some(files), cancel)?;
+    let sum = written.into_inner().finish()?;
     // 同名的是以前的備份，不能蓋掉。
     if to.exists() {
         return Err(io::ErrorKind::AlreadyExists.into());
@@ -320,6 +326,68 @@ pub fn pack(
     // 換好名稱之後，`.part` 就不是這一份的了。
     unfinished.0.clear();
     Ok((size, sum))
+}
+
+/// 讀的時候順便算整個檔案的 SHA-256，不用為了雜湊再讀一次。跳過的地方會補讀，讀過的不會重複算。
+struct Hashed<'a> {
+    file: File,
+    /// 現在讀到哪裡。
+    at: u64,
+    /// 已經算到哪裡。
+    done: u64,
+    hasher: Sha256,
+    on: &'a Cell<bool>,
+}
+
+impl Hashed<'_> {
+    /// 從算到的地方補到 `end`（或檔尾），不動目前的位置。
+    fn fill(&mut self, end: u64) -> io::Result<()> {
+        if self.done >= end {
+            return Ok(());
+        }
+        self.file.seek(SeekFrom::Start(self.done))?;
+        let mut buffer = vec![0; 1 << 16];
+        while self.done < end {
+            let want = buffer.len().min(usize::try_from(end - self.done).unwrap_or(usize::MAX));
+            match self.file.read(&mut buffer[..want])? {
+                0 => break,
+                read => {
+                    self.hasher.update(&buffer[..read]);
+                    self.done += read as u64;
+                }
+            }
+        }
+        self.file.seek(SeekFrom::Start(self.at))?;
+        Ok(())
+    }
+
+    fn finish(mut self) -> io::Result<String> {
+        self.fill(u64::MAX)?;
+        Ok(self.hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    }
+}
+
+impl Read for Hashed<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.on.get() {
+            self.fill(self.at)?;
+        }
+        let read = self.file.read(buffer)?;
+        let end = self.at + read as u64;
+        if self.on.get() && read > 0 && end > self.done {
+            self.hasher.update(&buffer[(self.done - self.at) as usize..read]);
+            self.done = end;
+        }
+        self.at = end;
+        Ok(read)
+    }
+}
+
+impl Seek for Hashed<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.at = self.file.seek(to)?;
+        Ok(self.at)
+    }
 }
 
 /// 寫到一半的檔案，沒有做完就刪掉。
@@ -347,11 +415,12 @@ pub fn sha256(path: &Path, cancel: &Cancel) -> io::Result<String> {
 }
 
 /// 讀得完、檢查碼都對、有 `level.dat` 而且看得懂。
-fn verify(path: &Path, world: &str, files: Option<usize>, cancel: &Cancel) -> io::Result<()> {
-    let (mut zip, entries) = unpack::open(path)?;
+fn verify<R: Read + Seek>(
+    zip: &mut ZipArchive<R>, entries: &[Entry], world: &str, files: Option<usize>, cancel: &Cancel,
+) -> io::Result<()> {
     let mut buffer = vec![0; 1 << 18];
     let (mut seen, mut level) = (0, false);
-    for Entry { index, path, folder, .. } in &entries {
+    for Entry { index, path, folder, .. } in entries {
         if *folder {
             continue;
         }
@@ -630,7 +699,8 @@ fn copy(from: &Path, to: &Path, saved: &Saved, cancel: &Cancel) -> io::Result<Pa
     drop(out);
     // 同步軟體可能正占著檔案，試幾次。
     retry(|| fs::rename(&unfinished.0, to))?;
-    if !same(to)? {
+    // 內容剛才核對過了，換名稱不會改變它，所以不再整份讀一次。
+    if fs::metadata(to)?.len() != saved.size {
         return Err(invalid("放進同步資料夾之後內容不同"));
     }
     Ok(to.into())
@@ -858,7 +928,7 @@ pub fn restore(
     if core != Core::Paper && SIDES.iter().any(|end| entries.iter().any(|entry| entry.path[0] == format!("{from}{end}"))) {
         return Err(invalid("這是 Paper 的世界，地獄和終界在另外的資料夾，原版和 Fabric 讀不到"));
     }
-    verify(zip, &from, None, cancel)?;
+    verify(&mut archive, &entries, &from, None, cancel)?;
     let total: u64 = entries.iter().map(|entry| entry.size).sum();
     if free(files)? < total + ROOM {
         return Err(io::ErrorKind::StorageFull.into());

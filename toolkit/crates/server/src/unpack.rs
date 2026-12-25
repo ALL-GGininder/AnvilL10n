@@ -1,7 +1,7 @@
 //! 安全地解開別人給的 zip：不寫到外面，不被壓縮炸彈塞滿磁碟。備份、加入世界和資料包共用。
 
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use zip::ZipArchive;
@@ -63,6 +63,11 @@ pub struct Entry {
 pub fn open(path: &Path) -> io::Result<(ZipArchive<File>, Vec<Entry>)> {
     let file = File::open(path)?;
     let packed = file.metadata()?.len();
+    open_in(file, packed)
+}
+
+/// 和 `open` 相同，但內容由 `file` 讀。`packed` 是壓縮檔的大小。
+pub fn open_in<R: Read + Seek>(file: R, packed: u64) -> io::Result<(ZipArchive<R>, Vec<Entry>)> {
     let mut zip = ZipArchive::new(file)?;
     if zip.len() > COUNT {
         return Err(refused("裡面的檔案太多".into()));
