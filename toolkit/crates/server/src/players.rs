@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::backup::retry;
 use crate::folder::{Config, Folder, read_json, write_file, write_json};
 use crate::journal::{self, now};
 use crate::properties::Properties;
@@ -234,12 +235,26 @@ fn all_pending(folder: &Folder) -> Pending {
     read_json(&pending_file(folder)).ok().flatten().unwrap_or_default()
 }
 
+/// 改其中一種，其他的留著。視窗和保管程序是不同的程序，一次只讓一個改，才不會蓋掉對方剛改的。
+pub fn change_pending(folder: &Folder, action: impl FnOnce(&mut Pending)) -> io::Result<()> {
+    let _turn = folder.turn("pending.lock")?;
+    let path = pending_file(folder);
+    let mut all: Pending = match retry(|| read_json(&path)) {
+        Ok(all) => all.unwrap_or_default(),
+        // 內容壞了就重新開始記；只是暫時讀不到時不能用空的蓋掉。
+        Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => Pending::default(),
+        Err(e) => return Err(e),
+    };
+    action(&mut all);
+    write_json(&path, &all)
+}
+
 pub fn pending(folder: &Folder) -> Vec<Act> {
     all_pending(folder).acts
 }
 
 pub fn set_pending(folder: &Folder, acts: Vec<Act>) -> io::Result<()> {
-    write_json(&pending_file(folder), &Pending { acts, ..all_pending(folder) })
+    change_pending(folder, |all| all.acts = acts)
 }
 
 pub fn pending_packs(folder: &Folder) -> Vec<crate::packs::Act> {
@@ -247,7 +262,7 @@ pub fn pending_packs(folder: &Folder) -> Vec<crate::packs::Act> {
 }
 
 pub fn set_pending_packs(folder: &Folder, packs: Vec<crate::packs::Act>) -> io::Result<()> {
-    write_json(&pending_file(folder), &Pending { packs, ..all_pending(folder) })
+    change_pending(folder, |all| all.packs = packs)
 }
 
 /// Paper 把難度記在每個世界裡，已經有的世界不看 `server.properties`，所以改了之後要在下次啟動時送指令。
@@ -256,7 +271,7 @@ pub fn pending_difficulty(folder: &Folder) -> Option<(String, String)> {
 }
 
 pub fn set_pending_difficulty(folder: &Folder, difficulty: Option<(String, String)>) -> io::Result<()> {
-    write_json(&pending_file(folder), &Pending { difficulty, ..all_pending(folder) })
+    change_pending(folder, |all| all.difficulty = difficulty)
 }
 
 /// 限時封鎖的期限：名稱（小寫）→ 1970 年起的秒數。
@@ -399,9 +414,6 @@ fn is(row: &Value, key: &str, name: &str) -> bool {
 pub fn offline(folder: &Folder, config: &Config, act: &Act) -> io::Result<bool> {
     act.check().map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
     let files = folder.files(config);
-    let mut waiting = pending(folder);
-    // 前後相反的不必都送：後面的算數。
-    waiting.retain(|other| !undoes(act, other));
     let removed = |file: &str, key: &str, name: &str| edit(&files.join(file), |rows| rows.retain(|row| !is(row, key, name)));
     let done = match act {
         Act::Disallow { name } => removed("whitelist.json", "name", name).map(|()| true),
@@ -422,14 +434,15 @@ pub fn offline(folder: &Folder, config: &Config, act: &Act) -> io::Result<bool> 
             write_file(&path, &properties.to_bytes()).map(|()| true)
         }
         Act::Kick { .. } => return Err(io::Error::new(io::ErrorKind::InvalidInput, "伺服器沒有在執行。")),
-        Act::Allow { .. } | Act::Op { .. } | Act::Ban { .. } | Act::BanIp { .. } => {
-            if !waiting.contains(act) {
-                waiting.push(act.clone());
-            }
-            Ok(false)
-        }
+        Act::Allow { .. } | Act::Op { .. } | Act::Ban { .. } | Act::BanIp { .. } => Ok(false),
     }?;
-    set_pending(folder, waiting)?;
+    change_pending(folder, |all| {
+        // 前後相反的不必都送：後面的算數。
+        all.acts.retain(|other| !undoes(act, other));
+        if !done && !all.acts.contains(act) {
+            all.acts.push(act.clone());
+        }
+    })?;
     if done {
         record(folder, act.kind(), act.who(), true, "");
     }
@@ -469,6 +482,7 @@ pub fn before_start(folder: &Folder, config: &Config) -> Vec<Act> {
     let (levels, mut others): (Vec<Act>, Vec<Act>) =
         pending(folder).into_iter().partition(|act| matches!(act, Act::Level { .. }));
     let files = folder.files(config);
+    let mut finished = Vec::new();
     for act in &levels {
         // 剛新增、還沒送出的 OP 要等它真的是 OP 之後，下次啟動再改。
         let result = apply_level(&files, act);
@@ -477,14 +491,19 @@ pub fn before_start(folder: &Folder, config: &Config) -> Vec<Act> {
             others.push(act.clone());
         } else {
             record(folder, Kind::Level, act.who(), true, &reason);
+            finished.push(act);
         }
     }
-    others.sort_by_key(|act| match act {
+    let rank = |act: &Act| match act {
         Act::Ban { .. } | Act::BanIp { .. } => 0,
         Act::Level { .. } => 2,
         _ => 1,
+    };
+    others.sort_by_key(rank);
+    let _ = change_pending(folder, |all| {
+        all.acts.retain(|act| !finished.contains(&act));
+        all.acts.sort_by_key(rank);
     });
-    let _ = set_pending(folder, others.clone());
     others.retain(|act| !matches!(act, Act::Level { .. }));
     others
 }
@@ -500,10 +519,10 @@ fn seconds(text: &str) -> Option<u64> {
         b'-' => (-1, &zone[1..]),
         _ => return None,
     };
-    let zone: i64 = zone.parse().ok()?;
+    let zone = i64::from(zone.parse::<i32>().ok()?);
     let offset = sign * (zone / 100 * 3_600 + zone % 100 * 60);
     let local = Local { year: i64::from(year), month, day, hour, minute };
-    u64::try_from(local.days() * 86_400 + i64::from(hour * 3_600 + minute * 60 + second) - offset).ok()
+    u64::try_from(local.days() * 86_400 + i64::from(hour) * 3_600 + i64::from(minute) * 60 + i64::from(second) - offset).ok()
 }
 
 /// 寫成遊戲看得懂的時間，用世界標準時間。
@@ -804,5 +823,38 @@ mod tests {
         assert_eq!(changes(&before, &before.clone()), []);
         let after = Lists { banned: vec![ban("1"), ban("3")], ..Lists::default() };
         assert_eq!(changes(&before, &after), [(Kind::Pardon, "Alex".into()), (Kind::Ban, "Alex".into())]);
+    }
+
+    /// 視窗記下 OP 的等級或難度時，保管程序可能正在劃掉送好的：兩邊的都要留著。
+    #[test]
+    fn waiting_changes_made_at_the_same_time_are_all_kept() {
+        let (_dir, folder, _) = setup();
+        std::thread::scope(|scope| {
+            scope.spawn(|| (0..40).for_each(|number| set_pending(&folder, vec![Act::Op { name: format!("p{number}") }]).unwrap()));
+            scope.spawn(|| (0..40).for_each(|number| {
+                set_pending_packs(&folder, vec![crate::packs::Act::Enable { name: number.to_string() }]).unwrap();
+                assert_eq!(pending_packs(&folder), [crate::packs::Act::Enable { name: number.to_string() }]);
+            }));
+            for number in 0..40 {
+                let wanted = Some(("world".to_owned(), number.to_string()));
+                set_pending_difficulty(&folder, wanted.clone()).unwrap();
+                assert_eq!(pending_difficulty(&folder), wanted);
+            }
+        });
+        assert_eq!(pending(&folder), [Act::Op { name: "p39".into() }]);
+        // 各自加上、劃掉自己的那一件。
+        std::thread::scope(|scope| {
+            for thread in 0..4 {
+                let folder = &folder;
+                scope.spawn(move || (0..15).for_each(|number| {
+                    let act = Act::Op { name: format!("q{thread}_{number}") };
+                    change_pending(folder, |all| all.acts.push(act.clone())).unwrap();
+                    if number > 0 {
+                        change_pending(folder, |all| all.acts.retain(|other| *other != act)).unwrap();
+                    }
+                }));
+            }
+        });
+        assert_eq!(pending(&folder).len(), 5);
     }
 }

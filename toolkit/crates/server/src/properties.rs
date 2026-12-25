@@ -83,6 +83,14 @@ impl Properties {
                 {
                     last.raw += end;
                 }
+                // 最後一行用 `\` 接下一行：多空一行，新的設定才不會變成它的內容。
+                if let Some(last) = self.0.last_mut()
+                    && last.pair.is_some()
+                    && last.raw.trim_end_matches(['\r', '\n']).ends_with('\\')
+                    && Self::parse(format!("{}x", last.raw).as_bytes()).0.len() == 1
+                {
+                    last.raw += end;
+                }
                 self.0.push(line);
             }
         }
@@ -218,6 +226,20 @@ mod tests {
         let mut all = Properties::parse(b"a=1");
         all.set("b", "2");
         assert_eq!(all.to_bytes(), b"a=1\nb=2\n");
+    }
+
+    /// 最後一行用 `\` 結尾時，後面加的設定不能變成它的內容。
+    #[test]
+    fn a_setting_added_after_an_open_line_is_its_own() {
+        for text in ["motd=a\\", "motd=a\\\n", "motd=a\\\r\n", "motd=a\\\n  b\\", "motd=a\\\\", "# a\\", "motd=a\\\n\n"] {
+            let mut all = Properties::parse(text.as_bytes());
+            let mut expected = all.all();
+            all.set("server-port", "25570");
+            expected.insert("server-port".into(), "25570".into());
+            let bytes = all.to_bytes();
+            assert_eq!(Properties::parse(&bytes).all(), expected, "{text:?}");
+            assert!(bytes.starts_with(text.as_bytes()), "{text:?}");
+        }
     }
 
     /// P6-U2 第 1 條：隨機的內容，改一個欄位時其他的都相同。
