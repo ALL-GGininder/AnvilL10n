@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::console::Level;
+use crate::packs;
 use crate::players::Act;
 
 pub const PROTOCOL: u32 = 1;
@@ -94,6 +95,11 @@ pub enum Ask {
     CancelBackup { id: u64 },
     /// 白名單、OP、封鎖和踢出。伺服器回覆之後才回答。
     Player { id: u64, act: Act },
+    /// 問啟用了哪些資料包；用 `Tell::Packs` 回答，全部的視窗都會收到。
+    Packs { id: u64 },
+    Pack { id: u64, act: packs::Act },
+    /// 送出物品產生器做好的指令。`version` 是它的遊戲版本；`to` 是 `None` 時給全部的人。
+    Deliver { id: u64, command: String, version: String, to: Option<String> },
     /// 等待重開時，不等了，現在就重開。不要重開是 `stop`。
     Restart { id: u64 },
     /// 強制結束 Java。`sure` 是使用者確認過了。
@@ -108,6 +114,8 @@ pub enum Tell {
     Hello { protocol: u32, app: String, run: u64 },
     State(Status),
     Lines { lines: Vec<Shown> },
+    /// 啟用中的資料包，前面的先載入。
+    Packs { enabled: Vec<String> },
     /// `error` 是沒有做到的原因。
     Answer { id: u64, #[serde(default)] error: Option<String> },
 }

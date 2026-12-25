@@ -141,6 +141,14 @@ impl Phrases {
         self.0.get(key)?.read(text)
     }
 
+    /// 沒有參數的句子原文。
+    pub fn text(&self, key: &str) -> Option<&str> {
+        match self.0.get(key)?.parts.as_slice() {
+            [Part::Text(text)] => Some(text),
+            _ => None,
+        }
+    }
+
     pub fn has(&self, key: &str) -> bool {
         self.0.contains_key(key)
     }

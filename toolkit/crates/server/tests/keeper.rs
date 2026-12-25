@@ -39,7 +39,12 @@ const LANG: &str = r#"{"commands.stop.stopping":"要關門了","multiplayer.play
     "commands.list.players":"有 %s 人，最多 %s 人：%s",
     "commands.data.entity.query":"%s 的資料：%s","commands.data.get.unknown":"沒有 %s",
     "argument.entity.notfound.entity":"找不到","death.attack.fall":"%1$s 摔扁了",
-    "death.attack.mob":"%1$s 被 %2$s 打倒","death.attack.mob.item":"%1$s 被 %2$s 打倒，用的是 %3$s"}"#;
+    "death.attack.mob":"%1$s 被 %2$s 打倒","death.attack.mob.item":"%1$s 被 %2$s 打倒，用的是 %3$s",
+    "commands.datapack.list.enabled.success":"用了 %s 個：%s","commands.datapack.modify.enable":"開 %s",
+    "commands.datapack.modify.disable":"關 %s","commands.datapack.enable.failed":"%s 早就開了",
+    "commands.datapack.disable.failed":"%s 沒有開","commands.datapack.unknown":"不認得 %s",
+    "commands.give.success.single":"給 %s 個 %s 給 %s","commands.summon.success":"叫來 %s",
+    "commands.setblock.success":"放在 %s %s %s","command.context.here":"<--[這裡]"}"#;
 
 struct Server {
     folder: Folder,
@@ -158,7 +163,7 @@ impl Window {
                 Tell::Hello { run, .. } => self.run = *run,
                 Tell::State(status) => self.status.push(status.clone()),
                 Tell::Lines { lines } => self.lines.extend(lines.iter().map(|line| (line.number, line.text.clone()))),
-                Tell::Answer { .. } => {}
+                Tell::Answer { .. } | Tell::Packs { .. } => {}
             }
             if done(self, &message) {
                 return message;
@@ -1211,4 +1216,90 @@ fn the_computer_stays_awake_only_when_asked() {
             assert_eq!(power, expected, "{awake:?}");
         }
     }
+}
+
+/// P6-U9 第 3、5 條：執行中啟用、停用、調整順序；失敗時回到伺服器真正的狀態。
+#[test]
+fn data_packs_are_changed_while_running() {
+    use anvilkit_server::packs::Act as Pack;
+    let mut server = Server::new("");
+    let waiting = vec![Pack::Enable { name: name("等著 的.zip") }, Pack::Enable { name: name("沒有這個.zip") }];
+    players::set_pending_packs(&server.folder, waiting).unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    assert!(server.event(What::ActFailed).contains("沒有這個.zip"));
+    // 送出一個動作，傳回結果和伺服器真正啟用的清單。
+    fn change(window: &mut Window, act: Pack) -> (Result<(), String>, Vec<String>) {
+        let result = window.ask(|id| Ask::Pack { id, act });
+        window.link.send(&Ask::Packs { id: 5_000 }).unwrap();
+        let mut last = vec![];
+        window.until(|_, message| {
+            if let Tell::Packs { enabled } = message {
+                last.clone_from(enabled);
+            }
+            matches!(message, Tell::Answer { id: 5_000, .. })
+        });
+        (result, last)
+    }
+    let mut check = |act: Pack, problem: Option<&str>, expected: &[&str]| {
+        let (result, enabled) = change(&mut window, act.clone());
+        assert_eq!(enabled, expected, "{act:?}");
+        match problem {
+            None => result.unwrap(),
+            Some(problem) => assert!(result.unwrap_err().contains(problem), "{act:?}"),
+        }
+    };
+    let (a, b) = ("file/a.zip", "file/等著 的.zip");
+    check(Pack::Enable { name: name("c (1).zip") }, None, &["vanilla", a, b, "file/c (1).zip"]);
+    check(Pack::Enable { name: name("a.zip") }, Some("已經啟用"), &["vanilla", a, b, "file/c (1).zip"]);
+    check(Pack::Disable { name: name("c (1).zip") }, None, &["vanilla", a, b]);
+    check(Pack::Disable { name: name("c (1).zip") }, Some("本來就沒有"), &["vanilla", a, b]);
+    check(Pack::Move { name: name("等著 的.zip"), after: Some(name("vanilla")) }, None, &["vanilla", b, a]);
+    check(Pack::Move { name: name("a.zip"), after: None }, None, &[a, "vanilla", b]);
+    // 停用之後排不進去：照原來的方式再啟用，不會就這樣不見。
+    check(Pack::Enable { name: name("不行.zip") }, None, &[a, "vanilla", b, "file/不行.zip"]);
+    check(Pack::Move { name: name("不行.zip"), after: Some(name("vanilla")) }, Some("找不到這個資料包"), &[a, "vanilla", b, "file/不行.zip"]);
+    let bad = window.ask(|id| Ask::Pack { id, act: Pack::Enable { name: name("b\" stop") } });
+    assert!(bad.unwrap_err().contains("名稱"));
+    assert!(players::pending_packs(&server.folder).is_empty());
+}
+
+/// P6-U8 第 4、5 條：送到的內容正確；不能送的都不送，並說明原因。
+#[test]
+fn made_commands_reach_the_player() {
+    let mut server = Server::new("online:Alex");
+    server.start();
+    let mut window = server.open();
+    window.players(&["Alex"]);
+    let file = server.files().join("delivered.txt");
+    let mut send = |command: &str, version: &str, to: Option<&str>| {
+        let _ = fs::remove_file(&file);
+        let result = window.ask(|id| Ask::Deliver { id, command: command.into(), version: version.into(), to: to.map(str::to_owned) });
+        (result, fs::read_to_string(&file).unwrap_or_default())
+    };
+    let ok = "1.21.11";
+    let item = "/give @p minecraft:stone[custom_name='神 \"劍\" 😀'] 2";
+    assert_eq!(send(item, ok, Some("Alex")), (Ok(()), "give Alex minecraft:stone[custom_name='神 \"劍\" 😀'] 2".into()));
+    assert_eq!(send(item, ok, None).1, "give @a minecraft:stone[custom_name='神 \"劍\" 😀'] 2");
+    assert_eq!(send("/summon minecraft:villager ~ ~ ~ {}", ok, Some("Alex")).1, "execute at Alex run summon minecraft:villager ~ ~ ~ {}");
+    assert_eq!(send("/setblock ~ ~ ~2 minecraft:spawner", ok, Some("Alex")).1, "execute at Alex run setblock ~ ~ ~2 minecraft:spawner");
+    for (command, version, to, reason) in [
+        (item, "1.21.1", Some("Alex"), "同一個版本"),
+        (item, ok, Some("Steve"), "不在線上"),
+        ("/op Alex", ok, Some("Alex"), "只能送出"),
+        ("/summon a", ok, None, "請選一位玩家"),
+    ] {
+        let (result, sent) = send(command, version, to);
+        assert!(result.unwrap_err().contains(reason) && sent.is_empty(), "{command}");
+    }
+    // 送出去了，但是伺服器看不懂：從「指出錯在哪裡」的那一行看出來，不必等到逾時。
+    let begin = Instant::now();
+    assert!(send("/give @p 寫錯", ok, Some("Alex")).0.unwrap_err().contains("看不懂"));
+    assert!(begin.elapsed() < Duration::from_secs(5));
+    window.command("fake leave Alex").unwrap();
+    window.players(&[]);
+    let nobody = window.ask(|id| Ask::Deliver { id, command: item.into(), version: ok.into(), to: None });
+    assert!(nobody.unwrap_err().contains("沒有人在線上"));
+    assert!(server.history().iter().any(|done| done.act == Kind::Deliver && done.who == "Alex"));
 }

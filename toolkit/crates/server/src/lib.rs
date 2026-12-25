@@ -6,6 +6,7 @@
 //! | `check.rs` | 啟動前的檢查 |
 //! | `create.rs` | 建立伺服器、同意 EULA |
 //! | `deaths.rs` | 死亡紀錄 |
+//! | `deliver.rs` | 把物品產生器的指令送進伺服器 |
 //! | `folder.rs` | 一個伺服器的資料夾與 `server.json` |
 //! | `fetch.rs` | 下載一個檔案並核對雜湊，可以取消 |
 //! | `mojang.rs` | Mojang 官方清單：`server.jar` 和 Java |
@@ -14,6 +15,7 @@
 //! | `console.rs` | 拆解主控台的一行 |
 //! | `nbt.rs`、`level.rs` | 讀 `level.dat`，只讀不寫 |
 //! | `trouble.rs` | 啟動失敗的原因 |
+//! | `packs.rs` | 資料包與伺服器資源包 |
 //! | `players.rs` | 白名單、OP、封鎖與操作紀錄 |
 //! | `power.rs` | 不讓電腦睡眠 |
 //! | `phrases.rs` | 用遊戲語言檔的句子比對主控台的內容 |
@@ -38,6 +40,7 @@ pub mod check;
 pub mod console;
 pub mod create;
 pub mod deaths;
+pub mod deliver;
 pub mod fetch;
 pub mod folder;
 pub mod jar;
@@ -50,6 +53,7 @@ pub mod link;
 pub mod message;
 pub mod mojang;
 pub mod nbt;
+pub mod packs;
 pub mod phrases;
 pub mod pipe;
 pub mod players;

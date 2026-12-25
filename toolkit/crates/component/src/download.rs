@@ -102,12 +102,27 @@ pub fn download(url: &str, out: &mut impl Write, limit: u64, progress: &dyn Fn(u
         if status != 200 {
             return Err(io::Error::other(format!("伺服器回應 {status}")));
         }
+        // 網站說有多大；沒有說時是 `None`。
+        let (mut length, mut size) = (0u64, 8u32);
+        let told = WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER64,
+            null(),
+            (&raw mut length).cast(),
+            &mut size,
+            null_mut(),
+        );
+        let length = (told != 0).then_some(length);
         let mut buffer = vec![0u8; 1 << 16];
         let mut total = 0;
         loop {
             let mut read = 0;
             check(WinHttpReadData(request.0, buffer.as_mut_ptr().cast(), buffer.len() as u32, &mut read))?;
             if read == 0 {
+                // 中途斷線時 WinHTTP 不會報錯，只是提早結束。
+                if length.is_some_and(|length| total < length) {
+                    return Err(io::Error::other("連線中途斷掉"));
+                }
                 return Ok(total);
             }
             total += u64::from(read);

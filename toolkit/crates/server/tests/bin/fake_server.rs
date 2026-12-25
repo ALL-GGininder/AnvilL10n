@@ -89,6 +89,7 @@ fn main() {
     let mut deaf = has("deaf");
     let (mut autosave, mut mute, mut broken) = (true, false, false);
     let mut places: HashMap<String, String> = HashMap::new();
+    let mut enabled = vec!["vanilla".to_owned(), "file/a.zip".to_owned()];
     // `online:` 後面是一開始就在線上的人。
     let mut online = mode.split_whitespace().find_map(|word| word.strip_prefix("online:")).unwrap_or_default().replace(',', ", ");
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
@@ -135,6 +136,48 @@ fn main() {
             ["fake", "place", rest] => {
                 if let Some((name, place)) = rest.split_once(' ') {
                     places.insert(name.to_owned(), place.to_owned());
+                }
+            }
+            // 資料包：啟用的清單照順序記著。名稱裡有「不行」的啟用不了。
+            ["datapack", "list", _] => {
+                let all: Vec<String> = enabled.iter().map(|name| format!("[{name} (world)]")).collect();
+                fake.say("commands.datapack.list.enabled.success", &[&enabled.len().to_string(), &all.join(", ")]);
+            }
+            ["datapack", what, rest] => {
+                let mut parts = rest.split('"');
+                let (name, after) = (parts.nth(1).unwrap_or_default().to_owned(), parts.next().unwrap_or_default().trim().to_owned());
+                let other = parts.next().unwrap_or_default();
+                let at = enabled.iter().position(|one| *one == name);
+                match (what, at) {
+                    ("enable", _) if name.contains("沒有") => fake.say("commands.datapack.unknown", &[&name]),
+                    ("enable", None) if after == "after" && name.contains("不行") => fake.say("commands.datapack.unknown", &[&name]),
+                    ("enable", None) => {
+                        let place = match after.as_str() {
+                            "first" => 0,
+                            "after" => enabled.iter().position(|one| one == other).map_or(enabled.len(), |at| at + 1),
+                            _ => enabled.len(),
+                        };
+                        enabled.insert(place, name.clone());
+                        fake.say("commands.datapack.modify.enable", &[&name]);
+                    }
+                    ("disable", Some(at)) => {
+                        enabled.remove(at);
+                        fake.say("commands.datapack.modify.disable", &[&name]);
+                    }
+                    ("enable", _) => fake.say("commands.datapack.enable.failed", &[&name]),
+                    _ => fake.say("commands.datapack.disable.failed", &[&name]),
+                }
+            }
+            // 物品產生器送來的。收到什麼就寫下來。
+            ["give", ..] | ["execute", ..] => {
+                let _ = fs::write("delivered.txt", &line);
+                if line.contains("寫錯") {
+                    fake.log("Some other problem at position 5");
+                    fake.log("...give Alex<--[這裡]");
+                } else if line.starts_with("give") {
+                    fake.say("commands.give.success.single", &["1", "x", "Alex"]);
+                } else {
+                    fake.say(if line.contains(" summon ") { "commands.summon.success" } else { "commands.setblock.success" }, &["x", "y", "z"]);
                 }
             }
             ["list"] => fake.say("commands.list.players", &["1", "20", &online]),

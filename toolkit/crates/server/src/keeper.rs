@@ -32,13 +32,15 @@ use crate::process::{Identity, detach};
 use crate::properties::Properties;
 use crate::tray::{Choice, Tray};
 use crate::trouble::{self, Trouble};
-use crate::{jar, java, lang, schedule, settings, upgrade, worlds};
+use crate::{deliver, jar, java, lang, packs, schedule, settings, upgrade, worlds};
 
 /// 主控台留多少；更早的看伺服器自己的 `logs/`。
 const LINES: usize = 2_000;
 const BYTES: usize = 4 << 20;
 /// 一行最長多少位元組，超過的部分不顯示。
 const WIDTH: usize = 8 << 10;
+/// 啟用或停用資料包會重新載入全部的資料，所以久一點。
+const RELOAD: Duration = Duration::from_secs(120);
 /// 等指令的回覆多久；`save-all flush` 要把整個世界寫進磁碟，所以久一點。
 const REPLY: Duration = Duration::from_secs(10);
 const FLUSH: Duration = Duration::from_secs(180);
@@ -180,6 +182,21 @@ enum Goal {
     List,
     /// 查這位玩家死在哪裡。
     Place(String),
+    /// 看啟用了哪些資料包。
+    Packs(Option<(u64, u64)>),
+    Pack {
+        act: packs::Act,
+        /// 後面還要送的指令。
+        rest: Vec<String>,
+        asked: Option<(u64, u64)>,
+        waited: bool,
+        /// 前一步沒做到，這是在放回原來的樣子；完成後回答這個原因。
+        undoing: Option<&'static str>,
+    },
+    Deliver {
+        who: String,
+        asked: (u64, u64),
+    },
     Player {
         act: Act,
         /// 哪個視窗的第幾個要求。
@@ -657,6 +674,91 @@ impl Keeper {
         self.orders.push_back(Order { command, good, bad, limit: REPLY, goal: Goal::Player { act, asked, waited } });
     }
 
+    /// 回答之前收到的要求。
+    fn reply_to(&mut self, asked: Option<(u64, u64)>, problem: Option<&str>) {
+        if let Some((window, id)) = asked
+            && let Some(window) = self.windows.get_mut(&window)
+        {
+            window.send(encode(&Tell::Answer { id, error: problem.map(str::to_owned) }));
+        }
+    }
+
+    fn look_at_packs(&mut self, asked: Option<(u64, u64)>) {
+        self.orders.push_back(Order {
+            command: "datapack list enabled".into(),
+            good: &["commands.datapack.list.enabled.success", "commands.datapack.list.enabled.none"],
+            bad: &[],
+            limit: REPLY,
+            goal: Goal::Packs(asked),
+        });
+    }
+
+    fn change_pack(&mut self, act: packs::Act, asked: Option<(u64, u64)>, waited: bool) {
+        let mut rest = act.commands();
+        let command = rest.remove(0);
+        let goal = Goal::Pack { act, rest, asked, waited, undoing: None };
+        self.orders.push_back(Order { command, good: packs::GOOD, bad: packs::BAD, limit: RELOAD, goal });
+    }
+
+    /// 資料包的指令有結果了。
+    fn packed(
+        &mut self, act: packs::Act, mut rest: Vec<String>, asked: Option<(u64, u64)>, waited: bool,
+        undoing: Option<&'static str>, reply: &Reply,
+    ) {
+        let next = |command: String, rest: Vec<String>, undoing| Order {
+            command,
+            good: packs::GOOD,
+            bad: packs::BAD,
+            limit: RELOAD,
+            goal: Goal::Pack { act: act.clone(), rest, asked, waited, undoing },
+        };
+        let problem = match (undoing, reply) {
+            (Some(reason), _) => reason,
+            (None, Reply::Good) if !rest.is_empty() => {
+                let command = rest.remove(0);
+                self.orders.push_front(next(command, rest, None));
+                return;
+            }
+            (None, Reply::Good) => "",
+            (None, Reply::Bad(key)) => explain_pack(key),
+            (None, Reply::Silence) => "沒有收到伺服器的確認，請看清單有沒有改變。",
+        };
+        // 調整順序時已經停用、卻排不進去：照原來的方式再啟用。
+        if undoing.is_none() && !problem.is_empty() && matches!(act, packs::Act::Move { .. }) && rest.is_empty() {
+            let command = packs::Act::Enable { name: act.name().into() }.commands().remove(0);
+            self.orders.push_front(next(command, vec![], Some(problem)));
+            return;
+        }
+        if waited {
+            let left = players::pending_packs(&self.folder).into_iter().filter(|other| *other != act).collect();
+            let _ = players::set_pending_packs(&self.folder, left);
+            if !problem.is_empty() {
+                note(&self.folder, What::ActFailed, &format!("資料包 {}：{problem}", act.name()));
+            }
+        }
+        self.reply_to(asked, (!problem.is_empty()).then_some(problem));
+        // 不管成不成功，都把伺服器真正的狀態告訴視窗。
+        self.look_at_packs(None);
+    }
+
+    fn deliver(&mut self, command: &str, version: &str, to: Option<&str>, asked: (u64, u64)) -> Result<(), String> {
+        if self.state != State::Running {
+            return Err("伺服器還沒啟動完成，或正在關閉。".into());
+        }
+        if version != self.config.version {
+            return Err(format!("指令是 {version} 的，伺服器是 {}。請先把產生器換成同一個版本，檢查過再送。", self.config.version));
+        }
+        match to {
+            Some(name) if !self.players.iter().any(|other| other == name) => return Err("這位玩家現在不在線上。".into()),
+            None if self.players.is_empty() => return Err("現在沒有人在線上。".into()),
+            _ => {}
+        }
+        let ready = deliver::prepare(command, to)?;
+        let who = to.unwrap_or_default().to_owned();
+        self.orders.push_back(Order { command: ready.command, good: ready.good, bad: ready.bad, limit: REPLY, goal: Goal::Deliver { who, asked } });
+        Ok(())
+    }
+
     /// 玩家管理的指令有結果了。
     fn acted(&mut self, act: Act, asked: Option<(u64, u64)>, waited: bool, reply: &Reply) {
         let problem = match reply {
@@ -692,12 +794,7 @@ impl Keeper {
             self.revision += 1;
             self.announce();
         }
-        if let Some((window, id)) = asked {
-            let error = (!problem.is_empty()).then(|| problem.to_owned());
-            if let Some(window) = self.windows.get_mut(&window) {
-                window.send(encode(&Tell::Answer { id, error }));
-            }
-        }
+        self.reply_to(asked, (!problem.is_empty()).then_some(problem));
         self.looked = Instant::now().checked_sub(LOOK).unwrap_or(self.looked);
     }
 
@@ -774,11 +871,12 @@ impl Keeper {
         // 還在等回覆的要求不會有結果了。
         let left = self.waiting.take().map(|(order, _)| order).into_iter().chain(std::mem::take(&mut self.orders));
         for order in left.collect::<Vec<_>>() {
-            if let Goal::Player { asked: Some((window, id)), .. } = order.goal
-                && let Some(window) = self.windows.get_mut(&window)
-            {
-                window.send(encode(&Tell::Answer { id, error: Some("伺服器停止了，沒有收到結果。".into()) }));
-            }
+            let asked = match order.goal {
+                Goal::Player { asked, .. } | Goal::Pack { asked, .. } | Goal::Packs(asked) => asked,
+                Goal::Deliver { asked, .. } => Some(asked),
+                _ => None,
+            };
+            self.reply_to(asked, Some("伺服器停止了，沒有收到結果。"));
         }
         self.players.clear();
         let Some(wait) = self.next_try(what, trouble) else { return false };
@@ -821,10 +919,19 @@ impl Keeper {
                 Some(_) => Some(Reply::Good),
                 None => said(order.bad).or_else(|| said(&TROUBLES)).map(Reply::Bad),
             };
+            // 指令寫錯時的種類很多，但最後一行一定指出錯在哪裡：「…<--[HERE]」。
+            let pointed = || self.phrases.text("command.context.here").is_some_and(|here| !here.is_empty() && text.ends_with(here));
+            let reply = reply.or_else(|| pointed().then_some(Reply::Bad("command.unknown.argument")));
             if let Some(reply) = reply {
                 let goal = order.goal.clone();
                 if goal == Goal::List {
                     self.online(text);
+                }
+                if let Goal::Packs(_) = &goal
+                    && let Some(args) = self.phrases.is("commands.datapack.list.enabled.success", text)
+                {
+                    let enabled = args.last().map(|list| packs::names(list)).unwrap_or_default();
+                    self.broadcast(&encode(&Tell::Packs { enabled }), false);
                 }
                 if let Goal::Place(player) = &goal {
                     let found = self.phrases.is("commands.data.entity.query", text).and_then(|args| deaths::place(args.last()?));
@@ -845,6 +952,9 @@ impl Keeper {
             self.timers = players::timers(&self.folder);
             for act in std::mem::take(&mut self.waiting_acts) {
                 self.act(act, None, true);
+            }
+            for act in players::pending_packs(&self.folder) {
+                self.change_pack(act, None, true);
             }
             if self.config.previous.take().is_some() {
                 // 舊的檔案刪不掉也沒關係，只是多占空間。
@@ -1038,6 +1148,7 @@ impl Keeper {
             Ask::State { id } => return Some(vec![self.status(), Tell::Answer { id, error: None }]),
             Ask::Stop { id } => (id, self.stop()),
             Ask::Command { id, .. } | Ask::Kill { id, .. } | Ask::Backup { id } | Ask::CancelBackup { id } | Ask::Player { id, .. } | Ask::Restart { id }
+            | Ask::Packs { id } | Ask::Pack { id, .. } | Ask::Deliver { id, .. }
                 if limited =>
             {
                 (id, Err("這個伺服器是另一個版本的 AnvilKit 開啟的，只能看狀態和停止。".into()))
@@ -1045,6 +1156,22 @@ impl Keeper {
             Ask::Command { id, text } => (id, self.command(&text)),
             Ask::Kill { id, sure } => (id, self.kill(sure)),
             Ask::Backup { id } => (id, self.back_up(true)),
+            Ask::Packs { id } | Ask::Pack { id, .. } if self.state != State::Running => (id, Err("伺服器還沒啟動完成，或正在關閉。".into())),
+            Ask::Packs { id } => {
+                self.look_at_packs(Some((number, id)));
+                return Some(vec![]);
+            }
+            Ask::Pack { id, act } => match act.check() {
+                Ok(()) => {
+                    self.change_pack(act, Some((number, id)), false);
+                    return Some(vec![]);
+                }
+                Err(reason) => (id, Err(reason)),
+            },
+            Ask::Deliver { id, command, version, to } => match self.deliver(&command, &version, to.as_deref(), (number, id)) {
+                Ok(()) => return Some(vec![]),
+                Err(reason) => (id, Err(reason)),
+            },
             Ask::Restart { id } => match &mut self.again {
                 Some(at) => {
                     *at = Instant::now();
@@ -1147,6 +1274,20 @@ impl Keeper {
                 return;
             }
             Goal::Player { act, asked, waited } => return self.acted(act, asked, waited, &reply),
+            Goal::Packs(asked) => {
+                let problem = matches!(reply, Reply::Silence).then_some("沒有收到伺服器的回答。");
+                return self.reply_to(asked, problem);
+            }
+            Goal::Pack { act, rest, asked, waited, undoing } => return self.packed(act, rest, asked, waited, undoing, &reply),
+            Goal::Deliver { who, asked } => {
+                let problem = match &reply {
+                    Reply::Good => "",
+                    Reply::Bad(key) => deliver::explain(key),
+                    Reply::Silence => "沒有收到伺服器的確認，請到遊戲裡或主控台看看。",
+                };
+                players::record(&self.folder, Kind::Deliver, &who, true, problem);
+                return self.reply_to(Some(asked), (!problem.is_empty()).then_some(problem));
+            }
             other => other,
         };
         let Some(saving) = &mut self.saving else {
@@ -1323,6 +1464,17 @@ fn catch_up(folder: &Folder, config: &Config) {
             let _ = backup::prune(folder, &config.backup);
         }
         Err(e) => note(folder, What::BackupFailed, &e.to_string()),
+    }
+}
+
+fn explain_pack(key: &str) -> &'static str {
+    match key {
+        "commands.datapack.enable.failed" => "已經啟用了。",
+        "commands.datapack.disable.failed" => "本來就沒有啟用。",
+        "commands.datapack.unknown" => "伺服器找不到這個資料包，內容可能有錯。",
+        "commands.datapack.enable.failed.no_flags" => "這個資料包需要世界在建立時就打開的實驗功能。",
+        "commands.datapack.disable.failed.feature" => "世界需要這個資料包，不能停用。",
+        _ => "伺服器說沒有做到，原因請看主控台。",
     }
 }
 

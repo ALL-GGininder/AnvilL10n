@@ -154,6 +154,8 @@ pub enum Kind {
     Level,
     GateOn,
     GateOff,
+    /// 從物品產生器送東西給玩家。
+    Deliver,
     #[serde(other)]
     Unknown,
 }
@@ -202,18 +204,33 @@ pub fn record(folder: &Folder, act: Kind, who: &str, here: bool, problem: &str) 
 pub struct Pending {
     #[serde(default)]
     pub acts: Vec<Act>,
+    /// 等著啟用、停用的資料包。
+    #[serde(default)]
+    pub packs: Vec<crate::packs::Act>,
 }
 
 fn pending_file(folder: &Folder) -> PathBuf {
     folder.path().join("pending.json")
 }
 
+fn all_pending(folder: &Folder) -> Pending {
+    read_json(&pending_file(folder)).ok().flatten().unwrap_or_default()
+}
+
 pub fn pending(folder: &Folder) -> Vec<Act> {
-    read_json::<Pending>(&pending_file(folder)).ok().flatten().unwrap_or_default().acts
+    all_pending(folder).acts
 }
 
 pub fn set_pending(folder: &Folder, acts: Vec<Act>) -> io::Result<()> {
-    write_json(&pending_file(folder), &Pending { acts })
+    write_json(&pending_file(folder), &Pending { acts, ..all_pending(folder) })
+}
+
+pub fn pending_packs(folder: &Folder) -> Vec<crate::packs::Act> {
+    all_pending(folder).packs
+}
+
+pub fn set_pending_packs(folder: &Folder, packs: Vec<crate::packs::Act>) -> io::Result<()> {
+    write_json(&pending_file(folder), &Pending { packs, ..all_pending(folder) })
 }
 
 /// 限時封鎖的期限：名稱（小寫）→ 1970 年起的秒數。
