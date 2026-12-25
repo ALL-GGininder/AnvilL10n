@@ -597,9 +597,10 @@ pub fn changes(before: &Lists, after: &Lists) -> Vec<(Kind, String)> {
         found.extend(new.iter().filter(|entry| !has(old, &entry.name)).map(|entry| (added, who(entry))));
         found.extend(old.iter().filter(|entry| !has(new, &entry.name)).map(|entry| (removed, who(entry))));
         // 兩次之間解除過又重新封鎖：都在清單裡，但是封鎖的時間不同。
+        // 同一個名稱可能有好幾筆（UUID 不同），和其中一筆相同就不是新的。
         let again = |entry: &&Entry| {
-            let before = old.iter().find(|other| other.name == entry.name).and_then(|other| other.created.as_ref());
-            before.is_some() && entry.created.is_some() && before != entry.created.as_ref()
+            let mut before = old.iter().filter(|other| other.name == entry.name).filter_map(|other| other.created.as_ref()).peekable();
+            before.peek().is_some() && entry.created.as_ref().is_some_and(|now| before.all(|created| created != now))
         };
         found.extend(new.iter().filter(again).flat_map(|entry| [(removed, who(entry)), (added, who(entry))]));
     }
@@ -793,5 +794,15 @@ mod tests {
         let before = Lists { ops: list(&["Alex"]), ..Lists::default() };
         let after = Lists { ops: list(&["Steve"]), banned_ips: list(&["1.2.3.4"]), ..Lists::default() };
         assert_eq!(changes(&before, &after), [(Kind::Op, "Steve".into()), (Kind::Deop, "Alex".into()), (Kind::BanIp, String::new())]);
+    }
+
+    /// 改過線上模式的伺服器，同一個名稱可能有兩個 UUID，各有各的封鎖時間。
+    #[test]
+    fn two_bans_with_the_same_name_are_not_a_new_ban() {
+        let ban = |created: &str| Entry { name: "Alex".into(), created: Some(created.into()), ..Entry::default() };
+        let before = Lists { banned: vec![ban("1"), ban("2")], ..Lists::default() };
+        assert_eq!(changes(&before, &before.clone()), []);
+        let after = Lists { banned: vec![ban("1"), ban("3")], ..Lists::default() };
+        assert_eq!(changes(&before, &after), [(Kind::Pardon, "Alex".into()), (Kind::Ban, "Alex".into())]);
     }
 }

@@ -2401,3 +2401,80 @@ impl Server {
         self.folder.run_file().exists() || presence(&self.folder).unwrap() != Presence::Stopped
     }
 }
+
+/// 別人可以讀、不能換掉的備份紀錄：和磁碟滿了一樣寫不進去。
+fn locked_book(server: &Server) -> fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let share_read = 1;
+    fs::File::options().read(true).share_mode(share_read).open(server.folder.path().join("backups.json")).unwrap()
+}
+
+/// 紀錄寫不進去時，不能一直重做備份，也不能留下沒有紀錄、之後不會自動刪除的檔案。
+#[test]
+fn a_backup_that_cannot_be_recorded_is_not_repeated() {
+    let mut server = Server::new("");
+    server.world(1);
+    server.overdue();
+    let locked = locked_book(&server);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!((server.count(What::BackupFailed), server.zips().len()), (1, 0), "{:?}", server.events());
+    drop(locked);
+    assert!(backup::book(&server.folder).dirty, "下次還是要備份");
+}
+
+/// 有人進來時剛好寫不進紀錄，寫得進去之後要補記，否則這次執行都不會自動備份。
+#[test]
+fn a_player_is_remembered_once_the_record_can_be_written() {
+    let mut server = Server::new("");
+    server.world(1);
+    backup::change(&server.folder, |book| book.last = journal::now()).unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let locked = locked_book(&server);
+    window.command("fake join Alex").unwrap();
+    window.players(&["Alex"]);
+    drop(locked);
+    let deadline = Instant::now() + SOON;
+    while !backup::book(&server.folder).dirty {
+        assert!(Instant::now() < deadline, "之後不會自動備份");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 到期卻解除不了（例如玩家改了名稱）會一直再試，但是只記一次，才不會把別的紀錄擠掉。
+#[test]
+fn an_ended_ban_that_cannot_be_lifted_is_recorded_once() {
+    let mut server = Server::new("");
+    let row = r#"[{"uuid":"00000000-0000-0000-0000-000000000001","name":"Nobody","created":"x","expires":"forever"}]"#;
+    fs::write(server.files().join("banned-players.json"), row).unwrap();
+    players::set_timers(&server.folder, &[("nobody".to_owned(), journal::now() - 1)].into()).unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.wait_for(60, |window, _| window.lines.iter().filter(|(_, text)| text.ends_with("沒這個人")).count() == 2);
+    window.command("still here").unwrap();
+    window.line("收到：still here");
+    std::thread::sleep(Duration::from_millis(500));
+    let failed = server.history().into_iter().filter(|done| done.act == Kind::Pardon).collect::<Vec<_>>();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(!failed[0].problem.is_empty());
+}
+
+/// 離線模式的伺服器分大小寫，到期時要用清單裡的寫法解除，否則會變成永久封鎖。
+#[test]
+fn an_ended_ban_is_lifted_with_the_name_in_the_list() {
+    let mut server = Server::new("offline");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    act(&mut window, Act::Ban { name: name("Soon"), reason: String::new(), until: Some(journal::now() + 2) }).unwrap();
+    let deadline = Instant::now() + SOON;
+    while !server.lists().banned.is_empty() {
+        assert!(Instant::now() < deadline, "變成永久封鎖了：{:?}", server.lists().banned);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}

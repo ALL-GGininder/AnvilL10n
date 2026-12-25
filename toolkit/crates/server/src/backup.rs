@@ -499,7 +499,7 @@ pub fn save(
         local: Some(to), cloud: None, google: None, hold, stay: false,
     };
     let current = same_world(&saved.world, &in_use(folder, config));
-    change(folder, |book| {
+    let recorded = change(folder, |book| {
         book.saved.push(saved.clone());
         book.waiting.retain(|world| !same_world(world, &saved.world));
         if current {
@@ -507,7 +507,14 @@ pub fn save(
             book.last = book.last.max(time);
             book.dirty = false;
         }
-    })?;
+    });
+    if let Err(e) = recorded {
+        // 沒有紀錄的檔案不會列出來，也不會自動刪除，一直留著會把磁碟塞滿。
+        if let Some(path) = &saved.local {
+            let _ = fs::remove_file(path);
+        }
+        return Err(io::Error::other(format!("備份的紀錄寫不進去：{e}")));
+    }
     Ok(saved)
 }
 

@@ -3,7 +3,7 @@
 //! 一個伺服器一個，沒有視窗。它啟動 Java、收主控台的內容、送指令；視窗關掉後照樣執行。
 //! **不自動強制結束 Java**：關閉太久時只說明，由使用者確認。
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
@@ -327,6 +327,10 @@ struct Keeper {
     looked: Instant,
     /// 這次執行已經記過有玩家進來。
     dirty: bool,
+    /// 有人進來過，但是紀錄寫不進去，等一下再寫。
+    unwritten: bool,
+    /// 上次自動備份失敗的時間。紀錄寫不進去時也要等下一次排定的時間。
+    failed_at: u64,
     /// 名單在備份之前核對過了。
     counted: bool,
     /// 有人進來或離開，但是看不出是誰，要用 `list` 核對。
@@ -344,6 +348,8 @@ struct Keeper {
     /// 剛剛由這裡做的，看到檔案改變時才知道不是在遊戲裡做的。
     mine: Vec<(Kind, String, Instant)>,
     timers: BTreeMap<String, u64>,
+    /// 到期了卻解除不了、已經記過一次的。
+    unlifted: BTreeSet<String>,
     /// `server.properties` 最後的內容和改過的時間：遊戲改白名單的開關時會蓋掉執行中存的設定。
     kept: BTreeMap<String, String>,
     kept_at: Option<SystemTime>,
@@ -513,6 +519,8 @@ impl Keeper {
             autosave_off: false,
             looked: Instant::now(),
             dirty: false,
+            unwritten: false,
+            failed_at: 0,
             counted: false,
             recount: false,
             stop_after: false,
@@ -523,6 +531,7 @@ impl Keeper {
             revision: 0,
             mine: vec![],
             timers: BTreeMap::new(),
+            unlifted: BTreeSet::new(),
             kept: BTreeMap::new(),
             kept_at: None,
             waiting_acts: vec![],
@@ -583,7 +592,7 @@ impl Keeper {
             worlds.extend(backup::left_behind(folder, config));
         }
         let now = world(folder, config);
-        if due(folder, config) && folder.files(config).join(&now).join("level.dat").exists() {
+        if due(folder, config, self.failed_at) && folder.files(config).join(&now).join("level.dat").exists() {
             worlds.push_back(now);
         }
         worlds
@@ -755,6 +764,9 @@ impl Keeper {
         self.watch_settings();
         self.expire();
         self.look_for_places();
+        if self.unwritten {
+            self.remember_change();
+        }
         let doubtful = self.state == State::Stopping
             && !self.asked
             && !self.stop_after
@@ -774,14 +786,25 @@ impl Keeper {
                 if sent.clone().count() < EAGER || sent.next_back().is_some_and(|(_, at)| at.elapsed() >= PAUSE) {
                     self.order_save_on();
                 }
-            } else if due(&self.folder, &self.config)
+            } else if due(&self.folder, &self.config, self.failed_at)
                 && let Err(reason) = self.back_up(false)
             {
                 // 等下一次排定的時間，不要每秒都試。
-                let _ = backup::change(&self.folder, |book| book.last = now());
+                self.postpone();
                 note(&self.folder, What::BackupFailed, &reason);
             }
         }
+    }
+
+    /// 記下有人進來過，之後才會自動備份。寫不進去時由 [`Self::tick`] 再試。
+    fn remember_change(&mut self) {
+        self.unwritten = backup::change(&self.folder, |book| book.dirty = true).is_err();
+    }
+
+    /// 自動備份沒有做成：等下一次排定的時間。
+    fn postpone(&mut self) {
+        self.failed_at = now();
+        let _ = backup::change(&self.folder, |book| book.last = now());
     }
 
     /// 在遊戲裡或主控台改過白名單、OP、封鎖時，記下來並通知視窗。
@@ -906,6 +929,9 @@ impl Keeper {
         for name in over {
             // 沒有收到確認時，等一下再試。
             self.timers.insert(name.clone(), now + 30);
+            // 期限記的是小寫；離線模式的伺服器分大小寫，要用清單裡的寫法。
+            let listed = self.lists.banned.iter().find(|entry| entry.name.to_lowercase() == name);
+            let name = listed.map_or(name, |entry| entry.name.clone());
             self.act(Act::Pardon { name }, None, false);
         }
     }
@@ -1039,6 +1065,7 @@ impl Keeper {
             if !lifted {
                 self.mine.push((act.kind(), act.who().into(), Instant::now()));
             }
+            self.unlifted.remove(&act.who().to_lowercase());
             let before = self.timers.clone();
             match &act {
                 Act::Ban { name, until: Some(until), .. } => _ = self.timers.insert(name.to_lowercase(), *until),
@@ -1055,7 +1082,11 @@ impl Keeper {
         if lifted && asked.is_none() && !waited {
             return;
         }
-        players::record(&self.folder, act.kind(), act.who(), true, problem);
+        // 到期的解除會一直再試，失敗只記一次，才不會把別的紀錄擠掉。
+        let retried = asked.is_none() && !waited && matches!(act, Act::Pardon { .. }) && !problem.is_empty();
+        if !retried || self.unlifted.insert(act.who().to_lowercase()) {
+            players::record(&self.folder, act.kind(), act.who(), true, problem);
+        }
         if waited {
             // 有結果的就不必再送；沒有收到確認的下次啟動再試。
             if !matches!(reply, Reply::Silence) {
@@ -1238,7 +1269,7 @@ impl Keeper {
             let Some(found) = self.phrases.is(key, text) else { continue };
             // 認不出是誰也算有人進來過，否則不會自動備份。
             if !std::mem::replace(&mut self.dirty, true) {
-                let _ = backup::change(&self.folder, |book| book.dirty = true);
+                self.remember_change();
             }
             match found.first().filter(|name| !typed && is_shown(name)) {
                 Some(name) if !self.players.iter().any(|other| other == name) => {
@@ -1482,7 +1513,7 @@ impl Keeper {
             Event::Packed(result) => {
                 // 壓縮途中有人進來：備份做好時清掉的記號要放回來，否則之後不會再自動備份。
                 if self.dirty {
-                    let _ = backup::change(&self.folder, |book| book.dirty = true);
+                    self.remember_change();
                 }
                 if let Some(saving) = &mut self.saving {
                     saving.packing = false;
@@ -1791,7 +1822,7 @@ impl Keeper {
             Some(Err(reason)) => {
                 // 自動備份失敗時，等下一次排定的時間，不要一直重試。因為停止或當掉才沒做成的，下次啟動再補做。
                 if !saving.manual && !saving.other && !saving.interrupted && !self.stop_after {
-                    let _ = backup::change(&self.folder, |book| book.last = now());
+                    self.postpone();
                 }
                 note(&self.folder, What::BackupFailed, &reason);
             }
@@ -1886,8 +1917,8 @@ pub fn world(folder: &Folder, config: &Config) -> String {
     properties.get("level-name").filter(|name| !name.is_empty()).unwrap_or("world").into()
 }
 
-/// 該自動備份了，而且上次備份之後有人進來過。
-fn due(folder: &Folder, config: &Config) -> bool {
+/// 該自動備份了，而且上次備份之後有人進來過。`failed_at` 是上次失敗的時間，可能寫不進紀錄。
+fn due(folder: &Folder, config: &Config, failed_at: u64) -> bool {
     let book = backup::book(folder);
     let now = now();
     // 時鐘往回調過：從現在重新算，否則要等很久才會再備份。
@@ -1895,7 +1926,8 @@ fn due(folder: &Folder, config: &Config) -> bool {
         let _ = backup::change(folder, |book| book.last = now);
         return false;
     }
-    book.dirty && schedule::due(&config.backup, book.last, now)
+    let failed_at = if failed_at > now { 0 } else { failed_at };
+    book.dirty && schedule::due(&config.backup, book.last.max(failed_at), now)
 }
 
 /// 有備份還沒放進同步資料夾。
