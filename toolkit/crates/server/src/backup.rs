@@ -478,9 +478,11 @@ pub fn save(
     let about =
         About { format: 1, world: world.into(), version: config.version.clone(), core: config.core, time, manual };
     let places = folders(&files, config.core, world);
+    // `level-name` 可以是下一層或外面的位置，檔名只用最後一段，才不會跑到別的資料夾。
+    let short = places[0].file_name().unwrap_or_default().to_string_lossy();
     let (file, to, (size, sha256)) = (1..1_000)
         .map(
-            |number| if number == 1 { format!("{world}-{stamp}.zip") } else { format!("{world}-{stamp}-{number}.zip") },
+            |number| if number == 1 { format!("{short}-{stamp}.zip") } else { format!("{short}-{stamp}-{number}.zip") },
         )
         // 本機的刪掉之後，雲端還有同名的，所以紀錄裡有的也不能用。
         .filter(|name| !into.join(name).exists() && !known.saved.iter().any(|saved| saved.file == *name))
@@ -758,10 +760,19 @@ struct Move {
     old: Option<String>,
 }
 
+/// 從伺服器的資料夾算起的位置，沒有指到外面。
+pub(crate) fn is_inside(name: &str) -> bool {
+    let mut parts = Path::new(name).components().filter(|part| *part != Component::CurDir).peekable();
+    parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)))
+}
+
 /// 紀錄裡的位置換成真的路徑。伺服器的資料夾可能是別人給的，所以不能指到外面。
 fn inside(root: &Path, name: &str) -> io::Result<PathBuf> {
-    let plain = !name.is_empty() && Path::new(name).components().all(|part| matches!(part, Component::Normal(_)));
-    if plain { Ok(root.join(name)) } else { Err(invalid(format!("「{name}」不在伺服器的資料夾裡"))) }
+    if is_inside(name) {
+        Ok(root.join(name))
+    } else {
+        Err(invalid(format!("「{name}」不在伺服器的資料夾裡")))
+    }
 }
 
 /// 上次還原到一半就停了：已經全部換好的算完成，其他的放回原來的世界。
@@ -849,6 +860,10 @@ pub fn restore(
     zip: &Path, files: &Path, world: &str, core: Core, cancel: &Cancel, progress: &dyn Fn(u64, u64),
     step: &dyn Fn(Stage) -> io::Result<()>,
 ) -> io::Result<()> {
+    // 整個資料夾搬走了，或磁碟沒有接上：不能在原來的位置另外做一個。
+    if !files.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "找不到伺服器的資料夾"));
+    }
     recover(files)?;
     let (mut archive, entries) = unpack::open(zip)?;
     let from = source(&entries)?;

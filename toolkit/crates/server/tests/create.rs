@@ -17,7 +17,7 @@ use anvilkit_server::check::{Problem, check};
 use anvilkit_server::console::Core;
 use anvilkit_server::create::{CreateError, Step, Wish, accept_eula, adopt, create};
 use anvilkit_server::fetch::Cancel;
-use anvilkit_server::folder::{BackupPlan, Config, Folder, Servers};
+use anvilkit_server::folder::{BackupPlan, Config, Folder, Place, Servers};
 use anvilkit_server::java::{self, JAVA_ENV};
 use anvilkit_server::mojang::{MOJANG_ENV, Needs, Versions};
 use anvilkit_server::properties::Properties;
@@ -748,4 +748,35 @@ fn settings_changed_during_an_upgrade_are_kept() {
     upgrade(&home, &folder, "26.1", None, &Cancel::default(), &edit).unwrap();
     let config = folder.config().unwrap();
     assert_eq!((config.version.as_str(), config.name.as_str(), config.backup.keep), ("26.1", "新名稱", 3));
+}
+
+/// 世界放在伺服器的資料夾外面時不能還原，換了版本就回不來，所以一開始就不換。
+#[test]
+fn a_version_that_cannot_be_undone_is_not_changed() {
+    let (dir, home) = home();
+    let (folder, place) = upgraded(&home);
+    let outside = dir.path().join("外面");
+    fs::rename(place.join("world"), &outside).unwrap();
+    let path = place.join("server.properties");
+    let mut properties = Properties::parse(&fs::read(&path).unwrap());
+    properties.set("level-name", &outside.to_string_lossy().replace('\\', "/"));
+    fs::write(&path, properties.to_bytes()).unwrap();
+    let before = (snapshot(&place), snapshot(&outside), folder.config().unwrap());
+    let error = upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap_err().to_string();
+    assert!(error.contains("外面"), "{error}");
+    assert!((snapshot(&place), snapshot(&outside), folder.config().unwrap()) == before);
+    assert!(backup::book(&folder).saved.is_empty());
+}
+
+/// 本機和同步資料夾是同一個地方時只會有一份，建立時和「備份」頁一樣不能這樣選。
+#[test]
+fn a_new_server_cannot_keep_both_copies_in_one_place() {
+    let (dir, home) = home();
+    let one = home.path().join("備份");
+    fs::create_dir_all(&one).unwrap();
+    let backup = BackupPlan { to: Place::CloudFolder, cloud_folder: Some(one), ..BackupPlan::default() };
+    let before = snapshot(dir.path());
+    let error = make(&home, &Wish { backup, ..wish("甲", "1.21.11") }).unwrap_err().to_string();
+    assert!(error.contains("同一個地方"), "{error}");
+    assert_eq!(snapshot(dir.path()), before);
 }

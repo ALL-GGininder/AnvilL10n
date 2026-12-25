@@ -11,6 +11,7 @@ use anvilkit_component::Home;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
+use crate::backup::retry;
 use crate::console::Core;
 
 /// `server.json` 的格式。
@@ -353,7 +354,8 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()
     });
-    written.and_then(|()| fs::rename(&part, path)).inspect_err(|_| _ = fs::remove_file(&part))
+    // 防毒軟體可能正在看剛寫好的檔案。
+    written.and_then(|()| retry(|| fs::rename(&part, path))).inspect_err(|_| _ = fs::remove_file(&part))
 }
 
 pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
@@ -477,6 +479,23 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"old");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "暫存檔要清掉");
         write_file(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    /// 防毒軟體常在檔案剛寫好時打開它看一下，不能因此說沒有存檔。
+    #[test]
+    fn a_file_that_is_busy_for_a_moment_is_still_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.json");
+        write_file(&path, b"old").unwrap();
+        let held = OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                sleep(Duration::from_millis(200));
+                drop(held);
+            });
+            write_file(&path, b"new").unwrap();
+        });
         assert_eq!(fs::read(&path).unwrap(), b"new");
     }
 }

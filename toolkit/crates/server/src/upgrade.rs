@@ -117,6 +117,13 @@ fn replace(
     if !files.join(&old).is_file() {
         return Err(no(format!("找不到伺服器現在的檔案「{old}」。")));
     }
+    let world = crate::keeper::world(folder, config);
+    // 這種世界不能還原，換了就回不來。
+    if files.join(&world).join("level.dat").exists() && !backup::is_inside(&world) {
+        return Err(no(format!(
+            "世界「{world}」放在伺服器的資料夾外面，換了之後不能換回去，所以沒有換。請先把它移進伺服器的資料夾，並改 server.properties 的 level-name。"
+        )));
+    }
     progress(Progress::Step(Step::List));
     let server = Versions::fetch_until(cancel)?.server(&to.version)?;
     // 先下載好，才不會備份完了才發現沒有網路。只在原版和 Fabric 之間換時，遊戲的檔案相同。
@@ -141,7 +148,6 @@ fn replace(
     }
     let text = lang::read(&game).map_err(failed("讀不到遊戲的語言檔"))?;
 
-    let world = crate::keeper::world(folder, config);
     // 還沒產生世界時沒有東西要備份。
     let saved = if files.join(&world).join("level.dat").exists() {
         let progress = |done, total| progress(Progress::Backup(done, total));
@@ -310,6 +316,8 @@ impl Replacing {
                 backup: now.backup.clone(),
                 awake: now.awake,
                 restart: now.restart,
+                // 指定的 Java 對別的版本不一定能用。
+                java: if now.version == next.version { now.java.clone() } else { next.java.clone() },
                 ..next.clone()
             };
         })?;
