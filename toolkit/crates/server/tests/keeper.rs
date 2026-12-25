@@ -897,6 +897,27 @@ fn a_world_left_behind_is_backed_up_before_the_start() {
     assert!(backup::left_behind(&server.folder, &config).is_empty() && book.waiting.is_empty());
 }
 
+/// 換版本時只備份了使用中的世界。之後切換到別的世界，一啟動就會升級、回不去，所以啟動之前也要有備份，
+/// 不管自動備份開了沒有。已經有一份、之後沒有改變的不重複做。
+#[test]
+fn another_world_is_backed_up_before_it_is_upgraded() {
+    let mut server = Server::new("");
+    server.world(1);
+    let level = server.files().join("world/level.dat");
+    fs::write(&level, common::level(4_000)).unwrap();
+    server.folder.change(|config| config.backup.every = anvilkit_server::folder::Every::Off).unwrap();
+    for _ in 0..2 {
+        server.start();
+        let mut window = server.open();
+        window.state(State::Running);
+        window.command("stop").unwrap();
+        server.wait();
+        let saved = backup::book(&server.folder).saved;
+        assert_eq!(saved.iter().map(|saved| saved.world.as_str()).collect::<Vec<_>>(), ["world"]);
+        assert!(saved[0].local.as_ref().unwrap().is_file());
+    }
+}
+
 /// 上次還原到一半：放得回去就照常啟動；放不回去就不啟動並說明，不能讓遊戲產生全新的世界。
 #[test]
 fn a_restore_that_was_cut_off_is_settled_before_the_start() {

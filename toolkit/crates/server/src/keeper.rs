@@ -585,6 +585,7 @@ impl Keeper {
 
     /// 上次停止之後錯過了自動備份的世界，要在啟動之前補做。做不成也照樣啟動，並記下原因。
     /// 有改變之後才切換走的世界不會再等到下一次排定的時間，也在這時補做。
+    /// 伺服器換過版本、這個世界還是舊版的，一啟動就回不去，所以不管自動備份開了沒有都要做。
     fn missed(&self) -> VecDeque<String> {
         let (folder, config) = (&self.folder, &self.config);
         let mut worlds = VecDeque::new();
@@ -592,7 +593,9 @@ impl Keeper {
             worlds.extend(backup::left_behind(folder, config));
         }
         let now = world(folder, config);
-        if due(folder, config, self.failed_at) && folder.files(config).join(&now).join("level.dat").exists() {
+        if (due(folder, config, self.failed_at) || worlds::will_upgrade(folder, config, &now))
+            && folder.files(config).join(&now).join("level.dat").exists()
+        {
             worlds.push_back(now);
         }
         worlds

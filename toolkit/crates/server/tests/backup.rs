@@ -998,3 +998,117 @@ fn cancelling_at_any_moment_leaves_nothing() {
     }
     assert!(stopped > 0);
 }
+
+/// 完整走過：備份到同步資料夾、兩個世界切換、補做、本機刪舊的、從任何一份還原，每一步都可能失敗。
+/// 每個世界最後的內容任何時候都還在，列出來的每一份備份至少有一邊是完好的。
+#[test]
+fn worlds_and_backups_survive_every_failure() {
+    use anvilkit_server::worlds;
+    let mut restored = 0;
+    for seed in 1..=12u64 {
+        let mut random = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut next = |below: usize| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random >> 20) as usize % below
+        };
+        let mut setup = Setup::new();
+        let cloud = setup.cloudy();
+        setup.config.backup.keep = 2;
+        setup.folder.save(&setup.config).unwrap();
+        setup.write("other", "other 0");
+        setup.write("world", "world 0");
+        fs::write(setup.files().join("server.properties"), "level-name=world\n").unwrap();
+        let text = |world: &str| fs::read_to_string(setup.files().join(world).join("中文 😀.json")).unwrap();
+        let mut log = vec![];
+        let mut inside = BTreeMap::new();
+        for round in 1..=30 {
+            let world = anvilkit_server::keeper::world(&setup.folder, &setup.config);
+            let (what, fail) = (next(6), next(3) == 0);
+            log.push((what, fail));
+            let kept: Vec<String> = ["world", "other"].map(text).into();
+            match what {
+                // 玩過一輪：啟動前先補做切換走的世界。
+                0 | 1 => {
+                    worlds::sweep(&setup.folder, &setup.config).unwrap();
+                    for left in left_behind(&setup.folder, &setup.config) {
+                        let saved = save(&setup.folder, &setup.config, &left, false, false, &setup.fallback(), &Cancel::default(), NOTHING);
+                        inside.insert(saved.unwrap().file, text(&left));
+                    }
+                    setup.write(&world, &format!("{world} {round}"));
+                    change(&setup.folder, |book| book.dirty = true).unwrap();
+                }
+                2 => {
+                    let cancel = Cancel::default();
+                    let stop = |_: u64, _: u64| if fail { cancel.now() };
+                    let saved = save(&setup.folder, &setup.config, &world, false, false, &setup.fallback(), &cancel, &stop);
+                    assert_eq!(saved.is_err(), fail, "{seed} {log:?}");
+                    assert!(fail || !book(&setup.folder).dirty);
+                    if let Ok(saved) = saved {
+                        inside.insert(saved.file, text(&world));
+                    }
+                }
+                3 => {
+                    // 失敗的方式：同步資料夾不見了，或是上次留下寫到一半的。
+                    let away = setup.dir.path().join("拔掉");
+                    if fail {
+                        fs::rename(&cloud, &away).unwrap();
+                    } else if let Some(saved) = book(&setup.folder).saved.last() {
+                        fs::create_dir_all(cloud.join("a")).unwrap();
+                        fs::write(cloud.join("a").join(format!("{}.part", saved.file)), "一半").unwrap();
+                    }
+                    let (left, _) = setup.settle();
+                    if fail {
+                        fs::rename(&away, &cloud).unwrap();
+                    } else {
+                        assert_eq!(left, 0, "{seed} {log:?}");
+                    }
+                }
+                4 => {
+                    let to = if world == "world" { "other" } else { "world" };
+                    let at = [worlds::Stage::Saved, worlds::Stage::Marked, worlds::Stage::Icon, worlds::Stage::Switched][next(4)];
+                    let was = book(&setup.folder);
+                    let step = |stage| if fail && stage == at { Err(io::ErrorKind::Other.into()) } else { Ok(()) };
+                    assert_eq!(worlds::switch(&setup.folder, &setup.config, to, &step).is_err(), fail);
+                    let now = book(&setup.folder);
+                    // 還沒備份的改變不管切換成不成功都記得。
+                    assert!(!was.dirty || now.dirty || now.waiting.contains(&world), "{seed} {log:?}");
+                }
+                _ => {
+                    let saved = book(&setup.folder).saved;
+                    let Some(saved) = saved.get(next(saved.len().max(1))) else { continue };
+                    let zip = [&saved.local, &saved.cloud].into_iter().flatten().find(|path| path.is_file()).unwrap();
+                    let at = [Stage::Checked, Stage::Unpacked, Stage::Marked, Stage::MovedAway(0), Stage::MovedIn(0)][next(5)];
+                    let step = |stage| if fail && stage == at { Err(io::ErrorKind::Other.into()) } else { Ok(()) };
+                    let done = restore(zip, &setup.files(), &world, setup.config.core, &Cancel::default(), NOTHING, &step);
+                    assert_eq!(done.is_err(), fail, "{seed} {log:?}");
+                    if fail {
+                        assert_eq!(["world", "other"].map(text), kept[..], "{seed} {log:?}");
+                    } else {
+                        restored += 1;
+                        assert_eq!(text(&world), inside[&saved.file]);
+                        change(&setup.folder, |book| book.dirty = true).unwrap();
+                    }
+                }
+            }
+            if what > 1 {
+                let all: Vec<String> = fs::read_dir(setup.files())
+                    .unwrap()
+                    .flatten()
+                    .filter_map(|entry| fs::read_to_string(entry.path().join("中文 😀.json")).ok())
+                    .collect();
+                assert!(kept.iter().all(|text| all.contains(text)), "{seed} {log:?}：{kept:?} {all:?}");
+            }
+            // 列出來的每一份都還原得回來。
+            for saved in book(&setup.folder).saved {
+                let good = [&saved.local, &saved.cloud]
+                    .into_iter()
+                    .flatten()
+                    .any(|path| sha256(path, &Cancel::default()).is_ok_and(|sum| sum == saved.sha256));
+                assert!(good, "{seed} {log:?}：{saved:?}");
+            }
+        }
+    }
+    assert!(restored > 20, "還原只成功 {restored} 次");
+}

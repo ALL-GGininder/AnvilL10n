@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -426,6 +427,24 @@ pub fn import(
         placed.push(to);
     }
     write_json(&own_file(folder, name), &Own { settings, icon: false, fresh: true })
+}
+
+/// 下次啟動會把這個世界升級，而且還沒有升級之前的備份。換版本時只備份了當時使用中的世界。
+/// 剛加入的不算：加入時是複製，原來的還在。
+pub fn will_upgrade(folder: &Folder, config: &Config, world: &str) -> bool {
+    let place = folder.files(config).join(world);
+    let old = || level::read(&place).ok()?.data_version;
+    let new = || jar::about(&folder.game_jar(config)).ok();
+    if read_own(folder, world).fresh || !old().zip(new()).is_some_and(|(old, new)| old < new.world) {
+        return false;
+    }
+    let changed = fs::metadata(place.join("level.dat")).and_then(|file| file.modified()).ok();
+    let changed = changed.and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(u64::MAX, |at| at.as_secs());
+    let there = |saved: &backup::Saved| {
+        saved.google.is_some() || [&saved.local, &saved.cloud].into_iter().flatten().any(|path| path.is_file())
+    };
+    let book = backup::book(folder);
+    book.dirty || !book.saved.iter().any(|saved| same_world(&saved.world, world) && saved.time >= changed && there(saved))
 }
 
 /// 還沒加入的世界：哪個版本、有沒有附資源包。

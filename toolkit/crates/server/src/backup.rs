@@ -1022,3 +1022,143 @@ impl Drop for HalfWay {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::folder::Servers;
+    use anvilkit_component::Home;
+
+    /// 固定種子的亂數，失敗時可以重現。
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 >> 20) as usize % sides
+        }
+
+        fn bytes(&mut self, count: usize) -> Vec<u8> {
+            // 一半很好壓縮，一半壓不小。
+            let easy = self.roll(2) == 0;
+            (0..count).map(|_| if easy { 7 } else { self.roll(256) as u8 }).collect()
+        }
+    }
+
+    fn hashed<'a>(path: &Path, on: &'a Cell<bool>) -> Hashed<'a> {
+        Hashed { file: File::open(path).unwrap(), at: 0, done: 0, hasher: Sha256::new(), on }
+    }
+
+    /// 和 `pack` 相同的核對：傳回順便算出來的雜湊。
+    fn checked(path: &Path, files: Option<usize>) -> io::Result<String> {
+        let on = Cell::new(false);
+        let (mut zip, entries) = unpack::open_in(hashed(path, &on), fs::metadata(path)?.len())?;
+        on.set(true);
+        verify(&mut zip, &entries, "world", files, &Cancel::default())?;
+        zip.into_inner().finish()
+    }
+
+    /// 不管怎麼跳、讀幾次、從什麼時候開始算，雜湊都和整份重讀的相同，讀到的內容也沒有變。
+    #[test]
+    fn hashing_while_reading_gives_the_same_sum() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a");
+        let mut dice = Dice(0x5EED_0001);
+        for round in 0..400 {
+            let size = [0, 1, 65_535, 65_536, 65_537, 200_000][dice.roll(6)] + dice.roll(3);
+            let bytes = dice.bytes(size);
+            fs::write(&path, &bytes).unwrap();
+            let on = Cell::new(false);
+            let mut file = hashed(&path, &on);
+            let mut at = 0;
+            for step in 0..dice.roll(30) {
+                if step == dice.roll(5) {
+                    on.set(true);
+                }
+                match dice.roll(4) {
+                    0 => at = file.seek(SeekFrom::Start(dice.roll(size + 10) as u64)).unwrap() as usize,
+                    1 => at = file.seek(SeekFrom::End(-(dice.roll(size + 1) as i64))).unwrap() as usize,
+                    2 => at = file.seek(SeekFrom::Current(dice.roll(500) as i64 - dice.roll(at.min(500) + 1) as i64)).unwrap() as usize,
+                    _ => {
+                        let mut buffer = vec![0; [0, 1, 30, 70_000][dice.roll(4)]];
+                        let read = file.read(&mut buffer).unwrap();
+                        assert_eq!(buffer[..read], bytes[at.min(size)..(at + read).min(size)], "第 {round} 組");
+                        assert!(read > 0 || buffer.is_empty() || at >= size);
+                        at += read;
+                    }
+                }
+            }
+            assert_eq!(file.finish().unwrap(), sha256(&path, &Cancel::default()).unwrap(), "第 {round} 組");
+        }
+    }
+
+    /// 真的 zip：空檔案、資料夾、很多小檔案、zip64、存著不壓縮的都一樣。
+    #[test]
+    fn checking_a_zip_gives_the_same_sum() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.zip");
+        let mut dice = Dice(0x5EED_0002);
+        for round in 0..60 {
+            let mut zip = ZipWriter::new(File::create(&path).unwrap());
+            let count = if round % 20 == 0 { 3_000 } else { dice.roll(30) };
+            let level = dice.roll(count + 1);
+            for number in 0..=count {
+                let method = [CompressionMethod::Stored, CompressionMethod::Deflated][dice.roll(2)];
+                let options = SimpleFileOptions::default().compression_method(method).large_file(dice.roll(3) == 0);
+                if dice.roll(4) == 0 {
+                    zip.add_directory(format!("world/d{number}/"), options).unwrap();
+                }
+                let (name, bytes) = if number == level {
+                    ("world/level.dat".into(), LEVEL.to_vec())
+                } else {
+                    let size = if count == 3_000 { dice.roll(20) } else { [0, 1, 5_000, 300_000][dice.roll(4)] };
+                    (format!("world/f{number}"), dice.bytes(size))
+                };
+                zip.start_file(name, options).unwrap();
+                zip.write_all(&bytes).unwrap();
+            }
+            zip.finish().unwrap();
+            let sum = checked(&path, Some(count + 1)).unwrap();
+            assert_eq!(sum, sha256(&path, &Cancel::default()).unwrap(), "第 {round} 組");
+        }
+    }
+
+    /// 最小的 `level.dat`。
+    const LEVEL: &[u8] = b"\x0a\0\0\x0a\0\x04Data\x03\0\x0bDataVersion\0\0\x12\x3f\0\0";
+
+    /// 弄壞備份的任何一個位元組：核對會失敗或算出不同的雜湊，也不會放上雲端。
+    #[test]
+    fn every_damaged_byte_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Servers::new(&Home::at(dir.path().join("home"))).folder("a").unwrap();
+        let config = Config::new("甲", "1.21.11");
+        folder.save(&config).unwrap();
+        let world = folder.files(&config).join("world");
+        fs::create_dir_all(world.join("空的")).unwrap();
+        fs::write(world.join("level.dat"), LEVEL).unwrap();
+        fs::write(world.join("沒有內容"), "").unwrap();
+        fs::write(world.join("r.mca"), Dice(9).bytes(300)).unwrap();
+        let cancel = Cancel::default();
+        let saved = save(&folder, &config, "world", true, false, &dir.path().join("備份"), &cancel, &|_, _| {}).unwrap();
+        let (local, cloud) = (saved.local.clone().unwrap(), dir.path().join("雲端.zip"));
+        let whole = fs::read(&local).unwrap();
+        assert_eq!(saved.sha256, sha256(&local, &cancel).unwrap());
+        let mut refused = 0;
+        for at in 0..whole.len() {
+            let mut bytes = whole.clone();
+            bytes[at] ^= 1 << (at % 8);
+            fs::write(&local, &bytes).unwrap();
+            let sum = checked(&local, None);
+            refused += usize::from(sum.is_err());
+            assert!(sum.is_err() || sum.is_ok_and(|sum| sum != saved.sha256), "{at}");
+            assert!(copy(&local, &cloud, &saved, &cancel).is_err() && !cloud.exists() && !part(&cloud).exists(), "{at}");
+        }
+        assert!(refused > 300, "內容壞掉時要直接失敗：{refused}");
+        fs::write(&local, &whole).unwrap();
+        assert_eq!(checked(&local, Some(3)).unwrap(), saved.sha256);
+        copy(&local, &cloud, &saved, &cancel).unwrap();
+        assert_eq!(fs::read(&cloud).unwrap(), whole);
+    }
+}
