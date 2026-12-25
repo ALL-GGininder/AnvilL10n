@@ -221,7 +221,8 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     await screen.click("還原");
     await screen.shows("還原：完成");
     await screen.click("關閉");
-    expect(await screen.rows()).toEqual(before);
+    // 說明先出現，清單接著才重讀。
+    await expect.poll(() => screen.rows(), { timeout: 5000 }).toEqual(before);
     expect((await agent.call("submit_translations", { batch: held.batch, translations: [{ id: "t0", text: "舊批次" }] })).stale).toBe(true);
     expect(await screen.rows()).toEqual(before);
 
