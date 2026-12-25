@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -74,9 +75,10 @@ def agent(root: Path, workspace: str | None = None):
 
 
 def separate(mode: str, root: Path, *extra: str) -> StdioServerParameters:
-    """像真正的用戶端一樣，另外啟動一個程序。"""
+    """像真正的用戶端一樣，另外啟動一個程序。指定用這一份原始碼：安裝在 .venv 裡的可能是另一個工作區。"""
     arguments = ["-X", "utf8", "-m", "anvill10n", "serve", "--mode", mode, "--workspaces", str(root), *extra]
-    return StdioServerParameters(command=sys.executable, args=arguments, cwd=str(REPO))
+    environment = os.environ | {"PYTHONPATH": str(REPO / "src")}
+    return StdioServerParameters(command=sys.executable, args=arguments, cwd=str(REPO), env=environment)
 
 
 def select(root: Path, name: str = "demo") -> None:
