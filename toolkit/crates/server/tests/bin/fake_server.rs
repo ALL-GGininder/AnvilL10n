@@ -13,6 +13,8 @@ use std::time::Duration;
 struct Fake {
     lang: HashMap<String, String>,
     paper: bool,
+    /// 離線模式：名稱的大小寫不同就是另一個人。
+    offline: bool,
 }
 
 impl Fake {
@@ -34,11 +36,12 @@ impl Fake {
 impl Fake {
     /// 改清單檔，並照真的伺服器回答。名稱是 `Nobody` 時沒有這位玩家。
     fn list(&self, file: &str, key: &str, name: &str, add: bool, say: &str) {
-        if name == "Nobody" {
+        if name.eq_ignore_ascii_case("Nobody") {
             return self.say("argument.player.unknown", &[]);
         }
         let mut rows: Vec<serde_json::Value> = fs::read(file).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
-        let has = rows.iter().any(|row| row[key].as_str().is_some_and(|other| other.eq_ignore_ascii_case(name)));
+        let same = |row: &serde_json::Value| row[key].as_str().is_some_and(|other| if self.offline { other == name } else { other.eq_ignore_ascii_case(name) });
+        let has = rows.iter().any(same);
         if has == add {
             return self.say(&format!("{say}.failed"), &[]);
         }
@@ -47,7 +50,7 @@ impl Fake {
             let id = format!("{:08x}-0000-0000-0000-000000000000", name.bytes().fold(7u32, |sum, b| sum.wrapping_mul(31).wrapping_add(b.into())));
             rows.push(serde_json::json!({"uuid": id, key: name, "created": created, "expires": "forever", "level": 4}));
         } else {
-            rows.retain(|row| !row[key].as_str().is_some_and(|other| other.eq_ignore_ascii_case(name)));
+            rows.retain(|row| !same(row));
         }
         fs::write(file, serde_json::to_vec(&rows).unwrap()).unwrap();
         self.say(&format!("{say}.success"), &[name]);
@@ -58,7 +61,7 @@ fn main() {
     let lang = fs::read("../lang.json").ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
     let mode = fs::read_to_string("fake.txt").unwrap_or_default();
     let has = |word: &str| mode.split_whitespace().any(|mode| mode == word);
-    let fake = Fake { lang, paper: has("paper") };
+    let fake = Fake { lang, paper: has("paper"), offline: has("offline") };
     // 證明 Java 真的被執行過，以及用了哪些參數。
     let args: Vec<String> = std::env::args().skip(1).collect();
     let _ = fs::write("ran.txt", args.join("\n"));
