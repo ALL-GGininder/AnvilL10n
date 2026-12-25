@@ -27,10 +27,11 @@ pub fn server_player_act(id: String, act: Act, home: State<'_, Home>) -> Reply<b
     let (folder, config) = configured(&home, &id)?;
     if matches!(act, Act::Level { .. }) && matches!(link::presence(&folder), Ok(Presence::Kept)) {
         act.check()?;
-        let mut waiting = players::pending(&folder);
-        waiting.retain(|other| !matches!(other, Act::Level { name, .. } if name.eq_ignore_ascii_case(act.who())));
-        waiting.push(act);
-        return players::set_pending(&folder, waiting).map(|()| false).map_err(|e| format!("沒有記下來（{e}）。"));
+        let later = players::change_pending(&folder, |all| {
+            all.acts.retain(|other| !matches!(other, Act::Level { name, .. } if name.eq_ignore_ascii_case(act.who())));
+            all.acts.push(act);
+        });
+        return later.map(|()| false).map_err(|e| format!("沒有記下來（{e}）。"));
     }
     stopped(&folder)?;
     players::offline(&folder, &config, &act).map_err(|e| e.to_string())
@@ -40,8 +41,8 @@ pub fn server_player_act(id: String, act: Act, home: State<'_, Home>) -> Reply<b
 #[tauri::command(async)]
 pub fn server_player_forget(id: String, act: Act, home: State<'_, Home>) -> Reply<()> {
     let (folder, _) = configured(&home, &id)?;
-    let waiting = players::pending(&folder).into_iter().filter(|other| *other != act).collect();
-    players::set_pending(&folder, waiting).map_err(|e| format!("沒有取消（{e}）。"))
+    players::change_pending(&folder, |all| all.acts.retain(|other| *other != act))
+        .map_err(|e| format!("沒有取消（{e}）。"))
 }
 
 /// 新的在前。
