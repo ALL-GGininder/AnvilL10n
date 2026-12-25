@@ -427,6 +427,8 @@ export interface ServerStatus {
   not_in_cloud?: number;
   /** 玩家的清單改過幾次；變了就重讀。 */
   lists?: number;
+  /** 這次執行記下了幾次死亡；變了就重讀。 */
+  deaths?: number;
 }
 /** `kept` 有保管程序；`lost` 是保管程序不見了、Java 還在；`outside` 是世界正被別的程式使用；`unusable` 是設定讀不懂。 */
 export type ServerCondition = "stopped" | "kept" | "lost" | "outside" | "unusable";
@@ -544,7 +546,7 @@ export interface ServerBackup {
   here: boolean; there: boolean;
 }
 export interface ServerBackups { plan: BackupPlan; folder: string; synced: boolean; world: string; saved: ServerBackup[]; previous: string | null }
-export type ServerDoing = ServerStep | { step: "backup" | "restore"; done: number; total: number };
+export type ServerDoing = ServerStep | { step: "backup" | "restore" | "import"; done: number; total: number };
 
 export const serverSettings = (id: string) => invoke<ServerSettings>("server_settings", { id });
 /** 失敗時丟出 `SettingsRefusal`。`stamp` 是 `null` 時不管外面的修改。 */
@@ -593,6 +595,35 @@ export const forgetPlayerAct = (id: string, act: PlayerAct) => invoke<void>("ser
 export const serverHistory = (id: string) => invoke<PlayerDone[]>("server_history", { id });
 /** 傳回原檔的副本在哪裡。`remove` 是 `null` 時整個檔案換成空的。 */
 export const repairPlayers = (id: string, file: string, remove: number[] | null) => invoke<string>("server_repair", { id, file, remove });
+
+export interface ServerWorld {
+  name: string;
+  /** 正在使用。 */
+  active: boolean;
+  /** 還沒產生：下次啟動時遊戲才會做。 */
+  fresh: boolean;
+  /** `mode`、`difficulty` 是遊戲的編號；`played` 是 1970 年起的毫秒數。讀不到的是 `null`。 */
+  level: { data_version: number | null; version: string | null; name: string | null; mode: number | null; difficulty: number | null; hardcore: boolean | null; seed: string | null; played: number | null } | null;
+  problem: string | null;
+}
+export interface ServerDeath {
+  time: number; player: string; key: string; args: string[]; text: string;
+  /** 中文的句子；沒有中文語言檔時是英文原文。 */
+  say: string;
+  place?: { dimension: string; x: number; y: number; z: number };
+}
+/** `cpu_ms` 是啟動到現在全部核心加起來的時間；用兩次的差算百分比。 */
+export interface ServerUsage { cpu_ms: number; memory: number; cores: number }
+
+export const serverWorlds = (id: string) => invoke<ServerWorld[]>("server_worlds", { id });
+export const worldSize = (id: string, world: string) => invoke<number>("server_world_size", { id, world });
+export const switchWorld = (id: string, world: string) => invoke<void>("server_world_switch", { id, world });
+export const createWorld = (id: string, name: string, settings: Record<string, string>) => invoke<void>("server_world_create", { id, name, settings });
+export const importWorld = (id: string, path: string, name: string, progress: Channel<ServerDoing>) => invoke<void>("server_world_import", { id, path, name, progress });
+export const deleteWorld = (id: string, world: string) => invoke<void>("server_world_delete", { id, world });
+export const serverDeaths = (id: string) => invoke<ServerDeath[]>("server_deaths", { id });
+/** 沒有在執行時是 `null`。 */
+export const serverUsage = (id: string) => invoke<ServerUsage | null>("server_usage", { id });
 
 /** 遊戲 jar 裡的檔案，例如 `assetUrl("assets/minecraft/textures/item/apple.png")`。沒有時是 404。 */
 export const assetUrl = (path: string, version = "latest") => `http://mcasset.localhost/${encodeURIComponent(version)}/${path}`;

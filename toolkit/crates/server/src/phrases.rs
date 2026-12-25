@@ -70,6 +70,16 @@ impl Phrase {
     }
 }
 
+/// 把參數填進句子，例如中文語言檔的 `%1$s 被 %2$s 殺死了`。沒有給的參數留空。
+pub fn fill_in(template: &str, args: &[String]) -> String {
+    let phrase = Phrase::new(template);
+    let value = |part: &Part| match part {
+        Part::Text(text) => text.clone(),
+        Part::Arg(index) => args.get(*index).cloned().unwrap_or_default(),
+    };
+    phrase.parts.iter().map(value).collect()
+}
+
 /// `%s`、`%d` 或 `%2$s` 去掉 `%` 之後的部分；不是參數時是 `None`。
 fn argument<'a>(rest: &'a str, next: &mut usize) -> Option<(usize, &'a str)> {
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
@@ -167,6 +177,13 @@ mod tests {
         assert_eq!(read("%1$s and %1$s", "a and b"), None);
         assert_eq!(read("%3$s", "x"), Some(vec!["", "", "x"]));
         assert_eq!(read("%s%s", "ab"), Some(vec!["a", "b"]));
+    }
+
+    #[test]
+    fn sentences_can_be_filled_in() {
+        let args = ["甲".to_owned(), "乙".to_owned()];
+        assert_eq!(fill_in("%2$s 打倒了 %1$s，100%%", &args), "乙 打倒了 甲，100%");
+        assert_eq!(fill_in("%s 和 %s 和 %s", &args), "甲 和 乙 和 ");
     }
 
     /// 後面對不起來時要往後找，不能停在第一個。

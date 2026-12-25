@@ -3,6 +3,7 @@ import { type ServerProblem, acceptEula, checkServer, endLostServer, removeServe
 import * as kit from "../../kit";
 import { confirm, failed } from "./desk";
 import type { Context, Section } from "./server";
+import { usageLine } from "./usage";
 import { TROUBLES, eventText, eventTone, howLong, problemText, timeText } from "./words";
 
 /** 事件先列幾筆。 */
@@ -12,7 +13,9 @@ export function overviewSection(context: Context): Section {
   const { id, live } = context;
   const state = kit.stack();
   const events = kit.stack();
-  const node = kit.scrollArea("總覽", state, kit.text("最近的事件"), events);
+  let visible = true;
+  const usage = usageLine(id, () => visible && context.card().condition === "kept");
+  const node = kit.scrollArea("總覽", state, usage.node, kit.text("最近的事件"), events);
   let turn = 0;
 
   const eula = () => kit.panel("menu",
@@ -129,7 +132,10 @@ export function overviewSection(context: Context): Section {
   node.append(files);
 
   live.onStatus(() => void draw());
-  context.onChange(() => void draw());
+  context.onChange(() => {
+    if (context.card().condition !== "kept") usage.node.hidden = true;
+    void draw();
+  });
   void draw();
-  return { node, shown: () => void draw() };
+  return { node, shown: () => { visible = true; void draw(); }, closed: () => { visible = false; usage.stop(); } };
 }

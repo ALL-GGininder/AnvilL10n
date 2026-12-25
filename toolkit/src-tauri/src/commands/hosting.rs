@@ -167,12 +167,14 @@ pub fn server_backup_plan(id: String, plan: BackupPlan, bring: bool, home: State
 pub enum Doing {
     Backup { done: u64, total: u64 },
     Restore { done: u64, total: u64 },
+    /// 複製要加入的世界。
+    Import { done: u64, total: u64 },
     #[serde(untagged)]
     Fetch(Step),
 }
 
 /// 需要一段時間、可以取消的工作；一次只做一個。`server_cancel` 取消它。
-async fn work<T: Send + 'static>(
+pub async fn work<T: Send + 'static>(
     app: AppHandle, action: impl FnOnce(&AppHandle, &Cancel) -> Result<T, Refusal> + Send + 'static,
 ) -> Result<T, Refusal> {
     let cancel = app.state::<Desk>().begin()?;
@@ -182,13 +184,13 @@ async fn work<T: Send + 'static>(
     result.unwrap_or_else(|e| Err(Refusal::Failed(format!("程式出錯（{e}）。"))))
 }
 
-fn at_rest(app: &AppHandle, id: &str) -> Result<(Folder, anvilkit_server::folder::Config), Refusal> {
+pub fn at_rest(app: &AppHandle, id: &str) -> Result<(Folder, anvilkit_server::folder::Config), Refusal> {
     let (folder, config) = configured(&app.state::<Home>(), id).map_err(Refusal::Failed)?;
     stopped(&folder).map_err(Refusal::Failed)?;
     Ok((folder, config))
 }
 
-fn refused(what: &'static str) -> impl Fn(std::io::Error) -> Refusal {
+pub fn refused(what: &'static str) -> impl Fn(std::io::Error) -> Refusal {
     move |e| if backup::is_cancelled(&e) { Refusal::Cancelled } else { Refusal::Failed(format!("{what}（{e}）。")) }
 }
 

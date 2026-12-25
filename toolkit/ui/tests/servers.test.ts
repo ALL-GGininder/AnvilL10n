@@ -53,7 +53,19 @@ const COMMANDS: Record<string, (args: any) => unknown> = {
   server_player_act: ({ act }) => !["allow", "op", "ban", "ban_ip"].includes(act.act),
   server_history: () => [{ time: 1, act: "op", who: "Alex", here: false }, { time: 2, act: "ban_ip", who: "", here: true, problem: "已經封鎖了。" }],
   server_repair: () => "D:\\原檔",
+  server_worlds: () => [
+    { name: "world", active: true, fresh: false, problem: null, level: { data_version: 1, version: "1.21.11", name: "a", mode: 0, difficulty: 2, hardcore: false, seed: "-9007199254740993", played: 5 } },
+    { name: "新的", active: false, fresh: true, problem: null, level: null },
+    { name: "壞的", active: false, fresh: false, problem: "內容不完整", level: null },
+  ],
+  server_world_size: () => 5e9,
+  server_deaths: () => [
+    { time: 2, player: "Alex", key: "k", args: [], text: "Alex fell", say: "Alex 摔死了", place: { dimension: "minecraft:the_nether", x: 1, y: -2, z: 3 } },
+    { time: 1, player: "Steve", key: "k", args: [], text: "Steve burned", say: "Steve 燒死了" },
+  ],
+  server_usage: () => ({ cpu_ms: (usage += 4000), memory: 3 * 2 ** 30, cores: 4 }),
 };
+let usage = 0;
 const FIELDS: ServerField[] = [
   { key: "online-mode", name: "檢查是不是正版帳號", kind: "bool", danger: true },
   { key: "max-players", name: "最多幾位玩家", kind: "number", min: 0 },
@@ -565,4 +577,76 @@ test("玩家：清單檔壞掉時說得出是哪一筆，確認之後才修", as
   await press("移除壞掉的");
   await press("移除");
   expect(called("server_repair")[1].args).toEqual({ id: "a", file: "whitelist.json", remove: [1] });
+});
+
+test("世界：每一列的說明；執行中不能切換；刪除要先確認", async () => {
+  const { card } = add("a", { condition: "kept", status: RUNNING });
+  await open();
+  await enter("a");
+  await press("世界");
+  for (const text of ["種子 -9007199254740993", "生存．普通", "還沒產生", "內容不完整", "5.0 GB", "使用中"]) expect(shown()).toContain(text);
+  expect(button("切換過去")!.disabled && button("刪除")!.disabled).toBe(true);
+  card.condition = "stopped";
+  card.status = null;
+  await told("gone");
+  await press("切換過去");
+  expect(called("server_world_switch")[0].args).toEqual({ id: "a", world: "新的" });
+  await press("刪除");
+  expect(shown()).toContain("資源回收筒");
+  expect(called("server_world_delete")).toHaveLength(0);
+  await press("刪除");
+  expect(called("server_world_delete")[0].args).toEqual({ id: "a", world: "新的" });
+});
+
+test("世界：建立時送出世界專屬的設定，名稱不能用時說明", async () => {
+  add("a");
+  await open();
+  await enter("a");
+  await press("世界");
+  await press("建立新的世界");
+  expect(button("建立")!.disabled).toBe(true);
+  await fill("名稱", "CON");
+  world.answers.server_world_create = () => Promise.reject("這個名稱不能當資料夾。");
+  await press("建立");
+  expect(shown()).toContain("這個名稱不能當資料夾");
+  delete world.answers.server_world_create;
+  await fill("名稱", "冒險");
+  await fill("種子", "-5");
+  await press("建立");
+  expect(called("server_world_create").at(-1)!.args).toMatchObject({ name: "冒險", settings: { "level-seed": "-5", gamemode: "survival", hardcore: "false" } });
+});
+
+test("死亡紀錄：中文、座標可以複製、查不到就說明", async () => {
+  add("a");
+  await open();
+  await enter("a");
+  await press("死亡紀錄");
+  expect(shown()).toContain("Alex 摔死了");
+  expect(shown()).toContain("地獄");
+  expect(shown()).toContain("查不到座標");
+  await press("1 -2 3");
+  expect(navigator.clipboard.writeText).toHaveBeenCalledWith("1 -2 3");
+});
+
+test("用量只有看得到的時候才查", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "performance"] });
+  add("a", { condition: "kept", status: RUNNING });
+  await open();
+  await enter("a");
+  await status({});
+  const count = () => called("server_usage").length;
+  await vi.advanceTimersByTimeAsync(4000);
+  await settle();
+  const before = count();
+  expect(before).toBeGreaterThan(0);
+  // 4 秒的 CPU 時間分給 2 秒、4 個核心：50%。
+  expect(shown()).toContain("CPU 50%");
+  expect(shown()).toContain("3072 MB");
+  await press("主控台");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(count()).toBe(before);
+  await press("總覽");
+  document.querySelector<HTMLElement>("#panel-servers")!.hidden = true;
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(count()).toBe(before);
 });

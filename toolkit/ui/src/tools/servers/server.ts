@@ -4,12 +4,14 @@ import * as kit from "../../kit";
 import { isAway } from "../shared/away";
 import { backupsSection } from "./backups";
 import { consoleSection } from "./console";
+import { deathsSection } from "./deaths";
 import { failed } from "./desk";
 import { type Live, live as connect } from "./live";
 import { overviewSection } from "./overview";
 import { playersSection } from "./players";
 import { settingsSection } from "./settings";
 import { CORES, stateOf } from "./words";
+import { worldsSection } from "./worlds";
 
 /** 多久看一次有沒有在別的地方啟動或停止（毫秒）。 */
 const POLL_MS = 2000;
@@ -43,6 +45,8 @@ const SECTIONS: { id: string; title: string; make(context: Context): Section }[]
   { id: "settings", title: "設定", make: settingsSection },
   { id: "players", title: "玩家", make: playersSection },
   { id: "backups", title: "備份", make: backupsSection },
+  { id: "worlds", title: "世界", make: worldsSection },
+  { id: "deaths", title: "死亡紀錄", make: deathsSection },
 ];
 
 /** 傳回離開時要呼叫的函式。 */

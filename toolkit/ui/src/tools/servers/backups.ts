@@ -9,13 +9,14 @@ import type { Context, Section } from "./server";
 import { reasonOf, timeText } from "./words";
 
 const DAYS = ["日", "一", "二", "三", "四", "五", "六"];
-const size = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(0.1, bytes / 1e6).toFixed(1)} MB`);
+export const size = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(0.1, bytes / 1e6).toFixed(1)} MB`);
 
 function doingText(doing: ServerDoing): [string, number] {
   const percent = "total" in doing ? 100 * (doing.done / (doing.total || 1)) : 0;
   switch (doing.step) {
     case "backup": return [`正在備份（${size(doing.done)}／${size(doing.total)}）`, percent];
     case "restore": return [`正在還原（${size(doing.done)}／${size(doing.total)}）`, percent];
+    case "import": return [`正在複製（${size(doing.done)}／${size(doing.total)}）`, percent];
     case "jar": return ["正在下載伺服器", percent];
     case "java": return ["正在下載 Java", percent];
     default: return ["準備中", 0];
@@ -23,7 +24,7 @@ function doingText(doing: ServerDoing): [string, number] {
 }
 
 /** 需要一段時間、可以取消的工作。做完傳回 `true`；取消或失敗是 `false`，失敗會說明。 */
-async function job(title: string, run: (progress: Channel<ServerDoing>) => Promise<unknown>): Promise<boolean> {
+export async function job(title: string, run: (progress: Channel<ServerDoing>) => Promise<unknown>): Promise<boolean> {
   const label = kit.text("準備中", "normal", { wrap: true });
   const bar = kit.progress(title, 0);
   let done = false;

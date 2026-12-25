@@ -177,6 +177,22 @@ pub fn run() -> Result<(), String> {
             commands::people::server_history,
             #[cfg(feature = "servers")]
             commands::people::server_repair,
+            #[cfg(feature = "servers")]
+            commands::realms::server_worlds,
+            #[cfg(feature = "servers")]
+            commands::realms::server_world_size,
+            #[cfg(feature = "servers")]
+            commands::realms::server_world_switch,
+            #[cfg(feature = "servers")]
+            commands::realms::server_world_create,
+            #[cfg(feature = "servers")]
+            commands::realms::server_world_import,
+            #[cfg(feature = "servers")]
+            commands::realms::server_world_delete,
+            #[cfg(feature = "servers")]
+            commands::realms::server_deaths,
+            #[cfg(feature = "servers")]
+            commands::realms::server_usage,
         ])
         .setup(|app| {
             closing::watch();
