@@ -346,3 +346,35 @@ fn repro_data16_the_world_in_use_cannot_be_deleted() {
     let result = delete(&setup.folder, &setup.config, "world", &|_| { gone.set(true); Ok(()) });
     assert_eq!((setup.names().len(), result.is_err(), gone.get()), (1, true, false), "{:?}", setup.names());
 }
+
+/// 匯入的伺服器可以把世界放在下一層。切換走之後要切得回來。
+#[test]
+fn repro_new_a_nested_world_can_be_used_again() {
+    let setup = Setup::new();
+    setup.world("worlds/main", 4_671);
+    setup.set("level-name", "worlds/main");
+    assert!(setup.names().contains(&"worlds/main".to_owned()));
+    setup.switch("world");
+    assert!(setup.names().contains(&"worlds/main".to_owned()), "找不到原來的世界：{:?}", setup.names());
+}
+
+/// 世界的名稱不能指到伺服器外面。
+#[test]
+fn repro_new_size_stays_inside_the_server() {
+    let setup = Setup::new();
+    let outside = setup.dir.path().join("別的");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("秘密.txt"), "12345").unwrap();
+    for name in [outside.to_str().unwrap(), "..\\..", "world\\..\\.."] {
+        let found = size(&setup.files(), &setup.config, name, &Cancel::default());
+        assert!(found.is_err(), "{name}：{found:?}");
+    }
+}
+
+/// 模組、外掛等資料夾現在還沒有，之後會有：不能拿來當世界的名稱。
+#[test]
+fn repro_new_worlds_do_not_take_the_servers_own_folders() {
+    let setup = Setup::new();
+    let taken: Vec<&str> = ["mods", "plugins", "config", "logs", "libraries", "versions"].into_iter().filter(|name| setup.create(name, &[]).is_ok()).collect();
+    assert!(taken.is_empty(), "{taken:?}");
+}

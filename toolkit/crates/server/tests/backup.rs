@@ -423,3 +423,18 @@ fn repro_data6_power_loss_during_a_restore_keeps_a_world() {
     let left: Vec<_> = fs::read_dir(setup.files()).unwrap().flatten().map(|e| e.file_name()).collect();
     assert!(setup.files().join("world/level.dat").is_file(), "下次啟動會產生全新的世界，只剩 {left:?}");
 }
+
+/// 同步資料夾選到本機備份的上一層時，兩邊是同一個檔案，不能當成多出來的刪掉。
+#[test]
+fn repro_new_the_cloud_folder_is_the_local_one() {
+    let mut setup = Setup::new();
+    fs::create_dir_all(setup.fallback()).unwrap();
+    setup.config.backup.to = Place::CloudFolder;
+    setup.config.backup.cloud_folder = Some(setup.fallback());
+    for _ in 0..3 {
+        setup.save(true);
+        setup.settle();
+    }
+    let zips = fs::read_dir(setup.fallback().join("a")).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|kind| kind == "zip")).count();
+    assert_eq!(zips, 3, "手動備份被刪掉了");
+}
