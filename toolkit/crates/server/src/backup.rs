@@ -215,7 +215,8 @@ fn cancelled() -> io::Error {
 }
 
 pub fn is_cancelled(error: &io::Error) -> bool {
-    matches!(error.kind(), io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted)
+    // 有系統代碼的是真的斷線，不是使用者取消。
+    error.raw_os_error().is_none() && matches!(error.kind(), io::ErrorKind::ConnectionAborted | io::ErrorKind::Interrupted)
 }
 
 fn invalid(reason: impl Into<String>) -> io::Error {
@@ -1058,6 +1059,15 @@ mod tests {
         on.set(true);
         verify(&mut zip, &entries, "world", files, &Cancel::default())?;
         zip.into_inner().finish()
+    }
+
+    /// 真的斷線（10053）和取消是同一種 `ErrorKind`，不能說成「取消了」。
+    #[test]
+    fn a_lost_connection_is_not_a_cancel() {
+        let lost = io::Error::from_raw_os_error(10053);
+        assert_eq!(lost.kind(), io::ErrorKind::ConnectionAborted);
+        assert!(!is_cancelled(&lost));
+        assert!(is_cancelled(&cancelled()));
     }
 
     /// 不管怎麼跳、讀幾次、從什麼時候開始算，雜湊都和整份重讀的相同，讀到的內容也沒有變。
