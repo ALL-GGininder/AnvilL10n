@@ -255,6 +255,32 @@ impl Window {
     }
 }
 
+/// 啟動器要更新 Java 時會先刪掉舊的；伺服器占用它的檔案，遊戲就開不起來。
+#[test]
+fn a_running_server_does_not_hold_the_launchers_java() {
+    let mut server = Server::new("");
+    let launcher = server.dir.path().join("啟動器");
+    let runtime = launcher.join(".minecraft/runtime/java-runtime-delta/windows-x64");
+    let java = runtime.join("java-runtime-delta");
+    fs::create_dir_all(java.join("bin")).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_fake-server"), java.join("bin/java.exe")).unwrap();
+    fs::write(java.join("release"), "JAVA_VERSION=\"21.0.7\"\r\n").unwrap();
+    fs::write(runtime.join("java-runtime-delta.sha1"), "bin/java.exe /#//  1\nrelease /#//  1\n").unwrap();
+    // 第二次啟動時，啟動器的已經不見了。
+    for again in [false, true] {
+        let mut command = server.command();
+        command.env_remove(JAVA_ENV).env("APPDATA", &launcher).env("LOCALAPPDATA", server.dir.path().join("沒有"));
+        server.keeper = Some(command.spawn().unwrap());
+        let mut window = server.open();
+        window.state(State::Running);
+        if !again {
+            fs::remove_dir_all(&runtime).expect("啟動器刪不掉自己的 Java");
+        }
+        window.ask(|id| Ask::Stop { id }).unwrap();
+        server.wait();
+    }
+}
+
 fn ran(files: &Path) -> bool {
     files.join("ran.txt").exists()
 }

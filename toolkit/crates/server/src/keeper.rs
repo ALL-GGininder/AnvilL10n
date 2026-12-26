@@ -419,8 +419,7 @@ fn needs(home: &Home, folder: &Folder, config: &Config) -> Result<PathBuf, Strin
         return Err("還沒有同意 Minecraft 的 EULA。".into());
     }
     let about = jar::about(&folder.game_jar(config)).map_err(|e| format!("不能使用伺服器的 jar（{e}）。"))?;
-    java::find(home, &about.java, config.java.as_deref())
-        .ok_or_else(|| format!("找不到 Java {}。", about.java.major_version))
+    java::ready(home, &about.java, config.java.as_deref())
 }
 
 /// 啟動 Java，並開始收它的輸出。第一次啟動和重開都走這裡，所以沒有同意 EULA 就不可能執行 Java。

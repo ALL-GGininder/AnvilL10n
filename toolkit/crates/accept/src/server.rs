@@ -213,7 +213,7 @@ impl Place {
             config.java = Some(java.clone());
             java
         } else {
-            java::find(&home, &needs, None).ok_or("找不到合適的 Java")?
+            java::ready(&home, &needs, None)?
         };
         let game = game.strip_prefix(run)?.to_string_lossy().into_owned();
         create::settings(&java, run, &game, &cancel).map_err(|e| e.to_string())?;
