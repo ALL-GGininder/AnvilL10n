@@ -10,6 +10,16 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 
 ## 交接中
 
+### 給 DreamOver9183：關機時存不完檔，請把 `fix/shutdown-save` 併進 `fix/p6-server`
+
+真的關機試了：原本的做法**沒有通過**，Java 不到 1 秒就被 Windows 結束，世界少了最後的改變，事件卻寫「停止了」。結果和重現方式在 [P6-J1 的「關機」](acceptance/P6/J1.md#關機)。
+
+約好由你修，但是只有真的關機才試得出哪種做法有效，所以在這台電腦試到有效之後直接修好了。分支從你的 `26fcf2e` 接著開，改到 `keeper.rs`、`link.rs`、`process.rs`、`folder.rs`、`overview.ts`、`words.ts`；還在改同一段的話請說一聲。
+
+**請你決定**：關閉花了 3 秒以上的伺服器，下次有人在玩時每分鐘送 `save-all`，OP 每次都會看到一行訊息。不想要的話，拿掉 `Keeper::save_often` 就好，其他兩項不受影響。
+
+完成條件：`fix/shutdown-save` 合併；正式的修法登出和關機各 3 次都通過（由 `elvischen0226-sudo` 做，先用虛擬機，再用真的電腦）。
+
 ### 給 `elvischen0226-sudo`：P6 的 5 個問題回覆了，發佈 4.0.0 之前請先合併修正
 
 1. **Google 專案**：擱置，`P6-U7` 不進 4.0.0，以後要重新啟用再討論；GitHub Pages 也先不開。你做好的 3 個 commit（`1bcb800`、`88f0e21`、`43c4e49`）**留在 `p6-j1-release`，請不要刪那個分支**，也不要把它合併到 `main`。
@@ -49,6 +59,13 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 完成條件：兩台電腦的基準量完。
 
 ## 修改記錄
+
+### 2026-12-26｜elvischen0226-sudo｜P6-T1：關機時先讓保管程序存完檔（還沒發佈）
+
+- 保管程序啟動時用 `process::leave_first` 排到最前面，Windows 會等它做完才通知 Java，**最多約 5 秒**；怎麼回答 Windows 都不會更久。
+- 多了 `stop.json`（上次關閉花了多久）和事件 `cut_short`。`run.json` 還在、Java 卻不在時，現在會記一筆，不再默默刪掉。
+- 真的伺服器的驗收（`accept -- server`）多檢查正常關閉的結束代碼是 0，不是 0 會被當成沒存完。
+- 沒做完：正式的修法還沒有真的關機過，登出還沒試。
 
 ### 2026-12-26｜elvischen0226-sudo｜P6-U1：伺服器用自己的一份 Java（還沒發佈）
 

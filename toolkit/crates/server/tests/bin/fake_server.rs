@@ -96,7 +96,7 @@ fn main() {
     }
     let settings = fs::read_to_string("server.properties").ok();
     let mut deaf = has("deaf");
-    let (mut autosave, mut mute, mut broken) = (true, false, false);
+    let (mut autosave, mut mute, mut broken, mut saves) = (true, false, false, 0);
     let mut places: HashMap<String, String> = HashMap::new();
     let mut enabled = vec!["vanilla".to_owned(), "file/a.zip".to_owned()];
     // 和真的伺服器一樣：沒有列過清單，就不認得剛放進去的資料包。
@@ -120,6 +120,12 @@ fn main() {
                 autosave = true;
                 let _ = fs::write("autosave.txt", "on");
                 if !mute { fake.say("commands.save.enabled", &[]) }
+            }
+            // 平常多存的一次：記下存過幾次。
+            ["save-all"] => {
+                saves += 1;
+                let _ = fs::write("saves.txt", saves.to_string());
+                if !mute { fake.say("commands.save.success", &[]) }
             }
             ["save-all", "flush"] => {
                 // 沒有先停下自動存檔就備份的話，測試看得出來。

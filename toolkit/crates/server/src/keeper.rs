@@ -22,14 +22,14 @@ use crate::backup::{self, Saved};
 use crate::console::{Core, Level, by_player, parse, plain};
 use crate::deaths::{self, Death, Place, Sentences};
 use crate::fetch::Cancel;
-use crate::folder::{Config, Every, Folder, Place as Where, Servers, write_file, write_json};
+use crate::folder::{Config, Every, Folder, Place as Where, Servers, read_json, write_file, write_json};
 use crate::journal::{self, now};
 use crate::message::{Ask, PROTOCOL, Shown, State, Status, Tell, encode};
 use crate::phrases::Phrases;
 use crate::pipe::{self, Listener, Stream, read_line};
 use crate::players::{self, Act, Kind, Lists};
 use crate::power::{self, Power};
-use crate::process::{Identity, detach};
+use crate::process::{Identity, detach, leave_first};
 use crate::properties::Properties;
 use crate::tray::{Choice, Tray};
 use crate::trouble::{self, Trouble};
@@ -63,6 +63,10 @@ const LOOK: Duration = Duration::from_secs(1);
 const LAST: usize = 50;
 /// 關閉多久之後才能強制結束。
 const PATIENCE: Duration = Duration::from_secs(60);
+/// 關閉花了這麼久以上的，關機時可能存不完：Windows 最多等 5 秒。
+const SLOW: Duration = Duration::from_secs(3);
+/// 關閉很慢的伺服器，有人在玩時多久存檔一次。伺服器自己是 5 分鐘。
+const OFTEN: Duration = Duration::from_secs(60);
 /// 主控台的內容一則最多幾行、多少位元組；要比管道的上限（1 MB）小很多。
 const PAGE: usize = 64;
 const PAGE_BYTES: usize = 256 << 10;
@@ -75,6 +79,16 @@ pub const PATIENCE_ENV: &str = "ANVILKIT_SERVER_PATIENCE";
 /// 測試與開發用：三次重開各等多久、穩定多久重新計算（毫秒，用逗號分開）。
 #[cfg(debug_assertions)]
 pub const RESTART_ENV: &str = "ANVILKIT_SERVER_RESTART";
+
+/// 測試與開發用：關閉很慢的伺服器多久存檔一次（毫秒）。
+#[cfg(debug_assertions)]
+pub const OFTEN_ENV: &str = "ANVILKIT_SERVER_OFTEN";
+
+/// `stop.json`：上次關閉花了幾毫秒。Windows 要關機時先當成很慢，存完了才寫真正的時間。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Took {
+    pub ms: u64,
+}
 
 /// `run.json`：正在執行的是哪一個 Java。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +119,8 @@ pub enum What {
     Started,
     Ready,
     Stopped,
+    /// 還沒存完檔就結束了，例如 Windows 關機或停電。
+    CutShort,
     /// 還沒啟動完成就結束了。
     Failed,
     Crashed,
@@ -145,6 +161,7 @@ pub fn eula(files: &std::path::Path) -> bool {
 
 /// 執行到伺服器停止為止。錯誤是給人看的原因，也會寫進事件。`tray` 是要不要放工作列的圖示。
 pub fn run(home: &Home, id: &str, tray: bool) -> Result<(), String> {
+    leave_first();
     let folder = Servers::new(home).folder(id).ok_or("沒有這個伺服器。")?;
     let config = folder.config().map_err(|e| e.to_string())?;
     let _lock = claim(&folder)?;
@@ -198,6 +215,8 @@ enum Goal {
     SaveOff,
     SaveAll,
     SaveOn,
+    /// 備份之外多存的一次，見 [`Keeper::save_often`]。
+    Save,
     /// 看有哪些人在線上。
     List,
     /// 換這個世界的難度；三個維度各送一次。
@@ -323,6 +342,12 @@ struct Keeper {
     send_again: bool,
     not_in_cloud: usize,
     autosave_off: bool,
+    /// 使用者或別的工具自己停下了自動存檔。
+    held: bool,
+    /// 上次關閉很慢，要更常存檔；上次存檔的時間，以及之後有沒有人玩過。
+    slow: bool,
+    saved_at: Instant,
+    played: bool,
     /// 上次看要不要自動備份，以及上次重送 `save-on` 是什麼時候。
     looked: Instant,
     /// 這次執行已經記過有玩家進來。
@@ -403,6 +428,14 @@ struct Keeper {
     tray: Option<Tray>,
     /// 為什麼停止；空的是使用者要求的。
     reason: &'static str,
+}
+
+fn often() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(short) = std::env::var(OFTEN_ENV).ok().and_then(|text| text.parse().ok()) {
+        return Duration::from_millis(short);
+    }
+    OFTEN
 }
 
 fn patience() -> Duration {
@@ -516,6 +549,10 @@ impl Keeper {
             send_again: false,
             not_in_cloud: 0,
             autosave_off: false,
+            held: false,
+            slow: false,
+            saved_at: Instant::now(),
+            played: false,
             looked: Instant::now(),
             dirty: false,
             unwritten: false,
@@ -625,6 +662,9 @@ impl Keeper {
         (self.java, self.input) = (Some(java), input);
         (self.closing, self.stuck, self.killed, self.autosave_off) = (None, false, false, false);
         (self.ready, self.dirty, self.stop_after, self.asked) = (None, false, false, false);
+        (self.held, self.played, self.saved_at) = (false, false, Instant::now());
+        let took: Option<Took> = read_json(&self.folder.stop_file()).ok().flatten();
+        self.slow = took.is_some_and(|took| u128::from(took.ms) >= SLOW.as_millis());
         self.become_(State::Starting);
         Ok(())
     }
@@ -794,8 +834,30 @@ impl Keeper {
                 // 等下一次排定的時間，不要每秒都試。
                 self.postpone();
                 note(&self.folder, What::BackupFailed, &reason);
+            } else {
+                self.save_often();
             }
         }
+    }
+
+    /// 上次關閉很慢的伺服器，關機時可能存不完，所以有人在玩時更常存檔，少掉的才不會太多。
+    /// 每次存檔，遊戲裡的 OP 都會看到一行訊息，所以平常不做。
+    fn save_often(&mut self) {
+        let playing = !self.players.is_empty();
+        self.played |= playing;
+        let wanted = self.slow && self.played && !self.held && self.saving.is_none();
+        if !wanted || self.saved_at.elapsed() < often() || !self.phrases.has("commands.save.success") || self.queued(&Goal::Save) {
+            return;
+        }
+        // 最後一個人離開之後再存一次就好。
+        (self.saved_at, self.played) = (Instant::now(), playing);
+        self.orders.push_back(Order {
+            command: "save-all".into(),
+            good: &["commands.save.success"],
+            bad: &["commands.save.failed"],
+            limit: REPLY,
+            goal: Goal::Save,
+        });
     }
 
     /// 記下有人進來過，之後才會自動備份。寫不進去時由 [`Self::tick`] 再試。
@@ -1146,9 +1208,12 @@ impl Keeper {
             saving.result.get_or_insert_with(|| Err(INTERRUPTED.into()));
             self.saved();
         }
+        let orderly = code == Some(0);
         let code = code.map_or("沒有結束代碼".into(), |code| format!("結束代碼 {code}"));
         let what = match self.state {
             _ if self.killed => What::Killed,
+            // Windows 不等它存完就結束了 Java。
+            State::Stopping if self.hurry && !orderly => What::CutShort,
             State::Stopping => What::Stopped,
             State::Starting => What::Failed,
             _ => What::Crashed,
@@ -1167,7 +1232,10 @@ impl Keeper {
                 trouble = Some(found);
             }
         }
-        write(&self.folder, what, if what == What::Stopped { self.reason } else { &code }, trouble, mods);
+        write(&self.folder, what, if matches!(what, What::Stopped | What::CutShort) { self.reason } else { &code }, trouble, mods);
+        if let Some(since) = self.closing.filter(|_| what == What::Stopped && orderly) {
+            self.took(since.elapsed());
+        }
         let _ = fs::remove_file(self.folder.run_file());
         // 還在等回覆的要求不會有結果了。
         self.late.clear();
@@ -1189,6 +1257,10 @@ impl Keeper {
             }
             None => self.finish(),
         }
+    }
+
+    fn took(&self, time: Duration) {
+        let _ = write_json(&self.folder.stop_file(), &Took { ms: time.as_millis() as u64 });
     }
 
     fn leave(self) {
@@ -1228,6 +1300,15 @@ impl Keeper {
         // 遊戲改白名單的開關時，蓋掉了執行中存的設定。
         if self.announced("commands.whitelist.enabled", text) || self.announced("commands.whitelist.disabled", text) {
             self.put_settings_back();
+        }
+        // 不是這裡送的：備份工具可能正在複製世界，這時不能多存。
+        if self.slow {
+            let said = |keys: [&str; 2]| keys.iter().any(|key| self.announced(key, text));
+            if said(["commands.save.disabled", "commands.save.alreadyOff"]) {
+                self.held = true;
+            } else if said(["commands.save.enabled", "commands.save.alreadyOn"]) {
+                self.held = false;
+            }
         }
         if self.state == State::Starting && text.starts_with("Done (") {
             note(&self.folder, What::Ready, "");
@@ -1509,6 +1590,10 @@ impl Keeper {
                     self.reason = "Windows 要登出或關機";
                 }
                 let _ = self.stop();
+                // 存不完的話，這個程序也會被結束，來不及再記。
+                if self.java.is_some() {
+                    self.took(SLOW);
+                }
             }
             Event::Packed(result) => {
                 // 壓縮途中有人進來：備份做好時清掉的記號要放回來，否則之後不會再自動備份。
@@ -1726,7 +1811,7 @@ impl Keeper {
 
     fn replied(&mut self, goal: Goal, reply: Reply) {
         let goal = match goal {
-            Goal::List => return,
+            Goal::List | Goal::Save => return,
             Goal::Difficulty { last } => {
                 // 沒有收到回覆就留著，下次啟動再送。
                 if last && matches!(reply, Reply::Good) {

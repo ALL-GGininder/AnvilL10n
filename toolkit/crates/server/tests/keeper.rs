@@ -15,7 +15,7 @@ use anvilkit_server::folder::Awake;
 use anvilkit_server::folder::{Config, Folder, Servers, read_json};
 use anvilkit_server::journal;
 use anvilkit_server::java::JAVA_ENV;
-use anvilkit_server::keeper::{Happened, PATIENCE_ENV, RESTART_ENV, Running, What};
+use anvilkit_server::keeper::{self, Happened, OFTEN_ENV, PATIENCE_ENV, RESTART_ENV, Running, Took, What};
 use anvilkit_server::link::{Link, Presence, presence};
 use anvilkit_server::message::{Ask, State, Status, Tell, encode};
 use anvilkit_server::pipe::{self, Stream};
@@ -111,6 +111,7 @@ impl Server {
             .env(PATIENCE_ENV, "500")
             // 重開各等 0.2、0.4、0.6 秒；穩定 3 秒後重新計算。
             .env(RESTART_ENV, "200,400,600,3000")
+            .env(OFTEN_ENV, "300")
             .env(POWER_ENV, self.dir.path().join("power.txt"))
             .env(BACKUPS_ENV, self.dir.path().join("備份"))
             .stdout(Stdio::null())
@@ -459,9 +460,13 @@ fn a_lost_server_is_recognised() {
     assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
     assert!(java.alive());
     assert!(java.end().unwrap());
+    // 保管程序和 Java 都不見了，例如停電：要說沒有正常停止，而且只說一次。
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert_eq!(server.events(), [What::Started, What::Ready, What::CutShort]);
     // 讀不懂時也不能亂結束。
     fs::write(server.folder.run_file(), "壞掉").unwrap();
     assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert_eq!(server.events().len(), 3);
 }
 
 /// 第 6 條。測試時把 60 秒縮短成 0.5 秒。
@@ -715,6 +720,100 @@ fn leaving_windows_stops_the_server_first() {
     assert_eq!(send(&server, WM_QUERYENDSESSION, 0, SOON), Some(0));
     window.state(State::Stopping);
     assert!(server.java().alive());
+}
+
+/// 關機時 Windows 要最先通知保管程序，否則 Java 不到 1 秒就被結束（實際關機的結果在 P6-J1）。
+#[test]
+fn windows_tells_the_keeper_first() {
+    use windows_sys::Win32::System::Threading::GetProcessShutdownParameters;
+    let dir = tempfile::tempdir().unwrap();
+    // 沒有這個伺服器，所以馬上就回來；順序是一開始就改的。
+    assert!(keeper::run(&Home::at(dir.path()), "none", false).is_err());
+    let (mut level, mut flags) = (0, 0);
+    // SAFETY: 只寫入區域變數。
+    assert_ne!(unsafe { GetProcessShutdownParameters(&mut level, &mut flags) }, 0);
+    assert_eq!((level, flags), (0x3FF, 0));
+}
+
+fn took(server: &Server) -> Option<u64> {
+    read_json::<Took>(&server.folder.stop_file()).unwrap().map(|took| took.ms)
+}
+
+/// Windows 不等存完就結束了 Java：不能寫成一般的「停止了」。
+#[test]
+fn a_server_cut_short_by_windows_is_told() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_QUERYENDSESSION;
+    let mut server = Server::new("deaf");
+    server.keeper = Some(server.command().arg("tray").spawn().unwrap());
+    server.open().state(State::Running);
+    assert_eq!(send(&server, WM_QUERYENDSESSION, 0, SOON), Some(0));
+    // 保管程序也可能跟著被結束，所以這時就要先當成很慢。
+    assert_eq!(took(&server), Some(3_000));
+    assert!(server.java().end().unwrap());
+    server.wait();
+    let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
+    assert_eq!((last.what, last.detail.as_str()), (What::CutShort, "Windows 要登出或關機"));
+    assert_eq!(took(&server), Some(3_000));
+}
+
+/// 上次關閉很慢的，有人在玩時更常存檔；使用者停下自動存檔時不存，沒有人玩也不存。
+#[test]
+fn a_slow_server_is_saved_often() {
+    let saves = |server: &Server| -> u32 {
+        fs::read_to_string(server.files().join("saves.txt")).ok().and_then(|text| text.parse().ok()).unwrap_or(0)
+    };
+    let more = |server: &Server, than: u32| {
+        let begin = Instant::now();
+        while saves(server) <= than {
+            assert!(begin.elapsed() < SOON, "沒有存檔");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let pause = || std::thread::sleep(Duration::from_millis(2_500));
+
+    // 平常的伺服器不多存。
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake join Alex").unwrap();
+    window.players(&["Alex"]);
+    pause();
+    assert_eq!(saves(&server), 0);
+    window.command("stop").unwrap();
+    server.wait();
+    assert!(took(&server).unwrap() < 3_000);
+
+    fs::write(server.folder.stop_file(), r#"{"ms":5000}"#).unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    pause();
+    assert_eq!(saves(&server), 0, "還沒有人玩過");
+    window.command("fake join Alex").unwrap();
+    more(&server, 1);
+
+    // 備份工具正在複製世界。
+    window.command("save-off").unwrap();
+    window.line("先不要存");
+    pause();
+    let held = saves(&server);
+    pause();
+    assert_eq!(saves(&server), held);
+    window.command("save-on").unwrap();
+    more(&server, held);
+
+    // 最後一個人離開之後再存一次就停。
+    window.command("fake leave Alex").unwrap();
+    window.players(&[]);
+    pause();
+    let left = saves(&server);
+    pause();
+    assert_eq!(saves(&server), left);
+    window.command("stop").unwrap();
+    server.wait();
+    assert_eq!(server.events().last(), Some(&What::Stopped));
+    assert!(took(&server).unwrap() < 3_000, "這次很快，下次就不必多存");
 }
 
 /// 試驗 P6-T0 第 1 項：視窗的程序被結束，連它所在的 Job 一起，伺服器還是要在。

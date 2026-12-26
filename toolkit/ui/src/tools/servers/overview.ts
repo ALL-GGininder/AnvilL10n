@@ -118,6 +118,9 @@ export function overviewSection(context: Context): Section {
     const gaveUp = own[0]?.what === "gave_up" ? own[0] : null;
     const latest = own[gaveUp ? 1 : 0];
     const broken = condition === "stopped" && (latest?.what === "failed" || latest?.what === "crashed");
+    if (condition === "stopped" && latest?.what === "cut_short") {
+      body.unshift(kit.message("warning", "上次沒有正常停止，例如 Windows 關機或停電。最後的改變可能沒有存到。關機或登出之前，請先停止伺服器。"));
+    }
     if (broken) {
       const lines = kit.logView("主控台的最後幾行");
       lines.setLines(last.split("\n").map((text) => ({ text, tone: "normal" })));

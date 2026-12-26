@@ -11,7 +11,7 @@ use anvilkit_component::Home;
 
 use crate::folder::{Folder, read_json};
 use crate::journal;
-use crate::keeper::{Happened, Running, What, needs};
+use crate::keeper::{Happened, Running, What, needs, note};
 use crate::message::{Ask, PROTOCOL, Status, Tell, encode};
 use crate::pipe::{self, Stream, read_line};
 use crate::process::{Identity, detach};
@@ -32,8 +32,11 @@ pub fn presence(folder: &Folder) -> io::Result<Presence> {
     match read_json::<Running>(&folder.run_file()) {
         Ok(Some(running)) if running.java.alive() => Ok(Presence::Lost(running.java)),
         Ok(None) => Ok(Presence::Stopped),
-        _ => {
-            let _ = fs::remove_file(folder.run_file());
+        left => {
+            // 正常結束時保管程序會拿掉它，還在就是兩個都突然不見了。刪不掉時不記，否則每看一次就多一筆。
+            if fs::remove_file(folder.run_file()).is_ok() && left.is_ok() {
+                note(folder, What::CutShort, "");
+            }
             Ok(Presence::Stopped)
         }
     }

@@ -288,6 +288,11 @@ impl Folder {
         self.path.join("run.json")
     }
 
+    /// 上次關閉花了多久。
+    pub fn stop_file(&self) -> PathBuf {
+        self.path.join("stop.json")
+    }
+
     pub fn events(&self) -> PathBuf {
         self.path.join("events.jsonl")
     }

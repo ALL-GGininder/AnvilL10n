@@ -252,11 +252,14 @@ impl Place {
 
     fn stop(&self, window: &mut Window) -> crate::Outcome {
         let begin = Instant::now();
+        let _ = fs::remove_file(self.folder.stop_file());
         window.ask(|id| Ask::Stop { id })?;
         while presence(&self.folder)? != Presence::Stopped {
             ensure!(begin.elapsed() < Duration::from_secs(120), "兩分鐘還沒有關閉。");
             std::thread::sleep(Duration::from_millis(100));
         }
+        // 結束代碼是 0 才會寫。不是 0 的話，關機時存完了也會被當成沒存完。
+        ensure!(self.folder.stop_file().exists(), "正常關閉的結束代碼不是 0。");
         Ok(format!("{:.1} 秒", begin.elapsed().as_secs_f32()))
     }
 

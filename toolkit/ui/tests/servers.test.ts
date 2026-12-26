@@ -715,6 +715,24 @@ test("等待重開時可以現在重開或不要重開；放棄之後說明原�
   expect(shown()).toContain("上次自己當掉了");
 });
 
+const CUT_SHORT: ServerEvent[] = [{ time: 2, what: "cut_short", detail: "Windows 要登出或關機" }, { time: 1, what: "ready" }];
+
+test("總覽：關機或停電時沒存完，要說出來", async () => {
+  add("a").events = CUT_SHORT;
+  await open();
+  await enter("a");
+  expect(shown()).toContain("上次沒有正常停止");
+  expect(shown()).toContain("沒有正常停止，最後的改變可能沒有存到：Windows 要登出或關機");
+});
+
+test("總覽：沒存完之後又正常停止過，就不再提醒", async () => {
+  add("a").events = [{ time: 4, what: "stopped" }, { time: 3, what: "ready" }, ...CUT_SHORT];
+  await open();
+  await enter("a");
+  expect(shown()).toContain("沒有正常停止，最後的改變可能沒有存到");
+  expect(shown()).not.toContain("上次沒有正常停止");
+});
+
 test("資料包：說明狀態；停止時記下來，執行中送給伺服器並照它說的顯示", async () => {
   const { card } = add("a");
   await open();

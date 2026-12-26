@@ -209,6 +209,7 @@ AnvilKit 視窗 ──具名管道──> 保管程序 ──stdin / stdout─�
     server.json      名稱、版本、位置、Java、記憶體、備份排程
     run.lock         保管程序獨占
     run.json         Java 的程序編號與開始時間，用來判斷「失去控制」
+    stop.json        上次關閉花了幾毫秒；3 秒以上的，有人在玩時每分鐘存檔一次
     pending.json     等下次啟動才套用的事
     events.jsonl     啟動、當掉、備份結果；最多 1,000 筆
     history.jsonl    玩家管理的操作紀錄；最多 1,000 筆

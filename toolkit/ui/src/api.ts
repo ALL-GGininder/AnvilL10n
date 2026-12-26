@@ -478,7 +478,7 @@ export type ServerAsk = { do: "state" | "stop" | "backup" | "cancel_backup" | "r
 export type ServerTrouble = "eula" | "java" | "port" | "memory" | "world_used" | "world_broken" | "world_newer" | "mods" | "unknown";
 export interface ServerEvent {
   time: number;
-  what: "refused" | "started" | "ready" | "stopped" | "failed" | "crashed" | "killed" | "backed_up" | "backup_failed" | "restore_undone" | "records_reset" | "cloud_failed" | "act_failed" | "gave_up" | "unknown";
+  what: "refused" | "started" | "ready" | "stopped" | "cut_short" | "failed" | "crashed" | "killed" | "backed_up" | "backup_failed" | "restore_undone" | "records_reset" | "cloud_failed" | "act_failed" | "gave_up" | "unknown";
   detail?: string;
   trouble?: ServerTrouble;
   /** 模組不相容時，Fabric 說的是哪幾個。 */

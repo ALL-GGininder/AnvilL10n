@@ -14,7 +14,7 @@ use windows_sys::Win32::Foundation::{FILETIME, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CreateProcessW, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess,
     PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTUPINFOW,
-    TerminateProcess, WaitForSingleObject,
+    SetProcessShutdownParameters, TerminateProcess, WaitForSingleObject,
 };
 
 const ACCESS_DENIED: i32 = 5;
@@ -103,6 +103,16 @@ impl Detached {
         }
         Ok(Some(code))
     }
+}
+
+/// 登出或關機時，讓 Windows 最先通知這個程序，等它做完（最多 5 秒）才輪到別的程式。
+/// 不這樣做的話，Java 和保管程序同時收到通知，不到 1 秒就被結束，來不及存檔。
+/// 由這個程序啟動的程式不會繼承，還是平常的順序。
+pub fn leave_first() {
+    // 給一般程式用的最前面；預設是 0x280。
+    const FIRST: u32 = 0x3FF;
+    // SAFETY: 只改這個程序自己的順序；失敗時照平常的順序。
+    unsafe { SetProcessShutdownParameters(FIRST, 0) };
 }
 
 /// 啟動一個不會跟著目前程式結束的程序。`args` 不能有空白或引號。
