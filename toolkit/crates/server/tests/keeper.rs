@@ -756,6 +756,37 @@ fn a_server_cut_short_by_windows_is_told() {
     assert_eq!(took(&server), Some(3_000));
 }
 
+/// 關機時 Windows 列出來的名稱和說明：要看得出是哪一個伺服器、在等什麼。
+#[test]
+fn windows_shows_the_name_and_the_reason() {
+    use windows_sys::Win32::System::Shutdown::ShutdownBlockReasonQuery;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, WM_QUERYENDSESSION};
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    for (mode, state, reason) in [
+        ("deaf", State::Running, "Minecraft 伺服器正在存檔"),
+        ("never deaf", State::Starting, "Minecraft 伺服器還在啟動，啟動完才能關閉"),
+    ] {
+        let mut server = Server::new(mode);
+        let mut config = server.folder.config().unwrap();
+        // 測試同時執行，名稱不能相同。
+        config.name = format!("朋友的伺服器 {}", server.folder.id);
+        server.folder.save(&config).unwrap();
+        server.keeper = Some(server.command().arg("tray").spawn().unwrap());
+        server.open().state(state);
+        assert_eq!(send(&server, WM_QUERYENDSESSION, 0, SOON), Some(0));
+        let (class, title, mut text, mut size) = (wide(tray::CLASS), wide(&config.name), [0u16; 256], 256);
+        // SAFETY: 字串以 0 結尾；最多寫入 `size` 個字。
+        let found = unsafe {
+            let window = FindWindowW(class.as_ptr(), title.as_ptr());
+            assert!(!window.is_null(), "標題不是伺服器的名稱");
+            ShutdownBlockReasonQuery(window, text.as_mut_ptr(), &mut size)
+        };
+        assert_ne!(found, 0);
+        let end = text.iter().position(|c| *c == 0).unwrap();
+        assert_eq!(String::from_utf16_lossy(&text[..end]), reason);
+    }
+}
+
 /// 兩個都被 Windows 結束，之後沒有先打開視窗就直接啟動：也要記下來。
 #[test]
 fn a_server_cut_short_is_told_when_started_directly() {

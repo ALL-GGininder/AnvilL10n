@@ -541,7 +541,7 @@ impl Keeper {
         let chosen = tell.clone();
         let tray = tray.then(|| {
             let tip = tip(&config.name, State::Starting);
-            Tray::show(&folder.id, &tip, move |choice| _ = chosen.send(Event::Chosen(choice))).ok()
+            Tray::show(&folder.id, &config.name, &tip, move |choice| _ = chosen.send(Event::Chosen(choice))).ok()
         });
         thread::spawn(move || {
             for number in 0.. {
@@ -1540,6 +1540,10 @@ impl Keeper {
         self.since = now();
         if let Some(tray) = &self.tray {
             tray.set_tip(&tip(&self.name, state));
+            // 正在關閉時不改：啟動到一半就要關的，還是要等它啟動完。
+            if state != State::Stopping {
+                tray.set_starting(state == State::Starting);
+            }
         }
         self.announce();
     }

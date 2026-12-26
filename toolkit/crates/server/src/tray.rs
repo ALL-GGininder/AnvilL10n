@@ -25,12 +25,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow, DispatchMessageW,
     GWLP_USERDATA, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IDI_APPLICATION, LoadIconW,
     MF_STRING, MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TPM_NONOTIFY,
+    SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TPM_NONOTIFY,
     TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_DESTROY, WM_ENDSESSION,
     WM_LBUTTONDBLCLK, WM_QUERYENDSESSION, WM_RBUTTONUP, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_VISIBLE,
 };
 
-/// 視窗的類別名稱；標題是伺服器的編號，測試靠這兩個找到它。
+/// 視窗的類別名稱；標題是伺服器的編號，測試靠這兩個找到它。關機時標題換成伺服器的名稱。
 pub const CLASS: &str = "AnvilKitServerKeeper";
 /// 圖示送來的滑鼠訊息、換掉說明文字、結束。
 const FROM_ICON: u32 = WM_APP + 1;
@@ -54,6 +54,10 @@ pub enum Choice {
 }
 
 struct Shared {
+    /// 伺服器的名稱；關機時 Windows 會列出來。
+    name: String,
+    /// 還沒啟動完成；要等它啟動完才能停止。
+    starting: AtomicBool,
     /// 滑鼠移到圖示上的說明。
     tip: Mutex<String>,
     /// 伺服器已經關好了。
@@ -74,8 +78,10 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 impl Tray {
-    pub fn show(id: &str, tip: &str, tell: impl Fn(Choice) + Send + Sync + 'static) -> io::Result<Self> {
+    pub fn show(id: &str, name: &str, tip: &str, tell: impl Fn(Choice) + Send + Sync + 'static) -> io::Result<Self> {
         let shared = Arc::new(Shared {
+            name: name.into(),
+            starting: AtomicBool::new(true),
             tip: Mutex::new(tip.into()),
             done: AtomicBool::new(false),
             taskbar: AtomicU32::new(0),
@@ -100,6 +106,10 @@ impl Tray {
             *now = tip.into();
         }
         self.post(REFRESH);
+    }
+
+    pub fn set_starting(&self, starting: bool) {
+        self.shared.starting.store(starting, SeqCst);
     }
 
     fn post(&self, message: u32) {
@@ -127,6 +137,8 @@ fn create(id: &str, shared: &Arc<Shared>) -> io::Result<HWND> {
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(handle),
             hInstance: module,
+            // 關機的畫面會顯示這個圖示。
+            hIcon: LoadIconW(module, ICON as *const u16),
             hbrBackground: (COLOR_WINDOW + 1) as usize as *mut c_void,
             lpszClassName: class.as_ptr(),
             ..zeroed()
@@ -263,9 +275,16 @@ fn menu(window: HWND) -> usize {
 /// 這個程序做完會自己結束，關機就會繼續。
 fn leaving(window: HWND, shared: &Shared, limit: Option<Duration>) -> bool {
     (shared.tell)(Choice::Leaving);
-    let (reason, text, class) = (wide("Minecraft 伺服器正在存檔"), wide("正在存檔，請稍候…"), wide("STATIC"));
+    let (reason, text) = if shared.starting.load(SeqCst) {
+        ("Minecraft 伺服器還在啟動，啟動完才能關閉", "還在啟動，啟動完就會關閉…")
+    } else {
+        ("Minecraft 伺服器正在存檔", "正在存檔，請稍候…")
+    };
+    let (reason, text, class, name) = (wide(reason), wide(text), wide("STATIC"), wide(&shared.name));
     // SAFETY: 字串以 0 結尾；視窗屬於這個執行緒。
     unsafe {
+        // Windows 列的是視窗的標題。平常的標題是編號，使用者看不出是哪一個。
+        SetWindowTextW(window, name.as_ptr());
         ShutdownBlockReasonCreate(window, reason.as_ptr());
         let style = WS_CHILD | WS_VISIBLE;
         let none = null_mut();
