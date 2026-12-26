@@ -3,8 +3,7 @@
 
 use std::fs::{self, File};
 use std::io;
-use std::mem::zeroed;
-use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+use std::mem::{offset_of, zeroed};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::null_mut;
@@ -12,6 +11,11 @@ use std::ptr::null_mut;
 use anvilkit_component::Home;
 use serde::Serialize;
 use serde_json::Value;
+use windows_sys::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, NO_ERROR};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+};
+use windows_sys::Win32::Networking::WinSock::{ADDRESS_FAMILY, AF_INET, AF_INET6};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
@@ -70,10 +74,38 @@ pub fn memory() -> u64 {
     }
 }
 
-/// 有別的程式在這個連接埠等連線。
+/// 有別的程式在這個連接埠等連線。只看 Windows 的清單：
+/// 自己占用一下來試的話，防火牆會跳出來問要不要允許 AnvilKit 使用網路。
 pub fn port_used(port: u16) -> bool {
-    let busy = |result: io::Result<TcpListener>| result.is_err_and(|e| e.kind() == io::ErrorKind::AddrInUse);
-    busy(TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))) || busy(TcpListener::bind((Ipv6Addr::UNSPECIFIED, port)))
+    let row = size_of::<MIB_TCPROW_OWNER_PID>();
+    let row6 = size_of::<MIB_TCP6ROW_OWNER_PID>();
+    listening(AF_INET, row, offset_of!(MIB_TCPROW_OWNER_PID, dwLocalPort)).contains(&port)
+        || listening(AF_INET6, row6, offset_of!(MIB_TCP6ROW_OWNER_PID, dwLocalPort)).contains(&port)
+}
+
+/// 正在等連線的連接埠。`row` 是一筆多長，`at` 是連接埠在一筆裡的位置（位元組）。
+/// 讀不到時當成沒有；真的衝突的話，伺服器啟動時會說。
+fn listening(family: ADDRESS_FAMILY, row: usize, at: usize) -> Vec<u16> {
+    // 開頭是筆數，後面每一筆的欄位都是 4 的倍數，所以用 `u32` 放。
+    let mut table: Vec<u32> = vec![0; 1_024];
+    // 讀的時候可能剛好變多，所以多試幾次。
+    for _ in 0..5 {
+        let mut size = (table.len() * 4) as u32;
+        // SAFETY: 最多只寫入 `size` 個位元組，也就是 `table` 的長度。
+        let code = unsafe {
+            GetExtendedTcpTable(table.as_mut_ptr().cast(), &mut size, 0, family.into(), TCP_TABLE_OWNER_PID_LISTENER, 0)
+        };
+        match code {
+            NO_ERROR => {
+                let count = table[0] as usize;
+                // 連接埠是網路的位元組順序，只用到前兩個位元組。
+                return table[1..].chunks_exact(row / 4).take(count).map(|one| u16::from_be(one[at / 4] as u16)).collect();
+            }
+            ERROR_INSUFFICIENT_BUFFER => table = vec![0; size as usize / 4 + 256],
+            _ => break,
+        }
+    }
+    vec![]
 }
 
 /// 世界正被別的 Minecraft 使用：它會一直鎖著 `session.lock`。
@@ -172,4 +204,33 @@ pub fn check(home: &Home, folder: &Folder, config: &Config) -> Vec<Problem> {
         found.push(Problem::Memory { asked_mb: config.memory_mb, total_mb });
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
+
+    use super::*;
+
+    /// 只給本機連的也要看得到；關掉之後就不算。
+    #[test]
+    fn a_port_with_a_listener_is_used() {
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        // 有些電腦關掉了 IPv6。
+        let v6 = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).ok();
+        for listener in [Some(v4), v6].into_iter().flatten() {
+            let port = listener.local_addr().unwrap().port();
+            assert!(port_used(port), "{listener:?}");
+            drop(listener);
+            assert!(!port_used(port));
+        }
+    }
+
+    /// 連出去的連線也有連接埠，但不是在等別人連進來。
+    #[test]
+    fn a_connection_is_not_a_listener() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        assert!(!port_used(stream.local_addr().unwrap().port()));
+    }
 }
