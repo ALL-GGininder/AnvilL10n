@@ -414,7 +414,7 @@ fn patience() -> Duration {
 }
 
 /// 能不能啟動，以及用哪一個 Java。
-fn needs(home: &Home, folder: &Folder, config: &Config) -> Result<PathBuf, String> {
+pub(crate) fn needs(home: &Home, folder: &Folder, config: &Config) -> Result<PathBuf, String> {
     if !eula(&folder.files(config)) {
         return Err("還沒有同意 Minecraft 的 EULA。".into());
     }

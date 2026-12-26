@@ -7,9 +7,11 @@ use std::sync::mpsc::{Receiver, sync_channel};
 use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
+use anvilkit_component::Home;
+
 use crate::folder::{Folder, read_json};
 use crate::journal;
-use crate::keeper::{Happened, Running, What};
+use crate::keeper::{Happened, Running, What, needs};
 use crate::message::{Ask, PROTOCOL, Status, Tell, encode};
 use crate::pipe::{self, Stream, read_line};
 use crate::process::{Identity, detach};
@@ -39,7 +41,11 @@ pub fn presence(folder: &Folder) -> io::Result<Presence> {
 
 /// 用 `exe` 啟動保管程序，等到它回答狀態或說不能啟動。`args` 後面會接編號。
 /// 管道一開始就有，但是 Java 啟動了、或正在補做備份時才會回答，所以只連得上還不算。
-pub fn start(folder: &Folder, exe: &Path, args: &[&str], limit: Duration) -> Result<(), String> {
+pub fn start(home: &Home, folder: &Folder, exe: &Path, args: &[&str], limit: Duration) -> Result<(), String> {
+    // 第一次要複製 Java，可能很久，所以先做好，不算在 `limit` 裡。不能啟動的原因由保管程序說，才會記下來。
+    if let Ok(config) = folder.config() {
+        let _ = needs(home, folder, &config);
+    }
     let since = journal::now();
     let args = [args, &[&folder.id]].concat();
     let child = detach(exe, &args).map_err(|e| format!("不能啟動背景程序（{e}）。"))?;

@@ -283,7 +283,7 @@ pub fn server_check(id: String, home: State<'_, Home>) -> Reply<Vec<Problem>> {
 pub fn server_start(id: String, home: State<'_, Home>) -> Reply<()> {
     let (folder, _) = configured(&home, &id)?;
     let exe = std::env::current_exe().map_err(|e| format!("找不到主程式的位置（{e}）。請重新開啟程式。"))?;
-    link::start(&folder, &exe, &["server", "run"], START)
+    link::start(&home, &folder, &exe, &["server", "run"], START)
 }
 
 /// 介面收到的：保管程序說的話，最後是斷線。

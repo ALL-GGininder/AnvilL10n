@@ -255,10 +255,8 @@ impl Window {
     }
 }
 
-/// 啟動器要更新 Java 時會先刪掉舊的；伺服器占用它的檔案，遊戲就開不起來。
-#[test]
-fn a_running_server_does_not_hold_the_launchers_java() {
-    let mut server = Server::new("");
+/// 假的啟動器附的 Java，傳回 `.minecraft` 所在的資料夾和 Java 的資料夾。
+fn launcher(server: &Server) -> (PathBuf, PathBuf) {
     let launcher = server.dir.path().join("啟動器");
     let runtime = launcher.join(".minecraft/runtime/java-runtime-delta/windows-x64");
     let java = runtime.join("java-runtime-delta");
@@ -266,6 +264,35 @@ fn a_running_server_does_not_hold_the_launchers_java() {
     fs::copy(env!("CARGO_BIN_EXE_fake-server"), java.join("bin/java.exe")).unwrap();
     fs::write(java.join("release"), "JAVA_VERSION=\"21.0.7\"\r\n").unwrap();
     fs::write(runtime.join("java-runtime-delta.sha1"), "bin/java.exe /#//  1\nrelease /#//  1\n").unwrap();
+    (launcher, runtime)
+}
+
+/// 準備 Java 可能很久（磁碟很慢、別的視窗正在準備）。這段時間不能算在「背景程序沒有回應」裡，
+/// 否則視窗說啟動失敗，伺服器卻自己開起來了。
+#[test]
+fn preparing_java_does_not_count_as_no_answer() {
+    let server = Server::new("");
+    let (launcher, _) = launcher(&server);
+    let java = server.dir.path().join("java");
+    fs::create_dir_all(&java).unwrap();
+    let busy = anvilkit_server::folder::hold(&java.join("java-runtime-delta.lock")).unwrap().unwrap();
+    let waiting = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(4));
+        drop(busy);
+    });
+    let mut command = server.command();
+    command.env_remove(JAVA_ENV).env("APPDATA", &launcher).env("LOCALAPPDATA", server.dir.path().join("沒有"));
+    command.env("ANVILKIT_TEST_START_MS", "2000");
+    assert_eq!(server.press(command), "");
+    waiting.join().unwrap();
+    server.open().state(State::Running);
+}
+
+/// 啟動器要更新 Java 時會先刪掉舊的；伺服器占用它的檔案，遊戲就開不起來。
+#[test]
+fn a_running_server_does_not_hold_the_launchers_java() {
+    let mut server = Server::new("");
+    let (launcher, runtime) = launcher(&server);
     // 第二次啟動時，啟動器的已經不見了。
     for again in [false, true] {
         let mut command = server.command();
@@ -1769,8 +1796,12 @@ fn zips(place: &Path) -> usize {
 impl Server {
     /// 扮演視窗按「啟動」，傳回它說的原因；空的是說啟動了。
     fn press_start(&self) -> String {
+        self.press(self.command())
+    }
+
+    /// 和 [`Self::press_start`] 相同，環境變數用 `command` 的。
+    fn press(&self, command: Command) -> String {
         use std::io::{BufRead, Read, Write};
-        let command = self.command();
         let mut child = Command::new(env!("CARGO_BIN_EXE_test-keeper"))
             .args(["window", &self.folder.id])
             .envs(command.get_envs().filter_map(|(key, value)| Some((key, value?))))

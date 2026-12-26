@@ -169,8 +169,17 @@ test("建立之後要自己按同意，才能啟動", async () => {
   await press("我已閱讀並同意");
   expect(called("server_accept_eula").map(({ args }) => args)).toEqual([{ id: "new" }]);
   expect(shown()).toContain("準備好了");
+  // 還在準備時畫面要說明，也不能再按一次。
+  let ready = () => {};
+  const start = COMMANDS.server_start;
+  world.answers.server_start = (args) => new Promise<void>((resolve) => (ready = resolve)).then(() => start(args));
   await press("啟動");
   expect(called("server_start")).toHaveLength(1);
+  expect(shown()).toContain("準備啟動");
+  expect(button("啟動")!.disabled).toBe(true);
+  ready();
+  await settle();
+  expect(shown()).not.toContain("準備啟動");
 });
 
 test("沒有建立成功時說明原因，填過的內容還在", async () => {

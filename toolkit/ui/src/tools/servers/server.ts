@@ -100,7 +100,8 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
     const status = line.status ?? card.status;
     const shown = stateOf({ ...card, status });
     kit.setText(title, card.name);
-    kit.setText(state, shown.label);
+    // 第一次可能要複製 Java，磁碟慢時會等一下。
+    kit.setText(state, busy && card.condition === "stopped" ? "準備啟動" : shown.label);
     state.className = `t kit-tone-${shown.tone}`;
     kit.setText(about, `${card.core ? CORES[card.core] : ""} ${card.version}`);
     const addons = links.find(({ id }) => id === "addons")!.node;

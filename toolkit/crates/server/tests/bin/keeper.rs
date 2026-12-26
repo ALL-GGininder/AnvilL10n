@@ -14,11 +14,13 @@ fn main() {
     if let [only, id] = &args[..]
         && only == "window"
     {
-        let folder = Servers::new(&Home::locate()).folder(id).expect("編號不對");
+        let home = Home::locate();
+        let folder = Servers::new(&home).folder(id).expect("編號不對");
         let exe = std::env::current_exe().expect("找不到自己");
         // 等 Job 準備好才開始，見測試。
         let _ = std::io::stdin().read_line(&mut String::new());
-        if let Err(reason) = link::start(&folder, &exe, &[], Duration::from_secs(10)) {
+        let limit = std::env::var("ANVILKIT_TEST_START_MS").ok().and_then(|limit| limit.parse().ok()).unwrap_or(10_000);
+        if let Err(reason) = link::start(&home, &folder, &exe, &[], Duration::from_millis(limit)) {
             eprintln!("{reason}");
             std::process::exit(1);
         }
