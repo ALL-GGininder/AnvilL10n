@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use anvilkit_agent::{Runner, Terminal};
 use anvilkit_component::{Home, LOCK, try_write};
 use anvilkit_mcp::link::Sessions;
-use tauri::{Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+use tauri::{App, LogicalSize, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 use crate::{closing, commands, mcasset, theme};
 
@@ -13,6 +13,21 @@ use crate::{closing, commands, mcasset, theme};
 /// 程式才像「關於」裡寫的那樣不連網路。設定這個會蓋掉 Tauri 的預設值，所以第一項照抄。
 const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
     --disable-background-networking --disable-component-update";
+
+/// 視窗打開時的大小（照 Windows 的放大比例），不含標題列。
+const WIDTH: f64 = 1280.0;
+const HEIGHT: f64 = 800.0;
+/// 標題列大約的高度。Tauri 縮小視窗時沒有照放大的比例算標題列，也用這個補上。
+const TITLE: f64 = 32.0;
+
+/// 螢幕扣掉工作列之後放不下視窗，最下面的按鈕會被蓋住。
+/// 筆電常見的 1920×1080 放大 150% 就是這樣，可用的只有 1280×672。
+fn too_big(app: &App) -> bool {
+    app.primary_monitor().ok().flatten().is_some_and(|monitor| {
+        let room = monitor.work_area().size.to_logical::<f64>(monitor.scale_factor());
+        room.width < WIDTH || room.height < HEIGHT + TITLE
+    })
+}
 
 /// 還沒有視窗時，用系統的訊息視窗說明，否則程式會無聲無息地消失。
 pub fn alert(message: &str) {
@@ -178,13 +193,18 @@ pub fn run() -> Result<(), String> {
             tauri::async_runtime::spawn_blocking(move || anvilkit_component::clean(&home, &LOCK));
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("AnvilKit")
-                .inner_size(1280.0, 800.0)
+                .inner_size(WIDTH, HEIGHT)
                 .min_inner_size(960.0, 540.0)
                 // 和設定、元件放在同一個資料夾，移除時只要刪一個地方。
                 .data_directory(webview)
-                .additional_browser_args(BROWSER_ARGS)
-                .build();
-            match window {
+                .additional_browser_args(BROWSER_ARGS);
+            let window = if too_big(app) {
+                // Windows 預設的位置會往右下移，所以要一起放到中間。
+                window.prevent_overflow_with_margin(LogicalSize::new(0.0, TITLE)).center()
+            } else {
+                window
+            };
+            match window.build() {
                 Ok(window) => closing::ready(&window),
                 Err(error) => {
                     // 從這裡回傳錯誤時 Tauri 會直接當掉，所以自己說明、自己結束。
