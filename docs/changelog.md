@@ -36,6 +36,12 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 
 ## 修改記錄
 
+### 2026-12-26｜elvischen0226-sudo｜P6-U3：修好自動備份會停掉的問題
+
+- 連續執行 8 小時的測試沒有通過，才發現：壓縮到一半時有人進來，之後就不再自動備份，直到伺服器重開。原因和結果在 [P6-J1](acceptance/P6/J1.md#連續執行-8-小時)。
+- 只改 `keeper.rs`。`backup::save` 做完會清掉 `dirty`，執行中的呼叫端要自己補記，見 `still_dirty`。
+- 沒做完：8 小時的測試正在重跑。
+
 ### 2026-12-26｜elvischen0226-sudo｜P6-U7：備份直接上傳到 Google 雲端硬碟（還沒接真的 Google）
 
 - Google 專案由 `elvischen0226-sudo` 負責，建立的步驟和長期要做的事在[開發](開發.md#google-專案)。結果見 [P6-U7](acceptance/P6/U7.md)。

@@ -582,7 +582,7 @@ impl Keeper {
         } else if self.state == State::Running {
             if self.autosave_off {
                 self.order_save_on();
-            } else if due(&self.folder, &self.config) {
+            } else if due(&self.folder, &self.config, self.dirty) {
                 let _ = self.back_up(false);
             }
         }
@@ -877,6 +877,7 @@ impl Keeper {
             saving.cancel.now();
             if let Some(packing) = saving.packing {
                 let _ = packing.join();
+                self.still_dirty();
             }
             if saving.result.is_none() {
                 note(&self.folder, What::BackupFailed, "伺服器在備份途中停止了");
@@ -1125,6 +1126,7 @@ impl Keeper {
                 let _ = self.stop();
             }
             Event::Packed(result) => {
+                self.still_dirty();
                 if let Some(saving) = &mut self.saving {
                     saving.packing = None;
                     saving.result = Some(match result {
@@ -1383,16 +1385,19 @@ impl Keeper {
         let (manual, cancel, percent) = (saving.manual, saving.cancel.clone(), saving.percent.clone());
         // 還在線上的人會繼續改變世界；沒有人時，下一位進來才算。
         self.dirty = !self.players.is_empty();
-        let playing = self.dirty;
         saving.packing = Some(thread::spawn(move || {
             let world = world(&folder, &config);
             let progress = |done: u64, total: u64| percent.store((done * 100 / total.max(1)) as u8, Relaxed);
             let result = backup::save(&folder, &config, &world, manual, false, &backup::fallback(), &cancel, &progress);
-            if playing {
-                let _ = backup::change(&folder, |book| book.dirty = true);
-            }
             let _ = tell.send(Event::Packed(result));
         }));
+    }
+
+    /// 做完的備份會清掉「有人玩過」的記號。壓縮時還在線上、途中進來過的人沒有算進去，所以要補記。
+    fn still_dirty(&self) {
+        if self.dirty {
+            let _ = backup::change(&self.folder, |book| book.dirty = true);
+        }
     }
 
     /// 自動存檔恢復之後：記下結果，再放上雲端、刪掉舊的。
@@ -1498,8 +1503,8 @@ pub fn world(folder: &Folder, config: &Config) -> String {
     properties.get("level-name").filter(|name| !name.is_empty()).unwrap_or("world").into()
 }
 
-/// 該自動備份了，而且上次備份之後有人進來過。
-fn due(folder: &Folder, config: &Config) -> bool {
+/// 該自動備份了，而且上次備份之後有人進來過。`played`：這次執行中有人進來過，檔案寫不進去時也算。
+fn due(folder: &Folder, config: &Config, played: bool) -> bool {
     let book = backup::book(folder);
     let now = now();
     // 時鐘往回調過：從現在重新算，否則要等很久才會再備份。
@@ -1507,12 +1512,12 @@ fn due(folder: &Folder, config: &Config) -> bool {
         let _ = backup::change(folder, |book| book.last = now);
         return false;
     }
-    book.dirty && schedule::due(&config.backup, book.last, now)
+    (played || book.dirty) && schedule::due(&config.backup, book.last, now)
 }
 
 /// 上次停止之後錯過了自動備份，就在啟動之前補做。做不成也照樣啟動，並記下原因。
 fn catch_up(folder: &Folder, config: &Config) {
-    if !due(folder, config) {
+    if !due(folder, config, false) {
         return;
     }
     let (world, cancel) = (world(folder, config), Cancel::default());

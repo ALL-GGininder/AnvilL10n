@@ -877,6 +877,38 @@ fn automatic_backups_follow_the_plan() {
     assert_eq!(events[events.len() - 3..], [What::BackedUp, What::Started, What::Ready]);
 }
 
+/// 壓縮到一半才進來的人也要算：記號不能被做完的備份蓋掉，否則到重開之前都不會再自動備份。
+#[test]
+fn joining_during_a_backup_counts_for_the_next_one() {
+    let mut server = Server::new("");
+    server.world(40);
+    server.configure(|config| config.backup.every = anvilkit_server::folder::Every::Hours);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    // 開始壓縮時沒有人在線上。
+    window.command("fake join Alex").unwrap();
+    window.command("fake leave Alex").unwrap();
+    for (stays, expected) in [(false, 1), (true, 2), (true, 3)] {
+        window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+        window.command("fake join Steve").unwrap();
+        window.players(&["Steve"]);
+        assert!(window.status.last().unwrap().saving.is_some(), "要在壓縮途中進來");
+        if !stays {
+            window.command("fake leave Steve").unwrap();
+        }
+        window.idle();
+        assert_eq!(server.count(What::BackedUp), expected);
+        assert!(backup::book(&server.folder).dirty, "第 {expected} 份");
+        // 過了一小時以上，要再做一份。
+        backup::change(&server.folder, |book| book.last -= 7_200).unwrap();
+    }
+    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some()));
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    assert!(backup::book(&server.folder).dirty, "沒有做完的，下次啟動之前要補做");
+}
+
 /// P6-U7 第 5 條：上傳交給另一個程序。伺服器照常停止、重開，上傳繼續做完。
 #[test]
 fn stopping_the_server_does_not_stop_the_upload() {
@@ -1478,6 +1510,7 @@ fn hours_of_output_do_not_add_up() {
         if minutes >= reported + 15 {
             reported = minutes;
             println!("{minutes} 分鐘：{last} 行，{:.2} MB，{} 份備份", memory() as f64 / 1e6, server.count(What::BackedUp));
+            assert!(server.count(What::BackedUp) as u64 >= minutes / 60, "排定的備份停了");
         }
     }
     let grown = most.saturating_sub(first);
