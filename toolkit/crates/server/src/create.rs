@@ -101,11 +101,17 @@ pub fn check_name(name: &str) -> Result<&str, CreateError> {
     Ok(name)
 }
 
-/// 建議的記憶體：電腦的四分之一，最少 2 GB、最多 4 GB。
+/// 建議的記憶體：電腦的四分之一，2～4 GB；電腦的記憶體少時再低一點，不能一建立就說記憶體不夠。
 pub fn suggested_memory() -> u32 {
-    let quarter = u32::try_from(check::memory() / 4).unwrap_or(4_096);
+    suggested_from(check::memory())
+}
+
+fn suggested_from(total_mb: u64) -> u32 {
     // 取 512 的倍數，畫面才好讀。
-    (quarter / 512 * 512).clamp(2_048, 4_096)
+    let whole = |mb: u64| u32::try_from(mb / 512 * 512).unwrap_or(4_096);
+    let wanted = whole(total_mb / 4).clamp(2_048, 4_096);
+    // 要留 2 GB 給 Windows，和 `check` 的規則相同；查不到總共多少時就不管。
+    if total_mb == 0 { wanted } else { wanted.min(whole(total_mb.saturating_sub(2_048)).max(1_024)) }
 }
 
 /// 做到一半的東西；沒有呼叫 `keep` 就全部刪掉。只包含這裡自己建立的資料夾。
@@ -484,4 +490,18 @@ pub fn accept_eula(folder: &Folder) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "eula.txt 裡沒有 eula 這一行"));
     }
     write_file(&path, lines.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::suggested_from;
+
+    #[test]
+    fn the_suggested_memory_is_always_allowed() {
+        for (total, wanted) in [(0, 2_048), (2_048, 1_024), (3_072, 1_024), (4_076, 1_536), (4_096, 2_048), (6_000, 2_048), (8_100, 2_048), (16_000, 3_584), (32_600, 4_096), (u64::MAX, 4_096)] {
+            assert_eq!(suggested_from(total), wanted, "{total} MB");
+            // 和 `check` 的規則相同：要留 2 GB。少於 3 GB 的電腦連最少的 1 GB 都不夠，照實說。
+            assert!(total < 3_072 || u64::from(wanted) + 2_048 <= total, "{total} MB");
+        }
+    }
 }
