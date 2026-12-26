@@ -243,7 +243,7 @@ impl Place {
     }
 
     fn start(&self) -> Fallible<Window> {
-        start(&self.folder, &std::env::current_exe()?, &["keep"], Duration::from_secs(30))?;
+        start(&Home::locate(), &self.folder, &std::env::current_exe()?, &["keep"], Duration::from_secs(30))?;
         let (link, told) = Link::open(&self.folder, 0, 0, Duration::from_secs(10))?;
         let mut window = Window { link, told, lines: vec![], status: None, packs: vec![], asked: 0 };
         window.until("啟動完成", START, |window| window.status.as_ref().is_some_and(|status| status.state == State::Running))?;

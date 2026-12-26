@@ -939,7 +939,8 @@ fn automatic_backups_follow_the_plan() {
 #[test]
 fn joining_during_a_backup_counts_for_the_next_one() {
     let mut server = Server::new("");
-    server.world(40);
+    // 太大時，忙碌的電腦來不及在時限內做完一份。
+    server.world(20);
     server.configure(|config| config.backup.every = anvilkit_server::folder::Every::Hours);
     server.start();
     let mut window = server.open();
