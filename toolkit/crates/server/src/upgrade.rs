@@ -143,9 +143,7 @@ fn replace(
         }
         _ => folder.jar(config),
     };
-    if java::find(home, &server.java, None).is_none() {
-        java::install(home, &server.java, cancel, &|done, total| progress(Progress::Step(Step::Java { done, total })))?;
-    }
+    java::prepare(home, &server.java, cancel, &|done, total| progress(Progress::Step(Step::Java { done, total })))?;
     let text = lang::read(&game).map_err(failed("讀不到遊戲的語言檔"))?;
 
     // 還沒產生世界時沒有東西要備份。

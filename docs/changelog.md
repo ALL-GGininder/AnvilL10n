@@ -20,6 +20,12 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 
 完成條件：`fix/p6-server` 合併，進遊戲驗收的時間約好。
 
+### 給 `DreamOver9183`：請把 `fix/server-java` 併進 `fix/p6-server`
+
+伺服器開著時，官方啟動器更新不了 Java，遊戲會開不起來。從你的 `8de198c` 接著修好了，主要改 `java.rs`，見[單人進遊戲](acceptance/P6/J1.md#單人進遊戲)。
+
+完成條件：合併。
+
 ### 給 `elvischen0226-sudo`：最佳化（P5）由 DreamOver9183 做，請先量基準
 
 - [更新計畫 v5.2 第 3 節](plans/AnvilL10n-更新計畫-v5.2.md#3-先修的問題)的 9 個問題都修好了，原因和結果在[測試紀錄](acceptance/v3.0.1.md)。之前請你先不要改的檔案，現在可以改了。
@@ -31,6 +37,13 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 完成條件：兩台電腦的基準量完。
 
 ## 修改記錄
+
+### 2026-12-26｜elvischen0226-sudo｜P6-U1：伺服器用自己的一份 Java（還沒發佈）
+
+- 要執行 Java 時用 `java::ready`（只複製）或 `java::prepare`（沒有才下載）；`java::find` 可能傳回啟動器的，只給檢查用。
+- 單人進過遊戲，加入、聊天、重進都正常。
+- GitHub Pages 開了幾分鐘，看到你的回覆後關掉了，`gh-pages` 分支也刪了。
+- 沒做完：兩位玩家、登出和關機；`fix/p6-server` 的 8 小時測試。
 
 ### 2026-12-26｜DreamOver9183｜P6 的測試、修復與第一項最佳化（還沒發佈）
 

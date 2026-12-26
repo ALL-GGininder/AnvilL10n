@@ -267,10 +267,7 @@ pub fn create(
         progress(Step::Core);
         cores::install_fabric(&making, &wish.version, cancel)?;
     }
-    let java = match java::find(home, &server.java, None) {
-        Some(java) => java,
-        None => java::install(home, &server.java, cancel, &|done, total| progress(Step::Java { done, total }))?,
-    };
+    let java = java::prepare(home, &server.java, cancel, &|done, total| progress(Step::Java { done, total }))?;
 
     progress(Step::Settings);
     settings(&java, &files, &game, cancel)?;

@@ -86,7 +86,7 @@ pub async fn server_update_paper(app: AppHandle, id: String, progress: Channel<D
     .await
 }
 
-/// 找不到合適的 Java 時，下載這個伺服器需要的。已經有就不下載。進度和建立伺服器時相同。
+/// 找不到合適的 Java 時，準備這個伺服器需要的：啟動器有就複製，沒有才下載。進度和建立伺服器時相同。
 #[tauri::command]
 pub async fn server_install_java(app: AppHandle, id: String, progress: Channel<Step>) -> Result<(), Refusal> {
     work(app, move |app, cancel| {
@@ -94,10 +94,8 @@ pub async fn server_install_java(app: AppHandle, id: String, progress: Channel<S
         let (folder, config) = configured(&home, &id).map_err(Refusal::Failed)?;
         let about =
             jar::about(&folder.game_jar(&config)).map_err(refused("讀不到伺服器的 jar，不知道需要哪一種 Java"))?;
-        if java::find(&home, &about.java, None).is_none() {
-            let report = |done, total| _ = progress.send(Step::Java { done, total });
-            java::install(&home, &about.java, cancel, &report).map_err(CreateError::from)?;
-        }
+        let report = |done, total| _ = progress.send(Step::Java { done, total });
+        java::prepare(&home, &about.java, cancel, &report).map_err(CreateError::from)?;
         Ok(())
     })
     .await
