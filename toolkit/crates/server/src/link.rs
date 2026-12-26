@@ -1,6 +1,5 @@
 //! 視窗這一邊：啟動保管程序、連上它，以及判斷沒有保管程序時的狀態。
 
-use std::fs;
 use std::io::{self, BufReader, Write};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, sync_channel};
@@ -9,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use anvilkit_component::Home;
 
-use crate::folder::{Folder, read_json};
+use crate::folder::Folder;
 use crate::journal;
-use crate::keeper::{Happened, Running, What, needs, note};
+use crate::keeper::{Happened, What, left_over, needs};
 use crate::message::{Ask, PROTOCOL, Status, Tell, encode};
 use crate::pipe::{self, Stream, read_line};
 use crate::process::{Identity, detach};
@@ -28,18 +27,7 @@ pub enum Presence {
 
 pub fn presence(folder: &Folder) -> io::Result<Presence> {
     let Some(_lock) = folder.lock()? else { return Ok(Presence::Kept) };
-    // 讀不懂的 `run.json` 認不出是哪個程序，不能亂結束別的程式。
-    match read_json::<Running>(&folder.run_file()) {
-        Ok(Some(running)) if running.java.alive() => Ok(Presence::Lost(running.java)),
-        Ok(None) => Ok(Presence::Stopped),
-        left => {
-            // 正常結束時保管程序會拿掉它，還在就是兩個都突然不見了。刪不掉時不記，否則每看一次就多一筆。
-            if fs::remove_file(folder.run_file()).is_ok() && left.is_ok() {
-                note(folder, What::CutShort, "");
-            }
-            Ok(Presence::Stopped)
-        }
-    }
+    Ok(left_over(folder).map_or(Presence::Stopped, Presence::Lost))
 }
 
 /// 用 `exe` 啟動保管程序，等到它回答狀態或說不能啟動。`args` 後面會接編號。

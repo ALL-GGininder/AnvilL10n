@@ -756,6 +756,22 @@ fn a_server_cut_short_by_windows_is_told() {
     assert_eq!(took(&server), Some(3_000));
 }
 
+/// 兩個都被 Windows 結束，之後沒有先打開視窗就直接啟動：也要記下來。
+#[test]
+fn a_server_cut_short_is_told_when_started_directly() {
+    let mut server = Server::new("");
+    server.start();
+    server.open().state(State::Running);
+    let java = server.java();
+    let keeper = server.keeper.as_mut().unwrap();
+    keeper.kill().unwrap();
+    keeper.wait().unwrap();
+    assert!(java.end().unwrap());
+    server.start();
+    server.open().state(State::Running);
+    assert_eq!(server.events(), [What::Started, What::Ready, What::CutShort, What::Started, What::Ready]);
+}
+
 /// 上次關閉很慢的，有人在玩時更常存檔；使用者停下自動存檔時不存，沒有人玩也不存。
 #[test]
 fn a_slow_server_is_saved_often() {

@@ -165,11 +165,29 @@ pub fn run(home: &Home, id: &str, tray: bool) -> Result<(), String> {
     let folder = Servers::new(home).folder(id).ok_or("沒有這個伺服器。")?;
     let config = folder.config().map_err(|e| e.to_string())?;
     let _lock = claim(&folder)?;
+    // 視窗平常會先看過；直接啟動時也要記下來，因為等一下就會蓋掉。
+    left_over(&folder);
     let result = Keeper::start(home, folder.clone(), config, tray).and_then(Keeper::work);
     if let Err(reason) = &result {
         note(&folder, What::Refused, reason);
     }
     result
+}
+
+/// 沒有保管程序時，上次的 Java 還在的話是哪一個。要先獨占這個伺服器的資料夾。
+pub(crate) fn left_over(folder: &Folder) -> Option<Identity> {
+    // 讀不懂的 `run.json` 認不出是哪個程序，不能亂結束別的程式。
+    match read_json::<Running>(&folder.run_file()) {
+        Ok(Some(running)) if running.java.alive() => return Some(running.java),
+        Ok(None) => {}
+        // 正常結束時保管程序會拿掉它，還在就是兩個都突然不見了。刪不掉時不記，否則每看一次就多一筆。
+        left => {
+            if fs::remove_file(folder.run_file()).is_ok() && left.is_ok() {
+                note(folder, What::CutShort, "");
+            }
+        }
+    }
+    None
 }
 
 /// 視窗查看狀態時會碰到這個檔案一下，所以試幾次才算真的有另一個。
