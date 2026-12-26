@@ -33,7 +33,10 @@ pub fn append(path: &Path, entry: &impl Serialize) -> io::Result<()> {
     if text.last().is_some_and(|last| *last != b'\n') {
         line.insert(0, b'\n');
     }
-    OpenOptions::new().create(true).append(true).open(path)?.write_all(&line)
+    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    file.write_all(&line)?;
+    // 斷電時，還沒寫進磁碟的會變成一串 0。一次只有一筆，而且不常發生，所以馬上寫。
+    file.sync_data()
 }
 
 /// 舊的在前，最多 1,000 筆。讀不懂的行跳過。
@@ -65,6 +68,17 @@ mod tests {
         assert!(all.windows(2).all(|pair| pair[1] == pair[0] + 1));
         let lines = fs::read_to_string(&path).unwrap().lines().count();
         assert!(lines <= KEEP + SLACK, "{lines}");
+    }
+
+    /// 斷電之後，最後幾筆可能是一串 0（在虛擬機切斷電源看到的）。
+    #[test]
+    fn zeros_after_a_power_cut_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        fs::write(&path, [&b"1\n"[..], &[0; 90]].concat()).unwrap();
+        assert_eq!(read::<u32>(&path), [1]);
+        append(&path, &2).unwrap();
+        assert_eq!(read::<u32>(&path), [1, 2]);
     }
 
     #[test]
