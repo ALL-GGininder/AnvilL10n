@@ -28,7 +28,7 @@ use crate::journal::{self, now};
 use crate::message::{Ask, PROTOCOL, Shown, State, Status, Tell, encode};
 use crate::phrases::Phrases;
 use crate::pipe::{self, Listener, Stream, read_line};
-use crate::players::{self, Act, Kind, Lists};
+use crate::players::{self, Act, Done, Kind, Lists};
 use crate::power::{self, Power};
 use crate::process::{Identity, detach, leave_first};
 use crate::properties::Properties;
@@ -54,6 +54,8 @@ const REPLY: Duration = Duration::from_secs(10);
 const FLUSH: Duration = Duration::from_secs(180);
 /// 不是這裡要求的關閉：等多久之後用 `list` 問一次，還會回答就是假的。真的在關閉時不會再處理指令。
 const DOUBT: Duration = Duration::from_secs(3);
+/// 清單一次改變超過這麼多人時只記一筆，否則以前的紀錄會被擠掉。
+const MANY: usize = 50;
 /// 逾時的指令最多記幾個，等它們晚到的回覆。
 const LATE: usize = 32;
 /// `save-on` 一直沒有回覆時，先連續試幾次，之後隔久一點。
@@ -976,6 +978,8 @@ impl Keeper {
         lists.carry_over(&mut self.lists, &mut self.known);
         self.mine.retain(|(.., at)| at.elapsed() < Duration::from_secs(10));
         let before = self.timers.clone();
+        let mut done = Vec::<Done>::new();
+        let mut many = Vec::<(Kind, usize)>::new();
         for (act, who) in players::changes(&self.lists, &lists) {
             // 用名稱封鎖位址時，檔案裡只有位址，所以有一邊沒有名稱就只比種類。
             let same = |(kind, name, _): &(Kind, String, Instant)| {
@@ -983,14 +987,26 @@ impl Keeper {
             };
             match self.mine.iter().position(same) {
                 Some(at) => _ = self.mine.remove(at),
-                None => players::record(&self.folder, act, &who, false, ""),
+                None => {
+                    match many.iter_mut().find(|(kind, _)| *kind == act) {
+                        Some((_, count)) => *count += 1,
+                        None => many.push((act, 1)),
+                    }
+                    done.push(Done { time: now(), act, who: who.clone(), here: false, problem: String::new() });
+                }
             }
             // 已經解除了，期限不能留給以後的封鎖。解除之後又在這裡重新封鎖的，期限是新的。
             let ours = |(kind, name, _): &(Kind, String, Instant)| *kind == Kind::Ban && name.eq_ignore_ascii_case(&who);
-            let again = lists.banned.iter().any(|entry| entry.name == who) && self.mine.iter().any(ours);
-            if act == Kind::Pardon && !again {
+            let again = || self.mine.iter().any(ours) && lists.banned.iter().any(|entry| entry.name == who);
+            if act == Kind::Pardon && !again() {
                 self.timers.remove(&who.to_lowercase());
             }
+        }
+        many.retain(|(_, count)| *count > MANY);
+        done.retain(|one| many.iter().all(|(kind, _)| *kind != one.act));
+        done.extend(many.iter().map(|(act, count)| Done { time: now(), act: *act, who: format!("一共 {count} 筆"), here: false, problem: String::new() }));
+        if !done.is_empty() {
+            let _ = journal::append_all(&players::history(&self.folder), &done);
         }
         if self.timers != before {
             let _ = players::set_timers(&self.folder, &self.timers);

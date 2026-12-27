@@ -2853,6 +2853,32 @@ fn a_restart_does_not_break_the_copy_to_the_cloud() {
     assert_eq!((zips(&cloud), server.count(What::CloudFailed)), (1, 0));
 }
 
+/// 白名單一次多了 1,000 人（從別的伺服器複製過來、外掛同步）：不能一筆一筆記很久，這時停止和關機都沒有反應；
+/// 也不能把以前的紀錄全部擠掉。
+#[test]
+fn a_long_whitelist_does_not_block_the_keeper() {
+    let mut server = Server::new("");
+    let file = server.files().join("whitelist.json");
+    fs::write(&file, "[]").unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("ban Mallory").unwrap();
+    server.recorded(|done| done.act == Kind::Ban);
+    let rows: Vec<String> = (0..1_000).map(|at| format!(r#"{{"uuid":"00000000-0000-0000-0000-{at:012}","name":"Player{at}"}}"#)).collect();
+    fs::write(&file, format!("[{}]", rows.join(","))).unwrap();
+    let (begin, mut most) = (Instant::now(), Duration::ZERO);
+    while begin.elapsed() < Duration::from_secs(3) {
+        let one = Instant::now();
+        window.ask(|id| Ask::State { id }).unwrap();
+        most = most.max(one.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(most < Duration::from_secs(1), "{most:?} 沒有反應");
+    server.recorded(|done| done.act == Kind::Allow && done.who.contains("1000"));
+    assert_eq!(server.history().len(), 2);
+}
+
 /// 清單檔都還沒有時，第一次在遊戲裡做的也要記下來。
 #[test]
 fn the_first_ban_in_the_game_is_recorded() {

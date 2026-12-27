@@ -19,23 +19,32 @@ pub fn now() -> u64 {
 }
 
 pub fn append(path: &Path, entry: &impl Serialize) -> io::Result<()> {
+    append_all(path, &[entry])
+}
+
+/// 一次加很多筆。一筆一筆加的話，防毒軟體每次都要重看剛改過的檔案，1,000 筆要十幾秒。
+pub fn append_all(path: &Path, entries: &[impl Serialize]) -> io::Result<()> {
     let text = fs::read(path).or_else(|e| if e.kind() == io::ErrorKind::NotFound { Ok(vec![]) } else { Err(e) })?;
-    let mut line = serde_json::to_vec(entry)?;
-    line.push(b'\n');
+    let mut new = Vec::new();
+    for entry in entries {
+        serde_json::to_writer(&mut new, entry)?;
+        new.push(b'\n');
+    }
     let lines = text.iter().filter(|b| **b == b'\n').count();
-    if lines >= KEEP + SLACK {
-        let kept: Vec<&[u8]> = text.split_inclusive(|b| *b == b'\n').filter(|line| line.ends_with(b"\n")).collect();
-        let mut all = kept[kept.len().saturating_sub(KEEP - 1)..].concat();
-        all.extend(line);
-        return write_file(path, &all);
+    if lines + entries.len() > KEEP + SLACK {
+        let whole = |text: &[u8]| -> Vec<Vec<u8>> {
+            text.split_inclusive(|b| *b == b'\n').filter(|line| line.ends_with(b"\n")).map(<[u8]>::to_vec).collect()
+        };
+        let all = [whole(&text), whole(&new)].concat();
+        return write_file(path, &all[all.len().saturating_sub(KEEP)..].concat());
     }
     // 上次寫到一半就當掉時，先換行，才不會把兩筆黏在一起。
     if text.last().is_some_and(|last| *last != b'\n') {
-        line.insert(0, b'\n');
+        new.insert(0, b'\n');
     }
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
-    file.write_all(&line)?;
-    // 斷電時，還沒寫進磁碟的會變成一串 0。一次只有一筆，而且不常發生，所以馬上寫。
+    file.write_all(&new)?;
+    // 斷電時，還沒寫進磁碟的會變成一串 0。不常發生，所以馬上寫。
     file.sync_data()
 }
 
@@ -68,6 +77,20 @@ mod tests {
         assert!(all.windows(2).all(|pair| pair[1] == pair[0] + 1));
         let lines = fs::read_to_string(&path).unwrap().lines().count();
         assert!(lines <= KEEP + SLACK, "{lines}");
+    }
+
+    #[test]
+    fn many_can_be_added_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        fs::write(&path, b"1\n2").unwrap();
+        append_all(&path, &[3, 4]).unwrap();
+        assert_eq!(read::<u32>(&path), [1, 2, 3, 4]);
+        append_all(&path, &[0; 0]).unwrap();
+        let all: Vec<u32> = (0..3_000).collect();
+        append_all(&path, &all).unwrap();
+        assert_eq!(read::<u32>(&path), all[all.len() - KEEP..]);
+        assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), KEEP);
     }
 
     /// 斷電之後，最後幾筆可能是一串 0（在虛擬機切斷電源看到的）。
