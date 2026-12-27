@@ -11,7 +11,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -223,8 +223,16 @@ fn invalid(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.into())
 }
 
+/// 資料夾裡的一個檔案或資料夾。
+struct Item {
+    path: PathBuf,
+    size: u64,
+    folder: bool,
+    changed: Option<SystemTime>,
+}
+
 /// 資料夾裡全部的檔案和資料夾，照名稱排。
-fn walk(root: &Path) -> io::Result<Vec<(PathBuf, u64, bool)>> {
+fn walk(root: &Path) -> io::Result<Vec<Item>> {
     let (mut all, mut folders) = (vec![], vec![root.to_path_buf()]);
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(&folder)? {
@@ -234,15 +242,30 @@ fn walk(root: &Path) -> io::Result<Vec<(PathBuf, u64, bool)>> {
             if kind.is_symlink() {
                 return Err(invalid(format!("世界裡有連結「{}」，不能備份", entry.file_name().to_string_lossy())));
             }
-            let size = if kind.is_dir() { 0 } else { entry.metadata()?.len() };
-            all.push((entry.path(), size, kind.is_dir()));
+            let about = entry.metadata()?;
+            let size = if kind.is_dir() { 0 } else { about.len() };
+            all.push(Item { path: entry.path(), size, folder: kind.is_dir(), changed: about.modified().ok() });
             if kind.is_dir() {
                 folders.push(entry.path());
             }
         }
     }
-    all.sort();
+    all.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(all)
+}
+
+/// 資料夾現在的樣子：每個檔案的位置、大小和修改的時間。只要有人玩過就會不同。讀不到時是 `None`。
+fn look(root: &Path) -> Option<String> {
+    let mut hasher = Sha256::new();
+    for Item { path, size, changed, .. } in walk(root).ok()?.into_iter().filter(|item| !item.folder) {
+        let changed = changed?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+        hasher.update(format!("{}\n{size}\n{changed}\n", path.strip_prefix(root).ok()?.display()));
+    }
+    Some(hex(hasher))
+}
+
+fn hex(hasher: Sha256) -> String {
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// 把世界（一個或三個資料夾）壓成 `to`，並重新開啟檢查。`progress` 收到（做好的, 全部）的位元組。
@@ -254,7 +277,7 @@ pub fn pack(
     for folder in folders {
         let name = folder.file_name().ok_or_else(|| invalid("世界沒有名稱"))?.to_string_lossy().into_owned();
         all.push((folder.clone(), name.clone(), 0, true));
-        for (path, size, is_folder) in walk(folder)? {
+        for Item { path, size, folder: is_folder, .. } in walk(folder)? {
             let rest = path.strip_prefix(folder).map_err(io::Error::other)?;
             let rest: Vec<_> = rest.iter().map(|part| part.to_string_lossy()).collect();
             let rest = rest.join("/");
@@ -364,7 +387,7 @@ impl Hashed<'_> {
 
     fn finish(mut self) -> io::Result<String> {
         self.fill(u64::MAX)?;
-        Ok(self.hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+        Ok(hex(self.hasher))
     }
 }
 
@@ -409,7 +432,7 @@ pub fn sha256(path: &Path, cancel: &Cancel) -> io::Result<String> {
             return Err(cancelled());
         }
         match file.read(&mut buffer)? {
-            0 => return Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()),
+            0 => return Ok(hex(hasher)),
             read => hasher.update(&buffer[..read]),
         }
     }
@@ -499,6 +522,11 @@ pub fn left_behind(folder: &Folder, config: &Config) -> Vec<String> {
     worlds
 }
 
+/// 用在檔名的時間。
+fn stamp(time: u64) -> String {
+    Local::at(time).map(|local| local.stamp()).unwrap_or_else(|| time.to_string())
+}
+
 /// 做一份備份並記下來。世界要已經停下寫入。`fallback` 是預設的備份資料夾。
 #[allow(clippy::too_many_arguments)]
 pub fn save(
@@ -510,7 +538,7 @@ pub fn save(
     let time = now();
     let into = local_folder(folder, &config.backup, fallback);
     let known = book(folder);
-    let stamp = Local::at(time).map(|local| local.stamp()).unwrap_or_else(|| time.to_string());
+    let stamp = stamp(time);
     let about =
         About { format: 1, world: world.into(), version: config.version.clone(), core: config.core, time, manual };
     let places = folders(&files, config.core, world);
@@ -812,6 +840,17 @@ struct Move {
     to: String,
     /// 現在的要改成什麼名稱；`None` 是本來就沒有。
     old: Option<String>,
+    /// 解好的時候的樣子，見 [`look`]。放回去時還相同才能刪。
+    #[serde(default)]
+    look: Option<String>,
+}
+
+/// 整理的結果。
+struct Settled {
+    /// 放回原來的世界了，也就是那次還原沒有生效。
+    undone: bool,
+    /// 換上去之後有人玩過，所以改名留著的。
+    kept: Vec<String>,
 }
 
 /// 從伺服器的資料夾算起的位置，沒有指到外面。
@@ -829,13 +868,12 @@ fn inside(root: &Path, name: &str) -> io::Result<PathBuf> {
     }
 }
 
-/// 上次還原到一半就停了：已經全部換好的算完成，其他的放回原來的世界。
+/// 上次還原到一半就停了：已經全部換好的算完成，其他的放回原來的世界。`None` 是沒有這種事。
 /// 做不到時是錯誤，而且不刪任何東西；這時不能啟動，否則遊戲會產生全新的世界。
-/// 傳回 `true` 是放回去了，也就是那次還原沒有生效。
-pub fn recover(files: &Path) -> io::Result<bool> {
+fn recover(files: &Path) -> io::Result<Option<Settled>> {
     let marked = match read_json::<Restoring>(&files.join(RESTORING)) {
-        Ok(None) => return Ok(false),
-        Ok(Some(marked)) => settle(files, &marked, true),
+        Ok(None) => return Ok(None),
+        Ok(Some(marked)) => settle(files, &marked, true).map(Some),
         Err(e) => {
             // 只有使用者看得出現在的世界對不對，所以說出是哪一個檔案。
             let reason = format!(
@@ -855,44 +893,55 @@ pub fn recover(files: &Path) -> io::Result<bool> {
 
 /// [`recover`]，放回去時留下說明，使用者才知道要再還原一次。
 pub fn tidy(folder: &Folder, config: &Config) -> io::Result<()> {
-    if recover(&folder.files(config))? {
-        note(folder, What::RestoreUndone, "還原到一半就中斷了，已經放回原來的世界。需要的話請再還原一次");
+    if let Some(Settled { undone: true, kept }) = recover(&folder.files(config))? {
+        let mut text = "還原到一半就中斷了，已經放回原來的世界。需要的話請再還原一次".to_owned();
+        if !kept.is_empty() {
+            text += &format!("。中斷之後有人玩過的沒有刪掉，改名成「{}」", kept.join("」「"));
+        }
+        note(folder, What::RestoreUndone, &text);
     }
     Ok(())
 }
 
 /// 換到一半的資料夾整理成其中一邊的樣子，並刪掉記號。`finished` 是全部換好時要不要算完成。
-/// 傳回 `true` 是放回去了。
-fn settle(files: &Path, marked: &Restoring, finished: bool) -> io::Result<bool> {
+fn settle(files: &Path, marked: &Restoring, finished: bool) -> io::Result<Settled> {
     if !marked.half.starts_with(HALF) {
         return Err(invalid("紀錄的內容不對"));
     }
     let half = inside(files, &marked.half)?;
     let mut places = Vec::new();
-    for Move { new, to, old } in &marked.moves {
+    for Move { new, to, old, look } in &marked.moves {
         let new = new.as_ref().map(|new| inside(&half, new)).transpose()?;
         let old = old.as_ref().map(|old| inside(files, old)).transpose()?;
-        places.push((new, inside(files, to)?, old));
+        places.push((new, inside(files, to)?, old, look));
     }
-    let moved = |(new, to, old): &(Option<PathBuf>, PathBuf, Option<PathBuf>)| {
+    let moved = |(new, to, old, _): &(Option<PathBuf>, PathBuf, Option<PathBuf>, _)| {
         new.as_ref().map_or(!to.exists(), |new| !new.exists() && to.exists())
             && old.as_ref().is_none_or(|old| old.exists())
     };
-    let undo = !(finished && places.iter().all(moved));
-    if undo {
-        for (new, to, old) in places.iter().rev() {
+    let undone = !(finished && places.iter().all(moved));
+    let mut kept = vec![];
+    if undone {
+        let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        for (new, to, old, before) in places.iter().rev() {
             // 已經換成還原的那一個：先收回去。
             if let Some(new) = new
                 && !new.exists()
                 && to.exists()
                 && old.as_ref().is_none_or(|old| old.exists())
             {
-                fs::create_dir_all(&half)?;
-                retry(|| fs::rename(to, new))?;
+                if before.is_some() && look(to) == **before {
+                    fs::create_dir_all(&half)?;
+                    retry(|| fs::rename(to, new))?;
+                } else {
+                    // 之後在別的地方開過伺服器：這一份是玩過的世界，不能跟著 `half` 刪掉。
+                    let spare = spare(files, &format!("{}-還原到一半-{}", name(to), stamp(now())))?;
+                    retry(|| fs::rename(to, files.join(&spare)))?;
+                    kept.push(spare);
+                }
             }
             if let Some(old) = old.as_ref().filter(|old| old.exists()) {
                 if to.exists() {
-                    let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     return Err(invalid(format!(
                         "已經有別的「{}」，原來的是「{}」，請移走其中一個",
                         name(to),
@@ -905,7 +954,15 @@ fn settle(files: &Path, marked: &Restoring, finished: bool) -> io::Result<bool> 
     }
     retry(|| fs::remove_file(files.join(RESTORING)))?;
     let _ = fs::remove_dir_all(half);
-    Ok(undo)
+    Ok(Settled { undone, kept })
+}
+
+/// 沒有人用的名稱；有同名的就加編號。
+fn spare(files: &Path, name: &str) -> io::Result<String> {
+    (1..1_000)
+        .map(|n| if n == 1 { name.to_owned() } else { format!("{name}-{n}") })
+        .find(|name| !files.join(name).exists())
+        .ok_or_else(|| io::ErrorKind::AlreadyExists.into())
 }
 
 /// 從一份 zip 還原，伺服器要已經停止。現在的世界改名成 `<世界>-還原前-<時間>` 留著。
@@ -952,24 +1009,23 @@ pub fn restore(
     level::read(&half.0.join("world"))?;
     step(Stage::Unpacked)?;
 
-    let stamp = Local::at(time).map(|local| local.stamp()).unwrap_or_else(|| time.to_string());
     let away = |to: &str| {
-        let name = Path::new(to).file_name().unwrap_or_default().to_string_lossy().into_owned();
-        (1..1_000)
-            .map(|n| if n == 1 { format!("{name}-還原前-{stamp}") } else { format!("{name}-還原前-{stamp}-{n}") })
-            .find(|name| !files.join(name).exists())
-            .ok_or(io::ErrorKind::AlreadyExists)
+        let name = Path::new(to).file_name().unwrap_or_default().to_string_lossy();
+        spare(files, &format!("{name}-還原前-{}", stamp(time)))
     };
     let moves = moves
         .into_iter()
-        .map(|(new, to, there)| Ok(Move { old: there.then(|| away(&to)).transpose()?, new, to }))
+        .map(|(new, to, there)| {
+            let look = new.as_ref().and_then(|new| look(&half.0.join(new)));
+            Ok(Move { old: there.then(|| away(&to)).transpose()?, new, to, look })
+        })
         .collect::<io::Result<Vec<_>>>()?;
     let marked = Restoring { half: format!("{HALF}{time}"), moves };
     // 先記下要做什麼，中途斷電才知道怎麼整理。
     write_json(&files.join(RESTORING), &marked)?;
     let swapped = (|| {
         step(Stage::Marked)?;
-        for (at, Move { new, to, old }) in marked.moves.iter().enumerate() {
+        for (at, Move { new, to, old, .. }) in marked.moves.iter().enumerate() {
             let to = files.join(to);
             if let Some(old) = old {
                 retry(|| fs::rename(&to, files.join(old)))?;

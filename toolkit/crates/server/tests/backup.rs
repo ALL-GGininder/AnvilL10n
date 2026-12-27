@@ -501,17 +501,50 @@ fn a_restore_that_was_cut_off_is_settled_later() {
 
 /// 停在還原的一半的樣子，還沒有整理。
 fn cut_off(setup: &Setup) {
-    let zip = setup.save(true).local.unwrap();
+    cut_off_at(setup, &setup.save(true).local.unwrap(), Stage::MovedAway(0));
+}
+
+fn cut_off_at(setup: &Setup, zip: &Path, at: Stage) {
     let image = setup.dir.path().join("斷電");
     let step = |stage| {
-        if stage == Stage::MovedAway(0) {
+        if stage == at {
             copy_tree(&setup.files(), &image);
         }
         Ok(())
     };
-    setup.restore(&zip, &step).unwrap();
+    setup.restore(zip, &step).unwrap();
     fs::remove_dir_all(setup.files()).unwrap();
     fs::rename(&image, setup.files()).unwrap();
+}
+
+/// Paper 只換好主世界就當掉，之後使用者用自己的 start.bat 玩了一陣子。放回原來的世界時，玩過的那一份
+/// 不能跟著解到一半的資料夾刪掉；沒有人玩過的和備份相同，不必留。
+#[test]
+fn a_world_played_after_a_cut_off_restore_is_kept() {
+    for played in [false, true] {
+        let mut setup = Setup::new();
+        setup.config.core = Core::Paper;
+        setup.write("world_nether", "第一版");
+        let zip = setup.save(true).local.unwrap();
+        setup.write("world", "第二版");
+        setup.write("world_nether", "第二版");
+        let before = snapshot(&setup.files());
+        cut_off_at(&setup, &zip, Stage::MovedIn(0));
+        if played {
+            fs::write(setup.files().join("world/region/r.0.0.mca"), "玩了一個星期").unwrap();
+        }
+        sweep(&setup.folder, &setup.config, &setup.fallback()).unwrap();
+        let mut after = snapshot(&setup.files());
+        let kept = after.keys().find(|name| name.to_string_lossy().starts_with("world-還原到一半-")).cloned();
+        assert_eq!(kept.is_some(), played);
+        if let Some(kept) = kept {
+            assert_eq!(after[&kept.join("region/r.0.0.mca")].as_deref(), Some("玩了一個星期".as_bytes()));
+            after.retain(|name, _| !name.starts_with(&kept));
+            let told = fs::read_to_string(setup.folder.events()).unwrap();
+            assert!(told.contains(kept.to_str().unwrap()), "{told}");
+        }
+        assert!(after == before, "其他的都放回原來的樣子");
+    }
 }
 
 /// 放不回去時是錯誤，而且什麼都不刪；原因排除之後就能繼續。
