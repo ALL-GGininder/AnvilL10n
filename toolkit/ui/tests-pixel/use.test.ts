@@ -677,6 +677,22 @@ describe("伺服器：真的滑鼠和鍵盤", () => {
     expect(await did()).toEqual(["server_start", "stop"]);
   });
 
+  test("沒有建立成功，或記憶體填錯時，不用捲動就看得到原因", async () => {
+    const seen = (words: string) => page.eval<boolean>(`(() => {
+      const node = [...document.querySelectorAll(".t")].find((node) => node.textContent.includes(${JSON.stringify(words)}) && node.checkVisibility());
+      if (!node) return false;
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(x + width / 2, y + height / 2)) && y + height <= innerHeight;
+    })()`);
+    for (const size of [[960, 540], [1920, 1080]] as [number, number][]) {
+      await open(`fake.answers.server_create = () => { throw { kind: "failed", message: "沒有下載到 server.jar：連線中途斷掉。" }; };`, ["建立伺服器", "建立"], size);
+      await expect.poll(() => seen("連線中途斷掉"), { message: `${size}：沒有建立的原因` }).toBe(true);
+      await focus("記憶體（MB）");
+      await page.type("99999");
+      expect(await seen("要留 2 GB 給 Windows"), `${size}：記憶體的原因`).toBe(true);
+    }
+  });
+
   test("危險的按鈕按兩下，第二下不會變成彈窗裡的確定", async () => {
     // 這個大小時，兩顆「換成空的」剛好疊在一起。
     await open(`fake.add("a").players.broken = [{ file: "ops.json", index: 0, who: "", reason: "沒有名稱" }, { file: "banned-players.json", index: null, who: "", reason: "少了括號" }];`, ["伺服器 a", "玩家"], [960, 540]);
