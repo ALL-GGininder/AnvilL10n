@@ -27,14 +27,40 @@ pub struct Level {
     pub seed: Option<String>,
     /// 1970 年起的毫秒數。
     pub played: Option<i64>,
+    /// 一共玩了幾刻。同一個世界只會變多，用來分辨是不是換了另一個。
+    #[serde(skip)]
+    pub ticks: Option<i64>,
 }
 
 pub fn read(world: &Path) -> io::Result<Level> {
-    let path = world.join("level.dat");
-    if fs::metadata(&path)?.len() > LIMIT {
+    read_file(&world.join("level.dat"), world)
+}
+
+/// 先讀 `level.dat`，讀不懂才讀 `level.dat_old`，和遊戲一樣。兩個都不行時傳回第一個的錯誤。
+pub fn read_any(world: &Path) -> io::Result<Level> {
+    read(world).or_else(|e| read_file(&world.join("level.dat_old"), world).map_err(|_| e))
+}
+
+/// 這裡有沒有世界。停電可能剛好停在遊戲換 `level.dat` 的時候，只剩 `level.dat_old`；遊戲照樣打得開。
+pub fn there(world: &Path) -> bool {
+    ["level.dat", "level.dat_old"].iter().any(|name| world.join(name).is_file())
+}
+
+fn read_file(path: &Path, world: &Path) -> io::Result<Level> {
+    let mut level = parse(&small(path)?)?;
+    if level.seed.is_none() {
+        // 26.1 起種子放在另一個檔案。
+        let more = small(&world.join("data/minecraft/world_gen_settings.dat")).and_then(|bytes| nbt::read(&bytes));
+        level.seed = more.ok().and_then(|tag| tag.number(&["data", "seed"])).map(|seed| seed.to_string());
+    }
+    Ok(level)
+}
+
+fn small(path: &Path) -> io::Result<Vec<u8>> {
+    if fs::metadata(path)?.len() > LIMIT {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "level.dat 太大"));
     }
-    parse(&fs::read(path)?)
+    fs::read(path)
 }
 
 pub fn parse(bytes: &[u8]) -> io::Result<Level> {
@@ -52,6 +78,7 @@ pub fn parse(bytes: &[u8]) -> io::Result<Level> {
         hardcore: data.number(&["hardcore"]).map(|value| value != 0),
         seed: seed.map(|seed| seed.to_string()),
         played: data.number(&["LastPlayed"]),
+        ticks: data.number(&["Time"]),
     })
 }
 
@@ -88,5 +115,35 @@ mod tests {
         assert!(read(&dir.path().join("none")).is_err());
         fs::write(dir.path().join("level.dat"), nbt::make::map("", &[])).unwrap();
         assert!(read(dir.path()).is_err());
+    }
+
+    /// 停電時可能只剩 `level.dat_old`，或 `level.dat` 只寫了一半。
+    #[test]
+    fn the_older_file_is_used_when_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!there(dir.path()) && read_any(dir.path()).is_err());
+        fake(dir.path(), 4671, "週末");
+        fs::rename(dir.path().join("level.dat"), dir.path().join("level.dat_old")).unwrap();
+        assert!(there(dir.path()) && read(dir.path()).is_err());
+        assert_eq!(read_any(dir.path()).unwrap().data_version, Some(4671));
+        fs::write(dir.path().join("level.dat"), "壞掉").unwrap();
+        assert_eq!(read_any(dir.path()).unwrap().data_version, Some(4671));
+        fs::write(dir.path().join("level.dat_old"), "").unwrap();
+        assert_eq!(read_any(dir.path()).unwrap_err().to_string(), "開頭不是 NBT");
+    }
+
+    /// 26.1 起，種子在世界的另一個檔案。
+    #[test]
+    fn the_seed_can_be_in_its_own_file() {
+        use crate::nbt::make::{gzip, int, long, map};
+        let dir = tempfile::tempdir().unwrap();
+        let level = map("", &[map("Data", &[int("DataVersion", 5141), long("Time", 40)])]);
+        fs::write(dir.path().join("level.dat"), gzip(&level)).unwrap();
+        let level = read(dir.path()).unwrap();
+        assert_eq!((level.seed, level.ticks), (None, Some(40)));
+        fs::create_dir_all(dir.path().join("data/minecraft")).unwrap();
+        let more = map("", &[map("data", &[long("seed", -5)])]);
+        fs::write(dir.path().join("data/minecraft/world_gen_settings.dat"), gzip(&more)).unwrap();
+        assert_eq!(read(dir.path()).unwrap().seed.as_deref(), Some("-5"));
     }
 }

@@ -4,6 +4,7 @@
 use std::fs::{self, File};
 use std::io;
 use std::mem::{offset_of, zeroed};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::ptr::null_mut;
@@ -77,15 +78,42 @@ pub fn memory() -> u64 {
 /// 有別的程式在這個連接埠等連線。只看 Windows 的清單：
 /// 自己占用一下來試的話，防火牆會跳出來問要不要允許 AnvilKit 使用網路。
 pub fn port_used(port: u16) -> bool {
-    let row = size_of::<MIB_TCPROW_OWNER_PID>();
-    let row6 = size_of::<MIB_TCP6ROW_OWNER_PID>();
-    listening(AF_INET, row, offset_of!(MIB_TCPROW_OWNER_PID, dwLocalPort)).contains(&port)
-        || listening(AF_INET6, row6, offset_of!(MIB_TCP6ROW_OWNER_PID, dwLocalPort)).contains(&port)
+    listeners().iter().any(|(_, other)| *other == port)
 }
 
-/// 正在等連線的連接埠。`row` 是一筆多長，`at` 是連接埠在一筆裡的位置（位元組）。
+/// 伺服器只在 `ip`（`server-ip`）等連線時，這個連接埠會不會衝突：只有相同的位址才算。
+/// 別的程式占著全部的位址時不一定會衝突，真的會的話，伺服器啟動時會說。空的是全部的位址。
+fn port_taken(ip: &str, port: u16) -> bool {
+    let ip = if ip == "localhost" { Some(IpAddr::V4(Ipv4Addr::LOCALHOST)) } else { ip.parse().ok() };
+    match ip.filter(|ip: &IpAddr| !ip.is_unspecified()) {
+        Some(ip) => listeners().contains(&(ip, port)),
+        None => port_used(port),
+    }
+}
+
+/// 正在等連線的位址和連接埠。
+fn listeners() -> Vec<(IpAddr, u16)> {
+    // 位址和連接埠都是網路的位元組順序；連接埠只用到前兩個位元組。
+    let port = |value: u32| u16::from_be(value as u16);
+    let v4 = table(AF_INET, size_of::<MIB_TCPROW_OWNER_PID>(), |row| {
+        let at = |bytes: usize| row[bytes / 4];
+        let ip = Ipv4Addr::from(at(offset_of!(MIB_TCPROW_OWNER_PID, dwLocalAddr)).to_ne_bytes());
+        (ip.into(), port(at(offset_of!(MIB_TCPROW_OWNER_PID, dwLocalPort))))
+    });
+    let v6 = table(AF_INET6, size_of::<MIB_TCP6ROW_OWNER_PID>(), |row| {
+        let at = offset_of!(MIB_TCP6ROW_OWNER_PID, ucLocalAddr) / 4;
+        let mut ip = [0; 16];
+        for (to, from) in ip.chunks_exact_mut(4).zip(&row[at..at + 4]) {
+            to.copy_from_slice(&from.to_ne_bytes());
+        }
+        (Ipv6Addr::from(ip).into(), port(row[offset_of!(MIB_TCP6ROW_OWNER_PID, dwLocalPort) / 4]))
+    });
+    [v4, v6].concat()
+}
+
+/// Windows 的清單。`row` 是一筆多長（位元組），`read` 從一筆讀出位址和連接埠。
 /// 讀不到時當成沒有；真的衝突的話，伺服器啟動時會說。
-fn listening(family: ADDRESS_FAMILY, row: usize, at: usize) -> Vec<u16> {
+fn table(family: ADDRESS_FAMILY, row: usize, read: impl Fn(&[u32]) -> (IpAddr, u16)) -> Vec<(IpAddr, u16)> {
     // 開頭是筆數，後面每一筆的欄位都是 4 的倍數，所以用 `u32` 放。
     let mut table: Vec<u32> = vec![0; 1_024];
     // 讀的時候可能剛好變多，所以多試幾次。
@@ -98,8 +126,7 @@ fn listening(family: ADDRESS_FAMILY, row: usize, at: usize) -> Vec<u16> {
         match code {
             NO_ERROR => {
                 let count = table[0] as usize;
-                // 連接埠是網路的位元組順序，只用到前兩個位元組。
-                return table[1..].chunks_exact(row / 4).take(count).map(|one| u16::from_be(one[at / 4] as u16)).collect();
+                return table[1..].chunks_exact(row / 4).take(count).map(read).collect();
             }
             ERROR_INSUFFICIENT_BUFFER => table = vec![0; size as usize / 4 + 256],
             _ => break,
@@ -169,15 +196,16 @@ pub fn check(home: &Home, folder: &Folder, config: &Config) -> Vec<Problem> {
     }
     let properties = Properties::parse(&fs::read(files.join("server.properties")).unwrap_or_default());
     let port = port(&properties);
-    if port_used(port) {
+    if port_taken(properties.get("server-ip").unwrap_or_default().trim(), port) {
         found.push(Problem::Port { port });
     }
     let world = files.join(properties.get("level-name").filter(|name| !name.is_empty()).unwrap_or("world"));
-    if world.join("level.dat").exists() {
+    if level::there(&world) {
         if world_used(&world) {
             found.push(Problem::WorldUsed);
         }
-        match level::read(&world) {
+        // `level.dat` 壞了，但是舊的還好時，遊戲自己會恢復，不能叫使用者還原備份。
+        match level::read_any(&world) {
             Ok(level) => {
                 if let (Some(about), Some(version)) = (&about, level.data_version)
                     && version > about.world
@@ -224,6 +252,50 @@ mod tests {
             drop(listener);
             assert!(!port_used(port));
         }
+    }
+
+    fn setup(properties: &str) -> (tempfile::TempDir, Folder, Config) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = crate::folder::Servers::new(&Home::at(dir.path())).folder("a").unwrap();
+        let config = Config::new("a", "1.21.11");
+        fs::create_dir_all(folder.files(&config)).unwrap();
+        fs::write(folder.files(&config).join("server.properties"), properties).unwrap();
+        (dir, folder, config)
+    }
+
+    /// 伺服器指定了位址時，別的程式在另一個位址用同一個連接埠不衝突。
+    #[test]
+    fn the_same_port_on_another_address_is_free() {
+        let other = TcpListener::bind((Ipv4Addr::new(127, 0, 0, 2), 0)).unwrap();
+        let port = other.local_addr().unwrap().port();
+        assert!(TcpListener::bind((Ipv4Addr::new(127, 0, 0, 3), port)).is_ok());
+        for (ip, taken) in [("127.0.0.3", false), ("127.0.0.2", true), (" 127.0.0.2 ", true), ("", true), ("0.0.0.0", true), ("不是位址", true)] {
+            let (dir, folder, config) = setup(&format!("server-ip={ip}\nserver-port={port}\n"));
+            let found = check(&Home::at(dir.path()), &folder, &config);
+            assert_eq!(found.contains(&Problem::Port { port }), taken, "{ip:?} {found:?}");
+        }
+    }
+
+    /// 停電最常弄壞的是 `level.dat`。遊戲自己會改用 `level.dat_old`，所以不能叫使用者還原備份。
+    #[test]
+    fn a_broken_level_with_a_good_old_one_can_start() {
+        let (dir, folder, config) = setup("");
+        let world = folder.files(&config).join("world");
+        let broken = || {
+            let found = check(&Home::at(dir.path()), &folder, &config);
+            found.iter().any(|problem| matches!(problem, Problem::WorldBroken { .. }))
+        };
+        level::fake(&world, 4671, "a");
+        fs::copy(world.join("level.dat"), world.join("level.dat_old")).unwrap();
+        assert!(!broken());
+        for bad in ["", "壞掉"] {
+            fs::write(world.join("level.dat"), bad).unwrap();
+            assert!(!broken(), "{bad:?}");
+        }
+        fs::remove_file(world.join("level.dat")).unwrap();
+        assert!(!broken());
+        fs::write(world.join("level.dat_old"), "").unwrap();
+        assert!(broken());
     }
 
     /// 連出去的連線也有連接埠，但不是在等別人連進來。
