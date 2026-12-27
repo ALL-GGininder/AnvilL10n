@@ -475,13 +475,13 @@ export type ServerTell =
 export type ServerHeard = { run: string } | { told: ServerTell } | "gone";
 export type ServerAsk = { do: "state" | "stop" | "backup" | "cancel_backup" | "restart"; id: number } | { do: "command"; id: number; text: string } | { do: "kill"; id: number; sure: boolean } | { do: "player"; id: number; act: PlayerAct }
   | { do: "packs"; id: number } | { do: "pack"; id: number; act: PackAct } | { do: "deliver"; id: number; command: string; version: string; to: string | null };
-export type ServerTrouble = "eula" | "java" | "port" | "memory" | "world_used" | "world_broken" | "world_newer" | "mods" | "unknown";
+export type ServerTrouble = "eula" | "java" | "port" | "address" | "memory" | "heap" | "world_used" | "world_broken" | "world_newer" | "mods" | "pack" | "unknown";
 export interface ServerEvent {
   time: number;
   what: "refused" | "started" | "ready" | "stopped" | "cut_short" | "failed" | "crashed" | "killed" | "backed_up" | "backup_failed" | "restore_undone" | "records_reset" | "cloud_failed" | "act_failed" | "gave_up" | "unknown";
   detail?: string;
   trouble?: ServerTrouble;
-  /** 模組不相容時，Fabric 說的是哪幾個。 */
+  /** 模組不相容時，Fabric 說的是哪幾個；資料包壞掉時是檔名。 */
   mods?: string[];
 }
 

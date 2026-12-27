@@ -663,7 +663,9 @@ fn failures_have_a_reason() {
     for (text, trouble) in [
         ("java.lang.UnsupportedClassVersionError:_x", Trouble::Java),
         ("****_FAILED_TO_BIND_TO_PORT!", Trouble::Port),
+        ("****_FAILED_TO_BIND_TO_PORT!|java.net.BindException:_Cannot_assign_requested_address:_bind", Trouble::Address),
         ("Error_occurred;_Could_not_reserve_enough_space_for_object_heap", Trouble::Memory),
+        ("java.lang.OutOfMemoryError:_Java_heap_space", Trouble::Heap),
         ("Exception_reading_world/level.dat", Trouble::WorldBroken),
         ("already_locked_(possibly_by_other_Minecraft_instance?)", Trouble::WorldUsed),
         ("Incompatible_mods_found!", Trouble::Mods),
@@ -675,8 +677,21 @@ fn failures_have_a_reason() {
         assert_eq!(server.events(), [What::Started, What::Failed]);
         let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
         assert_eq!(last.trouble, Some(trouble), "{text}");
-        assert!(fs::read_to_string(server.folder.last_lines()).unwrap().contains(&text.replace('_', " ")));
+        assert!(fs::read_to_string(server.folder.last_lines()).unwrap().contains(&text.replace('_', " ").replace('|', "\n")));
     }
+}
+
+/// 資料包壞掉時說得出是哪一個。它寫在很前面，後面有幾十行別的內容。
+#[test]
+fn a_broken_pack_is_named() {
+    let stack = "|at a.b(SourceFile:1)".repeat(60);
+    let mode = format!("fail:Failed to parse x:a from pack file/壞的 包.zip{stack}|Failed to load datapacks, can't proceed with server load.");
+    let mut server = Server::new(&mode.replace(' ', "_"));
+    server.start();
+    server.wait();
+    let events: Vec<Happened> = journal::read(&server.folder.events());
+    let failed = events.iter().find(|event| event.what == What::Failed).unwrap();
+    assert_eq!((failed.trouble, &failed.mods[..]), (Some(Trouble::Pack), &["壞的 包.zip".to_owned()][..]));
 }
 
 /// P6-U11 第 5 條：缺少前置、版本不合、兩個衝突，都說得出是哪個模組。句子和 Fabric Loader 0.20.1 相同。

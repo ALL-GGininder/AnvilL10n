@@ -348,6 +348,26 @@ test("啟動失敗時說明原因；看不出來時附上最後幾行", async ()
   expect(document.querySelector(".kit-log")!.textContent).toContain("最後一行");
 });
 
+test("記憶體、位址和資料包的問題，說明的做法都對", async () => {
+  const fake = add("a");
+  await open();
+  const see = async (event: Partial<(typeof fake.events)[number]>) => {
+    fake.events = [{ time: 10, what: "failed", detail: "結束代碼 1", ...event }];
+    await enter("a");
+    const text = shown();
+    await press("返回");
+    return text;
+  };
+  expect(await see({ trouble: "heap" })).toContain("把記憶體調高");
+  expect(await see({ trouble: "memory" })).toContain("把記憶體調低");
+  expect(await see({ trouble: "address" })).toContain("清空");
+  const pack = await see({ trouble: "pack", mods: ["壞的 包.zip"] });
+  expect(pack).toContain("移除它再啟動");
+  expect(pack).toContain("壞的 包.zip");
+  // 執行中當掉的也說得出是記憶體。
+  expect(await see({ what: "crashed", trouble: "heap" })).toContain("把記憶體調高");
+});
+
 test("移除要先確認", async () => {
   add("a");
   await open();

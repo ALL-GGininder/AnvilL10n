@@ -106,7 +106,7 @@ pub struct Happened {
     /// 啟動失敗的原因。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<Trouble>,
-    /// 模組不相容時，Fabric 說的是哪幾個。
+    /// 模組不相容時，Fabric 說的是哪幾個；資料包壞掉時是檔名。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mods: Vec<String>,
 }
@@ -409,6 +409,8 @@ struct Keeper {
     input: Sender<String>,
     /// 第幾次啟動 Java，從 1 開始。
     round: u32,
+    /// 這次啟動之前，主控台最後一行的編號；看原因時不看以前的。
+    before: u64,
     /// 正在補做錯過的備份，做完才啟動 Java。
     catching_up: bool,
     /// 還沒補做的世界。
@@ -598,6 +600,7 @@ impl Keeper {
             // 還沒有 Java，送進去的會說不收。
             input: channel().0,
             round: 0,
+            before: 0,
             catching_up: false,
             missed: VecDeque::new(),
             over: false,
@@ -675,6 +678,7 @@ impl Keeper {
 
     fn boot(&mut self) -> Result<(), String> {
         self.round += 1;
+        self.before = self.number;
         self.waiting_acts = players::before_start(&self.folder, &self.config);
         let (java, input) = launch(&self.home, &self.folder, &self.config, self.round, &self.tell)?;
         (self.java, self.input) = (Some(java), input);
@@ -1196,8 +1200,8 @@ impl Keeper {
             What::Crashed => {}
             // 重開的途中啟動失敗：再試也不會好的就停下來，還可能弄壞世界。
             What::Failed if self.tries > 0 => {
-                use Trouble::{Eula, Java, Mods, Port, WorldBroken, WorldNewer};
-                if matches!(trouble, Some(Eula | Java | Mods | Port | WorldBroken | WorldNewer)) {
+                use Trouble::{Address, Eula, Java, Mods, Pack, Port, WorldBroken, WorldNewer};
+                if matches!(trouble, Some(Address | Eula | Java | Mods | Pack | Port | WorldBroken | WorldNewer)) {
                     note(&self.folder, What::GaveUp, "這種問題再試也不會好");
                     return None;
                 }
@@ -1238,16 +1242,14 @@ impl Keeper {
         };
         let (mut trouble, mut mods) = (None, vec![]);
         if matches!(what, What::Failed | What::Crashed) {
-            let last: Vec<&str> = self.lines.iter().rev().take(LAST).map(|line| line.text.as_str()).collect();
-            let last: Vec<&str> = last.into_iter().rev().collect();
+            let all = self.lines.iter().filter(|line| line.number > self.before);
+            let all: Vec<&str> = all.map(|line| line.text.as_str()).collect();
+            let last = &all[all.len().saturating_sub(LAST)..];
             // 看不出原因時，畫面會附上這幾行。
             let _ = write_file(&self.folder.last_lines(), players::hide_addresses(&last.join("\n")).as_bytes());
             if what == What::Failed {
-                let found = trouble::find(last.iter().copied());
-                if found == Trouble::Mods {
-                    mods = trouble::blamed(last);
-                }
-                trouble = Some(found);
+                let (found, names) = trouble::explain(last, &all);
+                (trouble, mods) = (Some(found), names);
             }
         }
         write(&self.folder, what, if matches!(what, What::Stopped | What::CutShort) { self.reason } else { &code }, trouble, mods);

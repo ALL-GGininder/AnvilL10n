@@ -126,7 +126,7 @@ export function overviewSection(context: Context): Section {
       lines.setLines(last.split("\n").map((text) => ({ text, tone: "normal" })));
       lines.style.maxHeight = "40vh";
       if (gaveUp) body.unshift(kit.message("error", `不再自動重開：${gaveUp.detail}。`));
-      body.unshift(kit.message("error", latest.what === "failed" ? `上次沒有啟動成功：${TROUBLES[latest.trouble ?? "unknown"]}` : `上次自己當掉了（${latest.detail}）。`),
+      body.unshift(kit.message("error", latest.what === "failed" ? `上次沒有啟動成功：${TROUBLES[latest.trouble ?? "unknown"]}` : `上次自己當掉了（${latest.detail}）。${latest.trouble ? TROUBLES[latest.trouble] : ""}`),
         ...(latest.mods ?? []).map((line) => kit.text(line, "soft", { wrap: true })),
         ...(latest.what === "crashed" || latest.trouble === "mods" || (latest.trouble ?? "unknown") === "unknown" ? [lines, kit.button("複製這幾行", () => navigator.clipboard.writeText(last).then(() => kit.toast("已複製")))] : []));
     }
