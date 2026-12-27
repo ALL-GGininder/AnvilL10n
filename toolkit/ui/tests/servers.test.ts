@@ -2329,3 +2329,23 @@ test("建立：加入世界之前或途中按取消，說明伺服器已經建�
     expect(button("返回")!.parentElement!.textContent).toContain("地圖");
   }
 });
+
+test("停止再關閉：有一個已經自己停了或連不上，其他的照樣停；都停了就關閉", async () => {
+  for (const id of ["a", "b", "c"]) add(id, { condition: "kept", status: RUNNING });
+  const stop = (id: string) => Object.assign(world.servers.get(id)!.card, { condition: "stopped", status: null });
+  const asked: string[] = [];
+  world.answers.server_open = ({ id }) => {
+    // 正要連線時剛好停好。
+    if (id === "b") { stop("b"); throw "連不上伺服器。"; }
+    asked.push(id);
+    return 1;
+  };
+  world.answers.server_ask = () => { stop("c"); };
+  const leave = vi.fn();
+  await askBeforeClosing(leave, () => {});
+  stop("a");
+  await press("停止再關閉");
+  await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1), 3000);
+  expect(asked).toEqual(["c"]);
+  expect(shown()).not.toContain("沒有停止");
+});
