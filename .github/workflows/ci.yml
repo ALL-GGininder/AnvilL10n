@@ -109,7 +109,13 @@ jobs:
       - *python
       - *venv
       - name: 打包，授權文字有缺就失敗
-        run: .venv/Scripts/python.exe tools/package.py --release --out cache/accept/component/dist
+        # package.py 會找使用者名稱。有些套件的官方檔案也是在 GitHub 上編譯的，裡面本來就有
+        # 這裡的使用者名稱 runneradmin，所以換一個家目錄；repo、.venv 和 Python 的路徑照樣檢查
+        env:
+          USERPROFILE: ${{ runner.temp }}\builder-home
+        run: |
+          mkdir -p "$USERPROFILE"
+          .venv/Scripts/python.exe tools/package.py --release --out cache/accept/component/dist
       - name: 打包好的元件在隔離環境走完全部流程，結果和原始碼執行相同
         run: .venv/Scripts/python.exe tools/accept.py A4 flows
       - uses: actions/upload-artifact@v7
