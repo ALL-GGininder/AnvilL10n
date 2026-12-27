@@ -230,6 +230,10 @@ impl Kept {
             return Ok(());
         }
         self.seen = rewrite(folder, config, |e| e, |bytes, properties| {
+            // 遊戲寫檔時先清空、再寫入，剛好在中間：不能當成設定都清掉了。
+            if bytes.is_empty() && !self.seen.is_empty() {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
             let time = written(bytes);
             if bytes != self.seen && (by_game || (time.len() > 1 && time != written(&self.seen))) {
                 let now = properties.all();

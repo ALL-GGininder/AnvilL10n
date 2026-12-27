@@ -2990,6 +2990,37 @@ fn waiting_copies_are_sent_after_the_start() {
     assert_eq!(zips(&cloud), 1, "啟動後沒有再試");
 }
 
+/// 等到設定檔裡有這幾行。
+fn settled(file: &Path, lines: [&str; 2]) {
+    let begin = Instant::now();
+    loop {
+        let text = fs::read_to_string(file).unwrap_or_default();
+        if lines.iter().all(|line| text.lines().any(|other| other == *line)) {
+            return;
+        }
+        assert!(begin.elapsed() < Duration::from_secs(10), "{text}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// 遊戲寫檔時先清空、再寫入。每秒一次的檢查剛好讀到空的：不能當成設定都清掉了，之後就放不回去。
+#[test]
+fn saved_settings_survive_a_half_written_file() {
+    let mut server = Server::new("");
+    let file = server.files().join("server.properties");
+    fs::write(&file, "max-players=20\nwhite-list=false\n").unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    server.save_settings(&[("max-players", "50")]);
+    std::thread::sleep(Duration::from_millis(1_300));
+    fs::write(&file, "").unwrap();
+    std::thread::sleep(Duration::from_millis(1_300));
+    fs::write(&file, by_game("max-players=20\nwhite-list=true\n")).unwrap();
+    window.command("fake log [Alex: 開始檢查]").unwrap();
+    settled(&file, ["max-players=50", "white-list=true"]);
+}
+
 /// 遊戲寫的設定檔。每次寫檔，開頭都有這兩行，AnvilKit 看時間就知道是遊戲寫的。
 fn by_game(text: &str) -> String {
     format!("#Minecraft server properties\n#{:?}\n{text}", std::time::SystemTime::now())
@@ -3007,19 +3038,15 @@ fn saved_settings_survive_the_whitelist_switch() {
     let servers = Servers::new(&Home::at(server.dir.path()));
     anvilkit_server::settings::save(&servers, &server.folder, &server.folder.config().unwrap(), &changes, None).unwrap();
     act(&mut window, Act::Gate { on: true }).unwrap();
+    settled(&file, ["max-players=50", "white-list=true"]);
     std::thread::sleep(Duration::from_millis(1_500));
-    let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains("max-players=50") && text.contains("white-list=true"), "{text}");
+    settled(&file, ["max-players=50", "white-list=true"]);
     // 在主控台打，或玩家在遊戲裡打，也一樣。
     window.command("whitelist off").unwrap();
-    std::thread::sleep(Duration::from_millis(1_500));
-    let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains("max-players=50") && text.contains("white-list=false"), "{text}");
+    settled(&file, ["max-players=50", "white-list=false"]);
     fs::write(&file, by_game("max-players=20\nwhite-list=true\n")).unwrap();
     window.command("fake log [Alex: 開始檢查]").unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains("max-players=50") && text.contains("white-list=true"), "{text}");
+    settled(&file, ["max-players=50", "white-list=true"]);
 }
 
 impl Server {
@@ -3042,14 +3069,10 @@ fn saved_settings_survive_the_idle_timeout_command() {
     server.save_settings(&[("motd", "新的")]);
     window.command("setidletimeout 30").unwrap();
     window.line("30 分鐘沒動就請出去");
-    std::thread::sleep(Duration::from_millis(500));
-    let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains("motd=新的") && text.contains("player-idle-timeout=30"), "{text}");
+    settled(&file, ["motd=新的", "player-idle-timeout=30"]);
     fs::write(&file, by_game("motd=舊的\nplayer-idle-timeout=5\nwhite-list=false\n")).unwrap();
     window.command("fake log [Alex: 5 分鐘沒動就請出去]").unwrap();
-    std::thread::sleep(Duration::from_millis(500));
-    let text = fs::read_to_string(&file).unwrap();
-    assert!(text.contains("motd=新的") && text.contains("player-idle-timeout=5"), "{text}");
+    settled(&file, ["motd=新的", "player-idle-timeout=5"]);
     // 設定頁說的「目前用的」要跟著換。
     let running = settings::running(&server.folder);
     assert_eq!((running["motd"].as_str(), running["player-idle-timeout"].as_str()), ("舊的", "5"));
