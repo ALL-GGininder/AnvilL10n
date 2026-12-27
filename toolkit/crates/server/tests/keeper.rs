@@ -2754,11 +2754,21 @@ fn any_order_of_events_ends_well() {
                 }
             }
         }
-        // 狀態可能早就好了，不會再送，所以問一次。
-        window.link.send(&Ask::State { id: 1_999 }).unwrap();
-        window.wait_for(20, |window, _| {
-            window.status.last().is_some_and(|status| status.state == State::Running && status.saving.is_none())
-        });
+        // 前面的可能還排著，電腦慢的時候現在是執行中，等一下才當掉。伺服器照順序做，看到這一句才是都做完了；
+        // 送的時候剛好當掉就不會出現，重開之後再送一次。
+        let ended = |window: &Window| window.lines.iter().any(|(_, line)| line.ends_with("]: 都做完了"));
+        while !ended(&window) {
+            // 狀態可能早就好了，不會再送，所以問一次。
+            window.link.send(&Ask::State { id: 1_999 }).unwrap();
+            window.wait_for(20, |window, _| {
+                window.status.last().is_some_and(|status| status.state == State::Running && status.saving.is_none())
+            });
+            if window.command("fake log 都做完了").is_ok() && !ended(&window) {
+                window.wait_for(20, |window, _| {
+                    ended(window) || window.status.last().is_some_and(|status| status.state != State::Running)
+                });
+            }
+        }
         window.command("fake join Steve").unwrap();
         window.until(|window, _| window.status.last().is_some_and(|status| status.players.iter().any(|name| name == "Steve")));
         // 有時候正在備份就停止。
