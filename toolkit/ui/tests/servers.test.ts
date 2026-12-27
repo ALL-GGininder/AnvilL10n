@@ -2246,3 +2246,13 @@ test("玩家：清單檔在外面已經改好了，按「移除壞掉的」時�
   expect(document.querySelector(".kit-toasts")!.textContent).toContain("已經沒有壞掉的");
   expect(button("移除壞掉的")).toBeUndefined();
 });
+
+test("備份：另一個視窗剛改成雲端，這裡改份數不會把它改回本機", async () => {
+  await page("備份");
+  world.plan = { ...world.plan, to: "cloud_folder", cloud_folder: "D:\\雲端" };
+  await type(copies(), "20");
+  copies().dispatchEvent(new Event("change"));
+  await settle();
+  expect(world.plan).toMatchObject({ keep: 20, to: "cloud_folder", cloud_folder: "D:\\雲端" });
+  expect(button("雲端硬碟（同步資料夾）"), "畫面也要換成現在的").toBeDefined();
+});

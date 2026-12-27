@@ -106,7 +106,6 @@ export function backupsSection(context: Context): Section {
   /** 還沒存好的有幾次。一次只存一個，後面的接著前面存好的改，才不會蓋掉。 */
   let storing = 0;
   let queue = Promise.resolve();
-  let stored: BackupPlan;
   /** 改了就存。會刪掉現有的備份時先問。 */
   const change = (next: Partial<BackupPlan>) => {
     const count = next.keep ?? view!.plan.keep;
@@ -126,10 +125,9 @@ export function backupsSection(context: Context): Section {
     const store = (bring: boolean) => {
       storing++;
       queue = queue.then(async () => {
-        const plan = { ...stored, ...next };
         try {
-          await saveBackupPlan(id, plan, bring);
-          stored = plan;
+          // 另一個視窗可能剛改過別的：以現在存的為準，只換這一項。
+          await saveBackupPlan(id, { ...(await serverBackups(id)).plan, ...next }, bring);
           kit.toast("已經存檔", running() ? "重新啟動伺服器後生效" : "");
         } catch (error) { failed("沒有存檔", error); }
         if (--storing === 0) await load();
@@ -168,9 +166,9 @@ export function backupsSection(context: Context): Section {
   const otherCloud = kit.button("換同步資料夾", () => pickCloud());
   const every = kit.dropdown([{ value: "off", label: "關閉" }, { value: "hours", label: "每幾小時" }, { value: "day", label: "每天" }, { value: "week", label: "每週" }, { value: "month", label: "每月" }], "day",
     (next) => change({ every: next, number: next === "hours" ? 6 : next === "week" ? 0 : 1 }));
-  const hours = number("隔幾小時", 1, 1000, (value) => change({ number: value }));
-  const weekday = kit.dropdown(DAYS.map((day, index) => ({ value: String(index), label: `星期${day}` })), "0", (next) => change({ number: Number(next) }));
-  const date = number("幾號（沒有這一天的月份改在最後一天）", 1, 31, (value) => change({ number: value }));
+  const hours = number("隔幾小時", 1, 1000, (value) => change({ every: "hours", number: value }));
+  const weekday = kit.dropdown(DAYS.map((day, index) => ({ value: String(index), label: `星期${day}` })), "0", (next) => change({ every: "week", number: Number(next) }));
+  const date = number("幾號（沒有這一天的月份改在最後一天）", 1, 31, (value) => change({ every: "month", number: value }));
   const clock = kit.textField("", () => {}, { placeholder: "04:00" });
   const at = typed("時間", clock, { fits: (text) => /^([01]\d|2[0-3]):[0-5]\d$/.test(text), wrong: "請填 00:00 到 23:59，例如 04:00。", set: clock.setValue, store: (text) => change({ at: text }) });
   const skips = kit.text("上次備份之後沒有人進來過就跳過。伺服器沒開時錯過的，下次啟動前補做。", "muted", { wrap: true });
@@ -237,7 +235,6 @@ export function backupsSection(context: Context): Section {
       // 還有沒存好的：存好之後會再讀一次。晚到的是舊的，不能拿來接著改。
       if (storing || mine !== turn) return;
       view = next;
-      stored = view.plan;
       drawNow();
       drawPlan();
       drawList();
