@@ -33,7 +33,10 @@ export function dumpThemes(kinds = ["builtin", "fake", "game"]) {
 export async function serveGallery(folder, port) {
   process.env.ANVILKIT_THEMES = folder;
   const { createServer } = await import("vite");
-  const server = await createServer({ root: join(root, "ui"), configFile: join(root, "ui/vite.config.ts"), logLevel: "warn", server: { port, strictPort: port !== 0, hmr: false } });
+  // Windows 的 localhost 有 ::1 和 127.0.0.1 兩個，Vite 只聽其中一個，在 GitHub 上有一次連線被拒絕，推定是 Edge 連到另一個。
+  // 測試用的網址由這裡決定，所以指定一個；固定的連接埠是給主程式的，它要用 localhost。
+  const host = port === 0 ? "127.0.0.1" : undefined;
+  const server = await createServer({ root: join(root, "ui"), configFile: join(root, "ui/vite.config.ts"), logLevel: "warn", server: { host, port, strictPort: port !== 0, hmr: false } });
   await server.listen();
   return { server, url: `${server.resolvedUrls.local[0]}gallery/` };
 }

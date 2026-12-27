@@ -1,0 +1,143 @@
+# 發佈的第 1 步：核對、跑完整的 CI、把同一次打包的檔案放進草稿。草稿只有作者看得到，也還沒有 tag。
+# 步驟在 docs/開發.md 的「自動測試與發佈」。
+name: 發佈 1：做草稿
+
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: 要發佈什麼。元件有改變時，先發佈元件
+        type: choice
+        options: [主程式, 元件]
+        required: true
+      version:
+        description: 版本，例如 4.0.0；要和原始碼相同
+        type: string
+        required: true
+      ref:
+        description: main，或修正舊版的分支（fix/…）
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  KIND: ${{ inputs.kind == '元件' && 'component' || 'app' }}
+
+jobs:
+  check:
+    name: 可不可以發佈
+    if: github.ref == 'refs/heads/main' # 流程本身一律用 main 上審查過的
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.commit.outputs.sha }}
+      tag: ${{ steps.commit.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: 3.14.11
+      - name: 只能發佈 main 或 fix/ 分支上的 commit
+        id: commit
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          sha=$(git -C target rev-parse HEAD)
+          branches=$(git -C target branch --remotes --contains "$sha" --format='%(refname:lstrip=3)')
+          if ! grep -qE '^(main$|fix/)' <<< "$branches"; then echo "$sha 只在這些分支上：$branches"; exit 1; fi
+          prefix=v; [ "$KIND" = app ] || prefix=component-v
+          { echo "sha=$sha"; echo "tag=$prefix$VERSION"; } >> "$GITHUB_OUTPUT"
+      - name: 版本、文件和元件都準備好了
+        env:
+          VERSION: ${{ inputs.version }}
+        run: python tools/release_check.py --root target ready "$KIND" "$VERSION"
+
+  ci:
+    name: CI
+    needs: check
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.check.outputs.sha }}
+
+  draft:
+    name: 做草稿
+    needs: [check, ci]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # 只有這裡可以寫入，而且不執行要發佈的程式
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ needs.check.outputs.sha }}
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.sha }}
+          path: target
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: 3.14.11
+      - name: 不蓋掉已經有的草稿
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "$TAG 已經有發佈頁或草稿。草稿要重做時，先把寫好的說明複製下來，再到發佈頁刪除草稿。"
+            exit 1
+          fi
+      - name: 取得這次 CI 測過的檔案，寫好說明的草稿
+        run: |
+          gh run download "$GITHUB_RUN_ID" --name "$KIND" --dir files
+          python tools/release_check.py --root target notes "$KIND" files > notes.md
+      - name: 建立草稿
+        run: |
+          title="AnvilKit ${TAG#v}"; [ "$KIND" = app ] || title="翻譯元件 ${TAG#component-v}"
+          if ! url=$(gh release create "$TAG" files/*.zip files/SHA256SUMS.txt --draft --target "$SHA" --title "$title" --notes-file notes.md); then
+            {
+              echo "## GitHub 不讓流程做 $TAG 的草稿"
+              echo "CI 通過了。要發佈的 commit 和 \`main\` 的 workflow 不同時會這樣（例如從舊版開的修正分支）。請由作者在自己的電腦執行，再執行「發佈 2：公開」："
+              echo '```'
+              echo "git checkout $SHA"
+              echo "gh run download $GITHUB_RUN_ID --name $KIND --dir files"
+              echo "python <main 的 repo>/tools/release_check.py --root . notes $KIND files > notes.md"
+              echo "gh release create $TAG files/*.zip files/SHA256SUMS.txt --draft --target $SHA --title \"$title\" --notes-file notes.md"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          {
+            echo "## $TAG 的草稿做好了，還沒有公開"
+            echo "1. 到 [發佈頁]($url) 下載 zip，用它做人工驗收。"
+            echo "2. 把說明裡的「（待填…）」寫完，存成草稿。**不要在那一頁按 Publish。**"
+            echo "3. 執行「發佈 2：公開」，tag 填 \`$TAG\`。"
+            echo
+            echo "commit：\`$SHA\`"
+            echo '```'
+            cat files/SHA256SUMS.txt
+            echo '```'
+            if [ "$KIND" = component ]; then
+              echo "公開之後，把下面的 sha256 與 size 填進 \`toolkit/component.lock.json\`："
+              echo '```json'
+              cat files/component.lock.json
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

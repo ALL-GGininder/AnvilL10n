@@ -241,7 +241,7 @@ def test_other_files_are_refused(make, tmp_path):
     empty, broken, text = tmp_path / "empty.xlsx", tmp_path / "broken.xlsx", tmp_path / "table.csv"
     Workbook().save(empty)
     broken.write_bytes(b"not a zip")
-    text.write_text("編號,譯文")
+    text.write_text("編號,譯文", encoding="utf-8")
     for file, reason in ((empty, "不是匯出的表格"), (broken, "讀不懂"), (text, "只能匯入 .xlsx"), (tmp_path / "no.xlsx", "找不到檔案")):
         with pytest.raises(WorkspaceError, match=reason):
             import_table(Progress(path), file, True)

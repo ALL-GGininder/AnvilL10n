@@ -194,7 +194,8 @@ class Stage {
     addEventListener("blur", sleep, { signal });
     addEventListener("focus", wake, { signal });
     void watchFocus((focused) => (focused ? wake() : sleep()))
-      .then((stop) => signal.addEventListener("abort", stop)).catch(() => {});
+      // 還沒開始監聽，顯示卡就重設了：要馬上取消，不會再有 abort。
+      .then((stop) => (signal.aborted ? stop() : signal.addEventListener("abort", stop))).catch(() => {});
     document.addEventListener("visibilitychange", () => (document.hidden ? sleep() : wake()), { signal });
     const seen = new IntersectionObserver((entries) => {
       this.#visible = entries.at(-1)!.isIntersecting;
@@ -213,7 +214,8 @@ class Stage {
 
   /** 內容變了：排一次重畫。會動的時候本來就一直在畫。 */
   redraw() {
-    if (this.#frame || !this.#visible) return;
+    // 顯示卡重設後這一份還在畫的話，會和新的一份一起推進同一個角度，轉成兩倍快。
+    if (this.#frame || !this.#visible || this.#end.signal.aborted) return;
     this.#frame = requestAnimationFrame((now) => {
       this.#frame = 0;
       // 停下來的時間不算，回來時才會從原來的地方接下去。

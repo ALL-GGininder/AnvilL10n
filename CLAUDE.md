@@ -72,6 +72,9 @@ export PATH="$HOME/.cargo/bin:/d/anvilkit-tools/mingw64/bin:$PATH"
 | `toolkit/ui/` | `npm test`；改到外觀再加 `npm run test:pixels` |
 | `docs/changelog.md` | `.venv/Scripts/python.exe -m pytest -q -n0 tests/test_changelog.py` |
 | `component.lock.json` | `npm run check:lock` 和 `cargo test --locked -p anvilkit-component` |
+| `.github/`、`tools/release_check.py` | `.venv/Scripts/python.exe -m pytest -q -n0 tests/test_release_check.py`，並在 PR 看 CI 的結果 |
+
+合併到 `main` 之前，PR 的「CI 通過」要是綠色。CI 沒有測的項目在 [docs/開發.md](docs/開發.md#合併之前)。
 
 - 新增套件前，先確認授權和 `AGPL-3.0-only` 相容（[docs/開發.md](docs/開發.md#第三方元件)）。
 - **不要直接跑 `cargo fmt --all`**：`main` 上有一批還沒排版的程式，會混進無關的修改。只檢查自己改的檔案：`rustfmt --edition 2024 --check --config-path . <檔案>`。
@@ -85,7 +88,8 @@ export PATH="$HOME/.cargo/bin:/d/anvilkit-tools/mingw64/bin:$PATH"
 
 - **元件的內容只要改變，就要升元件的版本**（`src/anvill10n/__init__.py`）。主程式只用版本判斷裝過沒有，不重算雜湊；版本不變時，已經裝過的人不會更新。
 - 元件重新打包後，更新 `toolkit/component.lock.json` 的 `sha256` 與 `size`，主程式也要重新建置。
-- **元件單獨發佈**，tag 是 `component-v<元件版本>`；`v<版本>` 是主程式的。元件有改變時先發佈元件，再發佈主程式，並加上 `--latest=false`。步驟在 [docs/開發.md](docs/開發.md#發佈元件)。
+- **元件單獨發佈**，tag 是 `component-v<元件版本>`；`v<版本>` 是主程式的。元件有改變時先發佈元件，再發佈主程式。
+- **發佈只走 Actions 的「發佈 1：做草稿」和「發佈 2：公開」**，步驟在 [docs/開發.md](docs/開發.md#發佈的步驟)。不要用 `gh release create`，也不要在草稿的頁面按「Publish release」：會跳過核對，元件也會變成「Latest」。
 - `anvilkit.exe` 和 `WebView2Loader.dll` 一定要放在一起。
 - 要散布的檔案只用 `npm run release` 產生，不要直接複製 `target/release/`。
 

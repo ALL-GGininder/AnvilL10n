@@ -296,12 +296,27 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
   });
 
   if (vanilla) {
+    /** 指定 Windows 的動畫效果是開（`no-preference`）還是關（`reduce`），測試結束後恢復成這台電腦的設定。 */
+    const motion = async (value: "no-preference" | "reduce" | "") => {
+      const set = async (value: string) => {
+        await screen.page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value }] });
+        // 網頁到下一次更新畫面才知道改了。太早按 Home，會停在轉到一半的角度。
+        await screen.page.settle();
+      };
+      if (value) onTestFinished(() => set(""));
+      await set(value);
+    };
+
     test("顯示卡重設後，3D 會自己恢復", async () => {
       await screen.until(`document.querySelector(".kit-at-main canvas") !== null`);
-      for (let i = 0; i < 2; i++) {
-        await screen.page.eval(`document.querySelector(".kit-at-main canvas").getContext("webgl2").getExtension("WEBGL_lose_context").loseContext()`);
-        await screen.until(`document.querySelector(".kit-at-main canvas") === null`);
-        await screen.until(`Number(document.querySelector(".kit-at-main canvas")?.dataset.frames) > 0`);
+      // 不會動的時候重設，舊的一份也不能留下來；下面量轉速時才會是一倍。
+      for (const value of ["no-preference", "reduce"] as const) {
+        await motion(value);
+        for (let i = 0; i < 2; i++) {
+          await screen.page.eval(`document.querySelector(".kit-at-main canvas").getContext("webgl2").getExtension("WEBGL_lose_context").loseContext()`);
+          await screen.until(`document.querySelector(".kit-at-main canvas") === null`);
+          await screen.until(`Number(document.querySelector(".kit-at-main canvas")?.dataset.frames) > 0`);
+        }
       }
     });
 
@@ -340,13 +355,7 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
         return count;
       };
       // 關掉動畫效果就不會自己轉，才能比對固定的角度。
-      const calm = async (value: string) => {
-        await screen.page.send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value }] });
-        // 網頁到下一次更新畫面才知道改了。太早按 Home，會停在轉到一半的角度。
-        await screen.page.settle();
-      };
-      onTestFinished(() => calm(""));
-      await calm("reduce");
+      await motion("reduce");
       await screen.page.eval(`document.querySelector(".kit-model").focus()`);
       await screen.page.key("Home");
       await screen.page.settle();
@@ -358,7 +367,7 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
       const back = sides(await screen.shot("vanilla-背面"));
       expect(back[0]).toBe(0);
       expect(back[1]).toBeGreaterThan(1000);
-      await calm("");
+      await motion("");
 
       await screen.pick("stone");
       await screen.until(`!document.querySelector(".kit-at-main canvas")`);
@@ -373,6 +382,7 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
     });
 
     test("物品會慢慢水平旋轉；拖曳後照滑鼠的速度繼續轉，再慢下來並回到直立", async () => {
+      await motion("no-preference"); // 測試的電腦可能關掉了動畫效果，例如 Windows Server
       await screen.pick("iron_sword");
       await screen.until(`Number(document.querySelector(".kit-at-main canvas")?.dataset.frames) > 0`);
       // 使用者正在用別的視窗時，失去焦點會停止繪圖，所以每次量之前都當作有焦點。
@@ -414,6 +424,7 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
     });
 
     test("失去焦點 1 秒後停止繪圖，回來再繼續", async () => {
+      await motion("no-preference"); // 測試的電腦可能關掉了動畫效果，例如 Windows Server
       // 測試時不能搶走使用者的焦點，所以由主程式送出視窗得到、失去焦點時的事件。
       const tell = (event: string) => screen.invoke("plugin:event|emit_to", { target: { kind: "Window", label: "main" }, event, payload: null });
       const drawn = async (ms: number) => {
