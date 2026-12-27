@@ -1293,9 +1293,9 @@ impl Server {
         fs::read_to_string(self.files().join("autosave.txt")).unwrap_or_default()
     }
 
-    /// 等到這種事件出現，傳回說明。
+    /// 等到這種事件出現，傳回說明。除錯版壓縮 150 MB 就要半分鐘，同時跑很多測試時會久好幾倍。
     fn event(&self, what: What) -> String {
-        let deadline = Instant::now() + Duration::from_secs(90);
+        let deadline = Instant::now() + Duration::from_secs(300);
         loop {
             if let Some(event) = journal::read::<Happened>(&self.folder.events()).into_iter().rfind(|event| event.what == what) {
                 return event.detail;
@@ -3682,10 +3682,16 @@ fn any_order_of_events_ends_well() {
         }
         // 狀態可能早就好了，不會再送，所以問一次。
         window.link.send(&Ask::State { id: 1_999 }).unwrap();
-        window.wait_for(20, |window, _| {
-            window.status.last().is_some_and(|status| status.state == State::Running && status.saving.is_none())
-        });
-        window.command("fake join Steve").unwrap();
+        // 電腦忙的時候，前面送的「當掉」可能這時才發生，要再等它重開。
+        loop {
+            window.wait_for(20, |window, _| {
+                window.status.last().is_some_and(|status| status.state == State::Running && status.saving.is_none())
+            });
+            if window.command("fake join Steve").is_ok() {
+                break;
+            }
+            window.link.send(&Ask::State { id: 1_999 }).unwrap();
+        }
         window.until(|window, _| window.status.last().is_some_and(|status| status.players.iter().any(|name| name == "Steve")));
         // 有時候正在備份就停止。
         if seed % 2 == 0 {

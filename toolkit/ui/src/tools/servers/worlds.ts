@@ -19,6 +19,13 @@ export function worldsSection(context: Context): Section {
   let turn = 0;
   /** 大小要算一陣子，算過的先留著。 */
   const sizes = new Map<string, string>();
+  /** 還在算的不再要一次：每次都要把整個世界的檔案看一遍，也不能取消。 */
+  const counting = new Map<string, Promise<string>>();
+  const measure = (name: string) => {
+    const going = counting.get(name) ?? worldSize(id, name).then(size).finally(() => counting.delete(name));
+    counting.set(name, going);
+    return going;
+  };
 
   const about = ({ level, problem, fresh }: ServerWorld): string => {
     if (fresh) return "還沒產生，下次啟動時遊戲才會做";
@@ -40,7 +47,7 @@ export function worldsSection(context: Context): Section {
     const note = kit.text(about(world), world.problem ? "error" : "muted", { wrap: true });
     const amount = kit.text(world.fresh ? "" : sizes.get(world.name) ?? "", "muted");
     if (!world.fresh && !sizes.has(world.name)) {
-      void worldSize(id, world.name).then((bytes) => { sizes.set(world.name, size(bytes)); kit.setText(amount, size(bytes)); }).catch(() => {});
+      void measure(world.name).then((text) => { sizes.set(world.name, text); kit.setText(amount, text); }, () => {});
     }
     return kit.stack(
       kit.row(kit.text(world.name, "normal", { wrap: true }), ...(world.active ? [kit.text("使用中", "done")] : []), amount, kit.spacer(),

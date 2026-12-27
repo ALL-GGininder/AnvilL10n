@@ -20,7 +20,8 @@ export function overviewSection(context: Context): Section {
   let visible = true;
   const usage = usageLine(id, () => visible && context.card().condition === "kept");
   const node = kit.scrollArea("總覽", state, usage.node, kit.heading("最近的事件"), events);
-  let turn = 0;
+  /** 第幾次開始畫，以及畫面上是第幾次的。狀態一直來時，舊的還沒被新的蓋掉就照樣換上去，否則永遠畫不出來。 */
+  let [turn, drawn] = [0, 0];
   /** 伺服器的檔案放在會同步到雲端的資料夾時，是哪裡。 */
   const synced = serverPlace(id).then((place) => (place.synced ? place.files : null)).catch(() => null);
 
@@ -121,10 +122,10 @@ export function overviewSection(context: Context): Section {
     } else {
       body = await checkServer(id).then(idle, (error) => [kit.message("error", `不能檢查能不能啟動：${reasonOf(error)}`), kit.button("再檢查一次", draw)]);
     }
-    if (mine !== turn) return;
+    if (mine < drawn) return;
     const diary = await serverEvents(id).catch((error) => ({ events: [], last: "", unread: reasonOf(error) }));
     const { events: all, last } = diary;
-    if (mine !== turn) return;
+    if (mine < drawn) return;
     // 「不再自動重開」後面那一筆才是當掉的原因。
     const own = all.filter(({ what }) => !ASIDE.has(what));
     const gaveUp = own[0]?.what === "gave_up" ? own[0] : null;
@@ -145,10 +146,11 @@ export function overviewSection(context: Context): Section {
         ...(latest.what === "crashed" || latest.trouble === "mods" || (latest.trouble ?? "unknown") === "unknown" ? [lines, kit.button("複製這幾行", () => copyText(last, "已複製", ""))] : []));
     }
     const place = await synced;
-    if (mine !== turn) return;
+    if (mine < drawn) return;
     if (place !== null && condition !== "unusable") {
       body.push(kit.message("warning", `伺服器的檔案放在 ${place}，看起來會同步到雲端。伺服器執行時一直在寫入，同步軟體可能會鎖住檔案，或傳上去寫到一半的。請在同步軟體的設定裡排除這個資料夾，或下次建立時選別的位置；要放雲端的話，用備份就好。`));
     }
+    drawn = mine;
     redraw(state, body);
     clock = timed && { at: 0, make: timed };
     if ("unread" in diary) return events.replaceChildren(kit.text(`讀不到：${diary.unread}`, "error", { wrap: true }));

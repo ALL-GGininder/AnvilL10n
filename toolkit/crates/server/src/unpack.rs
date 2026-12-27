@@ -3,6 +3,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::thread;
 
 use windows_sys::Win32::Globalization::{CP_OEMCP, MB_ERR_INVALID_CHARS, MultiByteToWideChar};
 use zip::ZipArchive;
@@ -137,6 +138,26 @@ fn list<R: Read + Seek>(file: R, own: bool) -> io::Result<(ZipArchive<R>, Vec<En
     Ok((zip, entries))
 }
 
+/// 剛寫好的檔案。接著就會換上去並說做好了，內容還沒寫進磁碟就斷電的話，會留下大小正確、裡面都是 0
+/// 的檔案。湊一批再同時寫：一個一個等的話，幾萬個小檔案要多好幾分鐘。
+#[derive(Default)]
+pub struct Fresh(Vec<File>);
+
+impl Fresh {
+    pub fn add(&mut self, file: File) -> io::Result<()> {
+        self.0.push(file);
+        if self.0.len() < 64 { Ok(()) } else { self.finish() }
+    }
+
+    pub fn finish(&mut self) -> io::Result<()> {
+        let files = std::mem::take(&mut self.0);
+        thread::scope(|scope| {
+            let parts: Vec<_> = files.chunks(8).map(|part| scope.spawn(|| part.iter().try_for_each(File::sync_all))).collect();
+            parts.into_iter().try_for_each(|part| part.join().unwrap_or_else(|_| Err(io::ErrorKind::Other.into())))
+        })
+    }
+}
+
 /// 把 `prefix` 底下的東西解到 `to`（要是新的資料夾）。`progress` 收到累計的位元組。
 pub fn extract(
     zip: &mut ZipArchive<File>, entries: &[Entry], prefix: &[String], to: &Path, cancel: &Cancel,
@@ -145,7 +166,7 @@ pub fn extract(
     let to = paths::exact(to);
     fs::create_dir_all(&to)?;
     let mut done = 0;
-    let mut made = Vec::new();
+    let (mut made, mut fresh) = (Vec::new(), Fresh::default());
     for entry in entries {
         let Some(rest) = entry.path.strip_prefix(prefix) else { continue };
         let target: PathBuf = rest.iter().fold(to.clone(), |path, part| path.join(part));
@@ -181,11 +202,11 @@ pub fn extract(
             out.write_all(&buffer[..read])?;
             progress(done + written);
         }
-        // 接著就會換上去並說做好了。內容還沒寫進磁碟就斷電的話，會留下大小正確、裡面都是 0 的檔案。
-        out.sync_all()?;
+        fresh.add(out)?;
         done += written;
         made.push(target);
     }
+    fresh.finish()?;
     // 別的程式可能在途中清掉整個資料夾，後面的會自己再建立，看起來就像成功了。
     if made.iter().all(|file| file.is_file()) {
         Ok(())

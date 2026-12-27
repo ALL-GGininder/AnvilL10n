@@ -21,7 +21,7 @@ use crate::keeper::world as current;
 use crate::level::{self, Level};
 use crate::properties::Properties;
 use crate::settings::{is_secret, world_keys};
-use crate::unpack::{self, plain_name};
+use crate::unpack::{self, Fresh, plain_name};
 use crate::{jar, paths, upgrade};
 
 const ROOM: u64 = 512 << 20;
@@ -463,11 +463,13 @@ pub fn import(
             return Err(io::ErrorKind::StorageFull.into());
         }
         let mut done = 0;
-        copy(&paths::exact(&from), &paths::exact(&unpacked), cancel, &mut done, total, progress)?;
+        let mut fresh = Fresh::default();
+        copy(&paths::exact(&from), &paths::exact(&unpacked), &mut fresh, cancel, &mut done, total, progress)?;
         for end in &sides {
             let (from, to) = (beside(end), half.0.join(format!("world{end}")));
-            copy(&paths::exact(&from), &paths::exact(&to), cancel, &mut done, total, progress)?;
+            copy(&paths::exact(&from), &paths::exact(&to), &mut fresh, cancel, &mut done, total, progress)?;
         }
+        fresh.finish()?;
         if measure(&half.0, config, "world", cancel)? != done {
             return Err(io::Error::other("複製的途中有檔案不見了"));
         }
@@ -605,7 +607,9 @@ fn find_world(folder: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn copy(from: &Path, to: &Path, cancel: &Cancel, done: &mut u64, total: u64, progress: &dyn Fn(u64, u64)) -> io::Result<()> {
+fn copy(
+    from: &Path, to: &Path, fresh: &mut Fresh, cancel: &Cancel, done: &mut u64, total: u64, progress: &dyn Fn(u64, u64),
+) -> io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
         if cancel.is() {
@@ -617,17 +621,19 @@ fn copy(from: &Path, to: &Path, cancel: &Cancel, done: &mut u64, total: u64, pro
             return Err(refused("世界裡有連結，不能使用。"));
         }
         if kind.is_dir() {
-            copy(&entry.path(), &target, cancel, done, total, progress)?;
+            copy(&entry.path(), &target, fresh, cancel, done, total, progress)?;
         } else {
-            *done += copy_file(&entry.path(), &target)?;
+            let (file, size) = copy_file(&entry.path(), &target)?;
+            fresh.add(file)?;
+            *done += size;
             progress(*done, total);
         }
     }
     Ok(())
 }
 
-/// 只複製內容：唯讀也一起複製過來的話，伺服器就寫不進去。寫進磁碟才算完，和 [`unpack::extract`] 相同。
-fn copy_file(from: &Path, to: &Path) -> io::Result<u64> {
+/// 只複製內容：唯讀也一起複製過來的話，伺服器就寫不進去。
+fn copy_file(from: &Path, to: &Path) -> io::Result<(File, u64)> {
     let (mut from, mut to) = (File::open(from)?, File::create_new(to)?);
     let (mut buffer, mut size) = (vec![0; 1 << 18], 0);
     loop {
@@ -638,8 +644,7 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<u64> {
         to.write_all(&buffer[..read])?;
         size += read as u64;
     }
-    to.sync_all()?;
-    Ok(size)
+    Ok((to, size))
 }
 
 struct HalfWay(PathBuf);

@@ -2727,3 +2727,37 @@ test("設定還沒存檔就按啟動，要先說這次用的是原來的", async
   await press("照樣啟動");
   expect(called("server_start")).toHaveLength(1);
 });
+
+test("在另一個視窗換成原版之後，不會停在已經沒有的「模組」頁", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const fake = await page("模組", { core: "fabric" });
+  fake.card.core = "vanilla";
+  await vi.advanceTimersByTimeAsync(2500);
+  await settle();
+  expect(document.querySelector("[aria-current=page]")!.textContent).toBe("總覽");
+});
+
+test("世界的大小還在算的時候一直換頁，不會重複要後端算", async () => {
+  const slow = later<number>();
+  world.answers.server_world_size = () => slow.promise;
+  await page("世界");
+  const first = called("server_world_size").length;
+  for (let i = 0; i < 5; i++) { await press("總覽"); await press("世界"); }
+  expect(called("server_world_size")).toHaveLength(first);
+  slow.done(5e6);
+  await settle();
+  expect(shown()).toContain("5.0 MB");
+});
+
+test("狀態來得比後端回答快時，總覽照樣會更新", async () => {
+  await kept("總覽");
+  await status({ state: "starting" });
+  expect(shown()).toContain("正在啟動");
+  // 每次都還沒回答完，就又有新的狀態。
+  world.answers.server_events = () => new Promise((done) => setTimeout(() => done({ events: [], last: "" }), 120));
+  for (let i = 0; i < 20; i++) {
+    world.out.at(-1)!.send({ told: { is: "state", ...RUNNING, players: [`P${i}`] } });
+    await new Promise((done) => setTimeout(done, 20));
+  }
+  expect(shown()).toContain("可以加入了");
+});

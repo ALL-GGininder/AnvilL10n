@@ -118,6 +118,8 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
     const addons = links.find(({ id }) => id === "addons")!.node;
     addons.hidden = card.core !== "fabric" && card.core !== "paper";
     kit.setText(addons.querySelector<HTMLElement>(".t")!, addonWord(card.core));
+    // 在另一個視窗換成了原版：沒有這一頁了。
+    if (addons.hidden && now === "addons") select("overview");
     const kept = card.condition === "kept";
     // 只剩放上雲端時，再按一次就是不等了。
     const skips = kept && status?.state === "stopping" && !!status.sending;
