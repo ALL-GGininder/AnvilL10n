@@ -186,6 +186,15 @@ jobs:
       - *node
       - *rust
       - *npm
+      - &control
+        name: 讓測試能操作主程式的視窗
+        # GitHub 用系統管理員執行，這時 WebView2 不理會測試設定的環境變數，只看系統的原則。
+        # 參數和 tests-pixel/browser.ts 的 openApp 相同；只影響這台用完就丟的電腦
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item -Path $key -Force | Out-Null
+          Set-ItemProperty -Path $key -Name 'anvilkit.exe' -Type String -Value '--remote-debugging-port=0 --disable-backgrounding-occluded-windows --force-color-profile=srgb'
       - name: 物品、村民與生怪磚、地圖、模組、伺服器
         working-directory: toolkit
         run: npm run test:app -- items entities map mods servers
@@ -211,6 +220,7 @@ jobs:
       - name: 建置、檢查並壓縮
         working-directory: toolkit
         run: npm run release
+      - *control
       - name: 打包好的主程式開得起來
         working-directory: toolkit
         run: npm run test:app -- app.test
