@@ -35,7 +35,8 @@ export function entry(title: string, note: string, detail: string, onClick: () =
 
 /** 標題和欄位配成一組，點標題會跳到欄位。 */
 export function field(label: string, control: HTMLElement): HTMLElement {
-  const inner = control.matches("input,textarea,button") ? control : control.querySelector<HTMLElement>("input,textarea,button");
+  // 數字欄的第一個是「-」按鈕，連到它的話，點標題就會減少。
+  const inner = control.matches("input,textarea,button") ? control : control.querySelector<HTMLElement>("input,textarea") ?? control.querySelector<HTMLElement>("button");
   const title = el("label", { className: "kit-label" }, text(label, "soft"));
   if (inner) title.htmlFor = inner.id ||= newId("field");
   return el("div", { className: "kit-field" }, title, control);

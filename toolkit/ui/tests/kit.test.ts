@@ -143,6 +143,12 @@ test("數字欄：上下鍵與按鈕停在範圍內，打字可以超出，不�
   expect(seen.at(-1)).toBe(0.3);
 });
 
+test("數字欄有「-」「+」時，標題連到輸入框，不是「-」", () => {
+  const number = numberField(5, () => {}, { buttons: true });
+  const label = show(field("記憶體", number)).querySelector("label")!;
+  expect(document.getElementById(label.htmlFor)).toBe(number.input);
+});
+
 test("數字欄：上下鍵改的，離開或按 Enter 時和打字一樣送出 change", () => {
   const seen: string[] = [];
   const { input } = show(numberField(10, () => {}, { min: 1, max: 1000 }));
