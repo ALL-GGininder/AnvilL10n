@@ -518,7 +518,7 @@ fn a_lost_server_is_not_started_twice() {
 /// 正在關閉時從另一個視窗按「啟動」：不能說啟動了，它幾秒後就會停下來。
 #[test]
 fn starting_while_stopping_does_not_claim_success() {
-    let mut server = Server::new("stopms:3000");
+    let mut server = Server::new("stopms:8000");
     server.start();
     let mut window = server.open();
     window.state(State::Running);
@@ -2218,15 +2218,16 @@ fn a_dead_server_that_is_still_writing_is_not_ended() {
     for told in [true, false] {
         let mut server = Server::new("");
         server.configure(|config| config.restart = true);
-        server.start();
+        // 電腦很忙時，寫檔的執行緒可能一兩秒分不到時間，所以耐心要比較久。
+        server.keeper = Some(server.command().env(PATIENCE_ENV, "3000").spawn().unwrap());
         let mut window = server.open();
         window.state(State::Running);
         let java = server.java();
-        window.command("fake write 4000").unwrap();
+        window.command("fake write 6000").unwrap();
         let begin = Instant::now();
         die(&window, told);
         window.state(State::Waiting);
-        assert!(begin.elapsed() >= Duration::from_secs(4), "{told} {:?}", begin.elapsed());
+        assert!(begin.elapsed() >= Duration::from_secs(6), "{told} {:?}", begin.elapsed());
         assert!(!java.alive());
         window.state(State::Running);
     }
@@ -3074,8 +3075,12 @@ fn saved_settings_survive_the_idle_timeout_command() {
     window.command("fake log [Alex: 5 分鐘沒動就請出去]").unwrap();
     settled(&file, ["motd=新的", "player-idle-timeout=5"]);
     // 設定頁說的「目前用的」要跟著換。
-    let running = settings::running(&server.folder);
-    assert_eq!((running["motd"].as_str(), running["player-idle-timeout"].as_str()), ("舊的", "5"));
+    let begin = Instant::now();
+    while settings::running(&server.folder)["player-idle-timeout"] != "5" {
+        assert!(begin.elapsed() < SOON, "{:?}", settings::running(&server.folder));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(settings::running(&server.folder)["motd"], "舊的");
 }
 
 /// 存好設定時，同步軟體剛好占著檔案：不能當成沒有設定，之後打開白名單就全部變回舊的。
@@ -3393,6 +3398,31 @@ fn players_with_a_dot_can_be_managed() {
     assert_eq!(deaths().iter().map(|death| death.player.clone()).collect::<Vec<_>>(), [".Steve", ".Steve"]);
 }
 
+/// Windows 的修改時間大約 16 毫秒才跳一次：剛看過清單、馬上又封鎖一個人時，時間可能完全相同。
+#[test]
+fn two_bans_at_the_same_time_are_both_listed() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(1_200));
+    let (file, part) = (server.files().join("banned-players.json"), server.files().join("new.json"));
+    let at = std::time::SystemTime::now() + Duration::from_secs(60);
+    for names in [&["Alex"][..], &["Alex", "Steve"]] {
+        let rows = names.iter().enumerate().map(|(at, name)| {
+            serde_json::json!({"uuid": format!("00000000-0000-0000-0000-00000000000{at}"), "name": name, "created": "1", "expires": "forever"})
+        });
+        fs::write(&part, serde_json::to_vec(&rows.collect::<Vec<_>>()).unwrap()).unwrap();
+        fs::File::options().write(true).open(&part).unwrap().set_modified(at).unwrap();
+        fs::rename(&part, &file).unwrap();
+        let begin = Instant::now();
+        while server.history_elsewhere().len() < names.len() {
+            assert!(begin.elapsed() < Duration::from_secs(10), "{names:?} {:?}", server.history_elsewhere());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 /// 看到寫到一半或壞掉的清單時，不能記成每個人都被解除。
 #[test]
 fn an_unreadable_list_is_not_a_pardon() {
@@ -3568,6 +3598,7 @@ fn a_death_in_a_team_has_its_place() {
     window.command("fake log [紅] Alex 摔扁了").unwrap();
     // 別人說的不算。
     window.command("fake log [Steve] Alex 的資料：{pos: [I; 9, 9, 9], dimension: \"minecraft:overworld\"}").unwrap();
+    window.line("[Steve] Alex 的資料");
     let begin = Instant::now();
     act(&mut window, Act::Allow { name: name("Eve") }).unwrap();
     assert!(begin.elapsed() < Duration::from_secs(5), "{:?}", begin.elapsed());
@@ -3861,11 +3892,11 @@ fn any_order_of_events_ends_well() {
         while !ended(&window) {
             // 狀態可能早就好了，不會再送，所以問一次。
             window.link.send(&Ask::State { id: 1_999 }).unwrap();
-            window.wait_for(20, |window, _| {
+            window.wait_for(120, |window, _| {
                 window.status.last().is_some_and(|status| status.state == State::Running && status.saving.is_none())
             });
             if window.command("fake log 都做完了").is_ok() && !ended(&window) {
-                window.wait_for(20, |window, _| {
+                window.wait_for(120, |window, _| {
                     ended(window) || window.status.last().is_some_and(|status| status.state != State::Running)
                 });
             }

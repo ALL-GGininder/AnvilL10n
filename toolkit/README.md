@@ -181,7 +181,7 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `crates/mcp/` | `items.rs`、`arguments.rs`、`input.rs`、`map.rs`、`link.rs` | T3；後兩個是 J1 |
 | `crates/agent/` | 啟動 Claude Code：背景執行、終端機、登入狀態。`examples/fake_claude.rs` 是測試用的假 Claude Code | P4-U3 |
 | `crates/component/` | 元件的位置、核對、啟動 | J1 |
-| `crates/server/` | 伺服器管理：保管程序、具名管道、下載、備份、世界、玩家、Fabric 與 Paper；各檔案的分工寫在 `src/lib.rs`，假的伺服器在 `tests/bin/` | P6 |
+| `crates/server/` | 伺服器管理：保管程序、具名管道、下載、備份、世界、玩家、Fabric 與 Paper；`src/` 依用途分成 `running/`、`output/`、`download/`、`files/`、`manage/`，各檔案的分工寫在 `src/lib.rs`，假的伺服器在 `tests/bin/` | P6 |
 | `component.lock.json` | 固定的元件版本、網址與雜湊；`scripts/check-lock.mjs` 核對 | J1、J4 |
 | `crates/accept/` | 〔機〕驗收，一個里程碑一個檔案；`cdp.rs` 可以操作 release 版的視窗 | 各里程碑 |
 | `src-tauri/src/commands/` | 介面呼叫的 command；`items.rs` 是 T2，`entities.rs` 是 T4，`map.rs` 由 J1 新增；`server.rs`、`hosting.rs`、`cores.rs`、`people.rs`、`realms.rs`、`packs.rs` 是 P6 | T2、T4、J1、P6 |
