@@ -34,6 +34,7 @@ export function redraw(parent: HTMLElement, next: HTMLElement[]): void {
 /** 備份之後要一直看得到的警告。總覽和備份頁都有。 */
 export const backupWarnings = (status: ServerStatus | null): HTMLElement[] => [
   ...(status?.autosave_off ? [kit.message("error", "備份之後，沒有收到自動存檔已經恢復的確認。AnvilKit 會一直重試；停止伺服器時照樣會存檔。")] : []),
+  ...(status?.held ? [kit.message("warning", "自動存檔現在是關著的，因為有人用過 save-off。這時當掉或停電，會少掉之後全部的改變。不需要關著的話，請在主控台輸入 save-on。")] : []),
   ...(status?.not_in_cloud ? [kit.message("warning", `有 ${status.not_in_cloud} 份還沒放到雲端，下次備份或啟動時再試。本機的都留著。`)] : []),
 ];
 

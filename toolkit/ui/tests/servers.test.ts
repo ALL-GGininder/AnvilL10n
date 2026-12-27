@@ -299,7 +299,10 @@ test("關閉太久才能強制結束，而且要先確認", async () => {
   await status({});
   await press("停止");
   expect(called("server_ask").at(-1)!.args.ask.do).toBe("stop");
+  await status({ state: "stopping", starting: true });
+  expect(shown()).toContain("還在啟動，啟動完就會關閉");
   await status({ state: "stopping" });
+  expect(shown()).toContain("正在存檔並關閉");
   expect(button("強制結束")).toBeUndefined();
   await status({ state: "stopping", stuck: true });
   await press("強制結束");
@@ -346,6 +349,46 @@ test("啟動失敗時說明原因；看不出來時附上最後幾行", async ()
   await press("返回");
   await enter("a");
   expect(document.querySelector(".kit-log")!.textContent).toContain("最後一行");
+});
+
+test("記憶體、位址和資料包的問題，說明的做法都對", async () => {
+  const fake = add("a");
+  await open();
+  const see = async (event: Partial<(typeof fake.events)[number]>) => {
+    fake.events = [{ time: 10, what: "failed", detail: "結束代碼 1", ...event }];
+    await enter("a");
+    const text = shown();
+    await press("返回");
+    return text;
+  };
+  expect(await see({ trouble: "heap" })).toContain("把記憶體調高");
+  expect(await see({ trouble: "memory" })).toContain("把記憶體調低");
+  expect(await see({ trouble: "address" })).toContain("清空");
+  const pack = await see({ trouble: "pack", mods: ["壞的 包.zip"] });
+  expect(pack).toContain("移除它再啟動");
+  expect(pack).toContain("壞的 包.zip");
+  // 執行中當掉的也說得出是記憶體。
+  expect(await see({ what: "crashed", trouble: "heap" })).toContain("把記憶體調高");
+});
+
+test("停止時正在備份的伺服器，不說成啟動中", async () => {
+  add("a", { condition: "kept", status: null });
+  await open();
+  expect(shown()).toContain("忙碌中");
+  await enter("a");
+  expect(shown()).toContain("正在備份、還原，或準備啟動");
+  expect(shown()).not.toContain("啟動中");
+});
+
+test("自動存檔被 save-off 關著時，一直提醒", async () => {
+  add("a", { condition: "kept", status: RUNNING });
+  await open();
+  await enter("a");
+  await status({ held: true });
+  expect(shown()).toContain("自動存檔現在是關著的");
+  expect(shown()).toContain("save-on");
+  await status({});
+  expect(shown()).not.toContain("自動存檔現在是關著的");
 });
 
 test("移除要先確認", async () => {
@@ -723,6 +766,14 @@ test("總覽：關機或停電時沒存完，要說出來", async () => {
   await enter("a");
   expect(shown()).toContain("上次沒有正常停止");
   expect(shown()).toContain("沒有正常停止，最後的改變可能沒有存到：Windows 要登出或關機");
+});
+
+test("總覽：關閉途中當掉，不說成關機或停電", async () => {
+  add("a").events = [{ time: 2, what: "cut_short", detail: "結束代碼 5" }, { time: 1, what: "ready" }];
+  await open();
+  await enter("a");
+  expect(shown()).toContain("上次沒有正常停止（結束代碼 5）");
+  expect(shown()).not.toContain("Windows 關機或停電");
 });
 
 test("總覽：沒存完之後又正常停止過，就不再提醒", async () => {

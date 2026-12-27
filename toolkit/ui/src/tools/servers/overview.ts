@@ -92,6 +92,7 @@ export function overviewSection(context: Context): Section {
       if (status?.state === "running") timed = () => kit.message("done", `可以加入了，已經執行 ${howLong(Date.now() / 1000 - status.since)}。`);
       body = [
         ...(timed ? [timed()] : []),
+        ...(status ? [] : [kit.message("info", "正在備份、還原，或準備啟動，做完就會更新。備份的磁碟很久沒有回應時也會這樣。")]),
         ...(status?.state === "waiting" ? [
           kit.row(kit.button("現在重開", () => live.ask((ask) => ({ do: "restart", id: ask })).catch((error) => failed("沒有重開", error)), { tone: "primary" }),
             kit.button("不要重開", () => live.ask((ask) => ({ do: "stop", id: ask })).catch((error) => failed("沒有取消", error)))),
@@ -102,7 +103,7 @@ export function overviewSection(context: Context): Section {
             live.ask((ask) => ({ do: "kill", id: ask, sure: true })).catch((error) => failed("沒有結束", error)))),
         ] : []),
         ...(status?.state === "starting" ? [kit.message("info", status.saving !== undefined ? `上次錯過了自動備份，正在補做（${status.saving}%），做完就會啟動。按「停止」的話就不啟動。` : "正在啟動。第一次要產生世界，可能要一兩分鐘。Windows 詢問防火牆時，要讓同一個網路的朋友加入就選「允許」。")] : []),
-        ...(status?.state === "stopping" ? [kit.message("info", status.sending ? "正在關閉，還要把備份放上雲端。再按一次「停止」就不等雲端，下次啟動時再放。" : "正在存檔並關閉…")] : []),
+        ...(status?.state === "stopping" ? [kit.message("info", status.sending ? "正在關閉，還要把備份放上雲端。再按一次「停止」就不等雲端，下次啟動時再放。" : status.starting ? "還在啟動，啟動完就會關閉。模組很多時可能要好幾分鐘。" : "正在存檔並關閉…")] : []),
         ...backupWarnings(status),
         ...(starting ? [] : await address().catch(() => [])),
         ...(starting ? [] : [kit.text(status!.players.length ? `線上 ${status!.players.length} 人：${status!.players.join("、")}` : "現在沒有人在線上", "soft", { wrap: true })]),
@@ -119,14 +120,16 @@ export function overviewSection(context: Context): Section {
     const latest = own[gaveUp ? 1 : 0];
     const broken = condition === "stopped" && (latest?.what === "failed" || latest?.what === "crashed");
     if (condition === "stopped" && latest?.what === "cut_short") {
-      body.unshift(kit.message("warning", "上次沒有正常停止，例如 Windows 關機或停電。最後的改變可能沒有存到。關機或登出之前，請先停止伺服器。"));
+      body.unshift(kit.message("warning", latest.detail && !latest.detail.startsWith("Windows")
+        ? `上次沒有正常停止（${latest.detail}）。最後的改變可能沒有存到；世界有問題的話，可以從備份還原。`
+        : "上次沒有正常停止，例如 Windows 關機或停電。最後的改變可能沒有存到。關機或登出之前，請先停止伺服器。"));
     }
     if (broken) {
       const lines = kit.logView("主控台的最後幾行");
       lines.setLines(last.split("\n").map((text) => ({ text, tone: "normal" })));
       lines.style.maxHeight = "40vh";
       if (gaveUp) body.unshift(kit.message("error", `不再自動重開：${gaveUp.detail}。`));
-      body.unshift(kit.message("error", latest.what === "failed" ? `上次沒有啟動成功：${TROUBLES[latest.trouble ?? "unknown"]}` : `上次自己當掉了（${latest.detail}）。`),
+      body.unshift(kit.message("error", latest.what === "failed" ? `上次沒有啟動成功：${TROUBLES[latest.trouble ?? "unknown"]}` : `上次自己當掉了（${latest.detail}）。${latest.trouble ? TROUBLES[latest.trouble] : ""}`),
         ...(latest.mods ?? []).map((line) => kit.text(line, "soft", { wrap: true })),
         ...(latest.what === "crashed" || latest.trouble === "mods" || (latest.trouble ?? "unknown") === "unknown" ? [lines, kit.button("複製這幾行", () => navigator.clipboard.writeText(last).then(() => kit.toast("已複製")))] : []));
     }

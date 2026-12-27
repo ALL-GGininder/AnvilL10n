@@ -26,7 +26,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IDI_APPLICATION, LoadIconW,
     MF_STRING, MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
     SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_DESTROY, WM_ENDSESSION,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_ENDSESSION,
     WM_LBUTTONDBLCLK, WM_QUERYENDSESSION, WM_RBUTTONUP, WNDCLASSW, WS_CAPTION, WS_CHILD, WS_EX_TOPMOST, WS_VISIBLE,
 };
 
@@ -224,6 +224,8 @@ unsafe extern "system" fn handle(window: HWND, message: u32, wparam: WPARAM, lpa
         REFRESH => icon(window, shared, NIM_MODIFY),
         // SAFETY: 視窗屬於這個執行緒。
         QUIT => _ = unsafe { DestroyWindow(window) },
+        // 別的程式請這個程序關閉。照系統的處理會刪掉視窗，之後關機就不會先存檔，伺服器卻還在執行。
+        WM_CLOSE => (shared.tell)(Choice::Stop),
         WM_QUERYENDSESSION => return LRESULT::from(leaving(window, shared, Some(QUICK))),
         // 已經決定要結束了：能等多久就等多久。
         WM_ENDSESSION if wparam != 0 => _ = leaving(window, shared, None),

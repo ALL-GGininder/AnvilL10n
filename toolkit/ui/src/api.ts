@@ -421,6 +421,8 @@ export interface ServerStatus {
   saving?: number;
   /** 備份後沒有確認自動存檔已經恢復。 */
   autosave_off?: boolean;
+  /** 使用者或別的工具自己停下了自動存檔（`save-off`），還沒有打開。 */
+  held?: boolean;
   /** 有幾份備份還沒放到雲端。 */
   not_in_cloud?: number;
   /** 玩家的清單改過幾次；變了就重讀。 */
@@ -431,6 +433,8 @@ export interface ServerStatus {
   sending?: boolean;
   /** 等待重開時：什麼時候會重開（1970 年起的秒數）。 */
   again?: number;
+  /** 關閉中，但是要求停止時還沒啟動完；啟動完才會真的開始關閉。 */
+  starting?: boolean;
 }
 /** `kept` 有保管程序；`lost` 是保管程序不見了、Java 還在；`outside` 是世界正被別的程式使用；`unusable` 是設定讀不懂。 */
 export type ServerCondition = "stopped" | "kept" | "lost" | "outside" | "unusable";
@@ -475,13 +479,13 @@ export type ServerTell =
 export type ServerHeard = { run: string } | { told: ServerTell } | "gone";
 export type ServerAsk = { do: "state" | "stop" | "backup" | "cancel_backup" | "restart"; id: number } | { do: "command"; id: number; text: string } | { do: "kill"; id: number; sure: boolean } | { do: "player"; id: number; act: PlayerAct }
   | { do: "packs"; id: number } | { do: "pack"; id: number; act: PackAct } | { do: "deliver"; id: number; command: string; version: string; to: string | null };
-export type ServerTrouble = "eula" | "java" | "port" | "memory" | "world_used" | "world_broken" | "world_newer" | "mods" | "unknown";
+export type ServerTrouble = "eula" | "java" | "port" | "address" | "memory" | "heap" | "world_used" | "world_broken" | "world_newer" | "mods" | "pack" | "unknown";
 export interface ServerEvent {
   time: number;
   what: "refused" | "started" | "ready" | "stopped" | "cut_short" | "failed" | "crashed" | "killed" | "backed_up" | "backup_failed" | "restore_undone" | "records_reset" | "cloud_failed" | "act_failed" | "gave_up" | "unknown";
   detail?: string;
   trouble?: ServerTrouble;
-  /** 模組不相容時，Fabric 說的是哪幾個。 */
+  /** 模組不相容時，Fabric 說的是哪幾個；資料包壞掉時是檔名。 */
   mods?: string[];
 }
 

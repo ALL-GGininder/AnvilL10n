@@ -8,7 +8,8 @@ const STATES: Record<ServerState, string> = { starting: "啟動中", running: "�
 /** 一個伺服器現在的狀態，以及用什麼語氣顯示。 */
 export function stateOf(card: ServerCard): { label: string; tone: Tone } {
   switch (card.condition) {
-    case "kept": return { label: STATES[card.status?.state ?? "starting"], tone: card.status?.state === "running" ? "done" : "warning" };
+    // 問不到狀態時，是停止時的備份、還原正在用它，或背景程序還沒準備好。
+    case "kept": return { label: card.status ? STATES[card.status.state] : "忙碌中", tone: card.status?.state === "running" ? "done" : "warning" };
     case "lost": return { label: "失去控制", tone: "error" };
     case "outside": return { label: "在外面開啟", tone: "warning" };
     case "unusable": return { label: "不能使用", tone: "error" };
@@ -41,11 +42,14 @@ export const TROUBLES: Record<ServerTrouble, string> = {
   eula: "還沒有同意 Minecraft 的 EULA。",
   java: "Java 的版本太舊。請改用自動選擇的 Java。",
   port: "連接埠已經有別的程式在用。請關掉那個程式，或換一個連接埠。",
-  memory: "記憶體不夠。請把記憶體調低，或先關掉其他程式。",
+  address: "「設定」的「只在這個位址等連線」不是這台電腦的位址。請把那一欄清空再啟動；朋友要連的位址不用填在那裡。",
+  memory: "這台電腦的記憶體不夠。請到「設定」把記憶體調低，或先關掉其他程式。",
+  heap: "給伺服器的記憶體不夠。請到「設定」把記憶體調高。",
   world_used: "世界正被別的程式使用。請先關閉它再啟動。",
   world_broken: "世界的檔案讀不到。可以從備份還原。",
   world_newer: "世界是比較新的版本存的，不能用這個版本開啟。",
   mods: "模組或外掛不相容、缺少前置，或啟動時當掉。請到「模組」或「外掛」頁停用它，或補上缺少的。",
+  pack: "有資料包的內容壞了，伺服器載入不了。請到「資料包與資源包」移除它再啟動，不用還原世界。看不出是哪一個時，先移除最近加入的。",
   unknown: "看不出原因。下面是主控台的最後幾行，可以複製去問別人。",
 };
 

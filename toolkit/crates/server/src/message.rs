@@ -42,6 +42,9 @@ pub struct Status {
     /// 備份後沒有確認自動存檔已經恢復；要持續警告。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub autosave_off: bool,
+    /// 使用者或別的工具自己停下了自動存檔（`save-off`），還沒有打開。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
     /// 有幾份備份還沒放到雲端。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub not_in_cloud: usize,
@@ -57,6 +60,9 @@ pub struct Status {
     /// 等待重開時：什麼時候會重開（1970 年起的秒數）。
     #[serde(default, skip_serializing_if = "is_none")]
     pub again: u64,
+    /// 關閉中，但是要求停止時還沒啟動完；啟動完才會真的開始關閉。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starting: bool,
 }
 
 fn is_none(number: &u64) -> bool {

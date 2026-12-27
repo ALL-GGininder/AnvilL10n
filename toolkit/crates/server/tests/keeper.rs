@@ -16,7 +16,7 @@ use anvilkit_server::folder::{Config, Folder, Servers, read_json};
 use anvilkit_server::journal;
 use anvilkit_server::java::JAVA_ENV;
 use anvilkit_server::keeper::{self, Happened, OFTEN_ENV, PATIENCE_ENV, RESTART_ENV, Running, Took, What};
-use anvilkit_server::link::{Link, Presence, presence};
+use anvilkit_server::link::{Link, Presence, end_lost, presence};
 use anvilkit_server::message::{Ask, State, Status, Tell, encode};
 use anvilkit_server::pipe::{self, Stream};
 use anvilkit_server::players::{self, Act, Done, Kind};
@@ -31,6 +31,7 @@ const LANG: &str = r#"{"commands.stop.stopping":"要關門了","multiplayer.play
     "multiplayer.player.joined.renamed":"歡迎 %s（以前叫 %s）光臨","multiplayer.player.left":"%s 回家了",
     "commands.save.disabled":"先不要存","commands.save.enabled":"可以存了","commands.save.success":"存好了",
     "commands.save.failed":"存不了","commands.save.alreadyOn":"本來就可以存","commands.save.alreadyOff":"本來就不存",
+    "commands.save.saving":"存一下，請等等",
     "commands.whitelist.add.success":"讓 %s 進來","commands.whitelist.add.failed":"早就可以進來",
     "commands.whitelist.remove.success":"不讓 %s 進來","commands.whitelist.remove.failed":"本來就進不來",
     "commands.whitelist.enabled":"開始檢查","commands.whitelist.disabled":"不檢查了","commands.op.success":"%s 當管理員","commands.op.failed":"早就是管理員",
@@ -62,7 +63,9 @@ both_consoles! {
     waiting_changes_are_sent_after_the_start
     a_crash_does_not_lose_waiting_changes
     timed_bans_end_by_themselves
+    a_stop_without_the_sentence_is_still_a_stop
     the_player_list_is_checked_after_the_start
+    players_are_noticed_when_the_sentences_are_changed
     deaths_are_recorded_with_their_places
 }
 
@@ -469,6 +472,150 @@ fn a_lost_server_is_recognised() {
     assert_eq!(server.events().len(), 3);
 }
 
+impl Server {
+    /// 保管程序不見了，Java 還在。
+    fn lose(&mut self) -> Identity {
+        self.start();
+        self.open().state(State::Running);
+        let java = self.java();
+        let keeper = self.keeper.as_mut().unwrap();
+        keeper.kill().unwrap();
+        keeper.wait().unwrap();
+        java
+    }
+
+    fn wait_end(&self, java: Identity) {
+        let deadline = Instant::now() + SOON;
+        while java.alive() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn last(&self) -> Happened {
+        journal::read::<Happened>(&self.folder.events()).pop().unwrap()
+    }
+}
+
+/// 失去控制時又直接啟動：不能再開一個 Java、弄丟原本那個的紀錄，也不能備份正在寫的世界。
+#[test]
+fn a_lost_server_is_not_started_twice() {
+    let mut server = Server::new("");
+    server.world(1);
+    let java = server.lose();
+    server.overdue();
+    let reason = server.press_start();
+    assert!(reason.contains("還在執行"), "{reason}");
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Lost(java));
+    assert_eq!((server.count(What::Started), server.zips().len()), (1, 0));
+    assert!(backup::book(&server.folder).dirty);
+}
+
+/// 正在關閉時從另一個視窗按「啟動」：不能說啟動了，它幾秒後就會停下來。
+#[test]
+fn starting_while_stopping_does_not_claim_success() {
+    let mut server = Server::new("stopms:3000");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    let reason = server.press_start();
+    assert!(reason.contains("正在關閉"), "{reason:?}");
+    server.wait();
+    assert_eq!(server.count(What::Started), 1);
+}
+
+/// 清理上次的半成品時，備份的磁碟很久沒有回應：背景程序還在，不能說啟動失敗，之後卻自己開起來。
+#[test]
+fn a_slow_backup_drive_is_not_a_failed_start() {
+    let server = Server::new("");
+    let place = server.dir.path().join("備份").join(&server.folder.id);
+    fs::create_dir_all(&place).unwrap();
+    let half = place.join("world-20261227-0400.zip.part");
+    fs::write(&half, "一半").unwrap();
+    let stuck = Stuck::on(&half);
+    let mut command = server.command();
+    command.env("ANVILKIT_TEST_START_MS", "1500");
+    assert_eq!(server.press(command), "");
+    drop(stuck);
+    server.event(What::Ready);
+}
+
+/// 失去控制之後怎麼結束的要說對：照說明在遊戲裡停止、由使用者強制結束，或真的突然不見。
+#[test]
+fn the_end_of_a_lost_server_is_told_right() {
+    let mut server = Server::new("log");
+    let java = server.lose();
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Lost(java));
+    fs::write(server.files().join("exit.txt"), "").unwrap();
+    server.wait_end(java);
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert_eq!(server.last().what, What::Stopped, "{:?}", server.last());
+
+    let mut server = Server::new("log");
+    let java = server.lose();
+    end_lost(&server.folder).unwrap();
+    assert!(!java.alive() && end_lost(&server.folder).is_err());
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert_eq!((server.last().what, server.count(What::CutShort)), (What::Killed, 0));
+
+    let mut server = Server::new("log");
+    let java = server.lose();
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Lost(java));
+    java.end().unwrap();
+    server.wait_end(java);
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert_eq!(server.last().what, What::CutShort);
+}
+
+/// 防毒或備份軟體剛好開著 `run.json`：正常停止的不能又說沒有正常停止，還在執行的不能忘掉。
+#[test]
+fn a_busy_run_file_is_not_a_power_cut() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let open = |server: &Server, share| fs::File::options().read(true).share_mode(share).open(server.folder.run_file()).unwrap();
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let busy = open(&server, 1);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    drop(busy);
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert_eq!(server.events(), [What::Started, What::Ready, What::Stopped]);
+
+    let java = server.lose();
+    let busy = open(&server, 0);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(busy);
+        });
+        assert_eq!(presence(&server.folder).unwrap(), Presence::Lost(java));
+    });
+    let _busy = open(&server, 0);
+    assert!(presence(&server.folder).is_err(), "讀不到時不能說停止了");
+    assert!(server.folder.run_file().exists());
+}
+
+/// 指定的 `java.exe` 只是轉接時，強制結束也要結束真的那一個，否則它還占著世界。
+#[test]
+fn ending_reaches_the_real_java_behind_a_launcher() {
+    let mut server = Server::new("stub deaf");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let inner: Identity = read_json(&server.files().join("inner.json")).unwrap().unwrap();
+    assert!(inner.alive() && inner != server.java());
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    window.until(|_, message| matches!(message, Tell::State(status) if status.stuck));
+    window.ask(|id| Ask::Kill { id, sure: true }).unwrap();
+    server.wait();
+    let left = inner.alive();
+    let _ = inner.end();
+    assert!(!left, "真的 Java 還在執行");
+}
+
 /// 第 6 條。測試時把 60 秒縮短成 0.5 秒。
 #[test]
 fn a_stuck_server_is_ended_only_after_confirmation() {
@@ -482,6 +629,31 @@ fn a_stuck_server_is_ended_only_after_confirmation() {
     window.until(|_, message| matches!(message, Tell::State(status) if status.stuck));
     assert!(window.ask(|id| Ask::Kill { id, sure: false }).is_err(), "沒有確認");
     assert!(server.java().alive());
+    window.ask(|id| Ask::Kill { id, sure: true }).unwrap();
+    server.wait();
+    assert_eq!(server.events().last(), Some(&What::Killed));
+}
+
+/// 外掛關掉了 Java 的輸入，`stop` 送不進去：一樣算關閉中，等太久時能強制結束。
+#[test]
+fn a_server_that_closed_its_input_can_still_be_ended() {
+    let mut server = Server::new("closein");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let deadline = Instant::now() + SOON;
+    while !server.files().join("closed.txt").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // 第一個送失敗之後，保管程序就知道送不進去了。
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = window.command("hello");
+    std::thread::sleep(Duration::from_millis(500));
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    window.state(State::Stopping);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    window.until(|_, message| matches!(message, Tell::State(status) if status.stuck));
     window.ask(|id| Ask::Kill { id, sure: true }).unwrap();
     server.wait();
     assert_eq!(server.events().last(), Some(&What::Killed));
@@ -638,7 +810,9 @@ fn failures_have_a_reason() {
     for (text, trouble) in [
         ("java.lang.UnsupportedClassVersionError:_x", Trouble::Java),
         ("****_FAILED_TO_BIND_TO_PORT!", Trouble::Port),
+        ("****_FAILED_TO_BIND_TO_PORT!|java.net.BindException:_Cannot_assign_requested_address:_bind", Trouble::Address),
         ("Error_occurred;_Could_not_reserve_enough_space_for_object_heap", Trouble::Memory),
+        ("java.lang.OutOfMemoryError:_Java_heap_space", Trouble::Heap),
         ("Exception_reading_world/level.dat", Trouble::WorldBroken),
         ("already_locked_(possibly_by_other_Minecraft_instance?)", Trouble::WorldUsed),
         ("Incompatible_mods_found!", Trouble::Mods),
@@ -650,8 +824,23 @@ fn failures_have_a_reason() {
         assert_eq!(server.events(), [What::Started, What::Failed]);
         let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
         assert_eq!(last.trouble, Some(trouble), "{text}");
-        assert!(fs::read_to_string(server.folder.last_lines()).unwrap().contains(&text.replace('_', " ")));
+        let last = fs::read_to_string(server.folder.last_lines()).unwrap();
+        // 標準輸出的那一行可能夾在中間。
+        assert!(text.replace('_', " ").split('|').all(|line| last.contains(line)), "{last}");
     }
+}
+
+/// 資料包壞掉時說得出是哪一個。它寫在很前面，後面有幾十行別的內容。
+#[test]
+fn a_broken_pack_is_named() {
+    let stack = "|at a.b(SourceFile:1)".repeat(60);
+    let mode = format!("fail:Failed to parse x:a from pack file/壞的 包.zip{stack}|Failed to load datapacks, can't proceed with server load.");
+    let mut server = Server::new(&mode.replace(' ', "_"));
+    server.start();
+    server.wait();
+    let events: Vec<Happened> = journal::read(&server.folder.events());
+    let failed = events.iter().find(|event| event.what == What::Failed).unwrap();
+    assert_eq!((failed.trouble, &failed.mods[..]), (Some(Trouble::Pack), &["壞的 包.zip".to_owned()][..]));
 }
 
 /// P6-U11 第 5 條：缺少前置、版本不合、兩個衝突，都說得出是哪個模組。句子和 Fabric Loader 0.20.1 相同。
@@ -700,6 +889,19 @@ fn the_icon_can_stop_the_server() {
     assert_eq!(server.events().last(), Some(&What::Stopped));
 }
 
+/// 有程式請這個背景程序關閉（`taskkill` 不加 `/F`、更新或清理軟體）：停好伺服器再結束。
+/// 不能只有圖示和關機時的存檔不見，伺服器卻還在執行。
+#[test]
+fn a_close_request_stops_the_server() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE;
+    let mut server = Server::new("");
+    server.keeper = Some(server.command().arg("tray").spawn().unwrap());
+    server.open().state(State::Running);
+    send(&server, WM_CLOSE, 0, SOON);
+    server.wait();
+    assert_eq!(server.events(), [What::Started, What::Ready, What::Stopped]);
+}
+
 /// 登出或關機的通知：先停止伺服器，關好了才說可以。真的登出和關機要由人試。
 #[test]
 fn leaving_windows_stops_the_server_first() {
@@ -720,6 +922,33 @@ fn leaving_windows_stops_the_server_first() {
     assert_eq!(send(&server, WM_QUERYENDSESSION, 0, SOON), Some(0));
     window.state(State::Stopping);
     assert!(server.java().alive());
+}
+
+/// 還在啟動時就按停止：等它啟動完的時間不算關閉的時間，否則下次會一直多存檔，也會太早給「強制結束」。
+/// 一直啟動不完的，還是要能結束。
+#[test]
+fn stopping_while_starting_is_not_a_slow_stop() {
+    let mut server = Server::new("start:2000 stopms:100");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Starting);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    assert!(window.status.last().unwrap().starting);
+    window.line("要關門了");
+    assert!(window.status.iter().all(|status| !status.stuck), "還在啟動就說關閉太久了");
+    server.wait();
+    assert_eq!(server.events(), [What::Started, What::Stopped]);
+    assert!(took(&server).unwrap() < 1_500, "{:?}", took(&server));
+
+    let mut server = Server::new("never deaf");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Starting);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    window.until(|_, message| matches!(message, Tell::State(status) if status.stuck));
+    window.ask(|id| Ask::Kill { id, sure: true }).unwrap();
+    server.wait();
+    assert_eq!((server.events().last(), took(&server)), (Some(&What::Killed), None));
 }
 
 /// 關機時 Windows 要最先通知保管程序，否則 Java 不到 1 秒就被結束（實際關機的結果在 P6-J1）。
@@ -754,6 +983,19 @@ fn a_server_cut_short_by_windows_is_told() {
     let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
     assert_eq!((last.what, last.detail.as_str()), (What::CutShort, "Windows 要登出或關機"));
     assert_eq!(took(&server), Some(3_000));
+}
+
+/// 按了停止，但是存檔途中當掉：不能寫成一般的「停止了」。
+#[test]
+fn a_server_that_dies_while_saving_is_told() {
+    let mut server = Server::new("stopcode:5");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
+    assert_eq!((last.what, last.detail.as_str()), (What::CutShort, "結束代碼 5"));
 }
 
 /// 關機時 Windows 列出來的名稱和說明：要看得出是哪一個伺服器、在等什麼。
@@ -1026,6 +1268,205 @@ fn a_crash_during_a_backup_leaves_nothing() {
     server.wait();
     assert!(server.zips().is_empty());
     assert!(server.events().contains(&What::BackupFailed) && server.events().contains(&What::Crashed));
+}
+
+/// 別人（外掛）要求的存檔先說「存好了」：不是這裡那一次，世界還沒有寫完，不能開始壓縮。
+#[test]
+fn the_copy_waits_until_the_world_is_written() {
+    let mut server = Server::new("flush:1500");
+    server.world(1);
+    fs::write(server.files().join("world/region/r.0.0.mca"), "old").unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(500));
+    // 伺服器正忙，所以指令排在一起：停下自動存檔 → 別人的「存好了」→ 這裡要求的存檔。
+    window.command("fake pause 500").unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    window.command("fake pause 1000").unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    window.command("fake pause 300").unwrap();
+    window.command("fake log 存好了").unwrap();
+    server.event(What::BackedUp);
+    let file = &backup::book(&server.folder).saved[0];
+    let mut zip = zip::ZipArchive::new(fs::File::open(file.local.as_ref().unwrap()).unwrap()).unwrap();
+    let text = std::io::read_to_string(zip.by_name("world/region/r.0.0.mca").unwrap()).unwrap();
+    assert_eq!(text, "new");
+}
+
+/// 主控台的 `save-on`、`save-all` 會讓正在做的備份不完整，先不送。做完了就可以。
+#[test]
+fn saving_by_hand_waits_for_the_backup() {
+    let mut server = Server::new("");
+    server.world(60);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    for text in ["save-on", "/save-all", "save-all flush", "minecraft:save-off"] {
+        assert!(window.command(text).unwrap_err().contains("正在備份"), "{text}");
+    }
+    window.command("say save-on").unwrap();
+    server.event(What::BackedUp);
+    window.idle();
+    window.command("save-all").unwrap();
+    window.line("存好了");
+}
+
+/// 外掛或 OP 在遊戲裡打開了自動存檔：壓縮到一半的可能前後不一致，要重新來過；一直這樣就說清楚，不留下那一份。
+#[test]
+fn a_copy_disturbed_by_others_is_made_again() {
+    let mut server = Server::new("");
+    server.world(60);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let half = |window: &Window| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| (10..90).contains(&percent)));
+    let flushed = |window: &Window| window.lines.iter().filter(|(_, line)| line.ends_with("存好了")).count();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.until(|window, _| half(window));
+    window.command("fake log [Alex: 可以存了]").unwrap();
+    server.event(What::BackedUp);
+    window.idle();
+    assert_eq!((flushed(&window), server.count(What::BackupFailed), server.zips().len(), server.autosave()), (2, 0, 1, "on".into()));
+
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    for round in 3..=5 {
+        window.until(|window, _| flushed(window) == round && half(window));
+        window.command("fake log 可以存了").unwrap();
+    }
+    window.idle();
+    assert!(server.event(What::BackupFailed).contains("save-on"));
+    assert_eq!((server.zips().len(), server.autosave()), (1, "on".into()));
+}
+
+/// 使用者或別的備份工具自己停下了自動存檔：備份做完不能打開它，但是要一直提醒。
+#[test]
+fn a_backup_keeps_the_users_save_off() {
+    let mut server = Server::new("");
+    server.world(1);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("save-off").unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.held));
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    server.event(What::BackedUp);
+    window.idle();
+    assert_eq!(server.autosave(), "off");
+    assert!(window.status.last().unwrap().held && !window.status.last().unwrap().autosave_off);
+    assert!(window.lines.iter().all(|(_, line)| !line.contains("可以存了")), "{:?}", window.lines);
+    window.command("save-on").unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| !status.held));
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some()));
+    window.idle();
+    assert_eq!((server.count(What::BackedUp), server.autosave()), (2, "on".into()));
+}
+
+/// 備份的指令還沒有回覆時，主控台出現「沒有這位玩家」：和備份無關，不能當成存檔失敗。
+#[test]
+fn a_mistyped_name_does_not_cancel_the_backup() {
+    let mut server = Server::new("");
+    server.world(1);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(500));
+    window.command("fake mute").unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    window.command("fake speak").unwrap();
+    window.command("op Nobody").unwrap();
+    window.line("沒這個人");
+    window.command("fake log 先不要存").unwrap();
+    window.idle();
+    assert_eq!((server.count(What::BackedUp), server.count(What::BackupFailed)), (1, 0), "{:?}", server.events());
+}
+
+/// 讓別的程式打開這個檔案時卡住，直到放掉為止：代替沒有回應的磁碟（外接硬碟剛醒來、網路磁碟斷線）。
+/// 用 Windows 的 oplock，只影響自己的測試檔。
+struct Stuck {
+    _file: fs::File,
+    _over: Box<[u64; 4]>,
+}
+
+impl Stuck {
+    fn on(path: &Path) -> Self {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::ERROR_IO_PENDING;
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        const OVERLAPPED: u32 = 0x4000_0000;
+        const REQUEST_BATCH_OPLOCK: u32 = 0x0009_0008;
+        let file = fs::File::options().read(true).share_mode(7).custom_flags(OVERLAPPED).open(path).unwrap();
+        let mut over = Box::new([0u64; 4]);
+        let none = std::ptr::null_mut();
+        // SAFETY: `over` 是 0 的 `OVERLAPPED`，放在 Box 裡，活到檔案關掉之後。
+        let done = unsafe { DeviceIoControl(file.as_raw_handle(), REQUEST_BATCH_OPLOCK, none, 0, none, 0, none.cast(), over.as_mut_ptr().cast()) };
+        let error = std::io::Error::last_os_error();
+        assert!(done == 0 && error.raw_os_error() == Some(ERROR_IO_PENDING as i32), "{error}");
+        Self { _file: file, _over: over }
+    }
+}
+
+impl Server {
+    /// 備份到一半時磁碟就沒有回應了。
+    fn stuck_backup(&mut self) -> (Window, Stuck) {
+        self.world(6);
+        let stuck = Stuck::on(&self.files().join("world/region/3.bin"));
+        self.keeper = Some(self.command().arg("tray").spawn().unwrap());
+        let mut window = self.open();
+        window.state(State::Running);
+        window.ask(|id| Ask::Backup { id }).unwrap();
+        window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+        (window, stuck)
+    }
+}
+
+/// 備份的磁碟沒有回應時停止或關機：備份反正不要了，伺服器要馬上存檔，不能等磁碟恢復。
+#[test]
+fn a_stuck_disk_does_not_hold_back_the_stop() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_QUERYENDSESSION;
+    for leaving in [false, true] {
+        let mut server = Server::new("");
+        let (mut window, stuck) = server.stuck_backup();
+        let begin = Instant::now();
+        if leaving {
+            assert_eq!(send(&server, WM_QUERYENDSESSION, 0, SOON), Some(1));
+        } else {
+            window.ask(|id| Ask::Stop { id }).unwrap();
+            window.line("要關門了");
+        }
+        assert!(begin.elapsed() < Duration::from_secs(3), "{:?}", begin.elapsed());
+        assert!(server.wait() < Duration::from_secs(4));
+        assert_eq!(server.events(), [What::Started, What::Ready, What::BackupFailed, What::Stopped]);
+        assert_eq!(server.autosave(), "on");
+        drop(stuck);
+    }
+}
+
+/// 同樣的情況下取消或當掉：自動存檔要恢復，當掉要看得到、也要重開；晚到的結果不能算到下一份備份。
+#[test]
+fn a_stuck_disk_does_not_hide_a_crash() {
+    let mut server = Server::new("");
+    server.configure(|config| config.restart = true);
+    let (mut window, stuck) = server.stuck_backup();
+    window.ask(|id| Ask::CancelBackup { id }).unwrap();
+    window.idle();
+    assert_eq!((server.event(What::BackupFailed), server.autosave()), ("取消了".into(), "on".into()));
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    crash(&window);
+    window.state(State::Waiting);
+    window.state(State::Running);
+    drop(stuck);
+    std::thread::sleep(Duration::from_millis(500));
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    let file = server.event(What::BackedUp);
+    window.idle();
+    assert_eq!((server.count(What::BackupFailed), server.count(What::BackedUp), server.zips()), (2, 1, vec![file]));
 }
 
 /// 沒有收到確認時持續警告，並一直重送，直到伺服器說恢復了。
@@ -1475,6 +1916,125 @@ fn only_real_crashes_restart() {
     assert_eq!(server.count(What::Started), 2);
 }
 
+/// 記憶體爆掉：主執行緒死了，Java 卻一直留著。順序和真的伺服器相同；`told` 是有沒有說存檔失敗（1.20.6 沒有說）。
+fn die(window: &Window, told: bool) {
+    let send = |text: &str| window.link.send(&Ask::Command { id: 900, text: text.into() }).unwrap();
+    send("fake error Encountered an unexpected exception");
+    send("fake raw java.lang.OutOfMemoryError: Java heap space");
+    send("fake log Stopping server");
+    send("fake log Saving worlds");
+    if told {
+        send("fake error Exception stopping the server");
+    }
+    send("fake dead");
+}
+
+impl Server {
+    fn crashed(&self) -> Happened {
+        journal::read::<Happened>(&self.folder.events()).into_iter().rfind(|event| event.what == What::Crashed).unwrap()
+    }
+}
+
+/// 真的 1.20.6 和 26.4.1 記憶體爆掉之後都不會自己結束：要幫它結束，再照設定重開。
+#[test]
+fn a_dead_server_is_ended_and_restarted() {
+    for told in [true, false] {
+        let mut server = Server::new("");
+        server.configure(|config| config.restart = true);
+        server.start();
+        let mut window = server.open();
+        window.state(State::Running);
+        let first = server.java();
+        die(&window, told);
+        window.state(State::Stopping);
+        window.state(State::Waiting);
+        assert!(!first.alive());
+        window.state(State::Running);
+        let crashed = server.crashed();
+        assert_eq!(crashed.trouble, Some(Trouble::Heap));
+        assert!(crashed.detail.contains("幫它結束"), "{}", crashed.detail);
+        assert_eq!(crashed.detail.contains("存檔時發生錯誤"), told);
+        assert!(fs::read_to_string(server.folder.last_lines()).unwrap().contains("OutOfMemoryError"));
+    }
+}
+
+/// 沒有說存檔失敗，也沒有開自動重開：可能還在存檔，由使用者決定。使用者按過停止的，不再重開。
+#[test]
+fn a_dead_server_is_left_to_the_user() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    die(&window, false);
+    window.until(|_, message| matches!(message, Tell::State(status) if status.stuck));
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(server.java().alive());
+    window.ask(|id| Ask::Kill { id, sure: true }).unwrap();
+    server.wait();
+    assert_eq!(server.events().last(), Some(&What::Crashed));
+    assert!(server.crashed().detail.contains("由你強制結束"));
+
+    let mut server = Server::new("");
+    server.configure(|config| config.restart = true);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    die(&window, true);
+    window.state(State::Stopping);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    assert_eq!((server.events().last(), server.count(What::Started)), (Some(&What::Crashed), 1), "{:?}", server.events());
+}
+
+/// 玩家的話不算；模組說了一樣的錯誤、伺服器照樣在執行的，問一次就知道，不能把它結束。
+#[test]
+fn a_server_that_still_answers_is_not_dead() {
+    let mut server = Server::new("");
+    server.configure(|config| config.restart = true);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let java = server.java();
+    for text in ["<Alex> Encountered an unexpected exception", "Encountered an unexpected exception", "Exception stopping the server"] {
+        window.command(&format!("fake log {text}")).unwrap();
+    }
+    window.command("fake error 別的錯誤").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(window.status.iter().all(|status| status.state != State::Stopping));
+    window.command("fake error Encountered an unexpected exception").unwrap();
+    window.command("fake error Exception stopping the server").unwrap();
+    window.state(State::Stopping);
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(java.alive());
+    // 之後正常停止，不能還說是當掉。
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    assert_eq!(server.events(), [What::Started, What::Ready, What::Stopped]);
+}
+
+/// 啟動失敗時也有同一句，大多會自己結束。沒有結束的一樣幫它結束，原因照樣說得出來。
+#[test]
+fn a_failed_start_with_the_same_words_is_still_a_failed_start() {
+    let line = |text: &str| format!("[12:00:00] [Server thread/ERROR]: {text}");
+    let died = format!("{}|java.net.UnknownHostException: x|{}", line("Encountered an unexpected exception"), line("Exception stopping the server"));
+    for stay in ["", " stay"] {
+        let mut server = Server::new(&format!("fail:{}{stay}", died.replace(' ', "_")));
+        server.start();
+        server.wait();
+        let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
+        assert_eq!((server.events(), last.trouble), (vec![What::Started, What::Failed], Some(Trouble::Address)));
+    }
+    // 模組說了一樣的錯誤，但是照樣啟動好了。
+    let mut server = Server::new(&format!("start:500 say:{}", died.replace(' ', "_")));
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(server.events(), [What::Started, What::Ready]);
+    assert_eq!(window.status.last().unwrap().state, State::Running);
+}
+
 /// 第 5 條：再試也不會好的，只啟動一次就停下；其他的照樣再試。
 #[test]
 fn hopeless_failures_are_not_repeated() {
@@ -1801,6 +2361,27 @@ fn stopping_from_the_game_is_not_a_crash() {
     assert_eq!((server.count(What::Started), server.count(What::Crashed)), (1, 0), "{:?}", server.events());
 }
 
+/// 地圖關掉 `logAdminCommands`，或外掛自己關閉伺服器時，主控台只有固定的「Stopping server」。
+/// 一樣是正常停止，不能當成當掉又自己開起來；這一句是假的時候也看得出來。
+fn a_stop_without_the_sentence_is_still_a_stop(core: &str) {
+    let mut server = Server::new(core);
+    server.configure(|config| config.restart = true);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake log <Alex> Stopping server").unwrap();
+    window.command("fake log Stopping server").unwrap();
+    window.state(State::Stopping);
+    window.state(State::Running);
+    window.command("fake log Stopping server").unwrap();
+    window.command("fake log Saving players").unwrap();
+    window.link.send(&Ask::Command { id: 900, text: "fake exit 0".into() }).unwrap();
+    server.wait();
+    let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
+    assert_eq!((last.what, server.count(What::Started)), (What::Stopped, 1), "{:?}", server.events());
+    assert!(last.detail.contains("外掛"), "{}", last.detail);
+}
+
 #[test]
 fn a_crash_while_copying_to_the_cloud_restarts_at_once() {
     let mut server = Server::new("");
@@ -1856,21 +2437,22 @@ fn save_on_is_not_piled_up() {
     assert!(count <= 2, "送了 {count} 次");
 }
 
+/// 備份的指令還沒有回覆時停止：`stop` 馬上就送出去，從這時開始計時。
 #[test]
 fn killing_is_not_offered_right_after_stop() {
-    let mut server = Server::new("");
+    let mut server = Server::new("deaf");
     server.world(1);
     server.start();
     let mut window = server.open();
     window.state(State::Running);
     window.command("fake mute").unwrap();
     window.ask(|id| Ask::Backup { id }).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
     window.ask(|id| Ask::Stop { id }).unwrap();
-    window.wait_for(5, |window, _| window.status.last().is_some_and(|status| status.stuck));
-    window.command("fake speak").unwrap();
-    window.command("fake deaf").unwrap();
-    window.wait_for(30, |window, _| window.status.last().is_some_and(|status| status.saving.is_none()));
+    window.idle();
+    assert_eq!(window.status.last().unwrap().state, State::Stopping);
     assert!(!window.status.last().unwrap().stuck, "剛送出 stop 就能強制結束");
+    window.until(|_, message| matches!(message, Tell::State(status) if status.stuck));
 }
 
 #[test]
@@ -2214,6 +2796,22 @@ fn wide_lines_do_not_cut_the_window_off() {
     window.line("收到：after");
 }
 
+/// 地圖的指令方塊用 `say` 印得出很長、又有很多「: 」和「]」的一行。不能一直比對，否則連停止都沒有反應。
+#[test]
+fn a_long_announcement_does_not_block_the_keeper() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let line = format!("[Server] {}{}x", "a: ".repeat(2_000), "]".repeat(4_000));
+    let lines = vec![line.as_str(); 20].join("|[12:00:00] [Server thread/INFO]: ");
+    window.link.send(&Ask::Command { id: 900, text: format!("fake split {lines}") }).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let begin = Instant::now();
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    assert!(begin.elapsed() < Duration::from_secs(3), "{:?} 之後才有反應", begin.elapsed());
+}
+
 /// 物品名稱裡有換行時，玩家可以讓主控台多出一整行假的系統訊息。
 #[test]
 fn a_forged_stop_does_not_block_the_real_one() {
@@ -2273,6 +2871,47 @@ fn a_slowly_confirmed_ban_still_ends() {
     let banned = server.lists().banned;
     assert_eq!(names(&banned), ["Soon"]);
     assert_eq!(banned[0].until, Some(until), "一小時的封鎖變成永久的");
+}
+
+/// 外掛和模組常常改掉「誰加入了」「誰離開了」的句子。伺服器自己寫的連線紀錄改不掉，
+/// 所以還是看得出有人進來過（才會自動備份）、線上有誰。
+fn players_are_noticed_when_the_sentences_are_changed(core: &str) {
+    let mut server = Server::new(core);
+    server.world(1);
+    server.configure(|config| config.backup.every = anvilkit_server::folder::Every::Hours);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake log <Bob> Alex[/127.0.0.1:50000] logged in with entity id 12 at (0.5, 64.0, 0.5)").unwrap();
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert!(!backup::book(&server.folder).dirty, "聊天不算");
+    window.command("fake online Alex").unwrap();
+    window.command("fake log Alex[/127.0.0.1:50000] logged in with entity id 12 at (0.5, 64.0, 0.5)").unwrap();
+    window.command("fake log + Alex 進來了，大家歡迎！").unwrap();
+    window.players(&["Alex"]);
+    server.event(What::BackedUp);
+    window.command("fake online").unwrap();
+    window.command("fake log Alex lost connection: Disconnected").unwrap();
+    window.command("fake log - Alex 走了").unwrap();
+    window.players(&[]);
+}
+
+/// 隊伍的前綴可以沒有空白。像名稱的也不能直接收下，要用伺服器的名單核對。
+#[test]
+fn a_prefix_without_a_space_is_not_part_of_the_name() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake online Alex").unwrap();
+    window.command("fake log 歡迎 紅隊Alex 光臨").unwrap();
+    window.players(&["Alex"]);
+    assert!(window.status.iter().all(|status| status.players.iter().all(|name| name == "Alex")));
+    // 全是英文字母的，要靠連線紀錄才看得出來。
+    window.command("fake online Alex, Bob").unwrap();
+    window.command("fake log Bob[/127.0.0.1:50001] logged in with entity id 13 at (0.5, 64.0, 0.5)").unwrap();
+    window.command("fake log 歡迎 VIPBob 光臨").unwrap();
+    window.players(&["Alex", "Bob"]);
 }
 
 /// 手機版玩家（Floodgate）的名稱以 `.` 開頭。
@@ -2514,6 +3153,32 @@ fn a_restart_does_not_break_the_copy_to_the_cloud() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!((zips(&cloud), server.count(What::CloudFailed)), (1, 0));
+}
+
+/// 白名單一次多了 1,000 人（從別的伺服器複製過來、外掛同步）：不能一筆一筆記很久，這時停止和關機都沒有反應；
+/// 也不能把以前的紀錄全部擠掉。
+#[test]
+fn a_long_whitelist_does_not_block_the_keeper() {
+    let mut server = Server::new("");
+    let file = server.files().join("whitelist.json");
+    fs::write(&file, "[]").unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("ban Mallory").unwrap();
+    server.recorded(|done| done.act == Kind::Ban);
+    let rows: Vec<String> = (0..1_000).map(|at| format!(r#"{{"uuid":"00000000-0000-0000-0000-{at:012}","name":"Player{at}"}}"#)).collect();
+    fs::write(&file, format!("[{}]", rows.join(","))).unwrap();
+    let (begin, mut most) = (Instant::now(), Duration::ZERO);
+    while begin.elapsed() < Duration::from_secs(3) {
+        let one = Instant::now();
+        window.ask(|id| Ask::State { id }).unwrap();
+        most = most.max(one.elapsed());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(most < Duration::from_secs(1), "{most:?} 沒有反應");
+    server.recorded(|done| done.act == Kind::Allow && done.who.contains("1000"));
+    assert_eq!(server.history().len(), 2);
 }
 
 /// 清單檔都還沒有時，第一次在遊戲裡做的也要記下來。

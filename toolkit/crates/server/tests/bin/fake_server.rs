@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::exit;
 use std::thread::sleep;
 use std::time::Duration;
@@ -19,9 +20,14 @@ struct Fake {
 
 impl Fake {
     fn log(&self, text: &str) {
-        let head = if self.paper { "[12:00:00 INFO]" } else { "[12:00:00] [Server thread/INFO]" };
-        println!("{head}: {text}");
-        let _ = std::io::stdout().flush();
+        self.line("INFO", text);
+    }
+
+    /// 保管程序不見之後寫不出去，也要能照樣關閉，所以不用 `println!`。
+    fn line(&self, level: &str, text: &str) {
+        let head = if self.paper { format!("[12:00:00 {level}]") } else { format!("[12:00:00] [Server thread/{level}]") };
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{head}: {text}").and_then(|()| out.flush());
     }
 
     fn say(&self, key: &str, args: &[&str]) {
@@ -77,18 +83,57 @@ fn main() {
         return;
     }
 
+    // 只是轉接的 `java.exe`：真的在同名的子程序裡執行。
+    if has("stub") && !args.iter().any(|arg| arg == "inner") {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap()).args(&args).arg("inner").spawn().unwrap();
+        fs::write("inner.json", serde_json::to_vec(&anvilkit_server::process::Identity::of(&child).unwrap()).unwrap()).unwrap();
+        exit(child.wait().unwrap().code().unwrap_or(1));
+    }
+    // 沒有主控台也停得掉：出現 `exit.txt` 就像有人在遊戲裡打了 `/stop`。伺服器自己的紀錄在 `logs/latest.log`。
+    if has("log") {
+        fs::create_dir_all("logs").unwrap();
+        fs::write("logs/latest.log", "[12:00:00] [Server thread/INFO]: Starting minecraft server\n").unwrap();
+        std::thread::spawn(|| {
+            while !fs::exists("exit.txt").unwrap_or(false) {
+                sleep(Duration::from_millis(20));
+            }
+            let mut log = fs::OpenOptions::new().append(true).open("logs/latest.log").unwrap();
+            log.write_all(b"[12:00:01] [Server thread/INFO]: Stopping server\n[12:00:01] [Server thread/INFO]: Saving worlds\n").unwrap();
+            exit(0);
+        });
+    }
+
     fake.log("Starting minecraft server");
     println!("沒有時間開頭的行");
-    // `fail:` 後面接主控台的句子，空白用底線、換行用 `|` 代替。
-    if let Some(text) = mode.split_whitespace().find_map(|word| word.strip_prefix("fail:")) {
-        eprintln!("{}", text.replace('_', " ").replace('|', "\n"));
+    // `fail:` 後面接主控台的句子，空白用底線、換行用 `|` 代替。`stay` 是失敗了卻不結束；`say:` 是說了照樣啟動。
+    let said = |start: &str| mode.split_whitespace().find_map(|word| word.strip_prefix(start)).map(|text| text.replace('_', " ").replace('|', "\n"));
+    if let Some(text) = said("say:") {
+        eprintln!("{text}");
+    }
+    if let Some(text) = said("fail:") {
+        eprintln!("{text}");
+        while has("stay") {
+            sleep(Duration::from_secs(1));
+        }
         exit(1);
     }
     if has("slow") {
         sleep(Duration::from_millis(600));
     }
+    let number = |key: &str| mode.split_whitespace().find_map(|word| word.strip_prefix(key)?.parse::<u64>().ok());
+    // `start:` 後面是啟動要幾毫秒。
+    sleep(Duration::from_millis(number("start:").unwrap_or(0)));
     if !has("never") {
         fake.log("Done (1.234s)! For help, type \"help\"");
+    }
+    // 外掛用完 `System.in` 就關掉它：之後什麼指令都收不到。
+    if has("closein") {
+        // SAFETY: 只關自己的標準輸入，之後不再讀它。
+        drop(unsafe { OwnedHandle::from_raw_handle(std::io::stdin().as_raw_handle()) });
+        fs::write("closed.txt", "").unwrap();
+        loop {
+            sleep(Duration::from_secs(1));
+        }
     }
     // 重開之後，自動存檔又是開著的。
     if fs::exists("autosave.txt").unwrap_or(false) {
@@ -104,17 +149,21 @@ fn main() {
     // `online:` 後面是一開始就在線上的人。
     let mut online = mode.split_whitespace().find_map(|word| word.strip_prefix("online:")).unwrap_or_default().replace(',', ", ");
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        // Paper 的每個指令都有 `minecraft:` 開頭的別名，外掛蓋不掉。
+        let line = if fake.paper { line.strip_prefix("minecraft:").unwrap_or(&line).to_owned() } else { line };
         let words: Vec<&str> = line.splitn(3, ' ').collect();
         match words[..] {
             ["stop"] if deaf => {}
             ["stop"] => {
                 fake.say("commands.stop.stopping", &[]);
-                exit(0);
+                // `stopms:` 是存檔要幾毫秒，`stopcode:` 是結束代碼。
+                sleep(Duration::from_millis(number("stopms:").unwrap_or(0)));
+                exit(number("stopcode:").unwrap_or(0) as i32);
             }
             // 自動存檔。`mute` 之後不回覆，但照樣做。
             ["save-off"] => {
-                autosave = false;
-                if !mute { fake.say("commands.save.disabled", &[]) }
+                let already = !std::mem::replace(&mut autosave, false);
+                if !mute { fake.say(if already { "commands.save.alreadyOff" } else { "commands.save.disabled" }, &[]) }
             }
             ["save-on"] => {
                 autosave = true;
@@ -125,11 +174,18 @@ fn main() {
             ["save-all"] => {
                 saves += 1;
                 let _ = fs::write("saves.txt", saves.to_string());
+                if !mute { fake.say("commands.save.saving", &[]) }
                 if !mute { fake.say("commands.save.success", &[]) }
             }
             ["save-all", "flush"] => {
                 // 沒有先停下自動存檔就備份的話，測試看得出來。
                 let _ = fs::write("autosave.txt", if autosave { "on" } else { "off" });
+                if !mute { fake.say("commands.save.saving", &[]) }
+                // `flush:` 是要幾毫秒；這時才把玩家剛蓋好的東西寫進世界。
+                if let Some(ms) = number("flush:") {
+                    sleep(Duration::from_millis(ms));
+                    fs::write("world/region/r.0.0.mca", "new").unwrap();
+                }
                 if broken { fake.say("commands.save.failed", &[]) } else if !mute { fake.say("commands.save.success", &[]) }
             }
             ["whitelist", "add", name] => fake.list("whitelist.json", "name", name, true, "commands.whitelist.add"),
@@ -226,6 +282,7 @@ fn main() {
                 fake.say("commands.list.players", &[&all.len().to_string(), "20", &all.join(", ")]);
             }
             ["fake", "online", names] => online = names.into(),
+            ["fake", "online"] => online.clear(),
             ["fake", "pause", ms] => sleep(Duration::from_millis(ms.parse().unwrap_or(0))),
             ["fake", "mute"] => mute = true,
             ["fake", "speak"] => mute = false,
@@ -239,6 +296,12 @@ fn main() {
                 fake.say("multiplayer.player.left", &[name]);
             }
             ["fake", "log", text] => fake.log(text),
+            ["fake", "error", text] => fake.line("ERROR", text),
+            // 主執行緒死了、Java 還留著：什麼都不再處理。
+            ["fake", "dead"] => loop {
+                sleep(Duration::from_secs(1));
+            },
+            ["fake", "exit", code] => exit(code.parse().unwrap_or(0)),
             ["fake", "raw", text] => println!("{text}"),
             // 名稱裡有換行的物品：主控台會真的換行。這裡用 `|` 代替。
             ["fake", "split", text] => fake.log(&text.replace('|', "\n")),
