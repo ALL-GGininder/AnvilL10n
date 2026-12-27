@@ -10,6 +10,14 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 
 ## 交接中
 
+### 給 `elvischen0226-sudo`：之後用 PR、CI 和新的發佈流程
+
+- 開 PR 後 CI 會在 Windows 上跑全部的自動測試，「CI 通過」是綠色才合併。從舊的 `main` 開的分支，先併入最新的 `main`。
+- **不要再用 `gh release create` 發佈**：改用 Actions 的「發佈 1：做草稿」和「發佈 2：公開」，步驟在[開發](開發.md#發佈的步驟)。4.0.0 是第一次用。
+- 改了元件的內容（註解也算）卻沒有升元件的版本，CI 會失敗。
+
+完成條件：你看過並回覆可不可以，4.0.0 用新的流程發佈完。
+
 ### 給 `elvischen0226-sudo`：P6 併進 `main` 了，還要在真的電腦上試關機
 
 - `fix/p6-server`（含 `fix/shutdown-save`）全部在 `main` 裡，分支刪掉了。**之後請從 `main` 開新的分支。**每分鐘存檔照你的寫法保留。
@@ -46,6 +54,13 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 完成條件：兩台電腦的基準量完。
 
 ## 修改記錄
+
+### 2026-12-27｜DreamOver9183｜自動測試與發佈的流程
+
+- 新增 `.github/workflows/` 的 CI、做草稿、公開三個流程，以及核對用的 `tools/release_check.py`。程式沒有改，元件和主程式的版本都不變。
+- 發佈的檔案就是 CI 測過的那一份，從 tag 的那個 commit 打包；以前是打包之後再改文件。
+- 發佈說明的範本在 `.github/release/`，隱私那一段改成連到使用說明，因為 4.0.0 不只連 GitHub。
+- 沒做完：兩個發佈的流程要併進 `main` 才能執行，還沒有真的跑過；`main` 還沒有設定成「CI 通過才能合併」。
 
 ### 2026-12-27｜DreamOver9183｜P6 併進 `main`（主程式 4.0.0，還沒發佈）
 

@@ -1,0 +1,240 @@
+# 每個 PR 和 main 的每次推送都會跑；發佈草稿也用同一份，所以測過的檔案就是要發佈的檔案。
+# 說明在 docs/開發.md 的「自動測試與發佈」。
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 要測試的分支、tag 或 commit；空白就是上面選的分支
+        type: string
+  workflow_call:
+    inputs:
+      ref:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  # 同一個 PR 只留最新的一次；main 和發佈每一次都跑完
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  REF: ${{ inputs.ref || github.sha }}
+  # 和兩位作者用的相同。元件的 Python 不能比上一版舊，見 docs/開發.md 的「發佈元件」
+  PYTHON: 3.14.11
+  RUST: 1.100.1-x86_64-pc-windows-gnu
+  NODE: 24
+  PYTHONIOENCODING: utf-8
+
+jobs:
+  rules:
+    name: 版本與元件
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      app: ${{ steps.changes.outputs.app }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+          fetch-depth: 0 # 要和已發佈的 tag 比較
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON }}
+      - &tools
+        name: 取出這個流程自己的核對程式
+        # 測試舊版的修正分支時，那裡可能沒有這支程式
+        run: |
+          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/flow"
+          git archive "$GITHUB_SHA" tools/release_check.py | tar -x -C "$RUNNER_TEMP/flow"
+      - name: 主程式各處的版本相同
+        run: python "$RUNNER_TEMP/flow/tools/release_check.py" --root . versions
+      - name: 元件的內容改變時，版本有跟著升
+        run: python "$RUNNER_TEMP/flow/tools/release_check.py" --root . bumped
+      - name: 只改文件的 PR 不用建置主程式
+        id: changes
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          app=true
+          if [ "$EVENT" = pull_request ]; then
+            # PR 測的是合併後的結果，第一個上層就是目標分支
+            changed=$(git -c core.quotePath=false diff --name-only HEAD^1 HEAD)
+            echo "$changed"
+            grep -qvE '^(docs|design|debug)/|^(README|CLAUDE)\.md$' <<< "$changed" || app=false
+          fi
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+
+  python:
+    name: Python 元件
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - &source
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REF }}
+          persist-credentials: false
+      - &python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON }}
+      - &venv
+        name: 安裝鎖定版本的套件
+        run: python scripts/setup_dev.py
+      - name: 測試
+        run: .venv/Scripts/python.exe -m pytest -q -rs
+
+  component:
+    name: 打包元件
+    needs: rules
+    if: needs.rules.outputs.app == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - *source
+      - *python
+      - *venv
+      - name: 打包，授權文字有缺就失敗
+        run: .venv/Scripts/python.exe tools/package.py --release --out cache/accept/component/dist
+      - name: 打包好的元件在隔離環境走完全部流程，結果和原始碼執行相同
+        run: .venv/Scripts/python.exe tools/accept.py A4 flows
+      - uses: actions/upload-artifact@v7
+        with:
+          name: component
+          path: |
+            cache/accept/component/dist/anvill10n-component-*.zip
+            cache/accept/component/dist/SHA256SUMS.txt
+            cache/accept/component/dist/component.lock.json
+          if-no-files-found: error
+          retention-days: 14
+
+  rust:
+    name: Rust
+    needs: rules
+    if: needs.rules.outputs.app == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - *source
+      - &rust
+        name: 安裝 Rust 與 MinGW
+        run: |
+          rustup toolchain install "$RUST" --profile minimal --no-self-update
+          rustup default "$RUST"
+          cygpath -w /c/mingw64/bin >> "$GITHUB_PATH"
+          /c/mingw64/bin/gcc --version | sed -n 1p
+          /c/mingw64/bin/windres --version | sed -n 1p
+          rustc -vV
+      - name: 測試
+        working-directory: toolkit
+        run: cargo test --locked --workspace
+
+  ui:
+    name: 介面與畫面比對
+    needs: rules
+    if: needs.rules.outputs.app == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: toolkit
+    steps:
+      - *source
+      - &node
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE }}
+      - *rust
+      - &npm
+        name: 安裝介面的套件
+        working-directory: toolkit
+        run: npm ci
+      - name: 型別與介面測試
+        run: npm test
+      - name: 逐像素比對，並測鍵盤、焦點和對比
+        run: npm run test:pixels
+
+  window:
+    name: 真的視窗
+    needs: rules
+    if: needs.rules.outputs.app == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - *source
+      - *node
+      - *rust
+      - *npm
+      - name: 物品、村民與生怪磚、地圖、模組、伺服器
+        working-directory: toolkit
+        run: npm run test:app -- items entities map mods servers
+
+  pack:
+    name: 打包主程式
+    needs: rules
+    if: needs.rules.outputs.app == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - *source
+      - *python
+      - *node
+      - *rust
+      - *npm
+      - *tools
+      - name: 下載 component.lock.json 指定的元件
+        # npm run release 用的是 .venv 的 Python，只需要標準函式庫
+        run: |
+          python -m venv .venv
+          python "$RUNNER_TEMP/flow/tools/release_check.py" --root . fetch
+      - name: 建置、檢查並壓縮
+        working-directory: toolkit
+        run: npm run release
+      - name: 打包好的主程式開得起來
+        working-directory: toolkit
+        run: npm run test:app -- app.test
+      - name: 執行檔大小、貼圖、MCP 轉送與閒置記憶體
+        working-directory: toolkit
+        run: cargo run --locked -p accept -- T0
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app
+          path: |
+            toolkit/dist/AnvilKit-*-windows-x64.zip
+            toolkit/dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+  passed:
+    # 要設定「合併前一定要通過」時，只要選這一項
+    name: CI 通過
+    if: always()
+    needs: [rules, python, component, rust, ui, window, pack]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: 每一項都要成功；只改文件時，主程式的項目可以略過
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key)：\(.value.result)"' <<< "$RESULTS"
+          jq -e '
+            (.rules.outputs.app == "false") as $documents
+            | all(to_entries[]; .value.result == "success"
+                or ($documents and .value.result == "skipped" and .key != "rules" and .key != "python"))
+          ' <<< "$RESULTS" > /dev/null

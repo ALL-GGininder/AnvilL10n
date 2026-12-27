@@ -43,7 +43,7 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `npm run test:app -- real` | 打包好的主程式接**打包好的元件**，從安裝走到還原，另測下載安裝與大地圖，約 3 分鐘；要先 `npm run pack`，並有 `../.venv`（只用來組出自編的測試地圖） |
 | `npm run check:lock` | 核對 `component.lock.json` 和 `../dist/` 的元件 zip，不符就失敗 |
 | `npm run pack` | 先做 `check:lock`，再建置 release 版，連同第三方授權和 `讀我.txt` 放到 `dist/AnvilKit/` |
-| `npm run release` | 做 `pack`，再壓縮成 `dist/AnvilKit-<版本>-windows-x64.zip`，並把雜湊寫進 `dist/SHA256SUMS.txt`；要有 `../dist/` 裡的元件 zip 和 `../.venv`。元件單獨發佈，見[開發](../docs/開發.md#發佈元件) |
+| `npm run release` | 做 `pack`，再壓縮成 `dist/AnvilKit-<版本>-windows-x64.zip`，並把雜湊寫進 `dist/SHA256SUMS.txt`；要有 `../dist/` 裡的元件 zip 和 `../.venv`。要公開的檔案由[發佈的流程](../docs/開發.md#發佈的步驟)執行它來產生 |
 | `cargo run -p accept -- T0` | 對 `dist/AnvilKit/` 做〔機〕驗收，約 2 分鐘，會開啟視窗 |
 | `cargo run -p accept -- S1` | 確認本機遊戲的材質都讀得到，要公開的檔案裡沒有官方材質與字型 |
 | `cargo run -p accept -- T1 --server …` | 用真正的伺服器核對指令，見下方「伺服器驗收」 |

@@ -1,0 +1,89 @@
+# 發佈的第 2 步：核對草稿之後公開，GitHub 這時才建立 tag。公開之後檔案不能換也不能刪。
+# 步驟在 docs/開發.md 的「自動測試與發佈」。
+name: 發佈 2：公開
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 草稿的 tag，例如 v4.0.0 或 component-v1.2.3
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: 核對並公開
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: 3.14.11
+      - name: 找出草稿
+        id: draft
+        run: |
+          # 草稿還沒有 tag，只能從清單裡找
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" | jq -s --arg tag "$TAG" 'add | map(select(.draft and .tag_name == $tag))' > found.json
+          count=$(jq length found.json)
+          if [ "$count" != 1 ]; then echo "$TAG 的草稿有 $count 份，要剛好一份"; exit 1; fi
+          jq '.[0]' found.json > release.json
+          sha=$(jq -r .target_commitish release.json)
+          if ! [[ $sha =~ ^[0-9a-f]{40}$ ]]; then echo "草稿指定的不是完整的 commit：$sha"; exit 1; fi
+          kind=component; [[ $TAG == component-v* ]] || kind=app
+          { echo "sha=$sha"; echo "kind=$kind"; echo "id=$(jq -r .id release.json)"; } >> "$GITHUB_OUTPUT"
+          gh release download "$TAG" --dir files
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.draft.outputs.sha }}
+          path: target
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 核對草稿的說明、檔案和 commit
+        env:
+          KIND: ${{ steps.draft.outputs.kind }}
+        run: python tools/release_check.py --root target draft "$KIND" release.json files
+      - name: 主程式要用的元件已經公開，而且下載得到
+        if: steps.draft.outputs.kind == 'app'
+        run: python tools/release_check.py --root target fetch
+      - name: 公開
+        env:
+          KIND: ${{ steps.draft.outputs.kind }}
+          ID: ${{ steps.draft.outputs.id }}
+        run: |
+          latest=false # Latest 只留給主程式最新的版本
+          if [ "$KIND" = app ]; then latest=$(python tools/release_check.py --root target latest "${TAG#v}"); fi
+          if ! gh api -X PATCH "repos/$GH_REPO/releases/$ID" -F draft=false -f make_latest="$latest" --jq .html_url; then
+            {
+              echo "## GitHub 不讓流程公開 $TAG"
+              echo "草稿核對過了，還沒有公開。要發佈的 commit 和 \`main\` 的 workflow 不同時會這樣（例如從舊版開的修正分支）。請由作者在自己的電腦執行："
+              echo '```'
+              echo "gh api -X PATCH repos/$GH_REPO/releases/$ID -F draft=false -f make_latest=$latest"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+      - name: 從公開的網址再下載一次，確認使用者拿到的相同
+        run: |
+          mkdir public && cd public
+          cp ../files/SHA256SUMS.txt .
+          name=$(cut -d' ' -f3 SHA256SUMS.txt)
+          curl --fail --location --silent --show-error --retry 5 --retry-all-errors -O "https://github.com/$GH_REPO/releases/download/$TAG/$name"
+          sha256sum --check SHA256SUMS.txt
+          echo "## [$TAG](https://github.com/$GH_REPO/releases/tag/$TAG) 公開了，下載得到，SHA-256 相同" >> "$GITHUB_STEP_SUMMARY"
