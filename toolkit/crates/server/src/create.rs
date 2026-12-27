@@ -19,7 +19,7 @@ use crate::backup::retry;
 use crate::check::{free, port_used};
 use crate::console::Core;
 use crate::fetch::{Cancel, FetchError, fetch, matches};
-use crate::folder::{BackupPlan, Config, Folder, Place, SERVER_JAR, Servers, write_file};
+use crate::folder::{BackupPlan, Config, Folder, Place, SERVER_JAR, Servers, hold, write_file};
 use crate::journal::now;
 use crate::mojang::Versions;
 use crate::properties::Properties;
@@ -150,6 +150,7 @@ impl Drop for Unfinished {
 }
 
 /// 正在建立：獨占 `new-<編號>.lock`，別的視窗才不會把它當成上次留下的。
+/// 這個檔案也是記號：旁邊有它的資料夾才是這裡建立的，見 [`sweep`]。
 struct Making {
     path: PathBuf,
     file: Option<File>,
@@ -167,24 +168,33 @@ impl Making {
 impl Drop for Making {
     fn drop(&mut self) {
         drop(self.file.take());
-        let _ = fs::remove_file(&self.path);
+        // 資料夾沒有刪乾淨時留著記號，下次才會再清。
+        if !self.path.with_extension("").exists() {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
-/// 清掉上次建立到一半留下的 `new-<編號>`。有 `server.json` 的已經做好了，不能刪。
+/// 編號後面只有數字，見 [`unused`]。
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// 清掉上次建立到一半留下的 `new-<編號>`。只清旁邊有記號的：使用者可能把自己的伺服器放進這裡，
+/// 名稱也用 `new-` 開頭。
 fn sweep(servers: &Servers) {
     for entry in fs::read_dir(servers.path()).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if !entry.file_name().to_str().is_some_and(|name| name.starts_with("new-"))
-            || !path.is_dir()
-            || path.join("server.json").exists()
-        {
-            continue;
-        }
-        // 別的視窗還在做時刪不掉這個檔案。
-        match fs::remove_file(path.with_extension("lock")) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => {}
-            _ => _ = fs::remove_dir_all(path),
+        let (lock, name) = (entry.path(), entry.file_name());
+        let made = name.to_str().and_then(|name| name.strip_suffix(".lock"));
+        let Some(name) = made.filter(|name| name.strip_prefix("new-s").is_some_and(is_number)) else { continue };
+        // 別的視窗還在做時打不開。
+        let Ok(Some(held)) = hold(&lock) else { continue };
+        let path = servers.path().join(name);
+        // 有 `server.json` 的已經做好了，不能刪；拿掉記號，以後也不會再當成做到一半的。
+        let settled = !path.exists() || path.join("server.json").exists() || fs::remove_dir_all(&path).is_ok();
+        drop(held);
+        if settled {
+            let _ = fs::remove_file(lock);
         }
     }
 }
@@ -195,14 +205,31 @@ fn sweep_chosen(servers: &Servers, chosen: &Path) {
     let ours = |entry: &fs::DirEntry| {
         let name = entry.file_name().to_string_lossy().into_owned();
         let number = name.strip_prefix("anvilkit-new-s")?;
-        let plain = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
         // 還有這個檔案時，別的視窗可能正在做。
         let busy = servers.path().join(format!("new-s{number}.lock")).exists();
-        (plain && !busy && entry.path().is_dir()).then(|| entry.path())
+        (is_number(number) && !busy && entry.path().is_dir()).then(|| entry.path())
     };
     for path in all.iter().map(ours).collect::<Option<Vec<_>>>().unwrap_or_default() {
         let _ = fs::remove_dir_all(path);
     }
+}
+
+/// 看穿連結和 `..`；還不存在的部分照名稱。
+fn real(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let found = path.ancestors().find_map(|up| Some((fs::canonicalize(up).ok()?, path.strip_prefix(up).ok()?)));
+    match found {
+        Some((real, rest)) => real.join(rest),
+        None => path,
+    }
+}
+
+/// 選的位置在哪個伺服器自己的資料夾裡：移除那個伺服器時，這裡的東西會一起進資源回收筒。
+/// 設定讀不懂的也算，那種常常就是要移除的。
+fn inside(servers: &Servers, place: &Path) -> Option<String> {
+    let place = real(place);
+    let outer = servers.list().into_iter().find(|folder| place.starts_with(real(folder.path())))?;
+    Some(outer.config().map_or(outer.id, |config| config.name))
 }
 
 fn is_empty(folder: &Path) -> bool {
@@ -215,6 +242,9 @@ pub fn create(
 ) -> Result<Folder, CreateError> {
     let name = check_name(&wish.name)?;
     let servers = Servers::new(home);
+    if let Some(outer) = wish.files.as_ref().and_then(|files| inside(&servers, files)) {
+        return Err(CreateError::Name(format!("選的位置在「{outer}」這個伺服器的資料夾裡面，移除它時會一起不見。請選別的位置。")));
+    }
     sweep(&servers);
     let (id, folder) = unused(&servers)?;
     if wish.backup.to == Place::CloudFolder && backup::overlaps(&folder, &wish.backup, &backup::fallback()) {
@@ -392,6 +422,9 @@ pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateErro
     let same = |other: &Path| fs::canonicalize(other).ok().is_some_and(|other| fs::canonicalize(files).is_ok_and(|f| f == other));
     if servers.list().iter().any(|folder| folder.config().is_ok_and(|config| same(&folder.files(&config)))) {
         return Err(CreateError::Name("這個伺服器已經在清單裡了。".into()));
+    }
+    if let Some(outer) = inside(&servers, files) {
+        return Err(CreateError::Name(format!("這個資料夾在「{outer}」這個伺服器的資料夾裡面，移除它時會一起不見。請先把它移到別的地方，再匯入。")));
     }
     let entries = fs::read_dir(files).map_err(failed("打不開這個資料夾"))?;
     refuse_others(files)?;

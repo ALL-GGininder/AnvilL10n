@@ -546,6 +546,8 @@ fn a_half_made_server_is_cleaned_up() {
     let half = Servers::new(&home).path().join("new-s1/files");
     fs::create_dir_all(&half).unwrap();
     fs::write(half.join("server.jar"), "x").unwrap();
+    // 建立時一定先做好這個檔案，中斷時會留下來。
+    fs::write(Servers::new(&home).path().join("new-s1.lock"), "").unwrap();
     // 別的視窗正在做的、做好了只差改名的，都不能刪。
     let servers = Servers::new(&home).path().to_path_buf();
     fs::create_dir_all(servers.join("new-s2")).unwrap();
@@ -559,11 +561,53 @@ fn a_half_made_server_is_cleaned_up() {
     fs::create_dir_all(servers.join("new-s3")).unwrap();
     fs::write(servers.join("new-s3/server.json"), "{}").unwrap();
     make(&home, &wish("甲", "1.21.11")).unwrap();
-    assert!(!servers.join("new-s1").exists());
+    assert!(!servers.join("new-s1").exists() && !servers.join("new-s1.lock").exists());
     assert!(servers.join("new-s2").exists() && servers.join("new-s3").exists());
     drop(busy);
     make(&home, &wish("乙", "1.21.11")).unwrap();
     assert!(!servers.join("new-s2").exists() && !servers.join("new-s2.lock").exists());
+}
+
+/// 使用者自己放進 `servers` 的資料夾，名稱剛好用 `new-` 開頭：不能當成建立到一半的刪掉。
+#[test]
+fn a_folder_that_only_looks_half_made_is_kept() {
+    let (_dir, home) = home();
+    let servers = Servers::new(&home).path().to_path_buf();
+    let put = |place: &Path| {
+        fs::create_dir_all(place.join("world")).unwrap();
+        fs::write(place.join("server.jar"), common::jar("1.21.11", LANG)).unwrap();
+        fs::write(place.join("world/level.dat"), common::level(1)).unwrap();
+    };
+    for name in ["new-server", "new-s7", "new-"] {
+        put(&servers.join(name));
+    }
+    adopt(&home, "匯入的", &servers.join("new-server")).unwrap();
+    let chosen = Wish { files: Some(servers.join("new-world")), ..wish("選的", "1.21.11") };
+    make(&home, &chosen).unwrap();
+    let before = snapshot(&servers);
+    make(&home, &wish("之後的", "1.21.11")).unwrap();
+    let after = snapshot(&servers);
+    assert!(before.iter().all(|(path, file)| after.get(path) == Some(file)), "{:?}", after.keys());
+}
+
+/// 移除伺服器會帶走它的整個資料夾，所以裡面不能再放別的伺服器。設定讀不懂的那種也一樣。
+#[test]
+fn a_server_is_never_put_inside_another() {
+    let (dir, home) = home();
+    let outer = make(&home, &wish("外面的", "1.21.11")).unwrap();
+    let place = files(&outer);
+    let error = make(&home, &Wish { files: Some(place.join("第二個")), ..wish("乙", "1.21.11") }).unwrap_err();
+    assert!(matches!(&error, CreateError::Name(reason) if reason.contains("外面的")), "{error}");
+    assert!(!place.join("第二個").exists());
+    fs::write(outer.path().join("server.json"), "壞掉").unwrap();
+    for path in [place.clone(), place.join("../files"), PathBuf::from(place.to_string_lossy().to_uppercase())] {
+        let error = adopt(&home, "救回來的", &path).unwrap_err().to_string();
+        assert!(error.contains(&outer.id) && error.contains("移到別的地方"), "{error}");
+    }
+    // 照說明移到別的地方就可以。
+    let moved = dir.path().join("移出來的");
+    fs::rename(&place, &moved).unwrap();
+    assert_eq!(files(&adopt(&home, "救回來的", &moved).unwrap()), moved);
 }
 
 /// 網站連上了卻不送資料時，按「取消」要馬上有反應。
