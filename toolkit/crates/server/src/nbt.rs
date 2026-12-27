@@ -8,6 +8,9 @@ use flate2::read::GzDecoder;
 const SIZE: u64 = 64 << 20;
 const DEPTH: usize = 128;
 const COUNT: usize = 500_000;
+/// 比這個長的清單只跳過，不留下內容，也不算數量。我們要的清單都很短；改地形的資料包會把
+/// 幾萬筆生態域寫進 `level.dat`，不能因此說世界壞了。
+const LONG: usize = 2_000;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tag {
@@ -124,6 +127,10 @@ impl<'a> Reader<'a> {
                 if kind == 0 && length > 0 {
                     return Err(broken("清單的內容不對"));
                 }
+                if length > LONG {
+                    self.skip_items(kind, length, depth)?;
+                    return Ok(Tag::Skipped);
+                }
                 Tag::List((0..length).map(|_| self.value(kind, depth + 1)).collect::<io::Result<_>>()?)
             }
             10 => {
@@ -140,6 +147,50 @@ impl<'a> Reader<'a> {
             }
             _ => return Err(broken("不認得的類型")),
         })
+    }
+
+    /// 走過 `length` 個值，不占記憶體。大小和深度照樣有上限。
+    fn skip_items(&mut self, kind: u8, length: usize, depth: usize) -> io::Result<()> {
+        if let Some(width) = match kind {
+            1 => Some(1),
+            2 => Some(2),
+            3 | 5 => Some(4),
+            4 | 6 => Some(8),
+            _ => None,
+        } {
+            return self.take(length.checked_mul(width).ok_or_else(|| broken("長度不對"))?).map(drop);
+        }
+        (0..length).try_for_each(|_| self.skip(kind, depth + 1))
+    }
+
+    fn skip(&mut self, kind: u8, depth: usize) -> io::Result<()> {
+        if depth > DEPTH {
+            return Err(broken("巢狀太深"));
+        }
+        match kind {
+            7 | 11 | 12 => {
+                let length = self.length()?;
+                self.skip_items([1, 3, 4][usize::from(kind.saturating_sub(10))], length, depth)
+            }
+            8 => {
+                let length = u16::from_be_bytes(self.fixed()?);
+                self.take(length.into()).map(drop)
+            }
+            9 => {
+                let (kind, length) = (self.byte()?, self.length()?);
+                if kind == 0 && length > 0 { Err(broken("清單的內容不對")) } else { self.skip_items(kind, length, depth) }
+            }
+            10 => loop {
+                let kind = self.byte()?;
+                if kind == 0 {
+                    return Ok(());
+                }
+                self.skip(8, depth)?;
+                self.skip(kind, depth + 1)?;
+            },
+            1..=6 => self.skip_items(kind, 1, depth),
+            _ => Err(broken("不認得的類型")),
+        }
     }
 }
 
@@ -193,6 +244,25 @@ mod tests {
             assert_eq!(tag.number(&["Data", "名稱"]), None);
             assert_eq!(tag.get(&["Data", "none", "x"]), None);
         }
+    }
+
+    /// 很長的清單跳過去，前後的欄位照樣讀得到；裡面壞掉還是看得出來。
+    #[test]
+    fn long_lists_are_skipped() {
+        let item = [make::text("biome", "a"), make::int("x", 1), [&[9][..], &make::name("p"), &[6, 0, 0, 0, 2], &[0; 16]].concat(),
+            [&[7][..], &make::name("b"), &[0, 0, 0, 3], &[1; 3]].concat(), [&[12][..], &make::name("l"), &[0, 0, 0, 1], &[1; 8]].concat(),
+            make::map("m", &[make::byte("y", 1)]), vec![0]].concat();
+        let list = |kind: u8, count: i32, one: &[u8]| [&[9][..], &make::name("清單"), &[kind], &count.to_be_bytes(), &one.repeat(count as usize)].concat();
+        let all = |list: Vec<u8>| make::map("", &[make::int("前", 1), list, make::int("後", 2)]);
+        for (kind, one) in [(10, &item[..]), (6, &[0; 8]), (8, b"\0\x01a"), (9, &[3, 0, 0, 0, 1, 0, 0, 0, 9]), (11, &[0, 0, 0, 1, 0, 0, 0, 9])] {
+            let good = all(list(kind, 120_000, one));
+            let tag = read(&good).unwrap();
+            assert_eq!((tag.number(&["前"]), tag.get(&["清單"]), tag.number(&["後"])), (Some(1), Some(&Tag::Skipped), Some(2)), "{kind}");
+            assert!(read(&good[..good.len() / 2]).is_err(), "{kind}");
+        }
+        assert!(read(&all(list(13, 3_000, b"x"))).is_err());
+        let deep = [&[9u8, 0, 0, 0, 1][..]].concat().repeat(300);
+        assert!(read(&all([&[9][..], &make::name("清單"), &[9], &3_000i32.to_be_bytes(), &deep].concat())).is_err());
     }
 
     /// P6-U5 第 5 條：壞掉、太大、太深的都只是錯誤。

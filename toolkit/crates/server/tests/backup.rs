@@ -152,6 +152,50 @@ fn any_real_file_name_comes_back() {
     assert_eq!(read("加入的"), all);
 }
 
+/// 停電可能剛好停在遊戲換 `level.dat` 的時候：只剩 `level.dat_old`，或新的只寫了一半。遊戲打得開，所以也要能備份和還原。
+#[test]
+fn a_world_with_only_the_older_level_file_is_a_world() {
+    use anvilkit_server::worlds;
+    for broken in [false, true] {
+        let setup = Setup::new();
+        let world = setup.files().join("world");
+        fs::rename(world.join("level.dat"), world.join("level.dat_old")).unwrap();
+        if broken {
+            fs::write(world.join("level.dat"), [0; 200]).unwrap();
+        }
+        let before = snapshot(&world);
+        let zip = setup.save(true).local.unwrap();
+        setup.write("world", "第二版");
+        setup.restore(&zip, GO).unwrap();
+        assert_eq!(snapshot(&world), before);
+        let listed = &worlds::list(&setup.folder, &setup.config)[0];
+        assert!(!listed.fresh && listed.level.as_ref().unwrap().data_version == Some(4_671));
+        // 兩個都不行才算壞掉，說的是第一個的原因。
+        fs::write(world.join("level.dat"), [0; 200]).unwrap();
+        fs::write(world.join("level.dat_old"), "").unwrap();
+        let error = save(&setup.folder, &setup.config, "world", true, false, &setup.fallback(), &Cancel::default(), NOTHING);
+        assert_eq!(error.unwrap_err().to_string(), "開頭不是 NBT");
+    }
+}
+
+/// 改地形的資料包會把幾萬筆生態域寫進 `level.dat`：正在用的世界不能因為大就不能啟動、不能備份。
+#[test]
+fn a_very_long_level_file_is_fine() {
+    use anvilkit_server::check::{Problem, check};
+    let setup = Setup::new();
+    let name = |text: &str| [&(text.len() as u16).to_be_bytes()[..], text.as_bytes()].concat();
+    let one = [&[8][..], &name("biome"), &name("minecraft:plains"), &[6], &name("offset"), &[0; 8], &[0]].concat();
+    let list = [&[9][..], &name("biomes"), &[10], &400_000i32.to_be_bytes(), &one.repeat(400_000)].concat();
+    let level = common::level(4_671);
+    // 放在世界版本的前面。
+    fs::write(setup.files().join("world/level.dat"), [&level[..10], &list, &level[10..]].concat()).unwrap();
+    let home = Home::at(setup.dir.path().join("home"));
+    assert!(!check(&home, &setup.folder, &setup.config).iter().any(|problem| matches!(problem, Problem::WorldBroken { .. })));
+    let zip = setup.save(true).local.unwrap();
+    setup.restore(&zip, GO).unwrap();
+    assert_eq!(anvilkit_server::level::read(&setup.files().join("world")).unwrap().data_version, Some(4_671));
+}
+
 /// 有檔案讀不到：說出是哪一個，不能少了檔案還說備份好了。只是暫時占著的就等一下。
 #[test]
 fn an_unreadable_file_is_named_and_never_left_out() {

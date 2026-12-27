@@ -661,7 +661,7 @@ impl Keeper {
         }
         let now = &self.world;
         if (due(folder, config, self.failed_at) || worlds::will_upgrade(folder, config, now))
-            && folder.files(config).join(now).join("level.dat").exists()
+            && crate::level::there(&folder.files(config).join(now))
         {
             worlds.push_back(now.clone());
         }

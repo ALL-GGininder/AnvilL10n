@@ -122,7 +122,7 @@ pub fn names(folder: &Folder, config: &Config) -> Vec<String> {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| entry.path().join("level.dat").is_file())
+        .filter(|entry| level::there(&entry.path()))
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
     // 舊版 Paper 的另外兩個資料夾和主世界是同一個世界。別的種類要分開列，才切換得過去。
@@ -154,8 +154,8 @@ pub fn list(folder: &Folder, config: &Config) -> Vec<World> {
         .into_iter()
         .map(|name| {
             let place = files.join(&name);
-            let fresh = !place.join("level.dat").is_file();
-            let read = (!fresh).then(|| level::read(&place));
+            let fresh = !level::there(&place);
+            let read = (!fresh).then(|| level::read_any(&place));
             let (level, problem) = match read {
                 Some(Ok(level)) => (Some(level), None),
                 Some(Err(e)) => (None, Some(e.to_string())),
@@ -430,7 +430,7 @@ pub fn import(
         }
         sides = found;
     }
-    let level = level::read(&unpacked)?;
+    let level = level::read_any(&unpacked)?;
     let server = jar::about(&folder.game_jar(config))?;
     if level.data_version.is_some_and(|version| version > server.world) {
         let version = level.version.unwrap_or_else(|| "比較新的版本".into());
@@ -462,12 +462,12 @@ pub fn import(
 /// 剛加入的不算：加入時是複製，原來的還在。
 pub fn will_upgrade(folder: &Folder, config: &Config, world: &str) -> bool {
     let place = folder.files(config).join(world);
-    let old = || level::read(&place).ok()?.data_version;
+    let old = || level::read_any(&place).ok()?.data_version;
     let new = || jar::about(&folder.game_jar(config)).ok();
     if read_own(folder, world).fresh || !old().zip(new()).is_some_and(|(old, new)| old < new.world) {
         return false;
     }
-    let changed = fs::metadata(place.join("level.dat")).and_then(|file| file.modified()).ok();
+    let changed = level::FILES.iter().find_map(|name| fs::metadata(place.join(name)).and_then(|file| file.modified()).ok());
     let changed = changed.and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(u64::MAX, |at| at.as_secs());
     let there = |saved: &backup::Saved| {
         saved.google.is_some() || [&saved.local, &saved.cloud].into_iter().flatten().any(|path| path.is_file())

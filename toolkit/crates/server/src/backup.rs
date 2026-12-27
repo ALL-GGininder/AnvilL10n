@@ -30,7 +30,7 @@ use crate::keeper::{What, note};
 use crate::schedule::Local;
 use crate::unpack::{self, Entry};
 use crate::worlds::{self, same_world};
-use crate::{level, nbt, paths};
+use crate::{level, paths};
 
 const ABOUT: &str = "anvilkit-backup.json";
 /// 還原時解到這個開頭的資料夾，做完就改名。
@@ -520,22 +520,24 @@ pub fn sha256(path: &Path, cancel: &Cancel) -> io::Result<String> {
     }
 }
 
-/// 讀得完、檢查碼都對、有 `level.dat` 而且看得懂。
+/// 讀得完、檢查碼都對、有 `level.dat`（或遊戲留著的上一份）而且看得懂。
 fn verify<R: Read + Seek>(
     zip: &mut ZipArchive<R>, entries: &[Entry], world: &str, files: Option<usize>, cancel: &Cancel,
 ) -> io::Result<()> {
     let mut buffer = vec![0; 1 << 18];
-    let (mut seen, mut level) = (0, false);
+    let (mut seen, mut level, mut reason) = (0, false, None);
     for Entry { index, path, folder, .. } in entries {
         if *folder {
             continue;
         }
         let mut file = zip.by_index(*index)?;
-        if path.len() == 2 && path[0] == world && path[1] == "level.dat" {
+        if path.len() == 2 && path[0] == world && level::FILES.contains(&path[1].as_str()) {
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes)?;
-            nbt::read(&bytes)?;
-            level = true;
+            match level::parse(&bytes) {
+                Ok(_) => level = true,
+                Err(e) => _ = reason.get_or_insert(e),
+            }
         } else {
             // 讀到最後時，zip 會核對檢查碼。
             loop {
@@ -550,7 +552,7 @@ fn verify<R: Read + Seek>(
         seen += usize::from(path.len() > 1);
     }
     if !level {
-        return Err(invalid("裡面沒有 level.dat"));
+        return Err(reason.unwrap_or_else(|| invalid("裡面沒有 level.dat")));
     }
     if files.is_some_and(|files| files != seen) {
         return Err(invalid("備份裡的檔案數量不對"));
@@ -631,7 +633,7 @@ pub fn left_behind(folder: &Folder, config: &Config) -> Vec<String> {
     let Ok(now) = worlds::in_use(folder, config) else { return vec![] };
     let files = folder.files(config);
     let mut worlds = book(folder).waiting;
-    worlds.retain(|world| !same_world(world, &now) && files.join(world).join("level.dat").is_file());
+    worlds.retain(|world| !same_world(world, &now) && level::there(&files.join(world)));
     worlds
 }
 
@@ -1146,7 +1148,7 @@ pub fn restore(
     }
     // 這一份就放在要換掉的世界裡面時，還開著就不能改名。
     drop(archive);
-    level::read(&half.0.join("world"))?;
+    level::read_any(&half.0.join("world"))?;
     step(Stage::Unpacked)?;
 
     let away = |to: &str| {
@@ -1189,22 +1191,12 @@ pub fn restore(
 
 /// 備份裡的世界叫什麼：看說明；沒有說明時（使用者自己的 zip）找唯一有 `level.dat` 的資料夾。
 fn source(entries: &[Entry]) -> io::Result<String> {
-    let mut worlds = entries.iter().filter(|entry| entry.path.len() == 2 && entry.path[1] == "level.dat");
-    match (worlds.next(), worlds.next()) {
-        (Some(entry), None) => Ok(entry.path[0].clone()),
-        // 舊版 Paper 的三個資料夾各有自己的 `level.dat`；主世界的名稱最短。
-        (Some(one), Some(two)) => {
-            let shorter = [one, two].into_iter().chain(worlds).min_by_key(|entry| entry.path[0].len());
-            let main = shorter.map(|entry| entry.path[0].clone()).unwrap_or_default();
-            let family = |entry: &&Entry| ["", "_nether", "_the_end"].iter().any(|end| entry.path[0] == format!("{main}{end}"));
-            if entries.iter().filter(|entry| entry.path.len() == 2 && entry.path[1] == "level.dat").all(|entry| family(&entry)) {
-                Ok(main)
-            } else {
-                Err(invalid("裡面有好幾個世界"))
-            }
-        }
-        _ => Err(invalid("裡面沒有 level.dat，不是世界的備份")),
-    }
+    let has_level = |entry: &&Entry| entry.path.len() == 2 && level::FILES.contains(&entry.path[1].as_str());
+    let worlds: HashSet<&String> = entries.iter().filter(has_level).map(|entry| &entry.path[0]).collect();
+    // 舊版 Paper 的三個資料夾各有自己的 `level.dat`；主世界的名稱最短。
+    let main = worlds.iter().min_by_key(|world| world.len()).ok_or_else(|| invalid("裡面沒有 level.dat，不是世界的備份"))?;
+    let family = |world: &&String| ["", "_nether", "_the_end"].iter().any(|end| **world == format!("{main}{end}"));
+    if worlds.iter().all(family) { Ok(main.to_string()) } else { Err(invalid("裡面有好幾個世界")) }
 }
 
 struct HalfWay(PathBuf);

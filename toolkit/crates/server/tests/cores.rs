@@ -623,6 +623,18 @@ fn fabric_goes_back_after_an_interrupted_upgrade() {
     assert!(all.is_ok(), "{all:?}");
 }
 
+/// 停電時可能只剩 `level.dat_old`。遊戲照樣會打開並升級它，所以換版本之前一樣要先備份。
+#[test]
+fn a_world_with_only_the_older_level_file_is_backed_up_first() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let folder = setup.make(Core::Vanilla).unwrap();
+    let world = put_world(&folder);
+    fs::rename(world.join("level.dat"), world.join("level.dat_old")).unwrap();
+    upgrade(&setup.home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
+    assert_eq!(anvilkit_server::backup::book(&folder).saved.len(), 1);
+}
+
 /// 清單裡的 JVM 參數不能讓 Java 執行別的程式。
 #[test]
 fn the_list_cannot_run_commands() {
