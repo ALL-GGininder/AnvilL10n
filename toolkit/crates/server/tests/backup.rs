@@ -375,6 +375,35 @@ fn cloud_copies_stay_after_going_local() {
     assert_eq!(book(&setup.folder).saved.len(), 4, "雲端的還在清單裡");
 }
 
+/// 世界不見之後，遊戲產生的新世界也叫 `world`：它的自動備份不能把原來的全部擠掉。
+/// 使用者指定了種子時，新的世界種子也相同，要看玩了多久。以前的一樣有上限，每天重置的世界才不會塞滿磁碟。
+#[test]
+fn a_new_world_keeps_the_last_backup_of_the_old_one() {
+    for cloudy in [false, true] {
+        let mut setup = Setup::new();
+        setup.config.backup.keep = 2;
+        if cloudy {
+            setup.cloudy();
+        }
+        let save = |seed, ticks| {
+            fs::write(setup.files().join("world/level.dat"), common::played_level(seed, ticks)).unwrap();
+            let saved = setup.save(false);
+            setup.settle();
+            saved.sha256
+        };
+        let there = |sum: &String| {
+            let saved = book(&setup.folder).saved.into_iter().find(|saved| saved.sha256 == *sum);
+            saved.is_some_and(|saved| (if cloudy { saved.cloud } else { saved.local }).is_some_and(|path| path.is_file()))
+        };
+        let worlds: Vec<Vec<String>> =
+            [(1, 100), (2, 100), (2, 1)].map(|(seed, ticks)| (1..=3).map(|turn| save(seed, ticks * turn)).collect()).into();
+        let left: Vec<Vec<bool>> = worlds.iter().map(|sums| sums.iter().map(there).collect()).collect();
+        assert_eq!(left, [[false, false, true], [false, false, true], [false, true, true]], "雲端 {cloudy}");
+        save(3, 1);
+        assert_eq!([&worlds[0][2], &worlds[1][2], &worlds[2][2]].map(there), [false, true, true], "雲端 {cloudy}");
+    }
+}
+
 /// 讀不懂的紀錄改名留著，不能被空的蓋掉。暫時讀不到時不改。
 #[test]
 fn unreadable_records_are_not_replaced() {

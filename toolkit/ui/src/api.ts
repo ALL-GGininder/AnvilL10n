@@ -460,6 +460,7 @@ export type ServerProblem =
   | { what: "old_java"; found: number; needs: number }
   | { what: "port"; port: number }
   | { what: "world_newer"; world: string; server: string }
+  | { what: "world_missing"; world: string }
   | { what: "player_file"; file: string; reason: string }
   | { what: "disk"; free: number }
   | { what: "memory"; asked_mb: number; total_mb: number };

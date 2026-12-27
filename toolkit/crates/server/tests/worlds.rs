@@ -431,6 +431,43 @@ fn unsaved_changes_follow_their_world() {
     assert!(!dirty());
 }
 
+/// 備份過的世界不見了：啟動前要說，不然遊戲會產生全新的。還沒產生過的新世界不算。
+#[test]
+fn a_missing_world_is_told_before_the_start() {
+    use anvilkit_server::check::{Problem, check};
+    let setup = Setup::new();
+    let place = setup.dir.path().join("備份");
+    let back_up = |world: &str| {
+        save(&setup.folder, &setup.config, world, false, false, &place, &Cancel::default(), &|_, _| {}).unwrap();
+    };
+    let lost = || missing(&setup.folder, &setup.config);
+    let world = setup.files().join("world");
+    fs::remove_dir_all(&world).unwrap();
+    assert_eq!(lost(), None, "從來沒有備份過的，可能本來就還沒產生");
+    setup.world("world", 4_671);
+    back_up("world");
+    assert_eq!(lost(), None);
+    fs::rename(world.join("level.dat"), world.join("level.dat_old")).unwrap();
+    assert_eq!(lost(), None, "遊戲照樣打得開");
+    fs::remove_dir_all(&world).unwrap();
+    assert_eq!(lost().as_deref(), Some("world"));
+    let home = Home::at(setup.dir.path().join("home"));
+    assert!(check(&home, &setup.folder, &setup.config).contains(&Problem::WorldMissing { world: "world".into() }));
+
+    // 刪掉之後另外建立同名的：以前的備份不是它的。
+    setup.world("乙", 4_671);
+    back_up("乙");
+    delete(&setup.folder, &setup.config, "乙", &|path| fs::remove_dir_all(path)).unwrap();
+    change(&setup.folder, |book| book.saved.iter_mut().for_each(|saved| saved.time -= 60)).unwrap();
+    setup.create("乙", &[]).unwrap();
+    setup.set("level-name", "乙");
+    assert_eq!(lost(), None, "下次啟動才會產生");
+    setup.world("乙", 4_671);
+    back_up("乙");
+    fs::remove_dir_all(setup.files().join("乙")).unwrap();
+    assert_eq!(lost().as_deref(), Some("乙"));
+}
+
 /// 「甲_nether」在 Paper 是「甲」的地獄，不能另外當成一個世界。現在是別的種類也一樣：之後可以換成 Paper。
 #[test]
 fn a_world_cannot_be_named_like_a_side() {

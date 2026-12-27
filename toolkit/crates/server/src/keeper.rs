@@ -670,6 +670,10 @@ impl Keeper {
         // 等待的時候可能改過設定。
         self.config = self.folder.config().map_err(|e| e.to_string())?;
         worlds::sweep(&self.folder, &self.config).map_err(|e| format!("{e}。"))?;
+        // 沒有人在看的時候，不能讓遊戲產生全新的世界。
+        if let Some(world) = worlds::missing(&self.folder, &self.config) {
+            return Err(format!("找不到世界「{world}」，現在重開會產生全新的世界"));
+        }
         self.boot()
     }
 

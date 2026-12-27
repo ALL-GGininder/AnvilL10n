@@ -1437,6 +1437,27 @@ fn a_stable_server_starts_counting_again() {
     assert_eq!(server.count(What::GaveUp), 0);
 }
 
+/// 等著重開的時候世界不見了：沒有人在看，不能讓遊戲產生全新的世界。自己按「啟動」的照樣可以。
+#[test]
+fn a_restart_does_not_replace_a_missing_world() {
+    let mut server = Server::new("");
+    server.world(1);
+    server.configure(|config| config.restart = true);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    server.event(What::BackedUp);
+    window.idle();
+    fs::rename(server.files().join("world"), server.files().join("搬走了")).unwrap();
+    crash(&window);
+    server.wait();
+    assert_eq!(server.count(What::Started), 1);
+    assert!(server.event(What::GaveUp).contains("「world」"));
+    server.start();
+    server.open().state(State::Running);
+}
+
 /// 第 4、8 條：自己停止的不重開；等待時可以不要重開，或現在就重開。預設不重開。
 #[test]
 fn only_real_crashes_restart() {

@@ -138,7 +138,7 @@ export function backupsSection(context: Context): Section {
       ...(["day", "week", "month"].includes(every) ? [kit.field("時間", at)] : []),
       ...(every === "off" ? [] : [kit.text("上次備份之後沒有人進來過就跳過。伺服器沒開時錯過的，下次啟動前補做。", "muted", { wrap: true })]),
       number("每個世界留幾份自動備份", current.keep, 1, 1000, "keep"),
-      kit.text("超過時直接刪掉最舊的，不經過資源回收筒。手動備份不會自動刪除。", "muted", { wrap: true }));
+      kit.text("超過時直接刪掉最舊的，不經過資源回收筒。手動備份不會自動刪除；世界換成另一個時，原來的最後一份也會另外留著。", "muted", { wrap: true }));
   };
 
   const drawList = () => {

@@ -16,6 +16,7 @@ use crate::check::{free, world_used};
 use crate::console::Core;
 use crate::fetch::Cancel;
 use crate::folder::{Config, Folder, read_json, write_file, write_json};
+use crate::journal::now;
 use crate::keeper::world as current;
 use crate::level::{self, Level};
 use crate::properties::Properties;
@@ -40,6 +41,9 @@ struct Own {
     /// 還沒產生的新世界，圖示沿用目前的。
     #[serde(default)]
     fresh: bool,
+    /// 什麼時候按「建立新的世界」做的；更早的備份是以前同名的另一個世界。
+    #[serde(default)]
+    since: u64,
 }
 
 /// 是不是同一個世界。Windows 的資料夾不分大小寫，`/` 和 `\\` 也相同。
@@ -318,7 +322,7 @@ fn keep_own(folder: &Folder, config: &Config, world: &str) -> io::Result<()> {
     if has {
         write_file(&own_icon(folder, world), &fs::read(&icon)?)?;
     }
-    write_json(&own_file(folder, world), &Own { settings, icon: has, fresh: false })
+    write_json(&own_file(folder, world), &Own { settings, icon: has, fresh: false, since: read_own(folder, world).since })
 }
 
 fn put_icon(folder: &Folder, config: &Config, world: &str) -> io::Result<()> {
@@ -344,7 +348,16 @@ pub fn create(folder: &Folder, config: &Config, name: &str, settings: BTreeMap<S
     if settings.values().any(|value| value.chars().any(|c| c.is_control() && c != '\t')) {
         return Err(refused("設定裡不能有換行。"));
     }
-    write_json(&own_file(folder, name), &Own { settings, icon: false, fresh: true })
+    write_json(&own_file(folder, name), &Own { settings, icon: false, fresh: true, since: now() })
+}
+
+/// 使用中的世界不見了：備份過，現在卻沒有。這時啟動的話，遊戲會產生全新的世界。
+pub fn missing(folder: &Folder, config: &Config) -> Option<String> {
+    let world = current(folder, config);
+    let since = read_own(folder, &world).since;
+    let known = |saved: &backup::Saved| same_world(&saved.world, &world) && saved.time >= since;
+    let lost = !level::there(&folder.files(config).join(&world)) && backup::book(folder).saved.iter().any(known);
+    lost.then_some(world)
 }
 
 /// 從資料夾或 zip 加入世界。**複製**，原來的不動。
@@ -354,7 +367,7 @@ pub fn import(
     let files = folder.files(config);
     backup::tidy(folder, config)?;
     check_name(folder, config, name)?;
-    let half = HalfWay(files.join(format!(".anvilkit-restore-import-{}", crate::journal::now())));
+    let half = HalfWay(files.join(format!(".anvilkit-restore-import-{}", now())));
     let unpacked = half.0.join("world");
     // 舊版 Paper 的另外兩個資料夾，有就一起加入。
     let mut sides: Vec<&str> = Vec::new();
@@ -426,7 +439,7 @@ pub fn import(
         }
         placed.push(to);
     }
-    write_json(&own_file(folder, name), &Own { settings, icon: false, fresh: true })
+    write_json(&own_file(folder, name), &Own { settings, icon: false, fresh: true, since: 0 })
 }
 
 /// 下次啟動會把這個世界升級，而且還沒有升級之前的備份。換版本時只備份了當時使用中的世界。
@@ -557,7 +570,7 @@ pub fn delete(folder: &Folder, config: &Config, world: &str, recycle: &dyn Fn(&P
         [only] => recycle(only)?,
         // Paper 的三個資料夾要一起成功：先收進同一個資料夾，再整個移到資源回收筒。
         several => {
-            let bundle = files.join(format!("{world}-刪除-{}", crate::journal::now()));
+            let bundle = files.join(format!("{world}-刪除-{}", now()));
             fs::create_dir(&bundle)?;
             let inside = |place: &PathBuf| bundle.join(place.file_name().unwrap_or_default());
             let done = several.iter().try_for_each(|place| fs::rename(place, inside(place))).and_then(|()| recycle(&bundle));

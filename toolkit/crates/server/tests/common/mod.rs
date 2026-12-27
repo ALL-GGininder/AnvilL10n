@@ -25,7 +25,20 @@ pub fn jar(version: &str, lang: &str) -> Vec<u8> {
 
 /// 最小的 `level.dat`：只有世界版本。
 pub fn level(version: i32) -> Vec<u8> {
-    let name = |text: &str| [&(text.len() as u16).to_be_bytes()[..], text.as_bytes()].concat();
-    let version = [&[3][..], &name("DataVersion"), &version.to_be_bytes()].concat();
-    [&[10, 0, 0, 10][..], &name("Data"), &version, &[0, 0]].concat()
+    level_with(version, &[])
+}
+
+/// 再加上種子，和一共玩了幾刻。
+pub fn played_level(seed: i64, ticks: i64) -> Vec<u8> {
+    let long = |key: &str, value: i64| [&[4][..], &nbt_name(key), &value.to_be_bytes()].concat();
+    level_with(4_671, &[long("RandomSeed", seed), long("Time", ticks)].concat())
+}
+
+fn nbt_name(text: &str) -> Vec<u8> {
+    [&(text.len() as u16).to_be_bytes()[..], text.as_bytes()].concat()
+}
+
+fn level_with(version: i32, more: &[u8]) -> Vec<u8> {
+    let version = [&[3][..], &nbt_name("DataVersion"), &version.to_be_bytes()].concat();
+    [&[10, 0, 0, 10][..], &nbt_name("Data"), &version, more, &[0, 0]].concat()
 }

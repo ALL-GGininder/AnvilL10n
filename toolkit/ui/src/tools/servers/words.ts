@@ -30,6 +30,7 @@ export function problemText(problem: ServerProblem): string {
     case "world_used": return "世界正被別的程式使用。請先關閉開著這個世界的遊戲或伺服器。";
     case "world_newer": return `世界是 ${problem.world} 存的，比伺服器的 ${problem.server} 新。請用相同或更新的版本開啟，否則世界會壞掉。`;
     case "world_broken": return `讀不到世界的 level.dat（${problem.reason}）。可以從備份還原。`;
+    case "world_missing": return `找不到世界「${problem.world}」，可能被搬走、改名或刪掉了。現在啟動的話，遊戲會產生全新的世界。要救回來的話，請把它放回原來的位置，或到「備份」頁還原。`;
     case "player_file": return `${problem.file} 的內容壞了（${problem.reason}）。伺服器可能會把它當成空的，讓不該進來的人進來。`;
     case "disk": return `磁碟只剩 ${gigabytes(problem.free)} GB，至少要有 2 GB。`;
     case "memory": return `設定要用 ${problem.asked_mb} MB 記憶體，這台電腦總共只有 ${problem.total_mb} MB。請調低，留 2 GB 給 Windows。`;

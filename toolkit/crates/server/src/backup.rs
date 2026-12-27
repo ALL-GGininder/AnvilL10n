@@ -79,12 +79,28 @@ pub struct Saved {
     /// 從本機改成雲端時，使用者選擇不放上去的舊備份；一直留在本機。
     #[serde(default)]
     pub stay: bool,
+    /// 備份時世界的種子，和一共玩了幾刻。
+    #[serde(default)]
+    pub seed: Option<String>,
+    #[serde(default)]
+    pub ticks: Option<i64>,
+    /// 同名的世界換過幾次，見 [`continues`]。
+    #[serde(default)]
+    pub line: u32,
 }
 
 impl Saved {
     fn in_cloud(&self) -> bool {
         self.cloud.is_some() || self.google.is_some()
     }
+}
+
+/// `after` 是不是 `before` 的世界接著玩下去的。種子不同，或玩過的時間反而變少，就是換成了另一個世界，
+/// 或還原過以前的。沒有記的不知道，當成同一個。
+fn continues(before: &Saved, after: &Saved) -> bool {
+    let seeds = before.seed.as_ref().zip(after.seed.as_ref());
+    let ticks = before.ticks.zip(after.ticks);
+    seeds.is_none_or(|(before, after)| before == after) && ticks.is_none_or(|(before, after)| before <= after)
 }
 
 /// `backups.json`。
@@ -542,6 +558,8 @@ pub fn save(
     let about =
         About { format: 1, world: world.into(), version: config.version.clone(), core: config.core, time, manual };
     let places = folders(&files, config.core, world);
+    // 讀不到時不在這裡說：做好之後的核對會說原因。
+    let level = level::read_any(&places[0]).unwrap_or_default();
     // `level-name` 可以是下一層或外面的位置，檔名只用最後一段，才不會跑到別的資料夾。
     let short = places[0].file_name().unwrap_or_default().to_string_lossy();
     let (file, to, (size, sha256)) = (1..1_000)
@@ -560,12 +578,15 @@ pub fn save(
         })
         .unwrap_or_else(|| Err(io::ErrorKind::AlreadyExists.into()))?;
     let About { world, version, core, .. } = about;
-    let saved = Saved {
+    let mut saved = Saved {
         file, world, version, core, time, manual, size, sha256,
         local: Some(to), cloud: None, google: None, hold, stay: false,
+        seed: level.seed, ticks: level.ticks, line: 0,
     };
     let current = same_world(&saved.world, &in_use(folder, config));
     let recorded = change(folder, |book| {
+        let before = book.saved.iter().rev().find(|before| same_world(&before.world, &saved.world));
+        saved.line = before.map_or(0, |before| before.line + u32::from(!continues(before, &saved)));
         book.saved.push(saved.clone());
         book.waiting.retain(|world| !same_world(world, &saved.world));
         if current {
@@ -743,6 +764,7 @@ fn apart(local: &Path, cloud: &Path) -> bool {
 }
 
 /// 照保留的份數刪掉舊的。只處理有紀錄的；手動備份永遠至少留一份完整的。
+/// 世界換成了另一個（例如不見了，由遊戲重新產生）時，以前的各留最新的一份，才不會被新的擠光。
 ///
 /// 選雲端硬碟時：確認放上去之後，本機每個世界只留最新的一份；沒有確認的全部留著。
 /// 選本機時：只數、也只刪本機的，以前放上雲端的不動。
@@ -766,6 +788,8 @@ pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
     // 每個世界最新的一份放好了沒有。還沒放好時，本機的全部留著。
     let mut newest = HashMap::new();
     let mut autos = HashMap::<&str, usize>::new();
+    // 每個世界現在的 `line`，以及另外留了哪幾個以前的。以前的也最多留 `keep` 份。
+    let (mut lines, mut others) = (HashMap::new(), HashMap::<&str, HashSet<u32>>::new());
     // 刪掉了哪一份的哪一邊。刪檔案可能要等，所以先刪完再一次改紀錄。
     let (mut no_local, mut no_cloud) = (HashSet::new(), HashSet::new());
     // 紀錄只會往後加，所以後面的比較新。不看時間：電腦的時鐘可能調整過。
@@ -774,7 +798,12 @@ pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
         let settled = *newest.entry(saved.world.as_str()).or_insert(saved.in_cloud());
         // 超過份數的自動備份。選雲端時數的是雲端那一份；還沒放上去的不刪。
         let counted = if cloudy { saved.in_cloud() && !saved.stay } else { saved.local.is_some() && !one_file(saved) };
-        if !saved.manual && !saved.hold && counted {
+        let replaced = *lines.entry(saved.world.as_str()).or_insert(saved.line) != saved.line;
+        let mut spare = || {
+            let others = others.entry(saved.world.as_str()).or_default();
+            others.len() < keep && others.insert(saved.line)
+        };
+        if !saved.manual && !saved.hold && counted && !(replaced && spare()) {
             let count = autos.entry(saved.world.as_str()).or_default();
             *count += 1;
             if *count > keep {
