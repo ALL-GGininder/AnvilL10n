@@ -851,6 +851,60 @@ fn a_network_path_to_the_local_backups_is_the_same_place() {
     }
 }
 
+/// 備份不能放在世界裡面：每一份都會把以前的再包一次，大小一直加倍；刪掉或移除時也會一起不見。
+#[test]
+fn backups_cannot_be_kept_inside_a_world() {
+    use anvilkit_server::worlds;
+    let mut setup = Setup::new();
+    setup.write("舊世界", "舊");
+    let refused = |setup: &Setup| misplaced(&setup.folder, &setup.config, &setup.config.backup, &setup.fallback());
+    let world = setup.files().join("world");
+    assert_eq!(refused(&setup), None);
+    for (place, word) in [(world.clone(), "「world」"), (world.join("region/還沒有"), "「world」"), (setup.files().join("舊世界"), "「舊世界」"), (setup.files().join("備份"), "移除伺服器")] {
+        setup.config.backup.folder = Some(place.clone());
+        assert!(refused(&setup).is_some_and(|reason| reason.contains(word)), "{}", place.display());
+        // 同步資料夾也一樣；沒有選雲端時不看它。
+        (setup.config.backup.folder, setup.config.backup.cloud_folder) = (None, Some(place));
+        assert_eq!(refused(&setup), None);
+        setup.config.backup.to = Place::CloudFolder;
+        assert!(refused(&setup).is_some_and(|reason| reason.contains(word)));
+        setup.config.backup = BackupPlan::default();
+    }
+    // 匯入的伺服器常常把備份放在世界旁邊，那沒有關係。
+    let imported = setup.dir.path().join("匯入的");
+    copy_tree(&setup.files(), &imported);
+    setup.config.folder = Some(imported.clone());
+    setup.config.backup.folder = Some(imported.join("backups"));
+    assert_eq!(refused(&setup), None);
+    (setup.config.folder, setup.config.backup.folder) = (None, None);
+
+    // 以前已經這樣設定的：說明原因，不要一直做還原不了的備份。
+    let before = snapshot(&world);
+    for cloudy in [false, true] {
+        if cloudy {
+            (setup.config.backup.to, setup.config.backup.cloud_folder) = (Place::CloudFolder, Some(world.clone()));
+        } else {
+            setup.config.backup.folder = Some(world.clone());
+        }
+        let error = save(&setup.folder, &setup.config, "world", true, false, &setup.fallback(), &Cancel::default(), NOTHING);
+        assert!(error.unwrap_err().to_string().contains("備份的位置"));
+        assert_eq!(snapshot(&world), before);
+        setup.config.backup = BackupPlan::default();
+    }
+    // 備份已經放在別的世界裡面：不能跟著那個世界一起刪掉。
+    setup.config.backup.folder = Some(setup.files().join("舊世界"));
+    let saved = setup.save(true).local.unwrap();
+    let delete = || worlds::delete(&setup.folder, &setup.config, "舊世界", &|path| fs::remove_dir_all(path));
+    assert!(delete().unwrap_err().to_string().contains("備份"));
+    assert!(any_inside(&setup.folder, &[setup.folder.path().into()]));
+    // 就放在要換掉的世界裡面，也還原得了。
+    let inside = world.join("a.zip");
+    fs::rename(&saved, &inside).unwrap();
+    setup.restore(&inside, GO).unwrap();
+    assert_eq!(snapshot(&world), before);
+    delete().unwrap();
+}
+
 /// 這種設定不收：不管怎麼寫，也不管資料夾建立了沒有。
 #[test]
 fn the_cloud_folder_cannot_be_the_local_one() {

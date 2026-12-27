@@ -176,6 +176,9 @@ pub fn server_backup_plan(id: String, plan: BackupPlan, bring: bool, home: State
     if plan.keep == 0 || plan.number > 1_000 {
         return Err("份數和間隔要大於 0。".into());
     }
+    if let Some(reason) = backup::misplaced(&folder, &config, &plan, &backup::fallback()) {
+        return Err(reason);
+    }
     if plan.to == Place::CloudFolder && backup::overlaps(&folder, &plan, &backup::fallback()) {
         return Err("同步資料夾和本機的備份位置是同一個地方，這樣只會有一份。請換一個資料夾。".into());
     }

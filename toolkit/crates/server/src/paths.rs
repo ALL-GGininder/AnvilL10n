@@ -44,3 +44,37 @@ pub fn same(one: &Path, two: &Path) -> bool {
     plain(&one.join(&one_rest)) == plain(&two.join(&two_rest))
         || (plain(&one_rest) == plain(&two_rest) && number(&one).is_some_and(|found| number(&two) == Some(found)))
 }
+
+/// `inner` 在 `outer` 裡面，或就是它。
+pub fn within(inner: &Path, outer: &Path) -> bool {
+    let (there, rest) = real(inner);
+    there.join(rest).ancestors().any(|up| same(up, outer))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_place_is_found_however_it_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let world = dir.path().join("World");
+        fs::create_dir_all(world.join("region")).unwrap();
+        fs::create_dir_all(dir.path().join("World 2")).unwrap();
+        let plain = |path: &Path| path.to_string_lossy().replace('/', "\\");
+        let link = dir.path().join("link");
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J", &plain(&link), &plain(&world.join("region"))]).output();
+        assert!(made.unwrap().status.success());
+        let upper = PathBuf::from(plain(&world).to_uppercase());
+        let mut inside = vec![world.clone(), upper, world.join("還沒有/a"), world.join("region/../b"), link.join("c")];
+        let network = PathBuf::from(plain(&world).replacen("C:", r"\\localhost\C$", 1));
+        // 有些電腦不能用網路路徑連到自己。
+        inside.extend(network.is_dir().then_some(network));
+        for path in &inside {
+            assert!(within(path, &world), "{}", path.display());
+        }
+        for path in [dir.path().join("World 2"), world.join(".."), world.join("../World3"), dir.path().into()] {
+            assert!(!within(&path, &world), "{}", path.display());
+        }
+    }
+}

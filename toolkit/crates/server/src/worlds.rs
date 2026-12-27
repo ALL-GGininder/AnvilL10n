@@ -103,7 +103,7 @@ fn recorded(folder: &Folder) -> Vec<String> {
 }
 
 /// 全部世界的名稱，和磁碟上的寫法相同。
-fn names(folder: &Folder, config: &Config) -> Vec<String> {
+pub fn names(folder: &Folder, config: &Config) -> Vec<String> {
     let files = folder.files(config);
     let mut names: Vec<String> = fs::read_dir(&files)
         .into_iter()
@@ -565,6 +565,9 @@ pub fn delete(folder: &Folder, config: &Config, world: &str, recycle: &dyn Fn(&P
     }
     let world = &find(folder, config, world)?;
     let places: Vec<PathBuf> = folders(&files, config.core, world).into_iter().filter(|place| place.exists()).collect();
+    if backup::any_inside(folder, &places) {
+        return Err(refused("備份放在這個世界的資料夾裡，刪掉會一起不見。請先到「備份」頁換一個位置，再把備份的檔案移出來。"));
+    }
     match &places[..] {
         [] => {}
         [only] => recycle(only)?,

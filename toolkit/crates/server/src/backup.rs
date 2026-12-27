@@ -29,7 +29,7 @@ use crate::journal::now;
 use crate::keeper::{What, note, world as in_use};
 use crate::schedule::Local;
 use crate::unpack::{self, Entry};
-use crate::worlds::same_world;
+use crate::worlds::{self, same_world};
 use crate::{level, nbt, paths};
 
 const ABOUT: &str = "anvilkit-backup.json";
@@ -517,6 +517,33 @@ pub fn overlaps(folder: &Folder, plan: &BackupPlan, fallback: &Path) -> bool {
     cloud_place(folder, plan).is_some_and(|cloud| paths::same(&local_folder(folder, plan, fallback), &cloud))
 }
 
+/// 這個設定會把備份放在世界或伺服器自己的資料夾裡時，說明為什麼不行。
+pub fn misplaced(folder: &Folder, config: &Config, plan: &BackupPlan, fallback: &Path) -> Option<String> {
+    let worlds: Vec<PathBuf> =
+        worlds::names(folder, config).iter().flat_map(|world| folders(&folder.files(config), config.core, world)).collect();
+    targets(folder, plan, fallback).iter().find_map(|place| {
+        if let Some(world) = worlds.iter().find(|world| paths::within(place, world)) {
+            let world = world.file_name().unwrap_or_default().to_string_lossy();
+            return Some(format!("這個位置在世界「{world}」裡面：備份會越包越大，刪除那個世界時也會一起不見。請換一個資料夾。"));
+        }
+        paths::within(place, folder.path())
+            .then(|| "這個位置在這個伺服器自己的資料夾裡，移除伺服器時備份會一起不見。請換一個資料夾。".into())
+    })
+}
+
+/// 新的備份會放在哪裡：本機的，和選了雲端時同步資料夾裡的。
+fn targets(folder: &Folder, plan: &BackupPlan, fallback: &Path) -> Vec<PathBuf> {
+    let cloud = cloud_place(folder, plan).filter(|_| plan.to == Place::CloudFolder);
+    [local_folder(folder, plan, fallback)].into_iter().chain(cloud).collect()
+}
+
+/// 有備份的檔案放在這些資料夾裡面，刪掉它們就會一起不見。
+pub fn any_inside(folder: &Folder, places: &[PathBuf]) -> bool {
+    let files = book(folder).saved.into_iter().flat_map(|saved| [saved.local, saved.cloud]).flatten().filter(|path| path.is_file());
+    let homes: HashSet<PathBuf> = files.filter_map(|path| path.parent().map(Path::to_path_buf)).collect();
+    homes.iter().any(|home| places.iter().any(|place| paths::within(home, place)))
+}
+
 /// 備份的方式從 `from` 改成 `to`，在存檔之前先改紀錄。從本機改成雲端時，`bring` 是只在本機的
 /// 舊備份要不要一起放上去；不要的一直留在本機。
 pub fn plan_changed(folder: &Folder, from: &BackupPlan, to: &BackupPlan, bring: bool) -> io::Result<()> {
@@ -558,6 +585,11 @@ pub fn save(
     let about =
         About { format: 1, world: world.into(), version: config.version.clone(), core: config.core, time, manual };
     let places = folders(&files, config.core, world);
+    // 不然每一份都會把以前的再包一次。
+    let targets = targets(folder, &config.backup, fallback);
+    if places.iter().any(|world| targets.iter().any(|place| paths::within(place, world))) {
+        return Err(invalid(format!("備份的位置在世界「{world}」裡面，請到「備份」頁換一個位置")));
+    }
     // 讀不到時不在這裡說：做好之後的核對會說原因。
     let level = level::read_any(&places[0]).unwrap_or_default();
     // `level-name` 可以是下一層或外面的位置，檔名只用最後一段，才不會跑到別的資料夾。
@@ -1040,6 +1072,8 @@ pub fn restore(
             moves.push((None, to, there));
         }
     }
+    // 這一份就放在要換掉的世界裡面時，還開著就不能改名。
+    drop(archive);
     level::read(&half.0.join("world"))?;
     step(Stage::Unpacked)?;
 
