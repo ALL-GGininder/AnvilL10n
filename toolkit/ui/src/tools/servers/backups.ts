@@ -1,12 +1,12 @@
 // 備份頁：備份存到哪裡、多久一次、留幾份，以及還原和換遊戲版本。
 import {
-  type BackupPlan, type ServerBackups, backupServer, goBackServer, pickPath, restoreServer, saveBackupPlan, serverBackups, showInFolder,
+  type BackupPlan, type ServerBackup, type ServerBackups, backupServer, goBackServer, pickPath, restoreServer, saveBackupPlan, serverBackups, showInFolder,
 } from "../../api";
 import * as kit from "../../kit";
 import { changeNodes, fullName } from "./cores";
 import { arrange, backUpRunning, backupWarnings, confirm, failed, job, redraw, size } from "./desk";
 import type { Context, Section } from "./server";
-import { reasonOf, timeText } from "./words";
+import { CORES, reasonOf, timeText } from "./words";
 
 const DAYS = ["日", "一", "二", "三", "四", "五", "六"];
 
@@ -205,22 +205,34 @@ export function backupsSection(context: Context): Section {
     ]);
   };
 
+  /** 一律還原到目前使用的世界。它可能在另一個視窗切換過，所以問之前先重讀。 */
+  const restore = async (copy: ServerBackup) => {
+    const now = await serverBackups(id).catch((error) => void failed("沒有還原", error));
+    if (!now || context.left()) return;
+    const { world, core } = now;
+    const time = timeText(copy.time);
+    confirm("還原這一份備份？", [
+      ...(copy.world === world ? [`目前的世界「${world}」會換成 ${time} 的樣子。`] : [
+        `這是「${copy.world}」的備份，不是目前使用的「${world}」。還原之後，「${world}」裡面會變成「${copy.world}」在 ${time} 的樣子。`,
+        `想還原「${copy.world}」的話，請先到「世界」頁切換過去。沒有這個世界時，先建立一個同名的，再切換。`,
+      ]),
+      ...(copy.core === core ? [] : [`這一份是 ${CORES[copy.core]} 做的，現在是 ${CORES[core]}。模組或外掛加的東西可能會消失。`]),
+      "現在的世界不會刪掉，會改名留在伺服器的資料夾裡。",
+      ...(copy.here ? [] : [`這一份只在雲端（${size(copy.size)}），可能要先等同步軟體下載。`]),
+    ], "還原", async () => {
+      if (await job("還原", (progress) => restoreServer(id, copy.file, world, progress))) kit.toast("還原好了", "可以啟動伺服器看看");
+      await load();
+    });
+  };
   const drawList = () => {
-    const { saved, world } = view!;
+    const { saved } = view!;
     list.replaceChildren(...(saved.length ? saved.map((copy) => {
       const where = copy.here && copy.there ? "兩邊" : copy.here ? "本機" : copy.there ? "雲端" : "檔案不見了";
       const path = copy.here ? copy.local : copy.there ? copy.cloud : null;
       return kit.row(
         kit.text(`${timeText(copy.time)}　${copy.world}　${copy.version}　${size(copy.size)}　${copy.manual ? "手動" : "自動"}　在${where}`, path ? "normal" : "error", { wrap: true }), kit.spacer(),
         ...(path ? [kit.button("顯示", () => showInFolder(path).catch((error) => failed("沒有開啟", error)))] : []),
-        kit.button("還原", () => confirm("還原這一份備份？", [
-          `目前的世界「${world}」會換成 ${timeText(copy.time)} 的樣子。`,
-          "現在的世界不會刪掉，會改名留在伺服器的資料夾裡。",
-          ...(copy.here ? [] : [`這一份只在雲端（${size(copy.size)}），可能要先等同步軟體下載。`]),
-        ], "還原", async () => {
-          if (await job("還原", (progress) => restoreServer(id, copy.file, progress))) kit.toast("還原好了", "可以啟動伺服器看看");
-          await load();
-        }), { disabled: !path || running() }));
+        kit.button("還原", () => restore(copy), { disabled: !path || running() }));
     }) : [kit.text("還沒有備份", "muted")]),
     ...(running() && saved.length ? [kit.text("要還原的話，請先停止伺服器。", "soft")] : []),
     ...(view!.core === "paper" ? [kit.text("Paper 的備份可能有三個世界資料夾，不能直接當單人世界用。", "muted", { wrap: true })] : []),

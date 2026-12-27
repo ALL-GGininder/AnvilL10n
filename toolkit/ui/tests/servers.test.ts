@@ -468,7 +468,7 @@ test("設定：執行中標示要重新啟動才生效", async () => {
 });
 
 const copy = (more: Partial<ServerBackup> = {}): ServerBackup =>
-  ({ file: "world-1.zip", world: "world", version: "1.21.11", time: 1_798_000_000, manual: false, size: 5e6, local: "D:\\備份\\a.zip", cloud: null, here: true, there: false, ...more });
+  ({ file: "world-1.zip", world: "world", version: "1.21.11", core: "vanilla", time: 1_798_000_000, manual: false, size: 5e6, local: "D:\\備份\\a.zip", cloud: null, here: true, there: false, ...more });
 
 test("備份：預設在本機；改成雲端時問舊的要不要一起放上去", async () => {
   add("a");
@@ -2348,4 +2348,22 @@ test("停止再關閉：有一個已經自己停了或連不上，其他的照�
   await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1), 3000);
   expect(asked).toEqual(["c"]);
   expect(shown()).not.toContain("沒有停止");
+});
+
+test("備份：還原別的世界或別種伺服器的備份時說清楚，說的和真正換掉的是同一個世界", async () => {
+  world.saved = [copy({ file: "1", world: "乙", core: "fabric" })];
+  await page("備份");
+  await press("還原");
+  const said = () => document.querySelector("dialog")!.textContent!;
+  expect(said()).toContain("這是「乙」的備份，不是目前使用的「world」");
+  expect(said()).toContain("「world」裡面會變成「乙」");
+  expect(said()).toContain("這一份是 Fabric 做的，現在是 原版");
+  await press("取消");
+  // 另一個視窗切換了世界，這一頁還沒有重讀。
+  world.answers.server_backups = () => ({ ...COMMANDS.server_backups({}) as ServerBackups, world: "乙", core: "fabric" });
+  await press("還原");
+  expect(said()).toContain("目前的世界「乙」會換成");
+  expect(said()).not.toContain("不是目前使用的");
+  await press("還原");
+  expect(called("server_restore").at(-1)!.args).toMatchObject({ file: "1", world: "乙" });
 });

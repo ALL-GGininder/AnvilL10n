@@ -571,7 +571,7 @@ export interface BackupPlan {
   cloud_folder: string | null;
 }
 export interface ServerBackup {
-  file: string; world: string; version: string; time: number; manual: boolean; size: number;
+  file: string; world: string; version: string; core: ServerCore; time: number; manual: boolean; size: number;
   local: string | null; cloud: string | null;
   /** 檔案真的還在本機、在雲端。 */
   here: boolean; there: boolean;
@@ -591,7 +591,8 @@ export const serverBackups = (id: string) => invoke<ServerBackups>("server_backu
 export const saveBackupPlan = (id: string, plan: BackupPlan, bring: boolean) => invoke<void>("server_backup_plan", { id, plan, bring });
 /** 下面幾個都要等一段時間，可以用 `cancelServer` 取消；失敗時丟出 `ServerRefusal`。 */
 export const backupServer = (id: string, progress: Channel<ServerDoing>) => invoke<string>("server_backup", { id, progress });
-export const restoreServer = (id: string, file: string, progress: Channel<ServerDoing>) => invoke<void>("server_restore", { id, file, progress });
+/** `world` 是畫面上說會換掉的世界；和現在使用的不同時不做。 */
+export const restoreServer = (id: string, file: string, world: string, progress: Channel<ServerDoing>) => invoke<void>("server_restore", { id, file, world, progress });
 export const upgradeServer = (id: string, version: string, testBuild: boolean, progress: Channel<ServerDoing>) => invoke<void>("server_upgrade", { id, version, testBuild, progress });
 export const switchCore = (id: string, core: ServerCore, testBuild: boolean, statistics: boolean, progress: Channel<ServerDoing>) => invoke<void>("server_switch_core", { id, core, testBuild, statistics, progress });
 export const updatePaper = (id: string, progress: Channel<ServerDoing>) => invoke<void>("server_update_paper", { id, progress });

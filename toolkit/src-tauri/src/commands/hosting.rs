@@ -242,11 +242,23 @@ pub async fn server_backup(app: AppHandle, id: String, progress: Channel<Doing>)
     .await
 }
 
-/// 還原到目前使用的世界。現在的世界改名留著。
+/// 畫面上說會換掉 `world`；另一個視窗可能已經切換過，這時不能換掉別的。
+fn still_used(folder: &Folder, config: &Config, world: &str) -> Result<(), Refusal> {
+    let now = keeper::world(folder, config);
+    if now == world {
+        return Ok(());
+    }
+    Err(Refusal::Failed(format!("目前使用的世界已經換成「{now}」，所以沒有還原。請再按一次「還原」，看清楚會換掉哪一個。")))
+}
+
+/// 還原到目前使用的世界 `world`。現在的世界改名留著。
 #[tauri::command]
-pub async fn server_restore(app: AppHandle, id: String, file: String, progress: Channel<Doing>) -> Result<(), Refusal> {
+pub async fn server_restore(
+    app: AppHandle, id: String, file: String, world: String, progress: Channel<Doing>,
+) -> Result<(), Refusal> {
     work(app, move |app, cancel| {
         let (folder, config) = at_rest(app, &id)?;
+        still_used(&folder, &config, &world)?;
         let _lock = folder.lock().ok().flatten().ok_or_else(|| Refusal::Failed("請先停止伺服器。".into()))?;
         // 換回去做到一半時會記著「世界已經還原好」；世界要換成別的了，那個紀錄不能再用。
         upgrade::recover(&folder).map_err(refused("上次換到一半的檔案整理不好"))?;
@@ -254,7 +266,6 @@ pub async fn server_restore(app: AppHandle, id: String, file: String, progress: 
         let saved = book.saved.iter().find(|saved| saved.file == file);
         let zip = saved.and_then(|saved| [&saved.local, &saved.cloud].into_iter().flatten().find(|path| path.is_file()));
         let zip = zip.ok_or_else(|| Refusal::Failed("找不到這一份備份的檔案。".into()))?;
-        let world = keeper::world(&folder, &config);
         let report = |done, total| _ = progress.send(Doing::Restore { done, total });
         backup::restore(zip, &folder.files(&config), &world, config.core, cancel, &report, &|_| Ok(()))
             .map_err(refused("沒有還原，原來的世界還在"))?;
@@ -293,4 +304,20 @@ pub async fn server_go_back(app: AppHandle, id: String, progress: Channel<Doing>
         Ok(upgrade::go_back(&folder, cancel, &report)?)
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restoring_checks_which_world_is_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = Servers::new(&Home::at(dir.path())).folder("a").unwrap();
+        let config = Config::new("甲", "1.21.11");
+        fs::create_dir_all(folder.files(&config)).unwrap();
+        fs::write(folder.files(&config).join("server.properties"), "level-name=乙\n").unwrap();
+        assert!(still_used(&folder, &config, "乙").is_ok());
+        assert!(matches!(still_used(&folder, &config, "world"), Err(Refusal::Failed(reason)) if reason.contains("「乙」")));
+    }
 }

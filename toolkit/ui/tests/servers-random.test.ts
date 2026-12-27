@@ -81,7 +81,7 @@ async function play(seed: number): Promise<void> {
     values: { "online-mode": "true", "max-players": "20", "resource-pack": chance(0.5) ? "https://example.test/a.zip" : "", "white-list": "true" }, memory: 4096,
     plan: { every: pick(["day", "week", "hours", "month", "off"]), number: 1, at: "04:00", keep: 10, folder: null, to: "local", cloud_folder: null },
     worlds: [{ name: "world", active: true, fresh: false, problem: null, level }, { name: "另一個", active: false, fresh: false, problem: null, level }],
-    saved: [{ file: "1.zip", time: 1, world: "world", version: "1.21.11", size: 5, manual: true, here: true, there: false, local: "D:\\1.zip", cloud: null }],
+    saved: [{ file: "1.zip", time: 1, world: "world", version: "1.21.11", core, size: 5, manual: true, here: true, there: false, local: "D:\\1.zip", cloud: null }],
     previous: null, packs: ["a.zip", "b.zip"], enabled: ["file/a.zip", "file/b.zip"], later: [],
     addons: [{ file: "m.jar", enabled: true, id: "m", name: "模組甲", version: "1", game: "", client_only: false, missing: ["fabric-api"], problem: null }],
     people: { allowed: [{ name: "Alex" }], ops: [{ name: "Alex", level: 4, bypass: false }], banned: [{ name: "Steve", reason: "測試" }], banned_ips: [{ name: "192.0.2.7" }] },
