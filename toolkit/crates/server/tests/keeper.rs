@@ -1084,6 +1084,90 @@ fn a_crash_during_a_backup_leaves_nothing() {
     assert!(server.events().contains(&What::BackupFailed) && server.events().contains(&What::Crashed));
 }
 
+/// 讓別的程式打開這個檔案時卡住，直到放掉為止：代替沒有回應的磁碟（外接硬碟剛醒來、網路磁碟斷線）。
+/// 用 Windows 的 oplock，只影響自己的測試檔。
+struct Stuck {
+    _file: fs::File,
+    _over: Box<[u64; 4]>,
+}
+
+impl Stuck {
+    fn on(path: &Path) -> Self {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::ERROR_IO_PENDING;
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+        const OVERLAPPED: u32 = 0x4000_0000;
+        const REQUEST_BATCH_OPLOCK: u32 = 0x0009_0008;
+        let file = fs::File::options().read(true).share_mode(7).custom_flags(OVERLAPPED).open(path).unwrap();
+        let mut over = Box::new([0u64; 4]);
+        let none = std::ptr::null_mut();
+        // SAFETY: `over` 是 0 的 `OVERLAPPED`，放在 Box 裡，活到檔案關掉之後。
+        let done = unsafe { DeviceIoControl(file.as_raw_handle(), REQUEST_BATCH_OPLOCK, none, 0, none, 0, none.cast(), over.as_mut_ptr().cast()) };
+        let error = std::io::Error::last_os_error();
+        assert!(done == 0 && error.raw_os_error() == Some(ERROR_IO_PENDING as i32), "{error}");
+        Self { _file: file, _over: over }
+    }
+}
+
+impl Server {
+    /// 備份到一半時磁碟就沒有回應了。
+    fn stuck_backup(&mut self) -> (Window, Stuck) {
+        self.world(6);
+        let stuck = Stuck::on(&self.files().join("world/region/3.bin"));
+        self.keeper = Some(self.command().arg("tray").spawn().unwrap());
+        let mut window = self.open();
+        window.state(State::Running);
+        window.ask(|id| Ask::Backup { id }).unwrap();
+        window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+        (window, stuck)
+    }
+}
+
+/// 備份的磁碟沒有回應時停止或關機：備份反正不要了，伺服器要馬上存檔，不能等磁碟恢復。
+#[test]
+fn a_stuck_disk_does_not_hold_back_the_stop() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_QUERYENDSESSION;
+    for leaving in [false, true] {
+        let mut server = Server::new("");
+        let (mut window, stuck) = server.stuck_backup();
+        let begin = Instant::now();
+        if leaving {
+            assert_eq!(send(&server, WM_QUERYENDSESSION, 0, SOON), Some(1));
+        } else {
+            window.ask(|id| Ask::Stop { id }).unwrap();
+            window.line("要關門了");
+        }
+        assert!(begin.elapsed() < Duration::from_secs(3), "{:?}", begin.elapsed());
+        assert!(server.wait() < Duration::from_secs(4));
+        assert_eq!(server.events(), [What::Started, What::Ready, What::BackupFailed, What::Stopped]);
+        assert_eq!(server.autosave(), "on");
+        drop(stuck);
+    }
+}
+
+/// 同樣的情況下取消或當掉：自動存檔要恢復，當掉要看得到、也要重開；晚到的結果不能算到下一份備份。
+#[test]
+fn a_stuck_disk_does_not_hide_a_crash() {
+    let mut server = Server::new("");
+    server.configure(|config| config.restart = true);
+    let (mut window, stuck) = server.stuck_backup();
+    window.ask(|id| Ask::CancelBackup { id }).unwrap();
+    window.idle();
+    assert_eq!((server.event(What::BackupFailed), server.autosave()), ("取消了".into(), "on".into()));
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    crash(&window);
+    window.state(State::Waiting);
+    window.state(State::Running);
+    drop(stuck);
+    std::thread::sleep(Duration::from_millis(500));
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    let file = server.event(What::BackedUp);
+    window.idle();
+    assert_eq!((server.count(What::BackupFailed), server.count(What::BackedUp), server.zips()), (2, 1, vec![file]));
+}
+
 /// 沒有收到確認時持續警告，並一直重送，直到伺服器說恢復了。
 #[test]
 fn an_unconfirmed_save_on_is_repeated() {
@@ -2052,21 +2136,22 @@ fn save_on_is_not_piled_up() {
     assert!(count <= 2, "送了 {count} 次");
 }
 
+/// 備份的指令還沒有回覆時停止：`stop` 馬上就送出去，從這時開始計時。
 #[test]
 fn killing_is_not_offered_right_after_stop() {
-    let mut server = Server::new("");
+    let mut server = Server::new("deaf");
     server.world(1);
     server.start();
     let mut window = server.open();
     window.state(State::Running);
     window.command("fake mute").unwrap();
     window.ask(|id| Ask::Backup { id }).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
     window.ask(|id| Ask::Stop { id }).unwrap();
-    window.wait_for(5, |window, _| window.status.last().is_some_and(|status| status.stuck));
-    window.command("fake speak").unwrap();
-    window.command("fake deaf").unwrap();
-    window.wait_for(30, |window, _| window.status.last().is_some_and(|status| status.saving.is_none()));
+    window.idle();
+    assert_eq!(window.status.last().unwrap().state, State::Stopping);
     assert!(!window.status.last().unwrap().stuck, "剛送出 stop 就能強制結束");
+    window.until(|_, message| matches!(message, Tell::State(status) if status.stuck));
 }
 
 #[test]

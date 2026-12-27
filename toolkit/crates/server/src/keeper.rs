@@ -43,6 +43,8 @@ const BYTES: usize = 4 << 20;
 const WIDTH: usize = 8 << 10;
 /// 一行最多讀多少位元組。線上的人很多時，名單的那一行比 [`WIDTH`] 長；這裡放得下 500 人。
 const READ: usize = 32 << 10;
+/// 取消之後最多再等這麼久。壓縮和上傳只在兩次讀寫之間看有沒有取消，磁碟沒有回應時會一直看不到。
+const WIND_UP: Duration = Duration::from_secs(2);
 /// 啟用或停用資料包會重新載入全部的資料，所以久一點。
 const RELOAD: Duration = Duration::from_secs(120);
 /// 等指令的回覆多久；`save-all flush` 要把整個世界寫進磁碟，所以久一點。
@@ -219,8 +221,8 @@ enum Event {
     Left(u64),
     /// 工作列的圖示。
     Chosen(Choice),
-    /// 備份壓縮好了，或沒有做成。
-    Packed(io::Result<Saved>),
+    /// 第幾次的備份壓縮好了，或沒有做成。
+    Packed(u32, io::Result<Saved>),
     /// 放上雲端、刪掉舊的都做完了。
     Settled(usize, Option<String>),
 }
@@ -313,7 +315,11 @@ struct Dying {
 /// 正在進行的備份。
 struct Saving {
     manual: bool,
+    /// 第幾次壓縮。不等了的那一次可能很久之後才做完，不能算到後面的。
+    number: u32,
     cancel: Cancel,
+    /// 什麼時候取消的。
+    cancelled: Option<Instant>,
     /// 百分之幾。
     percent: Arc<AtomicU8>,
     /// 正在另一個執行緒壓縮。
@@ -330,13 +336,26 @@ impl Saving {
     fn new(manual: bool) -> Self {
         Self {
             manual,
+            number: 0,
             cancel: Cancel::default(),
+            cancelled: None,
             percent: Arc::default(),
             packing: false,
             other: false,
             result: None,
             interrupted: false,
         }
+    }
+
+    fn drop_it(&mut self) {
+        self.cancel.now();
+        self.cancelled.get_or_insert_with(Instant::now);
+    }
+
+    /// 伺服器要關閉或已經當掉，所以不要了。
+    fn interrupt(&mut self) {
+        self.interrupted = true;
+        self.drop_it();
     }
 }
 
@@ -362,6 +381,8 @@ struct Keeper {
     /// 等太久、已經回答「沒有收到確認」的，早送出的在前。它們的回覆可能晚一點才到。
     late: VecDeque<(Order, Instant)>,
     saving: Option<Saving>,
+    /// 壓縮過幾次。
+    packs: u32,
     /// 正在放上雲端，以及做完之後還要再做一次：途中又多了新的備份。
     sending: Option<Cancel>,
     send_again: bool,
@@ -385,9 +406,7 @@ struct Keeper {
     counted: bool,
     /// 有人進來或離開，但是看不出是誰，要用 `list` 核對。
     recount: bool,
-    /// 備份收好之後才送 `stop`。
-    stop_after: bool,
-    /// 真的送出 `stop` 了。主控台說要關閉的可能是假的，不能當成送過。
+    /// 真的要求停止了，也送出了 `stop`。主控台說要關閉的可能是假的，不能當成送過。
     asked: bool,
     /// 玩家的清單，和四個檔案最後改過的時間；`None` 是要重讀。
     lists: Lists,
@@ -582,6 +601,7 @@ impl Keeper {
             waiting: None,
             late: VecDeque::new(),
             saving: None,
+            packs: 0,
             sending: None,
             send_again: false,
             not_in_cloud: 0,
@@ -596,7 +616,6 @@ impl Keeper {
             failed_at: 0,
             counted: false,
             recount: false,
-            stop_after: false,
             asked: false,
             lists: Lists::default(),
             touched: None,
@@ -705,7 +724,7 @@ impl Keeper {
         let (java, input) = launch(&self.home, &self.folder, &self.config, self.round, &self.tell)?;
         (self.java, self.input) = (Some(java), input);
         (self.closing, self.stuck, self.killed, self.autosave_off) = (None, false, false, false);
-        (self.ready, self.dirty, self.stop_after, self.asked, self.reason) = (None, false, false, false, "");
+        (self.ready, self.dirty, self.asked, self.reason) = (None, false, false, "");
         (self.held, self.played, self.saved_at) = (false, false, Instant::now());
         (self.broken, self.unsaved, self.probed, self.helped) = (false, None, None, false);
         let took: Option<Took> = read_json(&self.folder.stop_file()).ok().flatten();
@@ -747,6 +766,7 @@ impl Keeper {
             }
             self.tick();
             self.end_dead();
+            self.give_up_packing();
             if self.closing.is_some_and(|since| since.elapsed() >= self.patience) && !self.stuck {
                 self.stuck = true;
                 self.announce();
@@ -809,9 +829,16 @@ impl Keeper {
     /// 備份壓縮到一半就取消，等它收好自己的檔案；途中照樣收訊息。傳回 `true` 是沒有在壓縮了。
     fn stop_packing(&mut self) -> bool {
         let Some(saving) = self.saving.as_mut().filter(|saving| saving.packing) else { return true };
-        saving.interrupted = true;
-        saving.cancel.now();
+        saving.interrupt();
         false
+    }
+
+    /// 取消了，磁碟卻沒有回應：不等了。留下的 `.part` 下次啟動時會清掉。
+    fn give_up_packing(&mut self) {
+        let Some(saving) = self.saving.as_ref().filter(|saving| saving.packing) else { return };
+        if saving.cancelled.is_some_and(|at| at.elapsed() > WIND_UP) {
+            self.visit(Event::Packed(saving.number, Err(io::ErrorKind::ConnectionAborted.into())));
+        }
     }
 
     /// 不會再啟動 Java 了。還在放上雲端的繼續做；Windows 要關機、或沒有啟動成功時，下次再放。
@@ -835,9 +862,9 @@ impl Keeper {
         }
     }
 
-    /// 可以離開了。核對雲端的檔案時不會看有沒有取消，所以取消之後最多等 2 秒；沒放好的下次再放。
+    /// 可以離開了。核對雲端的檔案時不會看有沒有取消，所以取消之後不會一直等；沒放好的下次再放。
     fn settled(&self) -> bool {
-        self.sending.is_none() || self.cancelled.is_some_and(|at| at.elapsed() > Duration::from_secs(2))
+        self.sending.is_none() || self.cancelled.is_some_and(|at| at.elapsed() > WIND_UP)
     }
 
     /// 每隔一下就看的事：指令等太久、該自動備份了、重送 `save-on`。
@@ -871,10 +898,8 @@ impl Keeper {
         if self.unwritten {
             self.remember_change();
         }
-        let doubtful = self.state == State::Stopping
-            && !self.asked
-            && !self.stop_after
-            && self.closing.is_some_and(|since| since.elapsed() >= DOUBT);
+        let doubtful =
+            self.state == State::Stopping && !self.asked && self.closing.is_some_and(|since| since.elapsed() >= DOUBT);
         if doubtful || std::mem::take(&mut self.recount) {
             self.look_at_players();
         }
@@ -1618,7 +1643,6 @@ impl Keeper {
         (self.broken, self.unsaved, self.probed) = (false, None, None);
         if self.state == State::Stopping
             && !self.asked
-            && !self.stop_after
             && (broken || self.closing.is_some_and(|since| since.elapsed() >= DOUBT))
         {
             // 還在處理指令，所以剛才說要關閉、或說當掉的是假的。
@@ -1639,8 +1663,7 @@ impl Keeper {
     /// 不是這裡要求的關閉。世界要開始存檔了，這時壓縮的備份不可靠。
     fn closing_itself(&mut self) {
         if let Some(saving) = &mut self.saving {
-            saving.interrupted = true;
-            saving.cancel.now();
+            saving.interrupt();
         }
         self.stopping();
     }
@@ -1719,7 +1742,7 @@ impl Keeper {
             Event::Chosen(Choice::Stop) => _ = self.stop(),
             Event::Chosen(Choice::Leaving) => {
                 self.hurry = true;
-                if !self.asked && !self.stop_after && !self.over {
+                if !self.asked && !self.over {
                     self.reason = "Windows 要登出或關機";
                 }
                 let _ = self.stop();
@@ -1728,22 +1751,29 @@ impl Keeper {
                     self.took(SLOW);
                 }
             }
-            Event::Packed(result) => {
+            Event::Packed(number, result) => {
                 // 壓縮途中有人進來：備份做好時清掉的記號要放回來，否則之後不會再自動備份。
                 if self.dirty {
                     self.remember_change();
                 }
-                if let Some(saving) = &mut self.saving {
-                    saving.packing = false;
-                    saving.result = Some(match result {
-                        Ok(saved) => Ok(saved.file),
-                        Err(e) if backup::is_cancelled(&e) && saving.interrupted => Err(INTERRUPTED.into()),
-                        Err(e) if backup::is_cancelled(&e) => Err("取消了".into()),
-                        Err(e) if e.kind() == io::ErrorKind::StorageFull => Err("放備份的磁碟空間不夠".into()),
-                        Err(e) => Err(e.to_string()),
-                    });
-                    if self.catching_up { self.saved() } else { self.order_save_on() }
-                }
+                let Some(saving) = self.saving.as_mut().filter(|saving| saving.packing && saving.number == number) else {
+                    // 不等了之後才做好的：取消時已經全部讀完，所以檔案是好的，也已經在清單裡。
+                    if let Ok(saved) = result {
+                        note(&self.folder, What::BackedUp, &saved.file);
+                        self.settle();
+                    }
+                    return;
+                };
+                saving.packing = false;
+                saving.result = Some(match result {
+                    Ok(saved) => Ok(saved.file),
+                    Err(e) if backup::is_cancelled(&e) && saving.interrupted => Err(INTERRUPTED.into()),
+                    Err(e) if backup::is_cancelled(&e) => Err("取消了".into()),
+                    Err(e) if e.kind() == io::ErrorKind::StorageFull => Err("放備份的磁碟空間不夠".into()),
+                    Err(e) => Err(e.to_string()),
+                });
+                // 要停止時，`save-on` 已經和 `stop` 一起送出了。
+                if self.catching_up || self.asked { self.saved() } else { self.order_save_on() }
             }
             Event::Settled(left, reason) => {
                 self.sending = None;
@@ -1845,8 +1875,8 @@ impl Keeper {
                 Err(reason) => (id, Err(reason)),
             },
             Ask::CancelBackup { id } => {
-                if let Some(saving) = &self.saving {
-                    saving.cancel.now();
+                if let Some(saving) = &mut self.saving {
+                    saving.drop_it();
                 }
                 (id, Ok(()))
             }
@@ -1861,7 +1891,7 @@ impl Keeper {
             self.cancel_sending();
             return Ok(());
         }
-        if self.asked || self.stop_after {
+        if self.asked {
             return Ok(());
         }
         if self.state == State::Waiting {
@@ -1872,20 +1902,26 @@ impl Keeper {
         if !self.hurry {
             self.reason = "";
         }
-        // 先取消備份、恢復自動存檔，再關閉。
-        if let Some(saving) = &self.saving {
-            saving.cancel.now();
-            self.stop_after = true;
+        self.asked = true;
+        if let Some(saving) = &mut self.saving {
+            saving.interrupt();
         }
         if self.catching_up {
             // 還沒有 Java，備份收好就離開。
             self.become_(State::Stopping);
             return Ok(());
         }
-        if !self.stop_after {
-            // 送不進去（外掛關掉了 Java 的輸入）也算關閉中，等太久時才能強制結束。
-            let _ = self.say("stop");
-            self.asked = true;
+        // 先恢復自動存檔，再關閉。備份反正不要了，不等它收好：磁碟沒有回應時，伺服器會一直不知道要關閉。
+        // 伺服器照順序執行，所以也不必等前一個指令的回覆。送不進去（外掛關掉了 Java 的輸入）也算關閉中，
+        // 等太久時才能強制結束。
+        if self.saving.is_some() || self.autosave_off {
+            let _ = self.say("save-on");
+        }
+        let _ = self.say("stop");
+        // 還沒開始壓縮，或只差恢復自動存檔的，現在就有結果了。
+        if let Some(saving) = self.saving.as_mut().filter(|saving| !saving.packing) {
+            saving.result.get_or_insert_with(|| Err(INTERRUPTED.into()));
+            self.saved();
         }
         self.stopping();
         Ok(())
@@ -1935,15 +1971,13 @@ impl Keeper {
     }
 
     fn order_save_on(&mut self) {
-        let order = Order {
+        self.orders.push_back(Order {
             command: "save-on".into(),
             good: &["commands.save.enabled", "commands.save.alreadyOn"],
             bad: &[],
             limit: REPLY,
             goal: Goal::SaveOn,
-        };
-        // 要關閉時，排在其他的指令前面。
-        if self.stop_after { self.orders.push_front(order) } else { self.orders.push_back(order) }
+        });
     }
 
     fn replied(&mut self, goal: Goal, reply: Reply) {
@@ -2021,6 +2055,9 @@ impl Keeper {
     /// 在另一個執行緒壓縮，主控台照常收。
     fn pack(&mut self, world: String) {
         let Some(saving) = &mut self.saving else { return };
+        self.packs += 1;
+        saving.number = self.packs;
+        let number = saving.number;
         let (folder, config, tell) = (self.folder.clone(), self.config.clone(), self.tell.clone());
         let (manual, cancel, percent) = (saving.manual, saving.cancel.clone(), saving.percent.clone());
         // 還在線上的人會繼續改變世界；沒有人時，下一位進來才算。
@@ -2029,7 +2066,7 @@ impl Keeper {
         thread::spawn(move || {
             let progress = |done: u64, total: u64| percent.store((done * 100 / total.max(1)) as u8, Relaxed);
             let result = backup::save(&folder, &config, &world, manual, false, &backup::fallback(), &cancel, &progress);
-            let _ = tell.send(Event::Packed(result));
+            let _ = tell.send(Event::Packed(number, result));
         });
     }
 
@@ -2043,18 +2080,12 @@ impl Keeper {
             }
             Some(Err(reason)) => {
                 // 自動備份失敗時，等下一次排定的時間，不要一直重試。因為停止或當掉才沒做成的，下次啟動再補做。
-                if !saving.manual && !saving.other && !saving.interrupted && !self.stop_after {
+                if !saving.manual && !saving.other && !saving.interrupted {
                     self.postpone();
                 }
                 note(&self.folder, What::BackupFailed, &reason);
             }
             None => {}
-        }
-        if std::mem::take(&mut self.stop_after) && self.java.is_some() {
-            let _ = self.say("stop");
-            self.asked = true;
-            // 現在才開始關閉，重新計時。
-            (self.closing, self.stuck) = (Some(Instant::now()), false);
         }
         self.announce();
     }
