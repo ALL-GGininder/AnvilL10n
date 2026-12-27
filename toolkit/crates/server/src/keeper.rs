@@ -826,7 +826,7 @@ impl Keeper {
                 self.keep_settings(false);
             }
             // 送不出去時，等一下就會當成沒有收到確認。
-            let _ = self.say(&order.command);
+            let _ = self.say(&self.full(&order.command));
             self.waiting = Some((order, Instant::now()));
         }
         if self.looked.elapsed() < LOOK {
@@ -1486,7 +1486,8 @@ impl Keeper {
         }
         let bad = order.bad.iter().chain(&TROUBLES).copied().find(|key| self.phrases.is(key, text).is_some());
         // 指令寫錯時的種類很多，但最後一行一定指出錯在哪裡：「…<--[HERE]」。
-        let here = || self.phrases.text("command.context.here").is_some_and(|here| pointed(text, here, &order.command));
+        let sent = [&order.command, &self.full(&order.command)];
+        let here = || self.phrases.text("command.context.here").is_some_and(|here| sent.iter().any(|sent| pointed(text, here, sent)));
         bad.or_else(|| here().then_some("command.unknown.argument")).map(Reply::Bad)
     }
 
@@ -2043,6 +2044,12 @@ impl Keeper {
             self.keep_settings(false);
         }
         if text == "stop" { self.stop() } else { self.say(text) }
+    }
+
+    /// 外掛可以蓋掉同名的指令（例如 EssentialsX 的 `ban`、`list`），回答的句子就不是遊戲的。
+    /// Paper 替原版的每個指令多留一個 `minecraft:` 開頭的，外掛蓋不掉。
+    fn full(&self, command: &str) -> String {
+        if self.core == Core::Paper { format!("minecraft:{command}") } else { command.into() }
     }
 
     fn say(&self, line: &str) -> Result<(), String> {

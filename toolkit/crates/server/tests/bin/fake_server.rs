@@ -112,6 +112,13 @@ fn main() {
     // `online:` 後面是一開始就在線上的人。
     let mut online = mode.split_whitespace().find_map(|word| word.strip_prefix("online:")).unwrap_or_default().replace(',', ", ");
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        // Paper 替原版的指令多留一個 `minecraft:` 開頭的；沒有開頭的可能被外掛蓋掉，回答就不同。
+        let bare = line.strip_prefix("minecraft:").filter(|_| fake.paper);
+        if has("plugin") && bare.is_none() && ["list", "ban ", "kick ", "give "].iter().any(|start| line.starts_with(start)) {
+            fake.log("外掛自己的回答");
+            continue;
+        }
+        let line = bare.unwrap_or(&line).to_owned();
         let words: Vec<&str> = line.splitn(3, ' ').collect();
         match words[..] {
             ["stop"] if deaf => {}

@@ -2370,6 +2370,22 @@ fn players_with_a_dot_count() {
     assert!(backup::book(&server.folder).dirty, "不會自動備份");
 }
 
+/// Paper 的外掛蓋掉 `ban`、`list`、`give` 時，還是要用原版的：限時封鎖不能變成永久的。
+#[test]
+fn plugins_do_not_answer_for_the_game() {
+    let mut server = Server::new("paper plugin online:Alex");
+    server.start();
+    let mut window = server.open();
+    window.players(&["Alex"]);
+    act(&mut window, ban("Rude", Some(2))).unwrap();
+    window.ask(|id| Ask::Deliver { id, command: "/give @p minecraft:stone".into(), version: "1.21.11".into(), to: Some(name("Alex")) }).unwrap();
+    // 錯在開頭幾個字時，遊戲顯示的可能沒有 `minecraft:`。
+    let wrong = window.ask(|id| Ask::Deliver { id, command: "/give @p 寫錯".into(), version: "1.21.11".into(), to: Some(name("Alex")) });
+    assert!(wrong.unwrap_err().contains("看不懂"));
+    server.recorded(|done| done.act == Kind::Pardon && done.problem.is_empty());
+    assert!(server.lists().banned.is_empty());
+}
+
 /// 手機版的玩家也能封鎖、送東西，死亡時查得到在哪裡；在隊伍裡也不會認成沒有「.」的那一位。
 #[test]
 fn players_with_a_dot_can_be_managed() {
