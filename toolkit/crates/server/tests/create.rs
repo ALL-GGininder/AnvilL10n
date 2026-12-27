@@ -61,12 +61,13 @@ static SITE: LazyLock<Site> = LazyLock::new(|| {
 
     let release = b"JAVA_VERSION=\"21.0.7\"\n";
     let exe = site.put("/java/java.exe", b"exe");
+    let modules = site.put("/java/modules", b"modules");
     let note = site.put("/java/release", release);
     let raw = |url: &str, bytes: &[u8]| {
         serde_json::json!({"type": "file", "downloads": {"raw": {"url": url, "sha1": sha1(bytes), "size": bytes.len()}}})
     };
     let kinds = [
-        ("good", serde_json::json!({"bin": {"type": "directory"}, "bin/java.exe": raw(&exe, b"exe"), "release": raw(&note, release)})),
+        ("good", serde_json::json!({"bin": {"type": "directory"}, "bin/java.exe": raw(&exe, b"exe"), "lib/modules": raw(&modules, b"modules"), "release": raw(&note, release)})),
         ("wrong", serde_json::json!({"bin/java.exe": raw(&exe, b"exf"), "release": raw(&note, release)})),
         ("outside", serde_json::json!({"../java.exe": raw(&exe, b"exe")})),
     ];
@@ -173,10 +174,49 @@ fn each_server_asks_for_the_eula() {
     assert_eq!(read(&first).get("motd"), Some("週末生存"));
     assert_ne!(read(&first).get("server-port"), read(&second).get("server-port"));
 
-    // 沒有 `eula.txt` 時不自己做一個。
+    // 沒有 `eula.txt` 時不自己做一個，使用者按了才做。
     fs::remove_file(files(&second).join("eula.txt")).unwrap();
-    assert!(accept_eula(&second).is_err());
+    assert!(check(&home, &second, &second.config().unwrap()).contains(&Problem::Eula));
     assert!(!files(&second).join("eula.txt").exists());
+    accept_eula(&second).unwrap();
+    assert_eq!(eula(&second), "eula=true\n");
+}
+
+/// 遊戲讀不讀得懂要和檢查說的一樣；還沒有同意的，按了同意之後遊戲也要讀得懂。
+/// 最後一欄是真的遊戲（Java 的 `Properties` 加上 `Boolean.parseBoolean`）讀起來的結果。
+#[test]
+fn every_way_to_write_the_eula() {
+    let (dir, home) = home();
+    let place = dir.path().join("還沒啟動過的");
+    fs::create_dir_all(&place).unwrap();
+    fs::write(place.join("server.jar"), common::jar("1.21.11", LANG)).unwrap();
+    let folder = adopt(&home, "甲", &place).unwrap();
+    let needs = || check(&home, &folder, &folder.config().unwrap()).contains(&Problem::Eula);
+    assert!(needs() && !place.join("eula.txt").exists(), "匯入和檢查都不能自己做一個");
+    let utf16: Vec<u8> = "\u{feff}eula=true\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for (what, text, game) in [
+        ("平常的", &b"#x\neula=true\n"[..], true),
+        ("大寫、用冒號", b"eula: TRUE\n", true),
+        ("後面的算數", b"eula=true\neula=false\n", false),
+        ("在 cmd 執行 echo eula=true > eula.txt，後面多一個空白", b"eula=true \r\n", false),
+        ("在 PowerShell 執行同一句，存成 UTF-16", &utf16, false),
+        ("記事本存成有 BOM 的", b"\xef\xbb\xbfeula=true\r\n", false),
+        ("空的", b"", false),
+        ("只有註解，最後沒有換行", b"#eula=true", false),
+        ("註解不是 UTF-8", b"#\xbb\xa1\xa9\xfa\neula=false\nx=1\n", false),
+    ] {
+        fs::write(place.join("eula.txt"), text).unwrap();
+        assert_eq!(!needs(), game, "{what}");
+        accept_eula(&folder).unwrap_or_else(|e| panic!("{what}：{e}"));
+        assert!(!needs(), "{what}：按了同意還是不行");
+        // 其他內容一個位元組都不改。
+        let now = fs::read(place.join("eula.txt")).unwrap();
+        let rest = |text: &[u8]| text.split(|byte| *byte == b'\n').filter(|line| !line.starts_with(b"eula")).collect::<Vec<_>>().concat();
+        assert!(rest(&now).starts_with(&rest(text)), "{what}：{now:?}");
+    }
+    // 資料夾不在時不另外建立一個。
+    fs::rename(&place, dir.path().join("拔掉了")).unwrap();
+    assert!(accept_eula(&folder).is_err() && !place.exists());
 }
 
 /// 第 3 條：說明原因，不留下半個伺服器，而且可以再做一次。
@@ -222,7 +262,7 @@ fn failures_leave_nothing_behind() {
     fs::create_dir_all(&used).unwrap();
     fs::write(used.join("重要.txt"), "x").unwrap();
     let wish = Wish { files: Some(used.clone()), ..wish("a", "1.21.11") };
-    assert!(matches!(make(&home, &wish), Err(CreateError::Name(_))));
+    assert!(matches!(make(&home, &wish), Err(CreateError::Name(reason)) if reason.contains("重要.txt")));
     assert_eq!(fs::read_to_string(used.join("重要.txt")).unwrap(), "x");
     // 再做一次就成功。
     let wish = Wish { files: Some(dir.path().join("自己選的 位置")), ..wish };
@@ -286,6 +326,14 @@ fn java_is_downloaded_and_checked() {
     let (done, total) = last.into_inner().unwrap();
     assert!(done == total && total > 0);
     assert!(!home.path().join("java/good.part").exists());
+    // 之後被刪掉一個檔案：再準備一次就好。以前沒下載完、現在已經沒有的檔案不能混進來。
+    let root = home.path().join("java/good");
+    fs::remove_file(root.join("lib/modules")).unwrap();
+    fs::create_dir_all(home.path().join("java/good.part/bin")).unwrap();
+    fs::write(home.path().join("java/good.part/bin/old.dll"), "舊版的").unwrap();
+    java::install(&home, &needs("good"), &Cancel::default(), &|_, _| {}).unwrap();
+    assert_eq!(fs::read(root.join("lib/modules")).unwrap(), b"modules");
+    assert!(!root.join("bin/old.dll").exists());
 }
 
 /// 第 5 條：好幾種問題同時發生時，一次列完。
@@ -352,6 +400,10 @@ fn changing_the_version_can_be_undone() {
     fs::write(world.join("內容"), "舊版的世界").unwrap();
     let list = Versions::fetch().unwrap();
     assert_eq!(newer(&list, &config()), ["26.2", "26.1"]);
+    // 新版的 AnvilKit 建立的，這一版不認得：不能把舊的當成新的。
+    assert!(newer(&list, &Config { version: "99.1".into(), ..config() }).is_empty());
+    let java = PathBuf::from("D:/選的/java.exe");
+    folder.change(|config| config.java = Some(java.clone())).unwrap();
 
     let before = snapshot(&place);
     for bad in ["1.21.11", "1.21.10", "26.2", "9.9"] {
@@ -375,7 +427,7 @@ fn changing_the_version_can_be_undone() {
     // 新版把世界改壞了，換回去。
     fs::write(world.join("內容"), "新版改過").unwrap();
     go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
-    assert_eq!((config().version.as_str(), config().previous), ("1.21.11", None));
+    assert_eq!((config().version.as_str(), config().previous, config().java), ("1.21.11", None, Some(java)));
     assert_eq!(fs::read(place.join("server.jar")).unwrap(), old_jar);
     assert_eq!(fs::read_to_string(world.join("內容")).unwrap(), "舊版的世界");
     assert!(go_back(&folder, &Cancel::default(), &|_, _| {}).is_err());
@@ -487,6 +539,60 @@ fn upgrading_keeps_other_jars() {
     }
 }
 
+/// 位置有表情符號或太長時 Java 執行不了：下載之前就說，匯入時也不動。官方程式失敗時要說出原因。
+#[test]
+fn places_java_cannot_use_are_refused_first() {
+    let (dir, home) = home();
+    for (place, expected) in [(dir.path().join("🎮 伺服器"), "🎮"), (dir.path().join("長".repeat(150)).join("路".repeat(150)), "太長")] {
+        let wish = Wish { files: Some(place.clone()), ..wish("甲", "1.21.11") };
+        let error = create(&home, &wish, &Cancel::default(), &|step| panic!("已經開始做了：{step:?}")).unwrap_err().to_string();
+        assert!(error.contains(expected) && !place.exists(), "{error}");
+        fs::create_dir_all(&place).unwrap();
+        fs::write(place.join("server.jar"), common::jar("1.21.11", LANG)).unwrap();
+        let error = adopt(&home, "甲", &place).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    assert!(Servers::new(&home).list().is_empty());
+}
+
+/// 整個 AnvilKit 資料夾和備份一起搬到別的位置（換電腦、磁碟代號改了）：照樣換得回去，同名的別的檔案不能用。
+#[test]
+fn going_back_finds_a_backup_that_was_moved() {
+    let (dir, _) = home();
+    let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+    let (folder, _) = upgraded(&Home::at(old.join("AnvilKit")));
+    let home = Home::at(old.join("AnvilKit"));
+    upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
+    fs::rename(&old, &new).unwrap();
+    let folder = Servers::new(&Home::at(new.join("AnvilKit"))).folder(&folder.id).unwrap();
+    let place = new.join("AnvilKit/備份");
+    folder.change(|config| config.backup.folder = Some(place.clone())).unwrap();
+    let zip = place.join(&folder.id).join(&backup::book(&folder).saved[0].file);
+    let good = fs::read(&zip).unwrap();
+    fs::write(&zip, "同名的別的檔案").unwrap();
+    let error = go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap_err().to_string();
+    assert!(error.contains("找不到換之前的備份") && error.contains(&place.display().to_string()), "{error}");
+    assert_eq!(folder.config().unwrap().version, "26.1");
+    fs::write(&zip, good).unwrap();
+    go_back(&folder, &Cancel::default(), &|_, _| {}).map_err(|e| e.to_string()).unwrap();
+    assert_eq!(folder.config().unwrap().version, "1.21.11");
+    assert_eq!(fs::read_to_string(files(&folder).join("world/內容")).unwrap(), "甲世界");
+}
+
+/// 匯入的伺服器在隨身碟上，沒有接上：說找不到哪個資料夾，不是說沒有同意 EULA。
+#[test]
+fn a_missing_drive_is_explained() {
+    let (dir, home) = home();
+    let place = dir.path().join("隨身碟");
+    fs::create_dir_all(&place).unwrap();
+    fs::write(place.join("server.jar"), common::jar("1.21.11", LANG)).unwrap();
+    let folder = adopt(&home, "甲", &place).unwrap();
+    fs::rename(&place, dir.path().join("拔掉了")).unwrap();
+    let found = check(&home, &folder, &folder.config().unwrap());
+    assert_eq!(found, [Problem::Folder { path: place.display().to_string() }]);
+    assert!(!place.exists(), "檢查不能自己建立一個");
+}
+
 /// 還沒有世界時換了版本，新版產生世界之後才失敗：換回去時不能留著舊版打不開的世界。
 #[test]
 fn going_back_does_not_leave_a_newer_world() {
@@ -546,6 +652,8 @@ fn a_half_made_server_is_cleaned_up() {
     let half = Servers::new(&home).path().join("new-s1/files");
     fs::create_dir_all(&half).unwrap();
     fs::write(half.join("server.jar"), "x").unwrap();
+    // 建立時一定先做好這個檔案，中斷時會留下來。
+    fs::write(Servers::new(&home).path().join("new-s1.lock"), "").unwrap();
     // 別的視窗正在做的、做好了只差改名的，都不能刪。
     let servers = Servers::new(&home).path().to_path_buf();
     fs::create_dir_all(servers.join("new-s2")).unwrap();
@@ -559,11 +667,53 @@ fn a_half_made_server_is_cleaned_up() {
     fs::create_dir_all(servers.join("new-s3")).unwrap();
     fs::write(servers.join("new-s3/server.json"), "{}").unwrap();
     make(&home, &wish("甲", "1.21.11")).unwrap();
-    assert!(!servers.join("new-s1").exists());
+    assert!(!servers.join("new-s1").exists() && !servers.join("new-s1.lock").exists());
     assert!(servers.join("new-s2").exists() && servers.join("new-s3").exists());
     drop(busy);
     make(&home, &wish("乙", "1.21.11")).unwrap();
     assert!(!servers.join("new-s2").exists() && !servers.join("new-s2.lock").exists());
+}
+
+/// 使用者自己放進 `servers` 的資料夾，名稱剛好用 `new-` 開頭：不能當成建立到一半的刪掉。
+#[test]
+fn a_folder_that_only_looks_half_made_is_kept() {
+    let (_dir, home) = home();
+    let servers = Servers::new(&home).path().to_path_buf();
+    let put = |place: &Path| {
+        fs::create_dir_all(place.join("world")).unwrap();
+        fs::write(place.join("server.jar"), common::jar("1.21.11", LANG)).unwrap();
+        fs::write(place.join("world/level.dat"), common::level(1)).unwrap();
+    };
+    for name in ["new-server", "new-s7", "new-"] {
+        put(&servers.join(name));
+    }
+    adopt(&home, "匯入的", &servers.join("new-server")).unwrap();
+    let chosen = Wish { files: Some(servers.join("new-world")), ..wish("選的", "1.21.11") };
+    make(&home, &chosen).unwrap();
+    let before = snapshot(&servers);
+    make(&home, &wish("之後的", "1.21.11")).unwrap();
+    let after = snapshot(&servers);
+    assert!(before.iter().all(|(path, file)| after.get(path) == Some(file)), "{:?}", after.keys());
+}
+
+/// 移除伺服器會帶走它的整個資料夾，所以裡面不能再放別的伺服器。設定讀不懂的那種也一樣。
+#[test]
+fn a_server_is_never_put_inside_another() {
+    let (dir, home) = home();
+    let outer = make(&home, &wish("外面的", "1.21.11")).unwrap();
+    let place = files(&outer);
+    let error = make(&home, &Wish { files: Some(place.join("第二個")), ..wish("乙", "1.21.11") }).unwrap_err();
+    assert!(matches!(&error, CreateError::Name(reason) if reason.contains("外面的")), "{error}");
+    assert!(!place.join("第二個").exists());
+    fs::write(outer.path().join("server.json"), "壞掉").unwrap();
+    for path in [place.clone(), place.join("../files"), PathBuf::from(place.to_string_lossy().to_uppercase())] {
+        let error = adopt(&home, "救回來的", &path).unwrap_err().to_string();
+        assert!(error.contains(&outer.id) && error.contains("移到別的地方"), "{error}");
+    }
+    // 照說明移到別的地方就可以。
+    let moved = dir.path().join("移出來的");
+    fs::rename(&place, &moved).unwrap();
+    assert_eq!(files(&adopt(&home, "救回來的", &moved).unwrap()), moved);
 }
 
 /// 網站連上了卻不送資料時，按「取消」要馬上有反應。

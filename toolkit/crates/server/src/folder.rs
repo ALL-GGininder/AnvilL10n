@@ -102,6 +102,9 @@ pub struct Previous {
     pub build: Option<u32>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub test_build: bool,
+    /// 換之前指定的 Java。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub java: Option<PathBuf>,
 }
 
 /// `server.json`。`None` 是使用預設值。
@@ -192,7 +195,9 @@ fn parse(text: &[u8]) -> Result<Config, Unusable> {
     if value["core"].is_string() && serde_json::from_value::<Core>(value["core"].clone()).is_err() {
         return Err(Unusable::Newer);
     }
-    serde_json::from_value(value).map_err(|e| Unusable::Broken(e.to_string()))
+    // 新版多出來的選項，這一版不認得。
+    let newer = |e: &serde_json::Error| e.to_string().starts_with("unknown variant");
+    serde_json::from_value(value).map_err(|e| if newer(&e) { Unusable::Newer } else { Unusable::Broken(e.to_string()) })
 }
 
 /// 全部的伺服器。
@@ -429,6 +434,7 @@ mod tests {
         for (text, newer) in [
             (r#"{"format":2}"#, true),
             (r#"{"format":1,"core":"forge","name":"a","version":"1","memory_mb":1}"#, true),
+            (r#"{"format":1,"core":"vanilla","name":"a","version":"1","memory_mb":1,"awake":"night"}"#, true),
             (r#"{"format":1,"core":"vanilla"}"#, false),
             ("{}", false),
             ("", false),
@@ -450,6 +456,10 @@ mod tests {
         assert!(folder.lock().unwrap().is_none());
         drop(first);
         assert!(folder.lock().unwrap().is_some());
+        // 只是看狀態時，剛移到資源回收筒的資料夾不能又冒出來。
+        fs::remove_dir_all(folder.path()).unwrap();
+        assert_eq!(crate::link::presence(&folder).unwrap(), crate::link::Presence::Stopped);
+        assert!(!folder.path().exists());
     }
 
     /// 視窗存備份的方式時，保管程序可能正好在記下新版啟動成功：兩邊改的都要留著。

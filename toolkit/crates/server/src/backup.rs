@@ -1182,7 +1182,10 @@ pub fn restore_saved(
         }
     }
     Err(if problems.is_empty() {
-        io::Error::new(io::ErrorKind::NotFound, "找不到這一份備份的檔案")
+        let place = local_folder(folder, &config.backup, &fallback());
+        io::Error::new(io::ErrorKind::NotFound, format!(
+            "找不到備份「{file}」。請把它放進「{}」再試一次；備份在別的位置時，可以先到「備份」頁改本機的位置", place.display()
+        ))
     } else {
         invalid(problems.join("；"))
     })

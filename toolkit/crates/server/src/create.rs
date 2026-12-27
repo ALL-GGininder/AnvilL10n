@@ -4,12 +4,12 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Read};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread::sleep;
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
 use anvilkit_component::{CREATE_NO_WINDOW, Home};
@@ -19,11 +19,13 @@ use crate::backup::retry;
 use crate::check::{free, port_used};
 use crate::console::Core;
 use crate::fetch::{Cancel, FetchError, fetch, matches};
-use crate::folder::{BackupPlan, Config, Folder, Place, SERVER_JAR, Servers, write_file};
+use crate::folder::{BackupPlan, Config, Folder, Place, SERVER_JAR, Servers, hold, write_file};
+use crate::jar::About;
 use crate::journal::now;
 use crate::mojang::Versions;
+use crate::paper::Build;
 use crate::properties::Properties;
-use crate::{backup, check, cores, jar, java, lang, paper};
+use crate::{backup, check, cores, jar, java, lang, level, paper};
 
 /// 官方程式產生設定檔通常只要幾秒；第一次要先把函式庫解開。
 const SETTINGS: Duration = Duration::from_secs(180);
@@ -150,6 +152,7 @@ impl Drop for Unfinished {
 }
 
 /// 正在建立：獨占 `new-<編號>.lock`，別的視窗才不會把它當成上次留下的。
+/// 這個檔案也是記號：旁邊有它的資料夾才是這裡建立的，見 [`sweep`]。
 struct Making {
     path: PathBuf,
     file: Option<File>,
@@ -167,24 +170,34 @@ impl Making {
 impl Drop for Making {
     fn drop(&mut self) {
         drop(self.file.take());
-        let _ = fs::remove_file(&self.path);
+        // 資料夾沒有刪乾淨時留著記號，下次才會再清。
+        if !self.path.with_extension("").exists() {
+            let _ = fs::remove_file(&self.path);
+        }
     }
 }
 
-/// 清掉上次建立到一半留下的 `new-<編號>`。有 `server.json` 的已經做好了，不能刪。
+/// 編號後面只有數字，見 [`unused`]。
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// 清掉上次建立到一半留下的 `new-<編號>`。只清旁邊有記號的：使用者可能把自己的伺服器放進這裡，
+/// 名稱也用 `new-` 開頭。
 fn sweep(servers: &Servers) {
     for entry in fs::read_dir(servers.path()).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if !entry.file_name().to_str().is_some_and(|name| name.starts_with("new-"))
-            || !path.is_dir()
-            || path.join("server.json").exists()
-        {
-            continue;
-        }
-        // 別的視窗還在做時刪不掉這個檔案。
-        match fs::remove_file(path.with_extension("lock")) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => {}
-            _ => _ = fs::remove_dir_all(path),
+        let (lock, name) = (entry.path(), entry.file_name());
+        let made = name.to_str().and_then(|name| name.strip_suffix(".lock"));
+        let Some(name) = made.filter(|name| name.strip_prefix("new-s").is_some_and(is_number)) else { continue };
+        // 別的視窗還在做時打不開。
+        let Ok(Some(held)) = hold(&lock) else { continue };
+        let path = servers.path().join(name);
+        // 有 `server.json` 的已經做好了，不能刪；拿掉記號，以後也不會再當成做到一半的。
+        // 上次剛被結束時，它叫起來的 Java 還會在裡面執行一下，所以刪不掉時多試幾次。
+        let settled = !path.exists() || path.join("server.json").exists() || retry(|| fs::remove_dir_all(&path)).is_ok();
+        drop(held);
+        if settled {
+            let _ = fs::remove_file(lock);
         }
     }
 }
@@ -195,18 +208,40 @@ fn sweep_chosen(servers: &Servers, chosen: &Path) {
     let ours = |entry: &fs::DirEntry| {
         let name = entry.file_name().to_string_lossy().into_owned();
         let number = name.strip_prefix("anvilkit-new-s")?;
-        let plain = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
         // 還有這個檔案時，別的視窗可能正在做。
         let busy = servers.path().join(format!("new-s{number}.lock")).exists();
-        (plain && !busy && entry.path().is_dir()).then(|| entry.path())
+        (is_number(number) && !busy && entry.path().is_dir()).then(|| entry.path())
     };
     for path in all.iter().map(ours).collect::<Option<Vec<_>>>().unwrap_or_default() {
         let _ = fs::remove_dir_all(path);
     }
 }
 
-fn is_empty(folder: &Path) -> bool {
-    fs::read_dir(folder).is_ok_and(|mut all| all.next().is_none())
+/// 看穿連結和 `..`；還不存在的部分照名稱。
+fn real(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let found = path.ancestors().find_map(|up| Some((fs::canonicalize(up).ok()?, path.strip_prefix(up).ok()?)));
+    match found {
+        Some((real, rest)) => real.join(rest),
+        None => path,
+    }
+}
+
+/// 選的位置在哪個伺服器自己的資料夾裡：移除那個伺服器時，這裡的東西會一起進資源回收筒。
+/// 設定讀不懂的也算，那種常常就是要移除的。
+fn inside(servers: &Servers, place: &Path) -> Option<String> {
+    let place = real(place);
+    let outer = servers.list().into_iter().find(|folder| place.starts_with(real(folder.path())))?;
+    Some(outer.config().map_or(outer.id, |config| config.name))
+}
+
+/// 資料夾裡的第一個東西；空的就沒有。讀不到時也算有東西。
+fn first_inside(folder: &Path) -> Option<String> {
+    match fs::read_dir(folder).map(|mut all| all.next()) {
+        Ok(None) => None,
+        Ok(Some(Ok(entry))) => Some(entry.file_name().to_string_lossy().into_owned()),
+        _ => Some("讀不到的檔案".into()),
+    }
 }
 
 /// 建立好之後還不能啟動：要先由使用者同意 EULA。
@@ -215,6 +250,9 @@ pub fn create(
 ) -> Result<Folder, CreateError> {
     let name = check_name(&wish.name)?;
     let servers = Servers::new(home);
+    if let Some(outer) = wish.files.as_ref().and_then(|files| inside(&servers, files)) {
+        return Err(CreateError::Name(format!("選的位置在「{outer}」這個伺服器的資料夾裡面，移除它時會一起不見。請選別的位置。")));
+    }
     sweep(&servers);
     let (id, folder) = unused(&servers)?;
     if wish.backup.to == Place::CloudFolder && backup::overlaps(&folder, &wish.backup, &backup::fallback()) {
@@ -230,10 +268,12 @@ pub fn create(
         sweep_chosen(&servers, files);
     }
     fs::create_dir_all(making.path()).map_err(failed("不能建立伺服器的資料夾"))?;
+    if let Some(name) = wish.files.as_ref().filter(|files| files.exists()).and_then(|files| first_inside(files)) {
+        return Err(CreateError::Name(format!(
+            "選的資料夾裡已經有東西，例如「{name}」（看不到的話是隱藏的檔案）。請選空的資料夾，或改用「匯入現有的伺服器」。"
+        )));
+    }
     let files = match &wish.files {
-        Some(files) if files.exists() && !is_empty(files) => {
-            return Err(CreateError::Name("選的資料夾裡已經有東西。請選空的資料夾，或改用「匯入現有的伺服器」。".into()));
-        }
         Some(chosen) => {
             // 先在裡面另外開一個資料夾做，做完才搬出來：這段時間使用者可能會放東西進去。
             if !chosen.exists() {
@@ -245,6 +285,9 @@ pub fn create(
         }
         None => making.path().join("files"),
     };
+    // 不能用的位置先說，不必等下載完；`files` 比最後的位置長一點。
+    java::runs_from(home.path()).map_err(CreateError::Failed)?;
+    java::runs_in(&files).map_err(CreateError::Name)?;
     fs::create_dir_all(&files).map_err(failed("不能建立伺服器的資料夾"))?;
     if free(&files).is_ok_and(|free| free < ROOM) {
         return Err(CreateError::Failed("磁碟空間不夠，至少要有 1 GB。".into()));
@@ -253,6 +296,10 @@ pub fn create(
     progress(Step::List);
     let server = Versions::fetch_until(cancel)?.server(&wish.version)?;
     cancel.check()?;
+    if wish.core == Core::Fabric {
+        // 還沒有支援的話，不必等下載完才說。
+        cores::fabric_loader(&wish.version, cancel)?;
+    }
     // 官方原版的 jar。Paper 的另外放，它自己也會用到。
     let (mut game, mut build) = (SERVER_JAR.to_owned(), None);
     if wish.core == Core::Paper {
@@ -322,94 +369,243 @@ fn move_out(files: &Path, chosen: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) ->
     Ok(())
 }
 
+/// 別種伺服器自己的檔案，原版、Fabric 和 Paper 都不會有。
+/// Paper 也會用到 `net/neoforged` 的工具，所以要看到最裡面那一層。
+const OTHERS: [(&str, &str); 9] = [
+    ("quilt-server-launch.jar", "Quilt"),
+    (".quilt", "Quilt"),
+    ("libraries/org/quiltmc/quilt-loader", "Quilt"),
+    ("libraries/net/neoforged/neoforge", "NeoForge"),
+    ("libraries/net/minecraftforge/forge", "Forge"),
+    ("purpur.yml", "Purpur"),
+    ("pufferfish.yml", "Pufferfish"),
+    ("leaves.yml", "Leaves"),
+    ("config/leaf-global.yml", "Leaf"),
+];
+
+fn is_jar(path: &Path) -> bool {
+    path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("jar")) && path.is_file()
+}
+
+/// 不能猜是哪一種。`signs` 是看出來的檔案，`still` 是還在用的話要怎麼做。
+fn another_kind(what: &str, signs: &[String], still: &str) -> CreateError {
+    let signs = signs.iter().take(5).map(|sign| format!("「{sign}」")).collect::<Vec<_>>().join("、");
+    CreateError::Failed(format!(
+        "這個資料夾裡有{signs}，{what}。用錯種類打開，世界裡的東西可能會消失，所以沒有匯入，也沒有修改任何檔案。{still}已經不用了的話，請把{signs}移到別的地方，再匯入一次。"
+    ))
+}
+
+/// 旁邊常常還留著一個官方的 `server.jar`，所以不能只看 jar。要在當成原版、Fabric 或 Paper 之前先看。
+fn refuse_others(files: &Path) -> Result<(), CreateError> {
+    let found: Vec<_> = OTHERS.into_iter().filter(|(path, _)| files.join(path).exists()).collect();
+    let Some((_, kind)) = found.first() else { return Ok(()) };
+    let signs: Vec<_> = found.iter().filter(|(_, other)| other == kind).map(|(path, _)| (*path).to_owned()).collect();
+    Err(another_kind(&format!("看起來是 {kind} 的伺服器，只支援原版、Fabric 和 Paper"), &signs, ""))
+}
+
+/// 沒有認出是官方的 Paper 之後：還有外掛、模組，或地獄和終界分開放，就不能當成單純的原版。
+fn refuse_unknown(files: &Path, fabric: bool) -> Result<(), CreateError> {
+    let has_jar = |folder: &str| fs::read_dir(files.join(folder)).into_iter().flatten().flatten().any(|entry| is_jar(&entry.path()));
+    let settings = ["bukkit.yml", "spigot.yml", "config/paper-global.yml"].into_iter().filter(|path| files.join(path).exists());
+    let mut signs: Vec<String> = settings.map(str::to_owned).collect();
+    if has_jar("plugins") {
+        signs.push("plugins".into());
+    }
+    let world = level_name(files);
+    signs.extend(["_nether", "_the_end"].map(|end| format!("{world}{end}")).into_iter().filter(|name| files.join(name).join("level.dat").exists()));
+    if !signs.is_empty() {
+        let still = "還在用 Paper 的話，請先用原來的方式啟動一次；Spigot 這類的不支援。";
+        return Err(another_kind("看起來是 Spigot 或 Paper，但是沒有認得的官方 Paper", &signs, still));
+    }
+    if !fabric && has_jar("mods") {
+        let still = "是 Fabric 的話，請先用原來的方式啟動一次；別種模組伺服器不支援。";
+        return Err(another_kind("看起來裝了模組，但是認不出是 Fabric", &["mods".into()], still));
+    }
+    Ok(())
+}
+
+/// 目前使用的世界叫什麼。
+fn level_name(files: &Path) -> String {
+    let properties = Properties::parse(&fs::read(files.join("server.properties")).unwrap_or_default());
+    properties.get("level-name").filter(|name| !name.is_empty()).unwrap_or("world").into()
+}
+
+/// 資料夾裡的一個伺服器。`build` 是官方 Paper 的哪一次建置；原版和不認得的沒有。
+struct Found {
+    path: PathBuf,
+    about: About,
+    build: Option<Build>,
+}
+
+impl Found {
+    fn name(&self) -> String {
+        self.path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    }
+}
+
+/// 啟動檔的內容（小寫），不含註解；用來看平常啟動的是哪一個 jar。
+fn scripts(files: &Path) -> String {
+    let script = |path: &PathBuf| {
+        let kind = path.extension().and_then(|kind| kind.to_str()).unwrap_or_default().to_lowercase();
+        ["bat", "cmd", "ps1", "sh"].contains(&&*kind) && fs::metadata(path).is_ok_and(|about| about.len() < 64 << 10)
+    };
+    let all = fs::read_dir(files).into_iter().flatten().flatten().map(|entry| entry.path()).filter(script);
+    let text: String = all.map(|path| String::from_utf8_lossy(&fs::read(path).unwrap_or_default()).to_lowercase() + "\n").collect();
+    let used = |line: &&str| {
+        let line = line.trim_start().trim_start_matches('@');
+        !["rem ", "::", "#"].iter().any(|comment| line.starts_with(comment))
+    };
+    text.lines().filter(used).collect::<Vec<_>>().join("\n")
+}
+
+/// 有沒有寫到這個檔名：`server.jar` 不能算到 `minecraft_server.jar` 裡面。
+fn mentions(text: &str, name: &str) -> bool {
+    let edge = |next: Option<char>| next.is_none_or(|c| !c.is_alphanumeric() && !"._-".contains(c));
+    let name = name.to_lowercase();
+    text.match_indices(&*name).any(|(at, _)| edge(text[..at].chars().next_back()) && edge(text[at + name.len()..].chars().next()))
+}
+
+/// 有好幾個時，只留下平常用的：先看和世界同一版的，再看啟動檔寫的是哪一個。選到比較新的，一啟動世界就升級，
+/// 回不去；所以還是看不出來時不能猜。傳回的都是同一版。
+fn in_use(files: &Path, mut all: Vec<Found>) -> Result<Vec<Found>, CreateError> {
+    let world = files.join(level_name(files));
+    let level = level::read(&world).ok().and_then(|level| level.data_version);
+    let scripts = scripts(files);
+    let same_world = |found: &Found| Some(found.about.world) == level;
+    let started = |found: &Found| mentions(&scripts, &found.name());
+    for fits in [&same_world as &dyn Fn(&Found) -> bool, &started] {
+        if all.iter().any(fits) {
+            all.retain(fits);
+        }
+    }
+    let Some(newest) = all.iter().max_by_key(|found| found.about.world).map(|found| found.about.version.clone()) else {
+        return Err(CreateError::Failed("這個資料夾裡沒有認得的伺服器檔案。支援 1.20.5 以後的原版、Fabric 和 Paper；Paper 要先用原來的方式啟動過一次。".into()));
+    };
+    if all.iter().any(|found| found.about.version != newest) {
+        if ["level.dat", "level.dat_old"].iter().any(|name| world.join(name).exists()) {
+            return Err(unclear(&all));
+        }
+        // 還沒有世界，用新的就好。
+        all.retain(|found| found.about.version == newest);
+    }
+    Ok(all)
+}
+
+fn unclear(all: &[Found]) -> CreateError {
+    let names: Vec<_> = all.iter().take(5).map(|found| format!("「{}」（{}）", found.name(), found.about.version)).collect();
+    CreateError::Failed(format!(
+        "這個資料夾裡有好幾個伺服器：{}，看不出平常用的是哪一個。用錯的話，世界可能會升級或壞掉，所以沒有匯入，也沒有修改任何檔案。請把不用的移到別的地方，再匯入一次。",
+        names.join("、")
+    ))
+}
+
 /// 匯入現有的伺服器：檔案留在原來的地方，**不搬動、不複製，也不修改**。
 ///
-/// 遊戲本身要是官方的：`jar` 的雜湊要和 Mojang 給的相同。看得出是 Fabric 的，就當成 Fabric。
+/// 遊戲本身要是官方的：`jar` 的雜湊要和 Mojang 或 PaperMC 給的相同。看得出是 Fabric 的，就當成 Fabric。
 pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateError> {
+    adopt_until(home, name, files, &Cancel::default())
+}
+
+/// 可以取消的 [`adopt`]。
+pub fn adopt_until(home: &Home, name: &str, files: &Path, cancel: &Cancel) -> Result<Folder, CreateError> {
     let name = check_name(name)?;
     let servers = Servers::new(home);
     let same = |other: &Path| fs::canonicalize(other).ok().is_some_and(|other| fs::canonicalize(files).is_ok_and(|f| f == other));
     if servers.list().iter().any(|folder| folder.config().is_ok_and(|config| same(&folder.files(&config)))) {
         return Err(CreateError::Name("這個伺服器已經在清單裡了。".into()));
     }
+    if let Some(outer) = inside(&servers, files) {
+        return Err(CreateError::Name(format!("這個資料夾在「{outer}」這個伺服器的資料夾裡面，移除它時會一起不見。請先把它移到別的地方，再匯入。")));
+    }
     let entries = fs::read_dir(files).map_err(failed("打不開這個資料夾"))?;
-    let mut jars: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("jar")) && path.is_file())
-        .collect();
+    java::runs_in(files).map_err(CreateError::Name)?;
+    refuse_others(files)?;
+    let mut jars: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|path| is_jar(path)).collect();
     // 新的 Fabric 啟動檔把遊戲放在這裡。
     jars.extend(fs::read_dir(files.join(".fabric/server")).into_iter().flatten().flatten().map(|entry| entry.path()));
-    if let Some(folder) = adopt_paper(&servers, name, files, &jars)? {
-        return Ok(folder);
-    }
     // Fabric 自己的啟動檔裡沒有 `version.json`，所以只看檔名和資料夾。
     let fabric = files.join("fabric-server-launch.jar").is_file()
         || files.join(".fabric").is_dir()
         || jars.iter().any(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("fabric-server-mc.")));
-    // 有好幾個時先看 `server.jar`。
-    jars.sort_by_key(|path| path.file_name().is_none_or(|name| name != "server.jar"));
-    let found = jars.iter().find_map(|path| jar::about(path).ok().map(|about| (path, about)));
-    let Some((path, about)) = found else {
-        return Err(CreateError::Failed("這個資料夾裡沒有認得的伺服器檔案。支援 1.20.5 以後的原版、Fabric 和 Paper；Paper 要先用原來的方式啟動過一次。".into()));
+    let mut all: Vec<Found> =
+        jars.iter().filter_map(|path| Some(Found { about: jar::about(path).ok()?, path: path.clone(), build: None })).collect();
+    // Paper 第一次啟動時會把原版的檔案放在這裡，檔名有遊戲版本。
+    let games = fs::read_dir(files.join("cache")).into_iter().flatten().flatten().map(|entry| entry.path());
+    let games: Vec<(PathBuf, About)> = games
+        .filter_map(|path| jar::about(&path).ok().map(|about| (path, about)))
+        .filter(|(path, about)| *path == paper::game_jar(files, &about.version))
+        .collect();
+    let list = if all.is_empty() && games.is_empty() { None } else { Some(Versions::fetch_until(cancel)?) };
+    let official = |path: &Path, version: &str| match &list {
+        Some(list) if list.supported().contains(&version) => {
+            matches(path, &list.server(version)?.jar.sum).map_err(failed("讀不到伺服器的檔案"))
+        }
+        _ => Ok(false),
     };
-    let list = Versions::fetch()?;
-    if !list.supported().contains(&about.version.as_str()) {
-        return Err(CreateError::Failed(format!("不支援 {}。目前只支援 1.20.5 以後的正式版。", about.version)));
+    if !games.is_empty() {
+        // 資料夾裡可能有很多 jar：每個只讀一次，一個遊戲版本也只向 PaperMC 要一次清單。
+        let sums: Vec<_> = jars.iter().filter_map(|path| Some((path, backup::sha256(path, cancel).ok()?))).collect();
+        for (game, about) in games {
+            if !official(&game, &about.version)? {
+                continue;
+            }
+            let builds = paper::known(&about.version, cancel)?;
+            for (path, sum) in &sums {
+                let Some(build) = builds.iter().find(|build| build.is(sum)) else { continue };
+                all.retain(|found| found.path != **path);
+                all.push(Found { path: path.to_path_buf(), about: about.clone(), build: Some(build.clone()) });
+            }
+        }
     }
-    let official = list.server(&about.version)?;
-    if !matches(path, &official.jar.sum).map_err(failed("讀不到伺服器的檔案"))? {
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
-        return Err(CreateError::Failed(format!("「{file}」不是官方的原版伺服器，不能匯入。沒有修改任何檔案。")));
+    let mut all = in_use(files, all)?;
+    let version = all[0].about.version.clone();
+    if !list.as_ref().is_some_and(|list| list.supported().contains(&version.as_str())) {
+        return Err(CreateError::Failed(format!("不支援 {version}。目前只支援 1.20.5 以後的正式版。")));
     }
+    // 同一版的裡面，不是官方的不能混在一起猜。
+    let mut good = vec![];
+    for found in &all {
+        good.push(found.build.is_some() || official(&found.path, &version)?);
+    }
+    match (good.contains(&true), good.contains(&false)) {
+        (true, true) => return Err(unclear(&all)),
+        (false, _) => {
+            return Err(CreateError::Failed(format!(
+                "「{}」不是官方的原版伺服器，不能匯入。沒有修改任何檔案。是 Paper 的話，要先用原來的方式啟動過一次。",
+                all[0].name()
+            )));
+        }
+        _ => {}
+    }
+    // Paper 用最新的建置；一樣的有好幾個時先用 `server.jar`。
+    all.sort_by_key(|found| (std::cmp::Reverse(found.build.as_ref().map(|build| build.number)), found.name() != SERVER_JAR, found.name()));
+    let Found { path, build, .. } = all.swap_remove(0);
+    if build.is_none() {
+        refuse_unknown(files, fabric)?;
+    }
+
+    let _turn = Making::new(&servers, "adopt").map_err(failed("另一個視窗可能正在匯入，請等它完成"))?;
     let (_, folder) = unused(&servers)?;
     let unfinished = Unfinished::new(folder.path());
-    let text = lang::read(path).map_err(failed("讀不到遊戲的語言檔"))?;
+    let game = if build.is_some() { paper::game_jar(files, &version) } else { path.clone() };
+    let text = lang::read(&game).map_err(failed("讀不到遊戲的語言檔"))?;
     write_file(&folder.lang_file(), &text).map_err(failed("寫不進檔案"))?;
-    let mut config = Config::new(name, &about.version);
-    if fabric {
+    let mut config = Config::new(name, &version);
+    if let Some(build) = build {
+        (config.core, config.build, config.test_build) = (Core::Paper, Some(build.number), !build.stable);
+    } else if fabric {
         // 用我們自己核對過的 Loader 啟動，放在 AnvilKit 的資料夾，不改它原來的檔案。
-        cores::install_fabric(&folder, &about.version, &Cancel::default())?;
+        cores::install_fabric(&folder, &version, cancel)?;
         config.core = Core::Fabric;
     }
     config.folder = Some(files.into());
     let inside = path.strip_prefix(files).ok().and_then(|path| path.to_str()).map(|path| path.replace('\\', "/"));
-    config.jar = inside.filter(|name| name != "server.jar");
+    config.jar = inside.filter(|name| name != SERVER_JAR);
     config.memory_mb = suggested_memory();
+    cancel.check()?;
     folder.save(&config).map_err(failed("寫不進檔案"))?;
     unfinished.keep();
     Ok(folder)
-}
-
-/// 資料夾裡是 Paper 時匯入它；看起來不是就傳回 `None`。
-fn adopt_paper(servers: &Servers, name: &str, files: &Path, jars: &[PathBuf]) -> Result<Option<Folder>, CreateError> {
-    // Paper 第一次啟動時會把原版的檔案放在這裡，檔名有遊戲版本。
-    let games = fs::read_dir(files.join("cache")).into_iter().flatten().flatten().map(|entry| entry.path());
-    let mut found: Vec<(PathBuf, jar::About)> = games.filter_map(|path| jar::about(&path).ok().map(|about| (path, about))).collect();
-    // 換過版本的會有好幾個，用最新的。
-    found.sort_by_key(|(_, about)| std::cmp::Reverse(about.world));
-    let list = if found.is_empty() { return Ok(None) } else { Versions::fetch()? };
-    for (game, about) in found {
-        if !list.supported().contains(&about.version.as_str()) || !matches(&game, &list.server(&about.version)?.jar.sum).unwrap_or(false) {
-            continue;
-        }
-        for path in jars {
-            let Some(build) = paper::identify(&about.version, path)? else { continue };
-            let (_, folder) = unused(servers)?;
-            let unfinished = Unfinished::new(folder.path());
-            write_file(&folder.lang_file(), &lang::read(&game).map_err(failed("讀不到遊戲的語言檔"))?).map_err(failed("寫不進檔案"))?;
-            let mut config = Config::new(name, &about.version);
-            config.core = Core::Paper;
-            (config.build, config.test_build) = (Some(build.number), !build.stable);
-            config.folder = Some(files.into());
-            config.jar = path.file_name().and_then(|name| name.to_str()).filter(|name| *name != SERVER_JAR).map(str::to_owned);
-            config.memory_mb = suggested_memory();
-            folder.save(&config).map_err(failed("寫不進檔案"))?;
-            unfinished.keep();
-            return Ok(Some(folder));
-        }
-    }
-    Ok(None)
 }
 
 /// 沒有用過的編號。
@@ -417,6 +613,8 @@ fn unused(servers: &Servers) -> Result<(String, Folder), CreateError> {
     let start = now();
     (start..start + 1_000)
         .map(|number| format!("s{number}"))
+        // 別的視窗可能正在用同一個編號建立。
+        .filter(|id| !servers.path().join(format!("new-{id}.lock")).exists())
         .find_map(|id| servers.folder(&id).filter(|folder| !folder.path().exists()).map(|folder| (id, folder)))
         .ok_or_else(|| CreateError::Failed("找不到可以用的編號。".into()))
 }
@@ -438,14 +636,25 @@ fn free_port(servers: &Servers) -> u16 {
 /// `--initSettings` 只寫這兩個檔案就結束，不會啟動伺服器，所以不需要先同意 EULA。
 pub fn settings(java: &Path, files: &Path, jar: &str, cancel: &Cancel) -> Result<(), CreateError> {
     let mut child = Command::new(java)
-        .args(["-Xmx1G", "-Dfile.encoding=UTF-8", "-jar", jar, "--initSettings", "--nogui"])
+        // 錯誤固定用英文，才不會變成亂碼。
+        .args(["-Xmx1G", "-Dfile.encoding=UTF-8", "-Duser.language=en", "-jar", jar, "--initSettings", "--nogui"])
         .current_dir(files)
+        .env_remove("_JAVA_OPTIONS")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(failed("不能執行 Java"))?;
+    // 開不起來時，原因在最前面幾行。要一直收，不然它寫滿了會停下來等。
+    let said = child.stderr.take().map(|mut out| {
+        thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = (&mut out).take(16 << 10).read_to_end(&mut text);
+            let _ = io::copy(&mut out, &mut io::sink());
+            text
+        })
+    });
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -461,35 +670,63 @@ pub fn settings(java: &Path, files: &Path, jar: &str, cancel: &Cancel) -> Result
         }
     };
     if !status.success() || !files.join("server.properties").is_file() {
-        return Err(CreateError::Failed(format!("官方程式沒有產生設定檔（{status}）。")));
+        let said = said.and_then(|said| said.join().ok()).unwrap_or_default();
+        let said = String::from_utf8_lossy(&said);
+        let aside = |line: &str| line.starts_with("WARNING") || line.starts_with("Picked up ") || line.contains(" VM warning:");
+        let line = said.lines().map(str::trim).find(|line| !line.is_empty() && !aside(line));
+        let line = line.map(|line| format!("Java 說：{}", line.chars().take(300).collect::<String>())).unwrap_or_default();
+        return Err(CreateError::Failed(format!("官方程式沒有產生設定檔（{status}）。{line}")));
     }
     Ok(())
 }
 
-/// 使用者按了「我已閱讀並同意」。只改 `eula=` 那一行，其他內容不動。
+/// `eula.txt` 的內容算不算同意，讀法和遊戲相同：後面多一個空白、用 UTF-16 存的都不算，用 `:` 的算。
+pub fn agreed(text: &[u8]) -> bool {
+    // 遊戲不會略過開頭的 BOM，`Properties` 會；前面多一個換行，它就不在開頭了。
+    let all = Properties::parse(&[b"\n", text].concat());
+    all.get("eula").is_some_and(|value| value.eq_ignore_ascii_case("true"))
+}
+
+/// 使用者按了「我已閱讀並同意」。只改 `eula` 那一行，其他內容不動；沒有這一行，或還沒有這個檔案
+/// （匯入的伺服器沒有啟動過）時才加上去。
 ///
 /// 只能由畫面上的按鈕呼叫。AI 助理不能代按；測試只能對假伺服器使用。
 pub fn accept_eula(folder: &Folder) -> io::Result<()> {
     let config = folder.config().map_err(io::Error::other)?;
-    let path = folder.files(&config).join("eula.txt");
-    let text = fs::read_to_string(&path)?;
-    let mut found = false;
-    let lines: String = text
-        .split_inclusive('\n')
-        .map(|line| {
-            let body = line.trim_end_matches(['\r', '\n']);
-            if body.split_once('=').is_some_and(|(key, _)| key.trim() == "eula") {
-                found = true;
-                format!("eula=true{}", &line[body.len()..])
-            } else {
-                line.into()
-            }
-        })
-        .collect();
-    if !found {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "eula.txt 裡沒有 eula 這一行"));
+    let files = folder.files(&config);
+    if !files.is_dir() {
+        // 例如隨身碟沒有接上。不能在那個位置另外建立一個資料夾。
+        return Err(io::Error::new(io::ErrorKind::NotFound, "找不到伺服器的資料夾"));
     }
-    write_file(&path, lines.as_bytes())
+    let path = files.join("eula.txt");
+    let text = match fs::read(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
+        read => read?,
+    };
+    let mut next = Vec::with_capacity(text.len() + 16);
+    for line in text.split_inclusive(|byte| *byte == b'\n') {
+        let own = line.trim_ascii_start().strip_prefix(b"eula").and_then(|rest| rest.first());
+        if own.is_some_and(|byte| b"=: \t".contains(byte)) {
+            let end = line.iter().rposition(|byte| !b"\r\n".contains(byte)).map_or(0, |at| at + 1);
+            next.extend(b"eula=true");
+            next.extend(&line[end..]);
+        } else {
+            next.extend(line);
+        }
+    }
+    if !agreed(&next) {
+        let end: &[u8] = if text.windows(2).any(|two| two == b"\r\n") { b"\r\n" } else { b"\n" };
+        if !next.is_empty() && !next.ends_with(b"\n") {
+            next.extend(end);
+        }
+        // 有好幾行時，遊戲用最後的。
+        next.extend(b"eula=true");
+        next.extend(end);
+    }
+    if !agreed(&next) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "看不懂 eula.txt 的內容，請刪掉它再按一次"));
+    }
+    write_file(&path, &next)
 }
 
 #[cfg(test)]

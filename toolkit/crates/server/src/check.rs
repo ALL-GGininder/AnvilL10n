@@ -20,10 +20,11 @@ use windows_sys::Win32::Networking::WinSock::{ADDRESS_FAMILY, AF_INET, AF_INET6}
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
+use crate::console::Core;
 use crate::folder::{Config, Folder};
 use crate::keeper::eula;
 use crate::properties::Properties;
-use crate::{jar, java, level, upgrade, worlds};
+use crate::{cores, java, level, upgrade, worlds};
 
 /// 剩下不到這麼多就不啟動。
 const ROOM: u64 = 2 << 30;
@@ -33,13 +34,17 @@ pub const PLAYER_FILES: [&str; 4] = ["whitelist.json", "ops.json", "banned-playe
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "what", rename_all = "snake_case")]
 pub enum Problem {
+    /// 伺服器的資料夾不見了，例如隨身碟沒有接上。只會有這一個，其他的都要讀到檔案才知道。
+    Folder { path: String },
     Eula,
-    /// `server.jar` 不見了或壞掉。
+    /// 伺服器自己的檔案不見了或壞掉，可以重新下載。
     Jar { reason: String },
     NoJava { needs: u32 },
     OldJava { found: u32, needs: u32 },
     /// 指定的位置沒有 Java。
     MissingJava,
+    /// Java 不能在這個位置執行，或讀不懂路徑裡的字。
+    Place { reason: String },
     Port { port: u16 },
     WorldUsed,
     WorldNewer { world: String, server: String },
@@ -166,25 +171,22 @@ fn player_file(path: &Path) -> Result<(), String> {
 
 pub fn check(home: &Home, folder: &Folder, config: &Config) -> Vec<Problem> {
     let files = folder.files(config);
+    if !files.is_dir() {
+        return vec![Problem::Folder { path: files.display().to_string() }];
+    }
     let mut found = Vec::new();
     if !eula(&files) {
         found.push(Problem::Eula);
     }
-    let mut about = jar::about(&folder.game_jar(config));
+    let (mut about, mut broken) = cores::look(folder, config);
     // 換版本時在兩次改名之間斷電，jar 就不在原來的名稱。不先整理的話，永遠不能按「啟動」。
-    if about.is_err()
+    if broken.is_some()
         && let Ok(Some(_lock)) = folder.lock()
         && upgrade::recover(folder).is_ok()
     {
-        about = jar::about(&folder.game_jar(config));
+        (about, broken) = cores::look(folder, config);
     }
-    let about = match about {
-        Ok(about) => Some(about),
-        Err(e) => {
-            found.push(Problem::Jar { reason: e.to_string() });
-            None
-        }
-    };
+    found.extend(broken.map(|reason| Problem::Jar { reason }));
     if let Some(about) = &about {
         let needs = about.java.major_version;
         match java::find(home, &about.java, config.java.as_deref()) {
@@ -195,6 +197,12 @@ pub fn check(home: &Home, folder: &Folder, config: &Config) -> Vec<Problem> {
                 _ => {}
             },
         }
+    }
+    // 自己的 Java 和 Fabric 的函式庫都放在 AnvilKit 的資料夾。
+    let own = (config.java.is_none() || config.core == Core::Fabric).then_some(home.path());
+    let places = [own, config.java.as_deref()].into_iter().flatten().map(java::runs_from);
+    if let Some(reason) = [java::runs_in(&files)].into_iter().chain(places).find_map(Result::err) {
+        found.push(Problem::Place { reason });
     }
     let properties = Properties::parse(&fs::read(files.join("server.properties")).unwrap_or_default());
     let port = port(&properties);

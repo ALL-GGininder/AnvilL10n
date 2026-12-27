@@ -39,7 +39,7 @@ fn list(path: &str, cancel: &Cancel) -> Result<Vec<u8>, FetchError> {
             Ok(_) => Ok(out),
             Err(_) if cancel.is() => Err((FetchError::Cancelled, false)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Err((FetchError::Network { what: "Paper".into(), reason: "這個遊戲版本沒有 Paper".into() }, false))
+                Err((FetchError::Absent("這個遊戲版本沒有 Paper".into()), false))
             }
             Err(e) => Err(network("Paper 的清單", &e)),
         }
@@ -79,6 +79,13 @@ pub struct Build {
     pub remote: Remote,
 }
 
+impl Build {
+    /// 官方的檔案就是這個雜湊（SHA-256）。
+    pub fn is(&self, sum: &str) -> bool {
+        matches!(&self.remote.sum, Sum::Sha256(own) if own.eq_ignore_ascii_case(sum))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Builds {
     /// 最新的穩定版。
@@ -99,15 +106,17 @@ pub fn builds_until(game: &str, cancel: &Cancel) -> Result<Builds, FetchError> {
     Ok(Builds { stable, test })
 }
 
-/// 這個檔案是官方的哪一次建置；不是官方的就是 `None`。
-pub fn identify(game: &str, jar: &Path) -> Result<Option<Build>, FetchError> {
-    let Ok(sum) = crate::backup::sha256(jar, &Cancel::default()) else { return Ok(None) };
-    let same = |build: &Build| matches!(&build.remote.sum, Sum::Sha256(other) if other.eq_ignore_ascii_case(&sum));
-    match every_build(game, &Cancel::default()) {
-        Ok(all) => Ok(all.into_iter().find(same)),
-        // 這個版本沒有 Paper。
-        Err(FetchError::Network { reason, .. }) if reason.contains("沒有 Paper") => Ok(None),
-        Err(e) => Err(e),
+/// 官方的第 `number` 版，重新下載用。
+pub fn exact(game: &str, number: u32, cancel: &Cancel) -> Result<Build, FetchError> {
+    let found = every_build(game, cancel)?.into_iter().find(|build| build.number == number);
+    found.ok_or_else(|| FetchError::Absent(format!("PaperMC 已經沒有 {game} 的第 {number} 版")))
+}
+
+/// 這個遊戲版本全部的建置，匯入時用 [`Build::is`] 認是哪一次；這個版本沒有 Paper 時是空的。
+pub fn known(game: &str, cancel: &Cancel) -> Result<Vec<Build>, FetchError> {
+    match every_build(game, cancel) {
+        Err(FetchError::Absent(_)) => Ok(vec![]),
+        all => all,
     }
 }
 
@@ -158,7 +167,12 @@ pub fn install(
     let server = Versions::fetch_until(cancel)?.server(game)?;
     let total = server.jar.size + build.remote.size;
     crate::fetch::fetch(&server.jar, &game_jar(files, game), cancel, &|done| progress(done, total))?;
-    fetch_as(AGENT, &build.remote, to, cancel, &|done| progress(server.jar.size + done, total))
+    download(build, to, cancel, &|done| progress(server.jar.size + done, total))
+}
+
+/// 只下載 Paper 自己的 jar。
+pub fn download(build: &Build, to: &Path, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<(), FetchError> {
+    fetch_as(AGENT, &build.remote, to, cancel, progress)
 }
 
 /// Paper 會把匿名統計送到 bStats，預設是開的。使用者選關閉時，在第一次啟動之前就寫好設定。

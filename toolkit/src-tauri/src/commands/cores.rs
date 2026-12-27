@@ -101,6 +101,16 @@ pub async fn server_install_java(app: AppHandle, id: String, progress: Channel<S
     .await
 }
 
+/// 伺服器自己的檔案不見或壞掉時，照現在的版本重新下載。世界、設定和模組都不動。
+#[tauri::command]
+pub async fn server_download_again(app: AppHandle, id: String, progress: Channel<Doing>) -> Result<(), Refusal> {
+    work(app, move |app, cancel| {
+        let (folder, _) = at_rest(app, &id)?;
+        Ok(upgrade::repair(&folder, cancel, &doing(progress))?)
+    })
+    .await
+}
+
 #[tauri::command(async)]
 pub fn server_addons(id: String, home: State<'_, Home>) -> Reply<Vec<Addon>> {
     let (folder, config) = configured(&home, &id)?;

@@ -34,9 +34,9 @@ interface Fake {
 /** 會改變東西的指令；一按就送出時，一定要是畫面上的那一個伺服器。 */
 const CHANGES = new Set(["server_save_settings", "server_configure", "server_start", "server_pack_later", "server_pack_forget", "server_pack_remove", "server_pack_add", "server_backup", "server_restore",
   "server_backup_plan", "server_world_switch", "server_world_delete", "server_world_create", "server_world_import", "server_upgrade", "server_switch_core", "server_update_paper", "server_go_back", "server_player_act", "server_player_forget", "server_repair",
-  "server_addon_add", "server_addon_toggle", "server_addon_remove", "server_set_resource", "server_set_icon", "server_end_lost", "server_install_java", "server_remove", "server_rename", "server_accept_eula", "server_ask"]);
+  "server_addon_add", "server_addon_toggle", "server_addon_remove", "server_set_resource", "server_set_icon", "server_end_lost", "server_install_java", "server_download_again", "server_remove", "server_rename", "server_accept_eula", "server_ask"]);
 /** 一次只做一個、可以取消的。 */
-const JOBS = /create$|_import$|restore|upgrade|switch_core|server_backup$|update_paper|go_back|install_java|pack_add|check_resource/;
+const JOBS = /create$|_import$|restore|upgrade|switch_core|server_backup$|update_paper|go_back|install_java|download_again|pack_add|check_resource/;
 /** 會換到別的分頁或打開別的程式，和這裡無關；圖片要真的瀏覽器才縮得了。 */
 const SKIP = new Set(["翻譯這些模組", "換圖示"]);
 const PAGES = ["總覽", "主控台", "設定", "玩家", "備份", "世界", "資料包與資源包", "模組", "外掛", "死亡紀錄"];
@@ -174,6 +174,7 @@ async function play(seed: number): Promise<void> {
     server_accept_eula: ({ id }) => { here(id).eula = true; },
     server_check: ({ id }) => (here(id).eula ? [] : [{ what: "eula" }, { what: "no_java", needs: 21 }]),
     server_install_java: () => null,
+    server_download_again: () => null,
     server_start: ({ id }) => { still(id); note(id, "started"); become(id, { state: "starting", since: 0, stuck: false, players: [], ...(chance(0.3) ? { saving: 5 } : {}) }); },
     server_end_lost: ({ id }) => { here(id).card.condition = "stopped"; },
     server_open: ({ id, run, after, out }) => {

@@ -34,7 +34,7 @@ use crate::process::{Identity, detach, leave_first};
 use crate::properties::Properties;
 use crate::tray::{Choice, Tray};
 use crate::trouble::{self, Trouble};
-use crate::{cores, deliver, jar, java, lang, packs, schedule, settings, upgrade, worlds};
+use crate::{cores, create, deliver, jar, java, lang, packs, schedule, settings, upgrade, worlds};
 
 /// 主控台留多少；更早的看伺服器自己的 `logs/`。
 const LINES: usize = 2_000;
@@ -176,10 +176,7 @@ fn write(folder: &Folder, what: What, detail: &str, trouble: Option<Trouble>, mo
 
 /// 使用者有沒有同意 EULA。只看，不寫。
 pub fn eula(files: &std::path::Path) -> bool {
-    let text = fs::read_to_string(files.join("eula.txt")).unwrap_or_default();
-    text.lines().filter_map(|line| line.split_once('=')).any(|(key, value)| {
-        key.trim() == "eula" && value.trim().eq_ignore_ascii_case("true")
-    })
+    create::agreed(&fs::read(files.join("eula.txt")).unwrap_or_default())
 }
 
 /// 執行到伺服器停止為止。錯誤是給人看的原因，也會寫進事件。`tray` 是要不要放工作列的圖示。
@@ -636,10 +633,15 @@ fn patience() -> Duration {
 
 /// 能不能啟動，以及用哪一個 Java。
 pub(crate) fn needs(home: &Home, folder: &Folder, config: &Config) -> Result<PathBuf, String> {
-    if !eula(&folder.files(config)) {
+    let files = folder.files(config);
+    if !files.is_dir() {
+        return Err(format!("找不到伺服器的資料夾「{}」。", files.display()));
+    }
+    if !eula(&files) {
         return Err("還沒有同意 Minecraft 的 EULA。".into());
     }
-    let about = jar::about(&folder.game_jar(config)).map_err(|e| format!("不能使用伺服器的 jar（{e}）。"))?;
+    let about = jar::about(&folder.game_jar(config))
+        .map_err(|e| format!("不能使用伺服器的 jar（{e}）。請到「總覽」按「重新下載」。"))?;
     java::ready(home, &about.java, config.java.as_deref())
 }
 
@@ -654,8 +656,10 @@ fn launch(
         // Windows 預設用系統的編碼，中文會變成亂碼。
         .args(["-Dfile.encoding=UTF-8", "-Dstdin.encoding=UTF-8", "-Dstdout.encoding=UTF-8"])
         .arg("-Dstderr.encoding=UTF-8")
-        .args(cores::arguments(folder, config).map_err(|e| format!("不能啟動：{e}。請到「設定」重新安裝。"))?)
+        .args(cores::arguments(folder, config).map_err(|e| format!("不能啟動：{e}。請到「總覽」按「重新下載」。"))?)
         .current_dir(&files)
+        // 它比指令列優先，會蓋掉在「設定」選的記憶體。
+        .env_remove("_JAVA_OPTIONS")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

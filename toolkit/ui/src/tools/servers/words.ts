@@ -22,11 +22,13 @@ const gigabytes = (bytes: number) => (bytes / 2 ** 30).toFixed(1);
 /** 啟動前的問題：說明原因和下一步。 */
 export function problemText(problem: ServerProblem): string {
   switch (problem.what) {
+    case "folder": return `找不到伺服器的資料夾「${problem.path}」。放在隨身碟或外接硬碟時，請先接上；資料夾移走了，請放回原來的位置。磁碟代號變了，可以在 Windows 的「磁碟管理」改回來。`;
     case "eula": return "還沒有同意 Minecraft 的 EULA。";
-    case "jar": return `伺服器的檔案不能用（${problem.reason}）。`;
+    case "jar": return `伺服器自己的檔案不能用：${problem.reason}。可能被防毒或清理軟體刪掉了。按「重新下載」會從官方拿同一個版本；世界、設定和模組都不會動。`;
     case "no_java": return `找不到 Java ${problem.needs}。可以從 Mojang 下載，或在「設定」選自己安裝的 java.exe。`;
     case "old_java": return `指定的 Java 是第 ${problem.found} 版，這個伺服器需要第 ${problem.needs} 版以上。`;
-    case "missing_java": return "指定的 Java 已經不在那個位置。";
+    case "missing_java": return "指定的 Java 已經不在那個位置。請到「設定」改成自動選擇，或選別的 java.exe。";
+    case "place": return problem.reason;
     case "port": return `連接埠 ${problem.port} 已經有別的程式在用。請關掉那個程式，或在設定裡換一個連接埠。`;
     case "world_used": return "世界正被別的程式使用。請先關閉開著這個世界的遊戲或伺服器。";
     case "world_newer": return `世界是 ${problem.world} 存的，比伺服器的 ${problem.server} 新。請用相同或更新的版本開啟，否則世界會壞掉。`;

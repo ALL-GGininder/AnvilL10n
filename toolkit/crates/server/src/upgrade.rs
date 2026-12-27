@@ -41,8 +41,9 @@ fn no(reason: impl Into<String>) -> CreateError {
 /// 比現在新的版本，新的在前。
 pub fn newer<'a>(list: &'a Versions, config: &Config) -> Vec<&'a str> {
     let at = |version: &str| VERSIONS.iter().position(|known| known.version == version);
-    let now = at(&config.version);
-    list.supported().into_iter().filter(|version| at(version) > now).collect()
+    // 新版的 AnvilKit 建立的，這一版不認得：每一個都比它舊。
+    let Some(now) = at(&config.version) else { return vec![] };
+    list.supported().into_iter().filter(|version| at(version) > Some(now)).collect()
 }
 
 /// 要換成什麼。
@@ -93,6 +94,58 @@ pub fn update_paper(
     replace(home, folder, &config, &Target { version: config.version.clone(), core: Core::Paper, build: Some(build) }, cancel, progress)
 }
 
+/// 照現在的版本重新下載伺服器自己的檔案：防毒或清理軟體可能刪掉了其中一個，少一個就不能啟動。
+///
+/// 只補不見或壞掉的，都從官方下載並核對。**世界、設定和模組都不動**，所以不必先備份。
+pub fn repair(folder: &Folder, cancel: &Cancel, progress: Report<'_>) -> Result<(), CreateError> {
+    let (_lock, config) = begin(folder)?;
+    if !folder.files(&config).is_dir() {
+        return Err(no("找不到伺服器的資料夾。"));
+    }
+    let own = folder.jar(&config);
+    // 打得開、只是認不出來的，可能是使用者自己換上的別種伺服器，不能蓋掉。
+    if config.core != Core::Paper && jar::about(&own).is_err() && jar::opens(&own).is_ok() {
+        return Err(no(format!(
+            "「{}」不是官方的伺服器，可能是你自己放的，所以沒有動它。請把它移到別的地方，再按一次。",
+            paper::jar_name(&config)
+        )));
+    }
+    let of = Source { core: config.core, version: &config.version, build: config.build };
+    of.fill(&folder.files(&config), &own, cancel, progress)?;
+    if config.core == Core::Fabric {
+        progress(Progress::Step(Step::Core));
+        cores::repair_fabric(folder, &config.version, cancel)?;
+    }
+    Ok(())
+}
+
+/// 一個伺服器的 jar 從官方的哪裡來。
+struct Source<'a> {
+    core: Core,
+    version: &'a str,
+    build: Option<u32>,
+}
+
+impl Source<'_> {
+    /// 補上不見或壞掉的：`own` 是伺服器自己的 jar；Paper 另外要一份原版的。
+    fn fill(&self, files: &Path, own: &Path, cancel: &Cancel, progress: Report<'_>) -> Result<(), CreateError> {
+        let jar = |done, total| progress(Progress::Step(Step::Jar { done, total }));
+        let game = if self.core == Core::Paper { paper::game_jar(files, self.version) } else { own.into() };
+        if jar::about(&game).is_err() {
+            progress(Progress::Step(Step::List));
+            let server = Versions::fetch_until(cancel)?.server(self.version)?;
+            fetch(&server.jar, &game, cancel, &|done| jar(done, server.jar.size))?;
+        }
+        if self.core == Core::Paper && jar::opens(own).is_err() {
+            progress(Progress::Step(Step::List));
+            let build = self.build.ok_or_else(|| no("不知道原來是第幾版 Paper。"))?;
+            let build = paper::exact(self.version, build, cancel)?;
+            paper::download(&build, own, cancel, &|done| jar(done, build.remote.size))?;
+        }
+        Ok(())
+    }
+}
+
 /// 開始換：獨占 `run.lock` 一直到做完，別的視窗才不能啟動伺服器。上次換到一半的先整理好。
 fn begin(folder: &Folder) -> Result<(File, Config), CreateError> {
     let lock = hold(folder)?;
@@ -115,7 +168,7 @@ fn replace(
     let files = folder.files(config);
     let old = paper::jar_name(config);
     if !files.join(&old).is_file() {
-        return Err(no(format!("找不到伺服器現在的檔案「{old}」。")));
+        return Err(no(format!("找不到伺服器現在的檔案「{old}」。請先到「總覽」按「重新下載」。")));
     }
     let world = worlds::in_use(folder, config).map_err(failed("沒有換"))?;
     // 這種世界不能還原，換了就回不來。
@@ -126,6 +179,10 @@ fn replace(
     }
     progress(Progress::Step(Step::List));
     let server = Versions::fetch_until(cancel)?.server(&to.version)?;
+    if to.core == Core::Fabric {
+        // 還沒有支援的話，不必等下載完才說。
+        cores::fabric_loader(&to.version, cancel)?;
+    }
     // 先下載好，才不會備份完了才發現沒有網路。只在原版和 Fabric 之間換時，遊戲的檔案相同。
     let new = files.join(NEW_JAR);
     let _unfinished = Unused { folder, jar: new.clone() };
@@ -145,6 +202,11 @@ fn replace(
     };
     java::prepare(home, &server.java, cancel, &|done, total| progress(Progress::Step(Step::Java { done, total })))?;
     let text = lang::read(&game).map_err(failed("讀不到遊戲的語言檔"))?;
+    cores::clear(folder).map_err(failed("寫不進檔案"))?;
+    if to.core == Core::Fabric {
+        progress(Progress::Step(Step::Core));
+        cores::prepare_fabric(folder, &to.version, cancel)?;
+    }
 
     // 還沒產生世界時沒有東西要備份。
     let saved = if level::there(&files.join(&world)) {
@@ -156,11 +218,6 @@ fn replace(
     };
     cancel.check()?;
 
-    cores::clear(folder).map_err(failed("寫不進檔案"))?;
-    if to.core == Core::Fabric {
-        progress(Progress::Step(Step::Core));
-        cores::prepare_fabric(folder, &to.version, cancel)?;
-    }
     let mut next = config.clone();
     next.version.clone_from(&to.version);
     next.core = to.core;
@@ -186,6 +243,7 @@ fn replace(
         core: Some(config.core),
         build: config.build,
         test_build: config.test_build,
+        java: config.java.clone(),
     });
     if to.version != config.version {
         // 指定的 Java 對新版可能太舊，改成自動選。
@@ -231,6 +289,7 @@ impl Drop for Unused<'_> {
     fn drop(&mut self) {
         if !marker(self.folder).exists() {
             let _ = fs::remove_file(&self.jar);
+            cores::drop_new(self.folder);
             release(self.folder);
         }
     }
@@ -425,7 +484,12 @@ pub fn go_back(folder: &Folder, cancel: &Cancel, progress: &dyn Fn(u64, u64)) ->
     };
     let files = folder.files(&config);
     if !previous.jar.is_empty() && !files.join(&previous.jar).is_file() {
-        return Err(no("舊的檔案不見了。請用備份建立一個新的伺服器。"));
+        // 再下載一次，否則新的啟動不了、舊的也回不去。
+        let of = Source { core: previous.core.unwrap_or(config.core), version: &previous.version, build: previous.build };
+        of.fill(&files, &files.join(&previous.jar), cancel, &|_| {}).map_err(|e| match e {
+            CreateError::Cancelled => e,
+            e => no(format!("舊的檔案不見了，要重新下載。{e}")),
+        })?;
     }
     let saved = match &previous.backup {
         Some(file) => {
@@ -451,6 +515,7 @@ pub fn go_back(folder: &Folder, cancel: &Cancel, progress: &dyn Fn(u64, u64)) ->
     }
     let mut old = config.clone();
     old.version.clone_from(&previous.version);
+    old.java.clone_from(&previous.java);
     old.core = previous.core.unwrap_or(config.core);
     (old.build, old.test_build, old.previous) = (previous.build, previous.test_build, None);
     if !previous.jar.is_empty() {
@@ -557,6 +622,7 @@ mod tests {
                     core: Some(config.core),
                     build: config.build,
                     test_build: false,
+                    java: None,
                 }),
                 ..config.clone()
             };

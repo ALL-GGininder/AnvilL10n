@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use anvilkit_component::Home;
 
-use crate::folder::Folder;
+use crate::folder::{Folder, hold};
 use crate::journal;
 use crate::keeper::{Happened, What, cannot_end, left_over, needs, note};
 use crate::message::{Ask, PROTOCOL, State, Status, Tell, encode};
@@ -27,7 +27,12 @@ pub enum Presence {
 }
 
 pub fn presence(folder: &Folder) -> io::Result<Presence> {
-    let Some(_lock) = folder.lock()? else { return Ok(Presence::Kept) };
+    // 只是看看，不建立資料夾：剛移到資源回收筒的不能又冒出來。
+    let held = match hold(&folder.path().join("run.lock")) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Presence::Stopped),
+        held => held?,
+    };
+    let Some(_lock) = held else { return Ok(Presence::Kept) };
     Ok(left_over(folder)?.map_or(Presence::Stopped, Presence::Lost))
 }
 

@@ -13,6 +13,7 @@ use std::sync::{LazyLock, Mutex};
 use anvilkit_component::Home;
 use anvilkit_server::addons::{self, Addon};
 use anvilkit_server::backup::{self, BACKUPS_ENV};
+use anvilkit_server::check::{Problem, check};
 use anvilkit_server::console::Core;
 use anvilkit_server::cores::{self, FABRIC_ENV};
 use anvilkit_server::create::{CreateError, Wish, accept_eula, adopt, create};
@@ -21,7 +22,7 @@ use anvilkit_server::folder::{BackupPlan, Config, Folder, Servers};
 use anvilkit_server::java::JAVA_ENV;
 use anvilkit_server::mojang::MOJANG_ENV;
 use anvilkit_server::paper::{self, AGENT, PAPER_ENV};
-use anvilkit_server::upgrade::{go_back, settled, switch_core, update_paper, upgrade};
+use anvilkit_server::upgrade::{go_back, repair, settled, switch_core, update_paper, upgrade};
 use sha1::{Digest, Sha1};
 use site::Site;
 
@@ -256,6 +257,8 @@ fn changing_the_kind_can_be_undone() {
     fs::write(world.join("level.dat"), "壞掉").unwrap();
     assert!(switch(Core::Fabric).unwrap_err().to_string().contains("備份沒有成功"));
     fs::write(world.join("level.dat"), common::level(1)).unwrap();
+    // 備份之前就下載好了，下一次不會再下載；拿掉才看得出內容不同時不換。
+    fs::remove_dir_all(folder.path().join("fabric-libraries")).unwrap();
     SITE.put(LOADER, b"changed");
     assert!(switch(Core::Fabric).is_err());
     assert_eq!((config().core, cores::installed_loader(&folder)), (Core::Vanilla, None));
@@ -323,6 +326,240 @@ fn a_fabric_server_is_imported_untouched() {
         assert_eq!((config.core, config.jar.as_deref().unwrap_or("server.jar")), (Core::Fabric, jar));
         assert!(arguments(&folder).unwrap().contains(&format!("-Dfabric.gameJarPath={jar}")));
     }
+}
+
+/// Fabric 還沒有支援，或它的檔案下載不到：先說才備份，不能每試一次就多一份不會自動刪的備份。
+#[test]
+fn a_missing_loader_is_noticed_before_the_backup() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let folder = setup.make(Core::Fabric).unwrap();
+    let world = put_world(&folder);
+    let list = SITE.files.lock().unwrap()["/meta/26.1"].clone();
+    let up = || upgrade(&setup.home, &folder, "26.1", None, &Cancel::default(), &|_| {}).map_err(|e| e.to_string());
+    let nothing = |what: &str| {
+        assert!(backup::book(&folder).saved.is_empty(), "{what}");
+        assert_eq!(folder.config().unwrap().version, "1.21.11", "{what}");
+        assert!(!folder.path().join("fabric-new.json").exists(), "{what}");
+    };
+    for answer in [&b"[]"[..], b"!404"] {
+        SITE.put("/meta/26.1", answer);
+        SITE.asked.lock().unwrap().clear();
+        let error = up().unwrap_err();
+        assert!(error.contains("還沒有支援 26.1") && !error.contains("確認網路"), "{error}");
+        assert!(!SITE.asked.lock().unwrap().contains(&"/26.1/server.jar".into()), "不必先下載伺服器");
+        nothing("還沒有支援");
+    }
+    let error = setup.make_as(Core::Fabric, "26.1", false, false).unwrap_err().to_string();
+    assert!(error.contains("還沒有支援 26.1"), "{error}");
+    SITE.put("/meta/26.1", &list);
+    fs::remove_dir_all(folder.path().join("fabric-libraries")).unwrap();
+    SITE.put(LOADER, b"!404");
+    let missing = up().unwrap_err();
+    SITE.put(LOADER, b"loader");
+    assert!(missing.contains("fabric-loader-0.20.1.jar"), "{missing}");
+    nothing("下載不到");
+    // 準備好了，備份卻沒有成功。
+    fs::write(world.join("level.dat"), "壞掉").unwrap();
+    assert!(up().unwrap_err().contains("備份沒有成功"));
+    nothing("沒有備份");
+    fs::write(world.join("level.dat"), common::level(1)).unwrap();
+    up().unwrap();
+    assert!(arguments(&folder).is_ok() && backup::book(&folder).saved.len() == 1);
+}
+
+/// 防毒或清理軟體刪掉伺服器自己的一個檔案：檢查要看得到，重新下載就好；別的檔案都不動。
+#[test]
+fn lost_server_files_are_downloaded_again() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let gone = |path: PathBuf| if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }.unwrap();
+    type Damage<'a> = &'a dyn Fn(&Path, &Path);
+    let asm = "fabric-libraries/org/ow2/asm/asm/9.10.1/asm-9.10.1.jar";
+    let ways: [(&str, Core, Damage<'_>); 8] = [
+        ("找不到「server.jar」", Core::Vanilla, &|_, files| gone(files.join("server.jar"))),
+        ("「server.jar」的內容壞了", Core::Vanilla, &|_, files| fs::write(files.join("server.jar"), "").unwrap()),
+        ("找不到「mojang_1.21.11.jar」", Core::Paper, &|_, files| gone(files.join("cache"))),
+        ("找不到「server.jar」", Core::Paper, &|_, files| gone(files.join("server.jar"))),
+        ("找不到「server.jar」", Core::Fabric, &|_, files| gone(files.join("server.jar"))),
+        ("「asm-9.10.1.jar」不見了", Core::Fabric, &|own, _| gone(own.join(asm))),
+        ("「asm-9.10.1.jar」不見了或內容不同", Core::Fabric, &|own, _| fs::write(own.join(asm), "").unwrap()),
+        ("Fabric 還沒有裝好", Core::Fabric, &|own, _| gone(own.join("fabric.json"))),
+    ];
+    for (reason, core, damage) in ways {
+        let folder = setup.make(core).unwrap();
+        let config = folder.config().unwrap();
+        let files = folder.files(&config);
+        put_world(&folder);
+        for (path, text) in [("mods/a.jar", "模組"), ("plugins/a.jar", "外掛"), ("ops.json", "[]")] {
+            fs::create_dir_all(files.join(path).parent().unwrap()).unwrap();
+            fs::write(files.join(path), text).unwrap();
+        }
+        let kept = |path: &PathBuf| path.extension().is_none_or(|kind| kind != "lock");
+        let all = || files_of(folder.path()).into_iter().filter(kept).map(|path| (fs::read(&path).unwrap(), path)).collect::<Vec<_>>();
+        let reasons = || -> Vec<String> {
+            let jar = |problem| if let Problem::Jar { reason } = problem { Some(reason) } else { None };
+            check(&setup.home, &folder, &config).into_iter().filter_map(jar).collect()
+        };
+        let before = all();
+        assert_eq!(reasons(), Vec::<String>::new());
+        damage(folder.path(), &files);
+        assert!(reasons().first().is_some_and(|found| found.contains(reason)), "{reason}：{:?}", reasons());
+        // 取消時什麼都不留。
+        let (damaged, cancel) = (all(), Cancel::default());
+        cancel.now();
+        assert!(matches!(repair(&folder, &cancel, &|_| {}), Err(CreateError::Cancelled)), "{reason}");
+        assert!(all() == damaged, "{reason}");
+        repair(&folder, &Cancel::default(), &|_| {}).unwrap_or_else(|e| panic!("{reason}：{e}"));
+        assert!(all() == before && reasons().is_empty() && arguments(&folder).is_ok(), "{reason}：{:?}", reasons());
+    }
+}
+
+/// 重新下載時，Loader 照原來的版本；使用者自己換上的 jar 不能蓋掉。
+#[test]
+fn downloading_again_changes_nothing_else() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let folder = setup.make(Core::Fabric).unwrap();
+    let list = SITE.files.lock().unwrap()["/meta/1.21.11"].clone();
+    SITE.put("/meta/1.21.11", br#"[{"loader": {"version": "0.21.0", "stable": true}}]"#);
+    fs::remove_dir_all(folder.path().join("fabric-libraries")).unwrap();
+    let repaired = repair(&folder, &Cancel::default(), &|_| {}).map_err(|e| e.to_string());
+    SITE.put("/meta/1.21.11", &list);
+    repaired.unwrap();
+    assert_eq!(cores::installed_loader(&folder).as_deref(), Some("0.20.1"));
+    assert!(arguments(&folder).is_ok());
+    // 照網路上的教學，把別種伺服器的啟動檔改名放進來。
+    let own = folder.files(&folder.config().unwrap()).join("server.jar");
+    fs::write(&own, common::zip(&[("使用者自己的", b"x")])).unwrap();
+    let mine = fs::read(&own).unwrap();
+    let error = repair(&folder, &Cancel::default(), &|_| {}).unwrap_err().to_string();
+    assert!(error.contains("移到別的地方"), "{error}");
+    assert_eq!(fs::read(&own).unwrap(), mine);
+    // 執行中不能換檔案。
+    let _running = folder.lock().unwrap();
+    assert!(repair(&folder, &Cancel::default(), &|_| {}).unwrap_err().to_string().contains("先停止"));
+}
+
+/// 換版本之後，留著的舊 jar 被清掉了：要能再下載一次換回去，不能兩邊都開不起來。
+#[test]
+fn going_back_downloads_a_lost_jar() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    for core in [Core::Vanilla, Core::Fabric, Core::Paper] {
+        let setup = Setup::new();
+        let folder = setup.make(core).unwrap();
+        put_world(&folder);
+        let (config, files) = (folder.config().unwrap(), folder.files(&folder.config().unwrap()));
+        let jar = fs::read(files.join("server.jar")).unwrap();
+        let build = (core == Core::Paper).then(|| paper::builds("26.1").unwrap().test.unwrap());
+        upgrade(&setup.home, &folder, "26.1", build, &Cancel::default(), &|_| {}).unwrap();
+        fs::remove_file(files.join(folder.config().unwrap().previous.unwrap().jar)).unwrap();
+        go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap_or_else(|e| panic!("{core:?}：{e}"));
+        assert_eq!((folder.config().unwrap(), fs::read(files.join("server.jar")).unwrap()), (config, jar), "{core:?}");
+        assert!(arguments(&folder).is_ok(), "{core:?}");
+    }
+}
+
+/// 旁邊還留著官方原版 jar 的別種伺服器：不能悄悄當成原版，用原版打開世界，模組加的東西會消失。
+#[test]
+fn another_kind_is_not_imported_as_vanilla() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let make = |name: &str, extra: &[&str]| {
+        let place = setup.dir.path().join(name);
+        for path in [&["server.jar", "world/level.dat"], extra].concat() {
+            let bytes = if path == "server.jar" { common::jar("1.21.11", LANG) } else { common::level(4671) };
+            fs::create_dir_all(place.join(path).parent().unwrap()).unwrap();
+            fs::write(place.join(path), bytes).unwrap();
+        }
+        place
+    };
+    for (kind, signs) in [
+        ("Quilt", &["quilt-server-launch.jar", "libraries/org/quiltmc/quilt-loader/a.jar"][..]),
+        ("NeoForge", &["libraries/net/neoforged/neoforge/21.11.1/win_args.txt", "mods/a.jar"]),
+        ("Forge", &["libraries/net/minecraftforge/forge/1.21.11-61.0.1/win_args.txt", "mods/a.jar"]),
+        ("Purpur", &["purpur.yml", "bukkit.yml", "plugins/a.jar"]),
+        ("Spigot", &["bukkit.yml", "spigot.yml"]),
+        ("Paper", &["world_nether/level.dat"]),
+        ("模組", &["mods/a.jar"]),
+    ] {
+        let place = make(kind, signs);
+        let before = files_of(&place);
+        let error = adopt(&setup.home, kind, &place).unwrap_err().to_string();
+        assert!(error.contains(kind) && error.contains("移到別的地方"), "{kind}：{error}");
+        assert_eq!(files_of(&place), before, "{kind}");
+    }
+    assert!(Servers::new(&setup.home).list().is_empty());
+    // 已經不用的移走之後就可以。
+    let place = make("以前用過 Spigot", &["bukkit.yml"]);
+    assert!(adopt(&setup.home, "a", &place).is_err());
+    fs::rename(place.join("bukkit.yml"), setup.dir.path().join("bukkit.yml")).unwrap();
+    assert_eq!(adopt(&setup.home, "a", &place).unwrap().config().unwrap().core, Core::Vanilla);
+    // 官方的 Paper 也會下載 NeoForge 的工具，不能認錯。
+    let place = make("官方的 Paper", &["bukkit.yml", "plugins/a.jar", "libraries/net/neoforged/AutoRenamingTool/a.jar"]);
+    fs::write(place.join("server.jar"), paper_jar(10)).unwrap();
+    fs::create_dir_all(place.join("cache")).unwrap();
+    fs::write(place.join("cache/mojang_1.21.11.jar"), common::jar("1.21.11", LANG)).unwrap();
+    assert_eq!(adopt(&setup.home, "b", &place).unwrap().config().unwrap().core, Core::Paper);
+}
+
+/// 資料夾裡有好幾個伺服器：用平常用的那一個，看不出來就不匯入。選到新的，世界一啟動就升級。
+#[test]
+fn the_server_in_use_is_imported() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let (now, new) = (common::jar("1.21.11", LANG), common::jar("26.1", LANG));
+    let other = common::zip(&[("version.json", br#"{"id":"1.21.11","world_version":4671,"java_component":"java-runtime-delta","java_version":21}"#)]);
+    let two: &[(&str, &[u8])] = &[("minecraft_server.1.21.11.jar", &now), ("server.jar", &new)];
+    let mixed: &[(&str, &[u8])] = &[("server.jar", &now), ("purpur-1.21.11.jar", &other)];
+    let (old_paper, new_paper) = (paper_jar(10), paper_jar(11));
+    let papers: &[(&str, &[u8])] = &[("old.jar", &old_paper), ("paper.jar", &new_paper), ("server.jar", &now), ("cache/mojang_1.21.11.jar", &now)];
+    // 世界的版本（0 是還沒有世界）、啟動檔、要用哪一個；空的是不能猜，說明裡要列出每一個。
+    let cases = [
+        ("和世界同一版的", two, 4_671, "", "minecraft_server.1.21.11.jar"),
+        ("世界已經升級過", two, 4_786, "", "server.jar"),
+        ("還沒有世界，用新的", two, 0, "", "server.jar"),
+        ("還沒有世界，照啟動檔", two, 0, "java -Xmx4G -jar .\\Minecraft_Server.1.21.11.jar nogui", "minecraft_server.1.21.11.jar"),
+        ("世界是別的版本", two, 4_600, "", ""),
+        ("註解不算", two, 4_600, "@REM java -jar server.jar\r\nrem minecraft_server.1.21.11.jar", ""),
+        ("世界是別的版本，照啟動檔", two, 4_600, "set JAR=server.jar\r\njava -jar %JAR%", "server.jar"),
+        ("旁邊有不認得的", mixed, 4_671, "", ""),
+        ("旁邊有不認得的，照啟動檔", mixed, 4_671, "java -jar \"server.jar\" nogui", "server.jar"),
+        ("Paper 用新的建置", papers, 4_671, "", "paper.jar"),
+        ("Paper 照啟動檔", papers, 4_671, "java -jar old.jar", "old.jar"),
+    ];
+    for (what, jars, world, script, expected) in cases {
+        let place = setup.dir.path().join(what);
+        fs::create_dir_all(place.join("cache")).unwrap();
+        jars.iter().for_each(|(name, bytes)| fs::write(place.join(name), bytes).unwrap());
+        fs::write(place.join("run.bat"), script).unwrap();
+        if world != 0 {
+            fs::create_dir_all(place.join("world")).unwrap();
+            fs::write(place.join("world/level.dat"), common::level(world)).unwrap();
+        }
+        let before = files_of(&place);
+        match adopt(&setup.home, what, &place) {
+            Ok(folder) => assert_eq!(folder.jar(&folder.config().unwrap()), place.join(expected), "{what}"),
+            Err(e) => {
+                let text = e.to_string();
+                assert!(expected.is_empty() && jars.iter().all(|(name, _)| text.contains(name)) && text.contains("移到別的地方"), "{what}：{text}");
+            }
+        }
+        assert_eq!(files_of(&place), before, "{what}");
+    }
+    // 啟動檔用的是不認得的那一個。
+    let place = setup.dir.path().join("旁邊有不認得的");
+    fs::write(place.join("run.bat"), "java -jar purpur-1.21.11.jar").unwrap();
+    let error = adopt(&setup.home, "a", &place).unwrap_err().to_string();
+    assert!(error.contains("「purpur-1.21.11.jar」不是官方的"), "{error}");
+    // 一個遊戲版本只向 PaperMC 要一次清單。
+    let place = setup.dir.path().join("很多");
+    fs::create_dir_all(place.join("cache")).unwrap();
+    (0..20).for_each(|at| fs::write(place.join(format!("tool-{at}.jar")), paper_jar(100 + at)).unwrap());
+    fs::write(place.join("cache/mojang_1.21.11.jar"), &now).unwrap();
+    SITE.asked.lock().unwrap().clear();
+    assert!(adopt(&setup.home, "a", &place).is_err());
+    assert_eq!(SITE.asked.lock().unwrap().iter().filter(|path| path.ends_with("/builds")).count(), 1);
 }
 
 /// P6-U12 第 1 條：沒有這個版本、只有測試版、有穩定版。沒有勾選就拿不到測試版。
