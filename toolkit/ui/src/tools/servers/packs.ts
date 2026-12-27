@@ -70,8 +70,8 @@ export function packsSection(context: Context): Section {
         })] : []),
         kit.button(on ? "停用" : "啟用", () => act({ pack: on ? "disable" : "enable", name: pack.name }), { disabled: !usable }),
         kit.button("移除", () => confirm(`移除「${pack.name}」？`, ["會移到資源回收筒。", "它加的方塊、物品和機關可能不能用。", ...(pack.terrain ? ["它有世界生成的內容，移除之後世界可能打不開。建議先備份。"] : [])], "移除", async () => {
-          // 執行中要先停用；停用不了就不移除。
-          if (ready() && on && !(await act({ pack: "disable", name: pack.name }))) return;
+          // 執行中要先停用；停用不了就不移除。問的時候可能剛在遊戲裡啟用，要看現在的。
+          if (ready() && enabled?.includes(own) && !(await act({ pack: "disable", name: pack.name }))) return;
           await removePack(id, pack.name).catch((error) => failed("沒有移除", error));
           await load();
         }))),

@@ -2479,3 +2479,15 @@ test("備份：換過本機的位置之後可以改回預設", async () => {
   expect(world.plan.folder).toBeNull();
   expect(button("改回預設的位置")).toBeUndefined();
 });
+
+test("資料包：問要不要移除的時候在遊戲裡啟用了，也會先停用再移除", async () => {
+  await kept("資料包與資源包");
+  answering();
+  const enabled = async (...names: string[]) => { await told({ told: { is: "packs", enabled: names } }); };
+  await enabled("file/b.zip");
+  await press("移除");
+  await enabled("file/a.zip", "file/b.zip");
+  await reply("移除");
+  await vi.waitFor(() => expect(called("server_pack_remove")).toHaveLength(1));
+  expect(asks("pack").map(({ args }) => args.ask.act)).toEqual([{ pack: "disable", name: "a.zip" }]);
+});
