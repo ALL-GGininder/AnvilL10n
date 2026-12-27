@@ -743,6 +743,19 @@ fn the_icon_can_stop_the_server() {
     assert_eq!(server.events().last(), Some(&What::Stopped));
 }
 
+/// 有程式請這個背景程序關閉（`taskkill` 不加 `/F`、更新或清理軟體）：停好伺服器再結束。
+/// 不能只有圖示和關機時的存檔不見，伺服器卻還在執行。
+#[test]
+fn a_close_request_stops_the_server() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE;
+    let mut server = Server::new("");
+    server.keeper = Some(server.command().arg("tray").spawn().unwrap());
+    server.open().state(State::Running);
+    send(&server, WM_CLOSE, 0, SOON);
+    server.wait();
+    assert_eq!(server.events(), [What::Started, What::Ready, What::Stopped]);
+}
+
 /// 登出或關機的通知：先停止伺服器，關好了才說可以。真的登出和關機要由人試。
 #[test]
 fn leaving_windows_stops_the_server_first() {
