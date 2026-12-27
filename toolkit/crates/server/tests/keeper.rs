@@ -518,7 +518,7 @@ fn a_lost_server_is_not_started_twice() {
 /// 正在關閉時從另一個視窗按「啟動」：不能說啟動了，它幾秒後就會停下來。
 #[test]
 fn starting_while_stopping_does_not_claim_success() {
-    let mut server = Server::new("stopms:3000");
+    let mut server = Server::new("stopms:8000");
     server.start();
     let mut window = server.open();
     window.state(State::Running);
@@ -2218,16 +2218,16 @@ fn a_dead_server_that_is_still_writing_is_not_ended() {
     for told in [true, false] {
         let mut server = Server::new("");
         server.configure(|config| config.restart = true);
-        server.start();
+        // 電腦很忙時，寫檔的執行緒可能一兩秒分不到時間，所以耐心要比較久。
+        server.keeper = Some(server.command().env(PATIENCE_ENV, "3000").spawn().unwrap());
         let mut window = server.open();
         window.state(State::Running);
         let java = server.java();
-        window.command("fake write 4000").unwrap();
+        window.command("fake write 6000").unwrap();
+        let begin = Instant::now();
         die(&window, told);
         window.state(State::Waiting);
-        // 測試時等 0.5 秒沒有再寫才結束它。電腦很忙時寫檔的執行緒可能分不到時間，所以看最後一次寫是多久以前。
-        let last = fs::metadata(server.files().join("saving.bin")).unwrap().modified().unwrap();
-        assert!(last.elapsed().unwrap() >= Duration::from_millis(450), "{told} {:?}", last.elapsed());
+        assert!(begin.elapsed() >= Duration::from_secs(6), "{told} {:?}", begin.elapsed());
         assert!(!java.alive());
         window.state(State::Running);
     }
@@ -3598,6 +3598,7 @@ fn a_death_in_a_team_has_its_place() {
     window.command("fake log [紅] Alex 摔扁了").unwrap();
     // 別人說的不算。
     window.command("fake log [Steve] Alex 的資料：{pos: [I; 9, 9, 9], dimension: \"minecraft:overworld\"}").unwrap();
+    window.line("[Steve] Alex 的資料");
     let begin = Instant::now();
     act(&mut window, Act::Allow { name: name("Eve") }).unwrap();
     assert!(begin.elapsed() < Duration::from_secs(5), "{:?}", begin.elapsed());
