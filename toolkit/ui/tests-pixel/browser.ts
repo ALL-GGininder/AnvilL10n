@@ -235,6 +235,12 @@ export async function openEdge(zoom = 1): Promise<Browser> {
 export async function openApp(exe: string, env: Record<string, string> = {}, folder = mkdtempSync(join(tmpdir(), "anvilkit-app-"))): Promise<Browser> {
   // 視窗被別的程式整個蓋住時，平常會停止繪圖，也收不到滑鼠移動；測試時不要停，才能一邊用電腦一邊測。
   const args = "--remote-debugging-port=0 --disable-backgrounding-occluded-windows --force-color-profile=srgb";
+  // 同一個資料夾一次只能有一個 WebView2。主程式結束後，它的瀏覽器還要一下子才結束，新的會等它：平常 0.3 秒，
+  // 電腦很忙時量到 14 秒。這段不是主程式開啟的時間，所以先等完再開；開啟的時限不變。
+  const inUse = join(folder, "webview/EBWebView/lockfile");
+  for (let left = 600; existsSync(inUse); left--, await sleep(100)) {
+    if (left === 0) throw new Error(`上一次的瀏覽器 60 秒還沒有結束：${folder}`);
+  }
   const portFile = join(folder, "webview/EBWebView/DevToolsActivePort");
   rmSync(portFile, { force: true }); // 上次開啟留下來的連接埠已經不能用了
   const child = spawn(exe, [], { stdio: "ignore", env: { ...process.env, ANVILKIT_HOME: folder, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: args, ...env } });
