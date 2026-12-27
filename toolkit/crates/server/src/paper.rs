@@ -100,10 +100,10 @@ pub fn builds_until(game: &str, cancel: &Cancel) -> Result<Builds, FetchError> {
 }
 
 /// 這個檔案是官方的哪一次建置；不是官方的就是 `None`。
-pub fn identify(game: &str, jar: &Path) -> Result<Option<Build>, FetchError> {
-    let Ok(sum) = crate::backup::sha256(jar, &Cancel::default()) else { return Ok(None) };
+pub fn identify(game: &str, jar: &Path, cancel: &Cancel) -> Result<Option<Build>, FetchError> {
+    let Ok(sum) = crate::backup::sha256(jar, cancel) else { return cancel.check().map(|()| None) };
     let same = |build: &Build| matches!(&build.remote.sum, Sum::Sha256(other) if other.eq_ignore_ascii_case(&sum));
-    match every_build(game, &Cancel::default()) {
+    match every_build(game, cancel) {
         Ok(all) => Ok(all.into_iter().find(same)),
         // 這個版本沒有 Paper。
         Err(FetchError::Network { reason, .. }) if reason.contains("沒有 Paper") => Ok(None),

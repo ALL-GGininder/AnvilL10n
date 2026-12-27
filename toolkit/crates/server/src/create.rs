@@ -326,6 +326,11 @@ fn move_out(files: &Path, chosen: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) ->
 ///
 /// 遊戲本身要是官方的：`jar` 的雜湊要和 Mojang 給的相同。看得出是 Fabric 的，就當成 Fabric。
 pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateError> {
+    adopt_until(home, name, files, &Cancel::default())
+}
+
+/// 可以取消的 [`adopt`]；取消時不會加進清單。
+pub fn adopt_until(home: &Home, name: &str, files: &Path, cancel: &Cancel) -> Result<Folder, CreateError> {
     let name = check_name(name)?;
     let servers = Servers::new(home);
     let same = |other: &Path| fs::canonicalize(other).ok().is_some_and(|other| fs::canonicalize(files).is_ok_and(|f| f == other));
@@ -340,7 +345,7 @@ pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateErro
         .collect();
     // 新的 Fabric 啟動檔把遊戲放在這裡。
     jars.extend(fs::read_dir(files.join(".fabric/server")).into_iter().flatten().flatten().map(|entry| entry.path()));
-    if let Some(folder) = adopt_paper(&servers, name, files, &jars)? {
+    if let Some(folder) = adopt_paper(&servers, name, files, &jars, cancel)? {
         return Ok(folder);
     }
     // Fabric 自己的啟動檔裡沒有 `version.json`，所以只看檔名和資料夾。
@@ -353,7 +358,7 @@ pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateErro
     let Some((path, about)) = found else {
         return Err(CreateError::Failed("這個資料夾裡沒有認得的伺服器檔案。支援 1.20.5 以後的原版、Fabric 和 Paper；Paper 要先用原來的方式啟動過一次。".into()));
     };
-    let list = Versions::fetch()?;
+    let list = Versions::fetch_until(cancel)?;
     if !list.supported().contains(&about.version.as_str()) {
         return Err(CreateError::Failed(format!("不支援 {}。目前只支援 1.20.5 以後的正式版。", about.version)));
     }
@@ -369,32 +374,33 @@ pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateErro
     let mut config = Config::new(name, &about.version);
     if fabric {
         // 用我們自己核對過的 Loader 啟動，放在 AnvilKit 的資料夾，不改它原來的檔案。
-        cores::install_fabric(&folder, &about.version, &Cancel::default())?;
+        cores::install_fabric(&folder, &about.version, cancel)?;
         config.core = Core::Fabric;
     }
     config.folder = Some(files.into());
     let inside = path.strip_prefix(files).ok().and_then(|path| path.to_str()).map(|path| path.replace('\\', "/"));
     config.jar = inside.filter(|name| name != "server.jar");
     config.memory_mb = suggested_memory();
+    cancel.check()?;
     folder.save(&config).map_err(failed("寫不進檔案"))?;
     unfinished.keep();
     Ok(folder)
 }
 
 /// 資料夾裡是 Paper 時匯入它；看起來不是就傳回 `None`。
-fn adopt_paper(servers: &Servers, name: &str, files: &Path, jars: &[PathBuf]) -> Result<Option<Folder>, CreateError> {
+fn adopt_paper(servers: &Servers, name: &str, files: &Path, jars: &[PathBuf], cancel: &Cancel) -> Result<Option<Folder>, CreateError> {
     // Paper 第一次啟動時會把原版的檔案放在這裡，檔名有遊戲版本。
     let games = fs::read_dir(files.join("cache")).into_iter().flatten().flatten().map(|entry| entry.path());
     let mut found: Vec<(PathBuf, jar::About)> = games.filter_map(|path| jar::about(&path).ok().map(|about| (path, about))).collect();
     // 換過版本的會有好幾個，用最新的。
     found.sort_by_key(|(_, about)| std::cmp::Reverse(about.world));
-    let list = if found.is_empty() { return Ok(None) } else { Versions::fetch()? };
+    let list = if found.is_empty() { return Ok(None) } else { Versions::fetch_until(cancel)? };
     for (game, about) in found {
         if !list.supported().contains(&about.version.as_str()) || !matches(&game, &list.server(&about.version)?.jar.sum).unwrap_or(false) {
             continue;
         }
         for path in jars {
-            let Some(build) = paper::identify(&about.version, path)? else { continue };
+            let Some(build) = paper::identify(&about.version, path, cancel)? else { continue };
             let (_, folder) = unused(servers)?;
             let unfinished = Unfinished::new(folder.path());
             write_file(&folder.lang_file(), &lang::read(&game).map_err(failed("讀不到遊戲的語言檔"))?).map_err(failed("寫不進檔案"))?;
@@ -404,6 +410,7 @@ fn adopt_paper(servers: &Servers, name: &str, files: &Path, jars: &[PathBuf]) ->
             config.folder = Some(files.into());
             config.jar = path.file_name().and_then(|name| name.to_str()).filter(|name| *name != SERVER_JAR).map(str::to_owned);
             config.memory_mb = suggested_memory();
+            cancel.check()?;
             folder.save(&config).map_err(failed("寫不進檔案"))?;
             unfinished.keep();
             return Ok(Some(folder));

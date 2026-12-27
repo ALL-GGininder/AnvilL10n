@@ -1,6 +1,6 @@
 // 建立伺服器、匯入現有的伺服器。
 import { Channel } from "@tauri-apps/api/core";
-import { type ServerCore, type ServerRefusal, type ServerStep, type WorldPeek, adoptServer, cancelServer, createServer, importWorld, paperVersions, peekWorld, pickPath, saveServerSettings, serverChoices, switchWorld } from "../../api";
+import { type ServerCore, type ServerRefusal, type ServerStep, type WorldPeek, adoptServer, cancelServer, createServer, importWorld, paperVersions, peekWorld, pickPath, removeServer, saveServerSettings, serverChoices, switchWorld } from "../../api";
 import * as kit from "../../kit";
 import { ABOUT, paperChoice } from "./cores";
 import { confirm, failed } from "./desk";
@@ -323,18 +323,25 @@ export async function adopt(onDone: (id: string) => void): Promise<void> {
   let name = shorten(path.split(/[\\/]/).filter(Boolean).at(-1) ?? "伺服器");
   const problem = kit.scrollArea("沒有匯入的原因");
   problem.hidden = true;
+  /** 正在核對，以及核對時按了取消。 */
+  let [checking, dropped] = [false, false];
   const ok = kit.button("匯入", async () => {
-    ok.disabled = true;
+    ok.disabled = checking = true;
     const done = kit.toastUntil("正在核對伺服器的檔案…");
+    const end = working(`匯入「${name.trim()}」`, () => box.close());
     try {
       const id = await adoptServer(name, path);
+      checking = false;
+      // 按取消的那一刻剛好做完：從清單拿掉，原來的檔案不會動。
+      if (dropped) return await removeServer(id).catch((error) => failed("取消之前已經匯入了", `沒有從清單拿掉：${reasonOf(error)}`));
       box.close();
       onDone(id);
     } catch (error) {
+      checking = false;
       problem.hidden = false;
       problem.replaceChildren(kit.message("error", reasonOf(error)));
       ok.disabled = false;
-    } finally { done(); }
+    } finally { done(); end(); }
   }, { tone: "primary" });
   const box = kit.dialog({
     title: "匯入現有的伺服器",
@@ -345,6 +352,11 @@ export async function adopt(onDone: (id: string) => void): Promise<void> {
       problem,
     ],
     actions: [kit.button("取消", () => box.close()), ok],
+    onClose: () => {
+      if (!checking) return;
+      dropped = true;
+      void cancelServer();
+    },
   });
 }
 

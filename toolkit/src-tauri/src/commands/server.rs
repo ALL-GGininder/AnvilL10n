@@ -30,6 +30,8 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
+use super::hosting::work;
+
 /// 等保管程序啟動多久；第一次可能要從 `server.jar` 讀語言檔。
 const START: Duration = Duration::from_secs(30);
 const SOON: Duration = Duration::from_secs(2);
@@ -254,9 +256,10 @@ pub fn server_cancel(desk: State<'_, Desk>) {
     }
 }
 
-#[tauri::command(async)]
-pub fn server_adopt(name: String, path: PathBuf, home: State<'_, Home>) -> Result<String, Refusal> {
-    Ok(create::adopt(&home, &name, &path)?.id)
+/// 匯入現有的伺服器。要連到官方網站核對，可能要等，所以可以取消。
+#[tauri::command]
+pub async fn server_adopt(app: AppHandle, name: String, path: PathBuf) -> Result<String, Refusal> {
+    work(app, move |app, cancel| Ok(create::adopt_until(&app.state::<Home>(), &name, &path, cancel)?.id)).await
 }
 
 /// 使用者自己按了「我已閱讀並同意」。

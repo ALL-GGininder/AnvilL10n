@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use anvilkit_component::Home;
 use anvilkit_server::fetch::Cancel;
 use anvilkit_server::folder::{BackupPlan, Config, Folder, Servers};
-use anvilkit_server::{keeper, packs as datapacks, players, properties::Properties, worlds};
+use anvilkit_server::{create, keeper, packs as datapacks, players, properties::Properties, worlds};
 use serde::Serialize;
 use tauri::Manager;
 use tauri::test::{MockRuntime, mock_app};
@@ -376,11 +376,7 @@ fn strange_names_stay_inside_the_server() {
         }
         let _ = server::server_rename(id(), given(), home());
         // 沒有現有的伺服器檔案，所以不會連線。
-        refused(
-            "server_adopt",
-            name,
-            server::server_adopt(given(), setup.dir.path().join("other"), home()).map_err(|_| ()),
-        );
+        refused("server_adopt", name, create::adopt(&home(), &given(), &setup.dir.path().join("other")).map(drop));
     }
     setup.same("奇怪的名稱");
     assert!(files.join("world2/level.dat").is_file() && files.join("world/level.dat").is_file());

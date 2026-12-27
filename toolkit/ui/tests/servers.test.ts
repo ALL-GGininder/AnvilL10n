@@ -2266,3 +2266,30 @@ test("備份：打開這一頁時正在備份，做完之後清單也有新的�
   await status({});
   expect(shown()).not.toContain("還沒有備份");
 });
+
+test("匯入：核對途中按取消就停下來；那一刻剛好做完的話，從清單拿掉，不會跳過去", async () => {
+  world.answers.pick_path = () => "D:\\舊的伺服器";
+  await open();
+  for (const finished of [false, true]) {
+    const slow = later<string>();
+    world.answers.server_adopt = () => slow.promise;
+    await press("匯入現有的伺服器");
+    await press("匯入");
+    expect(called("server_cancel")).toHaveLength(finished ? 1 : 0);
+    await press("取消");
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(called("server_cancel")).toHaveLength(finished ? 2 : 1);
+    if (finished) { add("new"); slow.done("new"); } else slow.failed({ kind: "cancelled" });
+    await settle();
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(button("建立伺服器"), "取消之後跳到別的畫面").toBeDefined();
+  }
+  expect(called("server_remove").map(({ args }) => args.id)).toEqual(["new"]);
+  expect(shown()).not.toContain("正在核對");
+  // 沒有按取消的照常。
+  world.answers.server_adopt = () => { add("own"); return "own"; };
+  await press("匯入現有的伺服器");
+  await press("匯入");
+  expect(button("返回")!.parentElement!.textContent).toContain("伺服器 own");
+  expect(called("server_cancel")).toHaveLength(2);
+});
