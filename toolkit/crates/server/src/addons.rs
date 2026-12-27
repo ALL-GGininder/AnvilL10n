@@ -211,17 +211,39 @@ fn depends(text: &str) -> Vec<String> {
     all.into_iter().filter(|one| !one.is_empty()).take(MANY).collect()
 }
 
+/// `paper-plugin.yml` 的前置：`dependencies` 底下的 `server`、`bootstrap`，再下一層是名稱。
+/// `required` 沒有寫就是一定要。
+fn paper_depends(text: &str) -> Vec<String> {
+    let mut above: Vec<(usize, String)> = vec![];
+    let mut found: Vec<String> = vec![];
+    for line in text.lines().filter(|line| !line.trim_start().starts_with('#')).take(MANY) {
+        let Some((key, value)) = line.trim().split_once(':') else { continue };
+        let indent = line.len() - line.trim_start().len();
+        above.retain(|(other, _)| *other < indent);
+        above.push((indent, key.trim().trim_matches(['"', '\'']).to_owned()));
+        let path: Vec<&str> = above.iter().map(|(_, key)| key.as_str()).collect();
+        let ["dependencies", "server" | "bootstrap", name, rest @ ..] = &path[..] else { continue };
+        let optional = value.replace(' ', "").contains("required:false") || (rest == ["required"] && value.trim() == "false");
+        if optional {
+            found.retain(|other| other != name);
+        } else if rest.is_empty() && !found.iter().any(|other| other == name) {
+            found.push((*name).to_owned());
+        }
+    }
+    found
+}
+
 /// 讀一個外掛的 `plugin.yml`。只看最外層的「鍵: 值」，不需要完整的 YAML。
 fn read_plugin(path: &Path) -> Result<(Addon, Vec<String>), String> {
     let mut zip = open(path)?;
     let mut text = None;
     for name in ["paper-plugin.yml", "plugin.yml"] {
         if let Some(found) = entry(&mut zip, name, LIMIT).map_err(|e| e.to_string())? {
-            text = Some(String::from_utf8_lossy(&found).trim_start_matches('\u{feff}').to_owned());
+            text = Some((name, String::from_utf8_lossy(&found).trim_start_matches('\u{feff}').to_owned()));
             break;
         }
     }
-    let Some(text) = text else {
+    let Some((file, text)) = text else {
         let fabric = zip.by_name("fabric.mod.json").is_ok();
         let proxy = ["bungee.yml", "velocity-plugin.json"].iter().any(|name| zip.by_name(name).is_ok());
         return Err(if fabric { "這是 Fabric 的模組，不是外掛" } else if proxy { "這是給代理伺服器（BungeeCord、Velocity）的外掛" } else { "裡面沒有 plugin.yml，不是 Paper 外掛" }.into());
@@ -232,7 +254,7 @@ fn read_plugin(path: &Path) -> Result<(Addon, Vec<String>), String> {
         (!line.is_empty()).then(|| line.chars().take(100).collect::<String>())
     };
     let name = value("name").ok_or("plugin.yml 沒有 name")?;
-    let needs = depends(&text);
+    let needs = if file == "paper-plugin.yml" { paper_depends(&text) } else { depends(&text) };
     let game = value("api-version").map(|version| format!("{version} 以上")).unwrap_or_default();
     Ok((Addon { id: name.clone(), name, version: value("version").unwrap_or_default(), game, ..Addon::default() }, needs))
 }
@@ -288,10 +310,11 @@ pub fn add(folder: &Folder, config: &Config, from: &Path) -> io::Result<()> {
     let _lock = hold(folder)?;
     let into = place(folder, config)?;
     let name = from.file_name().and_then(|name| name.to_str()).filter(|name| plain_name(name) && name.to_lowercase().ends_with(".jar"));
-    let name = name.ok_or_else(|| refused("請選 jar 檔。"))?;
+    // 只有小寫的 `.jar` 會載入。
+    let name = name.map(|name| name[..name.len() - 4].to_owned() + ".jar").ok_or_else(|| refused("請選 jar 檔。"))?;
     let read = if config.core == Core::Fabric { read_mod(from) } else { read_plugin(from) };
     read.map_err(|reason| refused(format!("不能加入「{name}」：{reason}。")))?;
-    let to = into.join(name);
+    let to = into.join(&name);
     if to.exists() || into.join(format!("{name}{OFF}")).exists() {
         return Err(refused(format!("已經有「{name}」了。要換新版的話，請先移除舊的。")));
     }
