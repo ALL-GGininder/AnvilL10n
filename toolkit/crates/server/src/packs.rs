@@ -8,11 +8,12 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use anvilkit_component::download::download_as;
+use anvilkit_component::download::{Moved, download_here};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 use zip::ZipArchive;
+use zip::result::ZipError;
 
 use crate::check::free;
 use crate::fetch::Cancel;
@@ -87,9 +88,9 @@ fn format(value: &Value, last: u32) -> Option<Format> {
 }
 
 /// 1.21.9 起的寫法是 `min_format`、`max_format`；以前是 `pack_format` 和 `supported_formats`。
-fn range(pack: &Value, server: Format) -> Option<Range> {
-    // 1.21.9 的資料包格式是 88；更舊的伺服器不認得新的寫法。
-    if server.0 >= 82
+/// `new` 是從第幾號開始的：更舊的伺服器不認得新的寫法。
+fn range(pack: &Value, server: Format, new: u32) -> Option<Range> {
+    if server.0 >= new
         && let (Some(from), Some(to)) = (pack.get("min_format"), pack.get("max_format"))
     {
         return Some(Range { from: format(from, 0)?, to: format(to, u32::MAX)? });
@@ -103,12 +104,16 @@ fn range(pack: &Value, server: Format) -> Option<Range> {
     }
 }
 
-fn read_meta(text: &[u8], server: Format) -> Result<(String, Option<Range>), String> {
+/// 從第幾號開始用新的寫法：資料包和資源包各自編號（1.21.9 是 88 和 69）。
+const NEW_DATA: u32 = 82;
+const NEW_RESOURCE: u32 = 65;
+
+fn read_meta(text: &[u8], server: Format, new: u32) -> Result<(String, Option<Range>), String> {
     let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
     let meta: Value = serde_json::from_slice(text).map_err(|e| format!("pack.mcmeta 的格式壞了（第 {} 行）", e.line()))?;
     let pack = meta.get("pack").filter(|pack| pack.is_object()).ok_or("pack.mcmeta 裡沒有 pack")?;
     let about: String = pack.get("description").map(plain).unwrap_or_default().chars().take(300).collect();
-    Ok((about, range(pack, server)))
+    Ok((about, range(pack, server, new)))
 }
 
 fn is_terrain<'a>(mut paths: impl Iterator<Item = &'a [String]>) -> bool {
@@ -124,18 +129,23 @@ pub fn inspect(path: &Path, server: Format) -> Pack {
             if text.len() as u64 > META_LIMIT {
                 return Err("pack.mcmeta 太大".into());
             }
-            let (about, range) = read_meta(&text, server)?;
+            let (about, range) = read_meta(&text, server, NEW_DATA)?;
             let has = |space: fs::DirEntry| ["worldgen", "dimension", "dimension_type"].iter().any(|kind| space.path().join(kind).is_dir());
             let terrain = fs::read_dir(path.join("data")).into_iter().flatten().flatten().any(has);
             return Ok((about, range, terrain));
         }
-        let (mut zip, entries) = unpack::open(path).map_err(|e| e.to_string())?;
-        let text = entry(&mut zip, META, META_LIMIT).map_err(|e| e.to_string())?;
+        // `zip` 的說明是英文的程式錯誤，看不出要怎麼辦。
+        let explain = |e: io::Error| match e.get_ref() {
+            Some(inner) if inner.is::<ZipError>() => "檔案不完整、有密碼，或用了特別的壓縮方式。請重新下載，或解開之後用 Windows 內建的壓縮重做".to_owned(),
+            _ => e.to_string(),
+        };
+        let (mut zip, entries) = unpack::open(path).map_err(explain)?;
+        let text = entry(&mut zip, META, META_LIMIT).map_err(explain)?;
         let text = text.ok_or_else(|| {
             let deeper = entries.iter().any(|entry| entry.path.len() > 1 && entry.path.last().is_some_and(|last| last == META));
             if deeper { "多包了一層資料夾，請解開之後重新壓縮裡面的內容" } else { "裡面沒有 pack.mcmeta" }.to_owned()
         })?;
-        let (about, range) = read_meta(&text, server)?;
+        let (about, range) = read_meta(&text, server, NEW_DATA)?;
         Ok((about, range, is_terrain(entries.iter().map(|entry| entry.path.as_slice()))))
     })();
     match result {
@@ -186,16 +196,29 @@ pub fn list(folder: &Folder, config: &Config) -> io::Result<Vec<Pack>> {
 
 /// 停止時從 `level.dat` 看啟用了哪些，前面的先載入。讀不到時是 `None`（例如還沒產生世界）。
 pub fn enabled(folder: &Folder, config: &Config) -> Option<Vec<String>> {
+    listed(folder, config, "Enabled")
+}
+
+/// 使用者停用過的。兩邊都沒有的是新加入的，遊戲下次啟動時會自己啟用。
+pub fn disabled(folder: &Folder, config: &Config) -> Vec<String> {
+    listed(folder, config, "Disabled").unwrap_or_default()
+}
+
+fn listed(folder: &Folder, config: &Config, kind: &str) -> Option<Vec<String>> {
     let path = folder.files(config).join(world(folder, config)).join("level.dat");
     let tag = nbt::read(&fs::read(path).ok()?).ok()?;
-    let Tag::List(names) = tag.get(&["Data", "DataPacks", "Enabled"])? else { return None };
+    let Tag::List(names) = tag.get(&["Data", "DataPacks", kind])? else { return None };
     Some(names.iter().filter_map(|name| if let Tag::Text(name) = name { Some(name.clone()) } else { None }).collect())
 }
 
 /// 加入一個資料包：檢查過才**複製**，原來的不動。傳回加入之後的樣子。
 pub fn add(folder: &Folder, config: &Config, from: &Path, cancel: &Cancel) -> io::Result<Pack> {
     let server = formats(&folder.game_jar(config))?.data;
-    let pack = inspect(from, server);
+    let mut pack = inspect(from, server);
+    // 遊戲只認得小寫的 `.zip`。
+    if let Some(at) = pack.name.len().checked_sub(4).filter(|at| from.is_file() && pack.name.is_char_boundary(*at)) {
+        pack.name = pack.name[..at].to_owned() + &pack.name[at..].to_ascii_lowercase();
+    }
     if let Some(reason) = &pack.problem {
         return Err(refused(format!("不能使用這個資料包：{reason}。")));
     }
@@ -211,8 +234,9 @@ pub fn add(folder: &Folder, config: &Config, from: &Path, cancel: &Cancel) -> io
     if free(&into)? < ROOM {
         return Err(io::ErrorKind::StorageFull.into());
     }
-    // 開頭是 `.` 的，伺服器不會當成資料包。
-    let half = HalfWay(into.join(format!(".anvilkit-{}", crate::journal::now())));
+    // 放在 `datapacks` 外面：裡面有 `pack.mcmeta` 的資料夾，伺服器都會當成資料包，複製到一半就會載入。
+    // 開頭是這個名稱的，中途當掉的話下次啟動前會清掉。
+    let half = HalfWay(folder.files(config).join(format!(".anvilkit-restore-pack-{}", crate::journal::now())));
     copy(from, &half.0, cancel)?;
     fs::rename(&half.0, to)?;
     Ok(pack)
@@ -332,6 +356,42 @@ pub struct Checked {
     pub fits: Option<bool>,
 }
 
+/// 網址裡的中文等換成 `%E4…`。這裡下載時 Windows 會自己換，玩家的遊戲（Java）不會，送出去是亂碼。
+fn plain_url(url: &str) -> String {
+    let fine = |b: u8| b.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&b);
+    url.bytes().map(|b| if fine(b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect()
+}
+
+/// 網站說要轉到 `to`，可能只寫了後半段。
+fn resolve(from: &str, to: &str) -> String {
+    let start = from.find("://").map_or(0, |at| at + 3);
+    let host = from[start..].find(['/', '?', '#']).map_or(from.len(), |at| start + at);
+    let path = from.split(['?', '#']).next().unwrap_or(from);
+    match to {
+        _ if to.starts_with("//") => format!("{}{to}", &from[..start.saturating_sub(2)]),
+        _ if to.starts_with('/') => format!("{}{to}", &from[..host]),
+        _ if to.contains("://") => to.into(),
+        _ => format!("{}/{to}", path[..].rfind('/').filter(|at| *at >= start).map_or(&from[..host], |at| &path[..at])),
+    }
+}
+
+/// 照玩家的遊戲的方式下載：只跟著轉到同一種協定的網址，http 轉到 https 就停了，也不認得 308。
+fn fetch(url: &str, body: &mut Limited, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<io::Result<u64>, String> {
+    let scheme = |url: &str| url.split(':').next().unwrap_or_default().to_ascii_lowercase();
+    let mut from = url.to_owned();
+    for _ in 0..20 {
+        let result = download_here(&from, body, RESOURCE_LIMIT, progress, &|| cancel.is());
+        let moved = result.as_ref().err().and_then(|e| e.get_ref()).and_then(|e| e.downcast_ref::<Moved>());
+        let Some(moved) = moved else { return Ok(result) };
+        let to = plain_url(&resolve(&from, &moved.to));
+        if scheme(&to) != scheme(&from) || moved.status == 308 {
+            return Err(format!("網站把這個網址轉到別的地方，遊戲不會跟過去，玩家下載不到。請改填：{to}"));
+        }
+        from = to;
+    }
+    Err("這個網址一直轉來轉去，下載不到。".into())
+}
+
 /// 下載一次，確認是玩家拿得到的資源包，並算出 SHA-1。只有使用者按「檢查」時才連線。
 pub fn check_resource(url: &str, server: Format, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<Checked, String> {
     let lower = url.to_ascii_lowercase();
@@ -339,7 +399,7 @@ pub fn check_resource(url: &str, server: Format, cancel: &Cancel, progress: &dyn
         return Err("網址要用 http:// 或 https:// 開頭，不能有空白。".into());
     }
     let mut body = Limited { bytes: Vec::new(), cancel };
-    match download_as("AnvilKit", url, &mut body, RESOURCE_LIMIT, progress, &|| cancel.is()) {
+    match fetch(&plain_url(url), &mut body, cancel, progress)? {
         _ if cancel.is() => return Err("已經取消。".into()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err("這個網址沒有檔案（404）。".into()),
         Err(e) if body.bytes.len() as u64 >= RESOURCE_LIMIT - (1 << 16) => {
@@ -355,7 +415,7 @@ pub fn check_resource(url: &str, server: Format, cancel: &Cancel, progress: &dyn
     }
     let mut zip = ZipArchive::new(io::Cursor::new(&bytes)).map_err(|_| "下載到的不是 zip 檔。".to_owned())?;
     let text = entry(&mut zip, META, META_LIMIT).map_err(|e| e.to_string())?.ok_or("這個 zip 裡沒有 pack.mcmeta，不是資源包，或多包了一層資料夾。")?;
-    let (about, range) = read_meta(&text, server).map_err(|reason| format!("{reason}。"))?;
+    let (about, range) = read_meta(&text, server, NEW_RESOURCE).map_err(|reason| format!("{reason}。"))?;
     let sum = Sha1::digest(&bytes);
     let sha1: String = sum.iter().map(|b| format!("{b:02x}")).collect();
     // 內容不同就是另一個資源包，所以從雜湊算出識別碼。
@@ -385,5 +445,5 @@ impl io::Write for Limited<'_> {
 /// 換成這個資源包要改哪些設定。`None` 是不用資源包：舊的 SHA-1 和識別碼一起清掉。
 pub fn resource_settings(url: Option<(&str, &Checked)>) -> BTreeMap<String, String> {
     let (url, sha1, id) = url.map_or(("", "", ""), |(url, checked)| (url, checked.sha1.as_str(), checked.id.as_str()));
-    [("resource-pack", url), ("resource-pack-sha1", sha1), ("resource-pack-id", id)].map(|(key, value)| (key.to_owned(), value.to_owned())).into()
+    [("resource-pack", plain_url(url).as_str()), ("resource-pack-sha1", sha1), ("resource-pack-id", id)].map(|(key, value)| (key.to_owned(), value.to_owned())).into()
 }

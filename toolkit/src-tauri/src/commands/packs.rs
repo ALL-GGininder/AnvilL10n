@@ -22,6 +22,9 @@ pub struct Packs {
     packs: Vec<Pack>,
     /// 停止時從 `level.dat` 看到的；執行中要問伺服器。`None` 是看不出來。
     enabled: Option<Vec<String>>,
+    /// 停用過的。兩邊都沒有的，下次啟動時遊戲會自己啟用。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    disabled: Vec<String>,
     /// 下次啟動後才會送出的。
     pending: Vec<Act>,
 }
@@ -33,6 +36,7 @@ pub fn server_packs(id: String, home: State<'_, Home>) -> Reply<Packs> {
         world: anvilkit_server::keeper::world(&folder, &config),
         packs: packs::list(&folder, &config).map_err(|e| format!("讀不到資料包（{e}）。"))?,
         enabled: packs::enabled(&folder, &config),
+        disabled: packs::disabled(&folder, &config),
         pending: players::pending_packs(&folder),
     })
 }
