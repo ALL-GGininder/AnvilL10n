@@ -765,6 +765,33 @@ fn leaving_windows_stops_the_server_first() {
     assert!(server.java().alive());
 }
 
+/// 還在啟動時就按停止：等它啟動完的時間不算關閉的時間，否則下次會一直多存檔，也會太早給「強制結束」。
+/// 一直啟動不完的，還是要能結束。
+#[test]
+fn stopping_while_starting_is_not_a_slow_stop() {
+    let mut server = Server::new("start:2000 stopms:100");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Starting);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    assert!(window.status.last().unwrap().starting);
+    window.line("要關門了");
+    assert!(window.status.iter().all(|status| !status.stuck), "還在啟動就說關閉太久了");
+    server.wait();
+    assert_eq!(server.events(), [What::Started, What::Stopped]);
+    assert!(took(&server).unwrap() < 1_500, "{:?}", took(&server));
+
+    let mut server = Server::new("never deaf");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Starting);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    window.until(|_, message| matches!(message, Tell::State(status) if status.stuck));
+    window.ask(|id| Ask::Kill { id, sure: true }).unwrap();
+    server.wait();
+    assert_eq!((server.events().last(), took(&server)), (Some(&What::Killed), None));
+}
+
 /// 關機時 Windows 要最先通知保管程序，否則 Java 不到 1 秒就被結束（實際關機的結果在 P6-J1）。
 #[test]
 fn windows_tells_the_keeper_first() {

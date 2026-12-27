@@ -431,6 +431,8 @@ export interface ServerStatus {
   sending?: boolean;
   /** 等待重開時：什麼時候會重開（1970 年起的秒數）。 */
   again?: number;
+  /** 關閉中，但是要求停止時還沒啟動完；啟動完才會真的開始關閉。 */
+  starting?: boolean;
 }
 /** `kept` 有保管程序；`lost` 是保管程序不見了、Java 還在；`outside` 是世界正被別的程式使用；`unusable` 是設定讀不懂。 */
 export type ServerCondition = "stopped" | "kept" | "lost" | "outside" | "unusable";

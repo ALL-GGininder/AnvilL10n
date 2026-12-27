@@ -299,7 +299,10 @@ test("關閉太久才能強制結束，而且要先確認", async () => {
   await status({});
   await press("停止");
   expect(called("server_ask").at(-1)!.args.ask.do).toBe("stop");
+  await status({ state: "stopping", starting: true });
+  expect(shown()).toContain("還在啟動，啟動完就會關閉");
   await status({ state: "stopping" });
+  expect(shown()).toContain("正在存檔並關閉");
   expect(button("強制結束")).toBeUndefined();
   await status({ state: "stopping", stuck: true });
   await press("強制結束");

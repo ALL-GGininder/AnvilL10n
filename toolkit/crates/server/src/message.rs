@@ -57,6 +57,9 @@ pub struct Status {
     /// 等待重開時：什麼時候會重開（1970 年起的秒數）。
     #[serde(default, skip_serializing_if = "is_none")]
     pub again: u64,
+    /// 關閉中，但是要求停止時還沒啟動完；啟動完才會真的開始關閉。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starting: bool,
 }
 
 fn is_none(number: &u64) -> bool {

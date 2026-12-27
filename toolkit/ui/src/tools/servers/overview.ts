@@ -102,7 +102,7 @@ export function overviewSection(context: Context): Section {
             live.ask((ask) => ({ do: "kill", id: ask, sure: true })).catch((error) => failed("沒有結束", error)))),
         ] : []),
         ...(status?.state === "starting" ? [kit.message("info", status.saving !== undefined ? `上次錯過了自動備份，正在補做（${status.saving}%），做完就會啟動。按「停止」的話就不啟動。` : "正在啟動。第一次要產生世界，可能要一兩分鐘。Windows 詢問防火牆時，要讓同一個網路的朋友加入就選「允許」。")] : []),
-        ...(status?.state === "stopping" ? [kit.message("info", status.sending ? "正在關閉，還要把備份放上雲端。再按一次「停止」就不等雲端，下次啟動時再放。" : "正在存檔並關閉…")] : []),
+        ...(status?.state === "stopping" ? [kit.message("info", status.sending ? "正在關閉，還要把備份放上雲端。再按一次「停止」就不等雲端，下次啟動時再放。" : status.starting ? "還在啟動，啟動完就會關閉。模組很多時可能要好幾分鐘。" : "正在存檔並關閉…")] : []),
         ...backupWarnings(status),
         ...(starting ? [] : await address().catch(() => [])),
         ...(starting ? [] : [kit.text(status!.players.length ? `線上 ${status!.players.length} 人：${status!.players.join("、")}` : "現在沒有人在線上", "soft", { wrap: true })]),

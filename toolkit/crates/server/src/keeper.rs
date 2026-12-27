@@ -72,6 +72,8 @@ const UNSAVED: &str = "Exception stopping the server";
 const HELP: Duration = Duration::from_secs(10);
 /// 關閉多久之後才能強制結束。
 const PATIENCE: Duration = Duration::from_secs(60);
+/// 還在啟動時就要停止的，要等它啟動完，所以等幾倍的時間：模組很多時常要好幾分鐘。
+const SLOWLY: u32 = 5;
 /// 關閉花了這麼久以上的，關機時可能存不完：Windows 最多等 5 秒。
 const SLOW: Duration = Duration::from_secs(3);
 /// 關閉很慢的伺服器，有人在玩時多久存檔一次。伺服器自己是 5 分鐘。
@@ -466,6 +468,8 @@ struct Keeper {
     since: u64,
     /// 從什麼時候開始關閉。
     closing: Option<Instant>,
+    /// 要求停止時還在啟動，而且還沒啟動完。這段時間不算關閉花的時間。
+    early: bool,
     stuck: bool,
     killed: bool,
     /// 說了當掉的那一句；還會回答的話就不是真的。
@@ -656,6 +660,7 @@ impl Keeper {
             state: State::Starting,
             since: now(),
             closing: None,
+            early: false,
             stuck: false,
             killed: false,
             broken: false,
@@ -726,7 +731,7 @@ impl Keeper {
         (self.closing, self.stuck, self.killed, self.autosave_off) = (None, false, false, false);
         (self.ready, self.dirty, self.asked, self.reason) = (None, false, false, "");
         (self.held, self.played, self.saved_at) = (false, false, Instant::now());
-        (self.broken, self.unsaved, self.probed, self.helped) = (false, None, None, false);
+        (self.broken, self.unsaved, self.probed, self.helped, self.early) = (false, None, None, false, false);
         let took: Option<Took> = read_json(&self.folder.stop_file()).ok().flatten();
         self.slow = took.is_some_and(|took| u128::from(took.ms) >= SLOW.as_millis());
         self.become_(State::Starting);
@@ -767,7 +772,8 @@ impl Keeper {
             self.tick();
             self.end_dead();
             self.give_up_packing();
-            if self.closing.is_some_and(|since| since.elapsed() >= self.patience) && !self.stuck {
+            let patience = if self.early { self.patience * SLOWLY } else { self.patience };
+            if self.closing.is_some_and(|since| since.elapsed() >= patience) && !self.stuck {
                 self.stuck = true;
                 self.announce();
             }
@@ -1343,7 +1349,7 @@ impl Keeper {
             _ => &code,
         };
         write(&self.folder, what, detail, trouble, mods);
-        if let Some(since) = self.closing.filter(|_| what == What::Stopped && orderly) {
+        if let Some(since) = self.closing.filter(|_| what == What::Stopped && orderly && !self.early) {
             self.took(since.elapsed());
         }
         let _ = fs::remove_file(self.folder.run_file());
@@ -1411,7 +1417,7 @@ impl Keeper {
     fn complain(&mut self, text: &str) {
         match text {
             trouble::DYING => {
-                self.broken = true;
+                (self.broken, self.early) = (true, false);
                 if self.state != State::Stopping {
                     self.closing_itself();
                 }
@@ -1434,6 +1440,11 @@ impl Keeper {
         }
         if self.probed.is_some() {
             self.online(text);
+        }
+        // 啟動完了，現在才真的開始關閉。
+        if self.early && (text.starts_with("Done (") || text == CLOSING || self.announced("commands.stop.stopping", text)) {
+            (self.early, self.stuck, self.closing) = (false, false, Some(Instant::now()));
+            self.announce();
         }
         // 遊戲改白名單的開關時，蓋掉了執行中存的設定。
         if self.announced("commands.whitelist.enabled", text) || self.announced("commands.whitelist.disabled", text) {
@@ -1695,6 +1706,7 @@ impl Keeper {
             lists: self.revision,
             deaths: self.death_count,
             again: self.again.map_or(0, |at| now() + at.saturating_duration_since(Instant::now()).as_secs()),
+            starting: self.early,
         })
     }
 
@@ -1918,6 +1930,7 @@ impl Keeper {
             let _ = self.say("save-on");
         }
         let _ = self.say("stop");
+        self.early = self.state == State::Starting;
         // 還沒開始壓縮，或只差恢復自動存檔的，現在就有結果了。
         if let Some(saving) = self.saving.as_mut().filter(|saving| !saving.packing) {
             saving.result.get_or_insert_with(|| Err(INTERRUPTED.into()));
