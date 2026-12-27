@@ -433,7 +433,9 @@ pub fn read(folder: &Folder, config: &Config) -> Lists {
         };
         let ips = file == "banned-ips.json";
         let mut seen = HashSet::new();
-        for (index, row) in rows.iter().enumerate() {
+        let (mut entries, mut broken) = (vec![], vec![]);
+        // 同一個人有好幾筆時，遊戲讀到後面的會蓋掉前面的，有作用的是最後一筆，所以從後面看。
+        for (index, row) in rows.iter().enumerate().rev() {
             let text = |key: &str| row.get(key).and_then(Value::as_str);
             let name = text(if ips { "ip" } else { "name" });
             let id = if ips { name } else { text("uuid") };
@@ -444,22 +446,23 @@ pub fn read(folder: &Folder, config: &Config) -> Lists {
             } else if name.is_none_or(str::is_empty) {
                 Some("沒有名稱")
             } else if !seen.insert(id.unwrap_or_default().to_lowercase()) {
-                Some("重複了")
+                Some("重複了，遊戲用的是後面的")
             } else {
                 None
             };
             let name = name.unwrap_or_default();
-            if let Some(reason) = problem {
-                lists.broken.push(Broken { file: file.into(), index: Some(index), who: name.into(), reason: reason.into() });
-                continue;
+            match problem {
+                Some(reason) => broken.push(Broken { file: file.into(), index: Some(index), who: name.into(), reason: reason.into() }),
+                None => entries.push(Entry::new(row, name)),
             }
-            let entry = Entry::new(row, name);
-            match file {
-                "whitelist.json" => lists.allowed.push(entry),
-                "ops.json" => lists.ops.push(entry),
-                "banned-players.json" => lists.banned.push(entry),
-                _ => lists.banned_ips.push(entry),
-            }
+        }
+        entries.reverse();
+        lists.broken.extend(broken.into_iter().rev());
+        match file {
+            "whitelist.json" => lists.allowed = entries,
+            "ops.json" => lists.ops = entries,
+            "banned-players.json" => lists.banned = entries,
+            _ => lists.banned_ips = entries,
         }
     }
     let mut timers = timers(folder);
@@ -803,20 +806,21 @@ mod tests {
     fn broken_files_are_described_and_only_fixed_on_request() {
         let (_dir, folder, config) = setup();
         let row = |id: &str, name: &str| format!(r#"{{"uuid":"{ID}{id}","name":"{name}"}}"#);
+        // 同一個人有兩筆時，遊戲用後面的，所以重複的是前面那一筆。
         let text = format!(r#"[{},{},{{"name":"NoId"}},{},5,{{"uuid":"x","name":"Bad"}}]"#, row("1", "Alex"), row("2", "Steve"), row("1", "Alex"));
         put(&folder, &config, "whitelist.json", &text);
         put(&folder, &config, "ops.json", "");
         put(&folder, &config, "banned-players.json", "[{");
         put(&folder, &config, "banned-ips.json", "{}");
         let lists = read(&folder, &config);
-        assert_eq!(names(&lists.allowed), ["Alex", "Steve"]);
+        assert_eq!(names(&lists.allowed), ["Steve", "Alex"]);
         let found: Vec<(&str, Option<usize>)> = lists.broken.iter().map(|broken| (broken.file.as_str(), broken.index)).collect();
-        assert_eq!(found, [("whitelist.json", Some(2)), ("whitelist.json", Some(3)), ("whitelist.json", Some(4)), ("whitelist.json", Some(5)), ("ops.json", None), ("banned-players.json", None), ("banned-ips.json", None)]);
+        assert_eq!(found, [("whitelist.json", Some(0)), ("whitelist.json", Some(2)), ("whitelist.json", Some(4)), ("whitelist.json", Some(5)), ("ops.json", None), ("banned-players.json", None), ("banned-ips.json", None)]);
         assert_eq!(fs::read_to_string(folder.files(&config).join("whitelist.json")).unwrap(), text, "看的時候不改");
         assert!(offline(&folder, &config, &Act::Pardon { name: "Alex".into() }).is_err(), "讀不懂時不能改寫");
         assert_eq!(fs::read_to_string(folder.files(&config).join("banned-players.json")).unwrap(), "[{");
 
-        let copy = repair(&folder, &config, "whitelist.json", Some(&[2, 3, 4, 5])).unwrap();
+        let copy = repair(&folder, &config, "whitelist.json", Some(&[0, 2, 4, 5])).unwrap();
         assert_eq!(fs::read_to_string(copy).unwrap(), text);
         let copy = repair(&folder, &config, "banned-players.json", None).unwrap();
         assert_eq!(fs::read_to_string(copy).unwrap(), "[{");
@@ -824,8 +828,28 @@ mod tests {
         repair(&folder, &config, "banned-ips.json", None).unwrap();
         let lists = read(&folder, &config);
         assert!(lists.broken.is_empty());
-        assert_eq!(names(&lists.allowed), ["Alex", "Steve"]);
+        assert_eq!(names(&lists.allowed), ["Steve", "Alex"]);
         assert!(repair(&folder, &config, "../server.json", None).is_err());
+    }
+
+    /// 遊戲用的是後面的那一筆：畫面要和它相同，移除重複的之後也不能悄悄換成另一筆。
+    #[test]
+    fn the_last_of_two_entries_counts() {
+        let (_dir, folder, config) = setup();
+        let row = |more: &str| format!(r#"{{"uuid":"{ID}a","name":"Alex",{more}}}"#);
+        put(&folder, &config, "ops.json", &format!("[{},{}]", row(r#""level":4"#), row(r#""level":1"#)));
+        put(&folder, &config, "banned-players.json", &format!("[{},{}]", row(r#""expires":"2020-01-01 00:00:00 +0800""#), row(r#""expires":"forever""#).replace("0a", "0A")));
+        put(&folder, &config, "banned-ips.json", r#"[{"ip":"1.2.3.4","reason":"舊的"},{"ip":"1.2.3.4","reason":"新的"}]"#);
+        for _ in 0..2 {
+            let lists = read(&folder, &config);
+            assert_eq!((lists.ops.len(), lists.ops[0].level, lists.banned[0].until), (1, Some(1), None));
+            assert_eq!(lists.banned_ips[0].reason.as_deref(), Some("新的"));
+            for file in lists.broken {
+                assert_eq!(file.index, Some(0));
+                repair(&folder, &config, &file.file, Some(&[0])).unwrap();
+            }
+        }
+        assert!(read(&folder, &config).broken.is_empty());
     }
 
     /// 停止時：移除直接改檔案；新增等啟動，封鎖排在最前面；相反的互相抵銷。
