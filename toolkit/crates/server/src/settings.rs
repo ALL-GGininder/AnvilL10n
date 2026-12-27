@@ -299,6 +299,10 @@ fn check(field: Option<&Field>, value: &str) -> Result<(), String> {
             Ok(number) if field.max.is_some_and(|max| number > max) => Err(format!("最大是 {}", field.max.unwrap_or_default())),
             Ok(_) => Ok(()),
         },
+        // 遊戲一讀設定檔就解析它，寫錯的話整個伺服器都開不起來。
+        Kind::Text if field.key == "generator-settings" && !value.is_empty() && serde_json::from_str::<serde_json::Map<_, _>>(value).is_err() => {
+            Err("不是正確的 JSON，存了伺服器會開不起來".into())
+        }
         Kind::Choice if !field.open && !field.choices.iter().any(|choice| choice.value == value) => Err("不在可以選的項目裡".into()),
         _ => Ok(()),
     }
@@ -325,6 +329,13 @@ pub fn save(
             properties.set(key, if number { value.trim() } else { value });
         }
         ports(servers, folder, properties, changes, &mut wrong);
+        // 打開管理協定時，密碼一定要剛好這樣，否則伺服器開不起來；空的遊戲會自己產生。
+        let secret = properties.get("management-server-secret").unwrap_or_default();
+        let fine = secret.is_empty() || (secret.len() == 40 && secret.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let touched = ["management-server-enabled", "management-server-secret"].iter().any(|key| changes.contains_key(*key));
+        if touched && !fine && properties.get("management-server-enabled") == Some("true") {
+            wrong.insert("management-server-secret".into(), "要剛好 40 個英文字母或數字".into());
+        }
         if wrong.is_empty() { Ok(()) } else { Err(Refused::Fields { fields: wrong }) }
     })?;
     if let Some(difficulty) = changes.get("difficulty").filter(|_| config.core == Core::Paper) {
@@ -502,6 +513,23 @@ mod tests {
         assert_eq!(refused(&[("max-players", "x"), ("pvp", "x")]).len(), 2);
         assert_eq!(fs::read(file(&folder, &config)).unwrap(), before);
         save(&servers, &folder, &config, &changes(&[("level-type", "mymod:strange"), ("max-players", "30")]), None).unwrap();
+    }
+
+    /// 遊戲在讀設定檔時就會當掉的，存檔時先說。
+    #[test]
+    fn settings_that_stop_the_server_are_refused() {
+        let (_dir, servers, folder, config) = setup();
+        let save = |all: &[(&str, &str)]| save(&servers, &folder, &config, &changes(all), None);
+        for good in ["", "{}", r#"{"layers":[{"block":"minecraft:stone","height":1}],"biome":"minecraft:plains"}"#] {
+            save(&[("generator-settings", good)]).unwrap();
+        }
+        for bad in ["{", "minecraft:stone;minecraft:plains", "[]", "null", " ", "｛｝"] {
+            assert!(matches!(save(&[("generator-settings", bad)]), Err(Refused::Fields { .. })), "{bad}");
+        }
+        save(&[("management-server-secret", "短的")]).unwrap();
+        assert!(save(&[("management-server-enabled", "true")]).is_err());
+        save(&[("management-server-enabled", "true"), ("management-server-secret", &"a1".repeat(20))]).unwrap();
+        assert!(save(&[("management-server-secret", "短的")]).is_err());
     }
 
     #[test]
