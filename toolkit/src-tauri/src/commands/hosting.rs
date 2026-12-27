@@ -145,6 +145,7 @@ struct Copy {
 pub fn server_backups(id: String, home: State<'_, Home>) -> Reply<Backups> {
     let (folder, config) = configured(&home, &id)?;
     let place = backup::local_folder(&folder, &config.backup, &backup::fallback());
+    backup::find_moved(&folder, &config.backup, &backup::fallback());
     let mut saved: Vec<Copy> = backup::book(&folder)
         .saved
         .into_iter()
@@ -254,13 +255,9 @@ pub async fn server_restore(app: AppHandle, id: String, file: String, progress: 
         let _lock = folder.lock().ok().flatten().ok_or_else(|| Refusal::Failed("請先停止伺服器。".into()))?;
         // 換回去做到一半時會記著「世界已經還原好」；世界要換成別的了，那個紀錄不能再用。
         upgrade::recover(&folder).map_err(refused("上次換到一半的檔案整理不好"))?;
-        let book = backup::book(&folder);
-        let saved = book.saved.iter().find(|saved| saved.file == file);
-        let zip = saved.and_then(|saved| [&saved.local, &saved.cloud].into_iter().flatten().find(|path| path.is_file()));
-        let zip = zip.ok_or_else(|| Refusal::Failed("找不到這一份備份的檔案。".into()))?;
         let world = worlds::in_use(&folder, &config).map_err(refused("沒有還原"))?;
         let report = |done, total| _ = progress.send(Doing::Restore { done, total });
-        backup::restore(zip, &folder.files(&config), &world, config.core, cancel, &report, &|_| Ok(()))
+        backup::restore_saved(&folder, &config, &file, &world, cancel, &report)
             .map_err(refused("沒有還原，原來的世界還在"))?;
         // 換回舊的世界也算改變，下次照樣要備份。
         let _ = backup::change(&folder, |book| book.touch(&world));

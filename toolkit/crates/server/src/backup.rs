@@ -633,6 +633,29 @@ fn targets(folder: &Folder, plan: &BackupPlan, fallback: &Path) -> Vec<PathBuf> 
     [local_folder(folder, plan, fallback)].into_iter().chain(cloud).collect()
 }
 
+/// 備份的資料夾搬到別的地方（換硬碟、換電腦），設定也改過去之後，紀錄裡還是以前的位置：
+/// 現在的位置有同名、大小也相同的，就改成那裡。找不到的照舊，可能只是磁碟沒有接上。
+pub fn find_moved(folder: &Folder, plan: &BackupPlan, fallback: &Path) {
+    let (local, cloud) = (local_folder(folder, plan, fallback), cloud_place(folder, plan));
+    let look = |path: &mut Option<PathBuf>, place: Option<&PathBuf>, size: u64| {
+        let new = path.as_ref().filter(|old| !old.is_file()).and_then(|old| Some(place?.join(old.file_name()?)));
+        if let Some(new) = new.filter(|new| fs::metadata(new).is_ok_and(|file| file.is_file() && file.len() == size)) {
+            *path = Some(new);
+        }
+    };
+    let update = |book: &mut Book| {
+        for saved in &mut book.saved {
+            look(&mut saved.local, Some(&local), saved.size);
+            look(&mut saved.cloud, cloud.as_ref(), saved.size);
+        }
+    };
+    let (before, mut after) = (book(folder), book(folder));
+    update(&mut after);
+    if after != before {
+        let _ = change(folder, update);
+    }
+}
+
 /// 有備份的檔案放在這些資料夾裡面，刪掉它們就會一起不見。
 pub fn any_inside(folder: &Folder, places: &[PathBuf]) -> bool {
     let files = book(folder).saved.into_iter().flat_map(|saved| [saved.local, saved.cloud]).flatten().filter(|path| path.is_file());
@@ -678,6 +701,7 @@ pub fn save(
 ) -> io::Result<Saved> {
     let files = folder.files(config);
     tidy(folder, config)?;
+    find_moved(folder, &config.backup, fallback);
     let time = now();
     let into = local_folder(folder, &config.backup, fallback);
     let known = book(folder);
@@ -771,6 +795,7 @@ pub fn offline_locked(
 /// 還原到一半、又放不回原來的世界時是錯誤，這時不能啟動。
 pub fn sweep(folder: &Folder, config: &Config, fallback: &Path) -> io::Result<()> {
     tidy(folder, config)?;
+    find_moved(folder, &config.backup, fallback);
     let clear = |place: &Path, wanted: &dyn Fn(&str) -> bool| {
         for entry in fs::read_dir(place).into_iter().flatten().flatten() {
             if entry.file_name().to_str().is_some_and(wanted) {
@@ -1136,6 +1161,33 @@ fn spare(files: &Path, name: &str) -> io::Result<String> {
         .ok_or_else(|| io::ErrorKind::AlreadyExists.into())
 }
 
+/// 從紀錄裡的一份還原到 `world`，見 [`restore`]。本機的那一份壞了就用雲端的，都不行時說出各是什麼原因。
+pub fn restore_saved(
+    folder: &Folder, config: &Config, file: &str, world: &str, cancel: &Cancel, progress: &dyn Fn(u64, u64),
+) -> io::Result<()> {
+    find_moved(folder, &config.backup, &fallback());
+    let saved = book(folder).saved.into_iter().find(|saved| saved.file == file);
+    let copies = saved.map(|saved| [("本機", saved.local), ("雲端", saved.cloud)]).into_iter().flatten();
+    let mut problems = vec![];
+    for (place, zip) in copies.filter_map(|(place, path)| Some((place, path.filter(|path| path.is_file())?))) {
+        // 核對過之後才會動到世界；在那之前失敗的，才能換下一份試。
+        let checked = Cell::new(false);
+        let step = |stage| {
+            checked.set(checked.get() || stage == Stage::Checked);
+            Ok(())
+        };
+        match restore(&zip, &folder.files(config), world, config.core, cancel, progress, &step) {
+            Err(e) if !checked.get() && !is_cancelled(&e) => problems.push(format!("{place}的那一份：{e}")),
+            done => return done,
+        }
+    }
+    Err(if problems.is_empty() {
+        io::Error::new(io::ErrorKind::NotFound, "找不到這一份備份的檔案")
+    } else {
+        invalid(problems.join("；"))
+    })
+}
+
 /// 從一份 zip 還原，伺服器要已經停止。現在的世界改名成 `<世界>-還原前-<時間>` 留著。
 /// 任何一步失敗，原來的世界都會放回去。
 pub fn restore(
@@ -1145,6 +1197,11 @@ pub fn restore(
     // 整個資料夾搬走了，或磁碟沒有接上：不能在原來的位置另外做一個。
     if !files.is_dir() {
         return Err(io::Error::new(io::ErrorKind::NotFound, "找不到伺服器的資料夾"));
+    }
+    if !is_inside(world) {
+        return Err(invalid(format!(
+            "世界「{world}」放在伺服器的資料夾外面，不能直接還原。可以到「世界」頁按「加入 zip」，選這一份備份"
+        )));
     }
     recover(files)?;
     let (mut archive, entries) = unpack::open_own(File::open(zip)?)?;

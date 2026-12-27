@@ -831,6 +831,80 @@ fn other_unfinished_files_are_kept() {
     assert!(others.iter().all(|other| other.is_file()));
 }
 
+/// 整個備份資料夾搬到新的硬碟，設定也改過去：以前的備份還在清單裡，能還原，也照樣算份數。
+#[test]
+fn moved_backups_are_found_again() {
+    for cloudy in [false, true] {
+        let mut setup = Setup::new();
+        setup.config.backup.keep = 2;
+        let (old, new) = (setup.dir.path().join("舊硬碟"), setup.dir.path().join("新硬碟"));
+        fs::create_dir_all(&old).unwrap();
+        let point = |setup: &mut Setup, to: &Path| {
+            if cloudy {
+                (setup.config.backup.to, setup.config.backup.cloud_folder) = (Place::CloudFolder, Some(to.into()));
+            } else {
+                setup.config.backup.folder = Some(to.into());
+            }
+        };
+        point(&mut setup, &old);
+        for _ in 0..2 {
+            setup.save(false);
+            setup.settle();
+        }
+        let other = old.join("a").join("world-20200101-0000.zip");
+        fs::write(&other, "別的").unwrap();
+        change(&setup.folder, |book| {
+            let mut gone = book.saved[0].clone();
+            (gone.file, gone.local, gone.cloud) = ("world-20200101-0000.zip".into(), Some(other.clone()), None);
+            book.saved.insert(0, gone);
+        })
+        .unwrap();
+        fs::rename(&old, &new).unwrap();
+        point(&mut setup, &new);
+        let place = |saved: &Saved| if cloudy { saved.cloud.clone() } else { saved.local.clone() };
+        find_moved(&setup.folder, &setup.config.backup, &setup.fallback());
+        let saved = book(&setup.folder).saved;
+        assert!(!saved[0].local.as_ref().unwrap().is_file(), "同名但大小不同的不是它");
+        assert!(saved[1..].iter().all(|saved| place(saved).unwrap().is_file()), "雲端 {cloudy}：{saved:#?}");
+        setup.write("world", "第二版");
+        restore_saved(&setup.folder, &setup.config, &saved[1].file, "world", &Cancel::default(), NOTHING).unwrap();
+        assert_eq!(fs::read_to_string(setup.files().join("world/中文 😀.json")).unwrap(), "第一版");
+        setup.save(false);
+        setup.settle();
+        assert_eq!(fs::read_dir(new.join("a")).unwrap().count(), 3, "舊的照樣會刪，別的檔案不動");
+    }
+}
+
+/// 本機的那一份壞了：用雲端的。都壞了才失敗，說出各是什麼原因，原來的世界不變。
+#[test]
+fn a_damaged_copy_is_replaced_by_the_other_one() {
+    let mut setup = Setup::new();
+    setup.cloudy();
+    let saved = setup.save(true);
+    setup.settle();
+    let cloud = book(&setup.folder).saved[0].cloud.clone().unwrap();
+    let spoil = |path: &Path| {
+        let mut bytes = fs::read(path).unwrap();
+        let middle = bytes.len() / 3;
+        bytes[middle] ^= 0xff;
+        fs::write(path, bytes).unwrap();
+    };
+    setup.write("world", "第二版");
+    let again = |world: &str| restore_saved(&setup.folder, &setup.config, &saved.file, world, &Cancel::default(), NOTHING);
+    spoil(saved.local.as_ref().unwrap());
+    again("world").unwrap();
+    assert_eq!(fs::read_to_string(setup.files().join("world/中文 😀.json")).unwrap(), "第一版");
+    spoil(&cloud);
+    let before = snapshot(&setup.files());
+    let error = again("world").unwrap_err().to_string();
+    assert!(error.contains("本機的那一份：檔案壞了") && error.contains("雲端的那一份：檔案壞了"), "{error}");
+    fs::remove_file(saved.local.as_ref().unwrap()).unwrap();
+    fs::remove_file(&cloud).unwrap();
+    assert!(again("world").unwrap_err().to_string().contains("找不到這一份備份的檔案"));
+    assert!(again("../外面").is_err());
+    assert_eq!(snapshot(&setup.files()), before);
+}
+
 /// 選「留在本機」的舊備份：改回本機之後照樣算份數；下次改成雲端選「一起放上去」時就放上去。
 #[test]
 fn copies_kept_back_can_be_brought_along_later() {
