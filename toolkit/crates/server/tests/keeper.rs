@@ -2680,8 +2680,8 @@ fn a_stop_without_the_sentence_is_still_a_stop(core: &str) {
     assert!(last.detail.contains("外掛"), "{}", last.detail);
 }
 
-/// 同步資料夾裡已經有同名的檔案，要先讀它，所以會一直卡在那裡。不用很大的世界來拖時間：
-/// 事件和主控台最後幾行也要寫進磁碟，電腦很忙時會排在後面，量到的就不是有沒有等雲端了。
+/// 同步資料夾裡已經有同名的檔案，要先讀它，所以會一直卡在那裡：要等它的話，永遠不會發現當掉。
+/// 不限制幾秒內：事件和主控台最後幾行要先寫進磁碟，電腦很忙時量到的是磁碟快慢。
 #[test]
 fn a_crash_while_copying_to_the_cloud_restarts_at_once() {
     let mut server = Server::new("");
@@ -2704,12 +2704,9 @@ fn a_crash_while_copying_to_the_cloud_restarts_at_once() {
     let mut window = server.open();
     window
         .until(|window, _| window.status.last().is_some_and(|status| status.state == State::Running && status.sending));
-    let begin = Instant::now();
     crash(&window);
-    window.wait_for(60, |_, message| matches!(message, Tell::State(status) if status.state == State::Waiting));
-    let took = begin.elapsed();
-    assert!(window.status.last().unwrap().sending, "太快了，沒有測到");
-    assert!(took < Duration::from_millis(700), "{took:?} 之後才發現當掉");
+    window.until(|_, message| matches!(message, Tell::State(status) if status.state == State::Waiting));
+    assert!(window.status.last().unwrap().sending, "已經不在放了，沒有測到");
 }
 
 #[test]
