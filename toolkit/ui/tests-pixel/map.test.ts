@@ -233,8 +233,9 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     await screen.shot("exported");
     await screen.click("關閉");
     expect(screen.asked.at(-1)).toMatchObject({ kind: "save", name: "海風小鎮-中文.zip" });
-    const listed = execFileSync(join(process.env.SystemRoot!, "System32/tar.exe"), ["-xOf", out, "lang.json"], { encoding: "utf8" });
-    expect(JSON.parse(listed)).toEqual(before);
+    // 從標準輸入交給 tar：英文版 Windows 的 tar 打不開有中文的路徑。
+    const exported = () => JSON.parse(execFileSync(join(process.env.SystemRoot!, "System32/tar.exe"), ["-xOf", "-", "lang.json"], { input: readFileSync(out), encoding: "utf8" }));
+    expect(exported()).toEqual(before);
 
     // 選到已有的檔案時，Windows 的視窗問過了，所以直接取代。
     writeFileSync(out, "舊的檔案");
@@ -242,7 +243,7 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     await screen.click("匯出地圖");
     await screen.shows("已匯出");
     await screen.click("關閉");
-    expect(JSON.parse(execFileSync(join(process.env.SystemRoot!, "System32/tar.exe"), ["-xOf", out, "lang.json"], { encoding: "utf8" }))).toEqual(before);
+    expect(exported()).toEqual(before);
   });
 
   test("表格：匯出、改一筆、預覽後才套用", async () => {
