@@ -260,11 +260,31 @@ mod tests {
         assert!(detach(Path::new("C:/沒有 這個.exe"), &[]).is_err());
     }
 
+    /// 用系統管理員執行測試時（例如 GitHub 的電腦）會有這個特權，權限清單擋不住它。只放掉這支測試程式自己的。
+    fn drop_debug_privilege() {
+        use windows_sys::Win32::Security::{
+            AdjustTokenPrivileges, LookupPrivilegeValueW, SE_DEBUG_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+        };
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+        let mut token = std::ptr::null_mut();
+        // SAFETY: 結構可以全部是 0，屬性是 0 就是關掉；`token` 交給 `OwnedHandle` 關閉。
+        unsafe {
+            assert_ne!(OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token), 0);
+            let token = OwnedHandle::from_raw_handle(token);
+            let mut off: TOKEN_PRIVILEGES = std::mem::zeroed();
+            off.PrivilegeCount = 1;
+            assert_ne!(LookupPrivilegeValueW(std::ptr::null(), SE_DEBUG_NAME, &mut off.Privileges[0].Luid), 0);
+            // 本來就沒有這個特權也算成功。
+            assert_ne!(AdjustTokenPrivileges(token.as_raw_handle(), 0, &off, 0, std::ptr::null_mut(), std::ptr::null_mut()), 0);
+        }
+    }
+
     /// 例如用系統管理員身分開過：看得到，但是結束不了。這時要說出來，不能當成已經不在了。
     #[test]
     fn a_process_that_cannot_be_ended_is_an_error() {
         use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
         use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetKernelObjectSecurity};
+        drop_debug_privilege();
         let mut child = sleeper();
         let who = Identity::of(&child).unwrap();
         // 只給查詢和等待，不給結束。
