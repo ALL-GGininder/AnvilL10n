@@ -34,7 +34,7 @@ use crate::process::{Identity, detach, leave_first};
 use crate::properties::Properties;
 use crate::tray::{Choice, Tray};
 use crate::trouble::{self, Trouble};
-use crate::{cores, create, deliver, jar, java, lang, packs, schedule, settings, upgrade, worlds};
+use crate::{check, cores, create, deliver, jar, java, lang, packs, schedule, settings, upgrade, worlds};
 
 /// 主控台留多少；更早的看伺服器自己的 `logs/`。
 const LINES: usize = 2_000;
@@ -1587,6 +1587,10 @@ impl Keeper {
                 let mut found = trouble::explain(last, &all);
                 if found.0 == Trouble::Unknown {
                     found = trouble::explain(&all[end..], &all);
+                }
+                // 世界被占用時是 Windows 說的句子，會跟著語言改變，所以直接看它是不是還被別人占著。
+                if found.0 == Trouble::Unknown && check::world_used(&self.folder.files(&self.config).join(&self.world)) {
+                    found.0 = Trouble::WorldUsed;
                 }
                 (trouble, mods) = (Some(found.0), found.1);
             } else {

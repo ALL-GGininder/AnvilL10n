@@ -910,6 +910,20 @@ fn failures_have_a_reason() {
     }
 }
 
+/// 世界被別的程式占用時，伺服器印的是 Windows 的句子，會跟著語言改變，所以不能靠文字認。
+#[test]
+fn a_world_in_use_is_told_in_any_language() {
+    let mut server = Server::new("fail:java.io.IOException:_隨便哪一種語言");
+    let world = server.files().join("world");
+    fs::create_dir_all(&world).unwrap();
+    let lock = fs::File::create(world.join("session.lock")).unwrap();
+    lock.lock().unwrap();
+    server.start();
+    server.wait();
+    let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
+    assert_eq!((last.what, last.trouble), (What::Failed, Some(Trouble::WorldUsed)));
+}
+
 /// 資料包壞掉時說得出是哪一個。它寫在很前面，後面有幾十行別的內容。
 #[test]
 fn a_broken_pack_is_named() {
