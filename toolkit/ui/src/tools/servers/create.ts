@@ -45,7 +45,8 @@ type Leaving = (go: () => void) => boolean;
 /** `left` 回答畫面是不是已經換掉了；等過之後都要先看，才不會蓋掉別的畫面。 */
 async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean, setLeaving: (next: Leaving) => void): Promise<void> {
   const { map, onDone, onBack } = parts;
-  panel.replaceChildren(kit.page(kit.message("info", "正在向 Mojang 查有哪些版本…")));
+  // 網路不通時要等一分多鐘才會失敗，這段時間要能回去看執行中的伺服器。
+  panel.replaceChildren(kit.page(kit.message("info", "正在向 Mojang 查有哪些版本…"), kit.button("返回", onBack)));
   let choices;
   try {
     choices = await serverChoices();

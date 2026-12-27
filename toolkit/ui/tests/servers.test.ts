@@ -2293,3 +2293,12 @@ test("匯入：核對途中按取消就停下來；那一刻剛好做完的話�
   expect(button("返回")!.parentElement!.textContent).toContain("伺服器 own");
   expect(called("server_cancel")).toHaveLength(2);
 });
+
+test("建立：網路不通、還在查有哪些版本時也能返回", async () => {
+  world.answers.server_choices = () => new Promise(() => {});
+  await open();
+  await press("建立伺服器");
+  expect(shown()).toContain("正在向 Mojang 查有哪些版本");
+  await press("返回");
+  expect(button("建立伺服器")).toBeDefined();
+});
