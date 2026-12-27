@@ -42,6 +42,9 @@ pub struct Status {
     /// 備份後沒有確認自動存檔已經恢復；要持續警告。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub autosave_off: bool,
+    /// 使用者或別的工具自己停下了自動存檔（`save-off`），還沒有打開。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
     /// 有幾份備份還沒放到雲端。
     #[serde(default, skip_serializing_if = "is_zero")]
     pub not_in_cloud: usize,

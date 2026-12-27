@@ -31,6 +31,7 @@ const LANG: &str = r#"{"commands.stop.stopping":"要關門了","multiplayer.play
     "multiplayer.player.joined.renamed":"歡迎 %s（以前叫 %s）光臨","multiplayer.player.left":"%s 回家了",
     "commands.save.disabled":"先不要存","commands.save.enabled":"可以存了","commands.save.success":"存好了",
     "commands.save.failed":"存不了","commands.save.alreadyOn":"本來就可以存","commands.save.alreadyOff":"本來就不存",
+    "commands.save.saving":"存一下，請等等",
     "commands.whitelist.add.success":"讓 %s 進來","commands.whitelist.add.failed":"早就可以進來",
     "commands.whitelist.remove.success":"不讓 %s 進來","commands.whitelist.remove.failed":"本來就進不來",
     "commands.whitelist.enabled":"開始檢查","commands.whitelist.disabled":"不檢查了","commands.op.success":"%s 當管理員","commands.op.failed":"早就是管理員",
@@ -1123,6 +1124,121 @@ fn a_crash_during_a_backup_leaves_nothing() {
     server.wait();
     assert!(server.zips().is_empty());
     assert!(server.events().contains(&What::BackupFailed) && server.events().contains(&What::Crashed));
+}
+
+/// 別人（外掛）要求的存檔先說「存好了」：不是這裡那一次，世界還沒有寫完，不能開始壓縮。
+#[test]
+fn the_copy_waits_until_the_world_is_written() {
+    let mut server = Server::new("flush:1500");
+    server.world(1);
+    fs::write(server.files().join("world/region/r.0.0.mca"), "old").unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(500));
+    // 伺服器正忙，所以指令排在一起：停下自動存檔 → 別人的「存好了」→ 這裡要求的存檔。
+    window.command("fake pause 500").unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    window.command("fake pause 1000").unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    window.command("fake pause 300").unwrap();
+    window.command("fake log 存好了").unwrap();
+    server.event(What::BackedUp);
+    let file = &backup::book(&server.folder).saved[0];
+    let mut zip = zip::ZipArchive::new(fs::File::open(file.local.as_ref().unwrap()).unwrap()).unwrap();
+    let text = std::io::read_to_string(zip.by_name("world/region/r.0.0.mca").unwrap()).unwrap();
+    assert_eq!(text, "new");
+}
+
+/// 主控台的 `save-on`、`save-all` 會讓正在做的備份不完整，先不送。做完了就可以。
+#[test]
+fn saving_by_hand_waits_for_the_backup() {
+    let mut server = Server::new("");
+    server.world(60);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    for text in ["save-on", "/save-all", "save-all flush", "minecraft:save-off"] {
+        assert!(window.command(text).unwrap_err().contains("正在備份"), "{text}");
+    }
+    window.command("say save-on").unwrap();
+    server.event(What::BackedUp);
+    window.idle();
+    window.command("save-all").unwrap();
+    window.line("存好了");
+}
+
+/// 外掛或 OP 在遊戲裡打開了自動存檔：壓縮到一半的可能前後不一致，要重新來過；一直這樣就說清楚，不留下那一份。
+#[test]
+fn a_copy_disturbed_by_others_is_made_again() {
+    let mut server = Server::new("");
+    server.world(60);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let half = |window: &Window| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| (10..90).contains(&percent)));
+    let flushed = |window: &Window| window.lines.iter().filter(|(_, line)| line.ends_with("存好了")).count();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.until(|window, _| half(window));
+    window.command("fake log [Alex: 可以存了]").unwrap();
+    server.event(What::BackedUp);
+    window.idle();
+    assert_eq!((flushed(&window), server.count(What::BackupFailed), server.zips().len(), server.autosave()), (2, 0, 1, "on".into()));
+
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    for round in 3..=5 {
+        window.until(|window, _| flushed(window) == round && half(window));
+        window.command("fake log 可以存了").unwrap();
+    }
+    window.idle();
+    assert!(server.event(What::BackupFailed).contains("save-on"));
+    assert_eq!((server.zips().len(), server.autosave()), (1, "on".into()));
+}
+
+/// 使用者或別的備份工具自己停下了自動存檔：備份做完不能打開它，但是要一直提醒。
+#[test]
+fn a_backup_keeps_the_users_save_off() {
+    let mut server = Server::new("");
+    server.world(1);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("save-off").unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.held));
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    server.event(What::BackedUp);
+    window.idle();
+    assert_eq!(server.autosave(), "off");
+    assert!(window.status.last().unwrap().held && !window.status.last().unwrap().autosave_off);
+    assert!(window.lines.iter().all(|(_, line)| !line.contains("可以存了")), "{:?}", window.lines);
+    window.command("save-on").unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| !status.held));
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some()));
+    window.idle();
+    assert_eq!((server.count(What::BackedUp), server.autosave()), (2, "on".into()));
+}
+
+/// 備份的指令還沒有回覆時，主控台出現「沒有這位玩家」：和備份無關，不能當成存檔失敗。
+#[test]
+fn a_mistyped_name_does_not_cancel_the_backup() {
+    let mut server = Server::new("");
+    server.world(1);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(500));
+    window.command("fake mute").unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    window.command("fake speak").unwrap();
+    window.command("op Nobody").unwrap();
+    window.line("沒這個人");
+    window.command("fake log 先不要存").unwrap();
+    window.idle();
+    assert_eq!((server.count(What::BackedUp), server.count(What::BackupFailed)), (1, 0), "{:?}", server.events());
 }
 
 /// 讓別的程式打開這個檔案時卡住，直到放掉為止：代替沒有回應的磁碟（外接硬碟剛醒來、網路磁碟斷線）。

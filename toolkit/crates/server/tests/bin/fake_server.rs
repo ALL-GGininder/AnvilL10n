@@ -142,8 +142,8 @@ fn main() {
             }
             // 自動存檔。`mute` 之後不回覆，但照樣做。
             ["save-off"] => {
-                autosave = false;
-                if !mute { fake.say("commands.save.disabled", &[]) }
+                let already = !std::mem::replace(&mut autosave, false);
+                if !mute { fake.say(if already { "commands.save.alreadyOff" } else { "commands.save.disabled" }, &[]) }
             }
             ["save-on"] => {
                 autosave = true;
@@ -154,11 +154,18 @@ fn main() {
             ["save-all"] => {
                 saves += 1;
                 let _ = fs::write("saves.txt", saves.to_string());
+                if !mute { fake.say("commands.save.saving", &[]) }
                 if !mute { fake.say("commands.save.success", &[]) }
             }
             ["save-all", "flush"] => {
                 // 沒有先停下自動存檔就備份的話，測試看得出來。
                 let _ = fs::write("autosave.txt", if autosave { "on" } else { "off" });
+                if !mute { fake.say("commands.save.saving", &[]) }
+                // `flush:` 是要幾毫秒；這時才把玩家剛蓋好的東西寫進世界。
+                if let Some(ms) = number("flush:") {
+                    sleep(Duration::from_millis(ms));
+                    fs::write("world/region/r.0.0.mca", "new").unwrap();
+                }
                 if broken { fake.say("commands.save.failed", &[]) } else if !mute { fake.say("commands.save.success", &[]) }
             }
             ["whitelist", "add", name] => fake.list("whitelist.json", "name", name, true, "commands.whitelist.add"),

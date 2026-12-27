@@ -421,6 +421,8 @@ export interface ServerStatus {
   saving?: number;
   /** 備份後沒有確認自動存檔已經恢復。 */
   autosave_off?: boolean;
+  /** 使用者或別的工具自己停下了自動存檔（`save-off`），還沒有打開。 */
+  held?: boolean;
   /** 有幾份備份還沒放到雲端。 */
   not_in_cloud?: number;
   /** 玩家的清單改過幾次；變了就重讀。 */

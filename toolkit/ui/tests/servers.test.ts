@@ -371,6 +371,17 @@ test("記憶體、位址和資料包的問題，說明的做法都對", async ()
   expect(await see({ what: "crashed", trouble: "heap" })).toContain("把記憶體調高");
 });
 
+test("自動存檔被 save-off 關著時，一直提醒", async () => {
+  add("a", { condition: "kept", status: RUNNING });
+  await open();
+  await enter("a");
+  await status({ held: true });
+  expect(shown()).toContain("自動存檔現在是關著的");
+  expect(shown()).toContain("save-on");
+  await status({});
+  expect(shown()).not.toContain("自動存檔現在是關著的");
+});
+
 test("移除要先確認", async () => {
   add("a");
   await open();

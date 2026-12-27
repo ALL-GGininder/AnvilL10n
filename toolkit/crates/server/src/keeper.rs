@@ -43,6 +43,10 @@ const BYTES: usize = 4 << 20;
 const WIDTH: usize = 8 << 10;
 /// 一行最多讀多少位元組。線上的人很多時，名單的那一行比 [`WIDTH`] 長；這裡放得下 500 人。
 const READ: usize = 32 << 10;
+/// 每次存檔都會先說這一句，再說存好了。
+const SAVING: &str = "commands.save.saving";
+/// 同一次備份最多壓縮幾次：途中自動存檔被別人打開時要重新來過。
+const TAKES: u32 = 3;
 /// 取消之後最多再等這麼久。壓縮和上傳只在兩次讀寫之間看有沒有取消，磁碟沒有回應時會一直看不到。
 const WIND_UP: Duration = Duration::from_secs(2);
 /// 比這個長的（位元組）只可能是指令的回覆，不用當成系統訊息看：句子很多，每一句都比對會很慢。
@@ -285,6 +289,10 @@ enum Goal {
 }
 
 impl Goal {
+    fn is_about_players(&self) -> bool {
+        matches!(self, Self::Player { .. } | Self::Deliver { .. } | Self::Place(_))
+    }
+
     /// 「做到了」的句子裡有名稱時，要是這一個指令說的那一位。
     fn fits(&self, key: &str, args: &[&str]) -> bool {
         let has = |arg: Option<&&str>, name: &str| arg.is_some_and(|arg| arg.contains(name));
@@ -310,7 +318,7 @@ enum Reply {
 
 const INTERRUPTED: &str = "伺服器在備份途中停止了";
 
-/// 不管哪一種指令都可能出現的錯誤。寫錯的指令看最後一行，見 [`pointed`]。
+/// 對象是玩家的指令都可能出現的錯誤。寫錯的指令看最後一行，見 [`pointed`]。
 const TROUBLES: [&str; 3] =
     ["argument.player.unknown", "argument.entity.notfound.player", "argument.entity.notfound.entity"];
 
@@ -334,6 +342,14 @@ struct Saving {
     percent: Arc<AtomicU8>,
     /// 正在另一個執行緒壓縮。
     packing: bool,
+    /// 自動存檔確定停下了；這之後又被別人打開的話，這一份可能前後不一致，要重新來過。
+    off: bool,
+    disturbed: bool,
+    takes: u32,
+    /// 自動存檔本來就是使用者或別的工具停下的，做完不能打開它。
+    keep_off: bool,
+    /// 伺服器說開始存檔了。還沒說就先說存好了，是別人要求的那一次。
+    began: bool,
     /// 補做切換走的世界，不影響使用中世界的排程。
     other: bool,
     /// 做完了沒有，以及原因；`None` 是還在做。
@@ -351,13 +367,20 @@ impl Saving {
             cancelled: None,
             percent: Arc::default(),
             packing: false,
+            off: false,
+            disturbed: false,
+            takes: 0,
+            keep_off: false,
+            began: false,
             other: false,
             result: None,
             interrupted: false,
         }
     }
 
+    /// 不要這一份了。
     fn drop_it(&mut self) {
+        self.disturbed = false;
         self.cancel.now();
         self.cancelled.get_or_insert_with(Instant::now);
     }
@@ -899,6 +922,9 @@ impl Keeper {
         {
             if matches!(order.goal, Goal::Player { act: Act::Gate { .. }, .. }) {
                 self.keep_settings();
+            }
+            if let Some(saving) = self.saving.as_mut().filter(|_| order.goal == Goal::SaveAll) {
+                saving.began = false;
             }
             // 送不出去時，等一下就會當成沒有收到確認。
             let _ = self.say(&order.command);
@@ -1490,14 +1516,18 @@ impl Keeper {
         if self.announced("commands.whitelist.enabled", text) || self.announced("commands.whitelist.disabled", text) {
             self.put_settings_back();
         }
-        // 不是這裡送的：備份工具可能正在複製世界，這時不能多存。
-        if self.slow {
-            let said = |keys: [&str; 2]| keys.iter().any(|key| self.announced(key, text));
-            if said(["commands.save.disabled", "commands.save.alreadyOff"]) {
-                self.held = true;
-            } else if said(["commands.save.enabled", "commands.save.alreadyOn"]) {
-                self.held = false;
+        // 不是這裡送的：備份工具可能正在複製世界，這時不能多存，這裡的備份做完也不能打開自動存檔。
+        let said = |keys: [&str; 2]| keys.iter().any(|key| self.announced(key, text));
+        if said(["commands.save.disabled", "commands.save.alreadyOff"]) {
+            if let Some(saving) = &mut self.saving {
+                saving.keep_off = true;
             }
+            self.hold(true);
+        } else if said(["commands.save.enabled", "commands.save.alreadyOn"]) {
+            self.disturbed();
+            self.hold(false);
+        } else if let Some(saving) = self.saving.as_mut().filter(|_| self.phrases.is(SAVING, text).is_some()) {
+            saving.began = true;
         }
         // 啟動途中說過當掉，結果還是啟動好了：是模組自己的錯誤。
         let starting = self.state == State::Starting || (self.broken && self.ready.is_none() && !self.asked);
@@ -1607,9 +1637,14 @@ impl Keeper {
         }
         let good = |key: &&str| self.phrases.is(key, text).is_some_and(|args| order.goal.fits(key, &args));
         if order.good.iter().any(good) {
-            return Some(Reply::Good);
+            let others = order.goal == Goal::SaveAll
+                && self.phrases.has(SAVING)
+                && self.saving.as_ref().is_some_and(|saving| !saving.began);
+            return (!others).then_some(Reply::Good);
         }
-        let bad = order.bad.iter().chain(&TROUBLES).copied().find(|key| self.phrases.is(key, text).is_some());
+        // 對象不是玩家的指令，主控台剛好說「沒有這位玩家」時，是別的指令打錯了名稱。
+        let troubles = if order.goal.is_about_players() { &TROUBLES[..] } else { &[] };
+        let bad = order.bad.iter().chain(troubles).copied().find(|key| self.phrases.is(key, text).is_some());
         // 指令寫錯時的種類很多，但最後一行一定指出錯在哪裡：「…<--[HERE]」。
         let here = || self.phrases.text("command.context.here").is_some_and(|here| pointed(text, here, &order.command));
         bad.or_else(|| here().then_some("command.unknown.argument")).map(Reply::Bad)
@@ -1626,6 +1661,17 @@ impl Keeper {
     fn heard(&mut self, goal: &Goal, reply: Reply, text: &str) {
         match goal {
             Goal::List => self.online(text),
+            Goal::SaveOff if matches!(reply, Reply::Good) => {
+                // 上次的備份沒有確認恢復時，是這裡停下的，不算使用者停的。
+                let already = !self.autosave_off && self.phrases.is("commands.save.alreadyOff", text).is_some();
+                if let Some(saving) = &mut self.saving {
+                    saving.off = true;
+                    // 重新來過時，上一次就是這裡停下的。
+                    saving.keep_off = already && (saving.takes == 0 || saving.keep_off);
+                    let keep_off = saving.keep_off;
+                    self.hold(keep_off);
+                }
+            }
             Goal::Packs(_) => {
                 if let Some(args) = self.phrases.is("commands.datapack.list.enabled.success", text) {
                     let enabled = args.last().map(|list| packs::names(list)).unwrap_or_default();
@@ -1642,6 +1688,41 @@ impl Keeper {
             Goal::Player { act: Act::Gate { .. }, .. } if matches!(reply, Reply::Good) => self.put_settings_back(),
             _ => {}
         }
+    }
+
+    /// 使用者或別的工具停下、打開了自動存檔。
+    fn hold(&mut self, held: bool) {
+        if std::mem::replace(&mut self.held, held) != held {
+            self.announce();
+        }
+    }
+
+    /// 備份途中，外掛或 OP 打開了自動存檔：這一份可能前後不一致。收好之後重新來過，見 [`Self::save_again`]。
+    fn disturbed(&mut self) {
+        let Some(saving) = &mut self.saving else { return };
+        if saving.off && saving.result.is_none() && !saving.cancel.is() {
+            if saving.packing {
+                saving.drop_it();
+            }
+            saving.disturbed = true;
+        }
+    }
+
+    fn save_again(&mut self) {
+        let Some(saving) = &mut self.saving else { return };
+        saving.takes += 1;
+        if saving.takes == TAKES {
+            saving.result = Some(Err("備份途中自動存檔一直被打開（save-on），做出來的不完整，所以沒有留下".into()));
+            return self.wrap_up();
+        }
+        (saving.off, saving.disturbed, saving.cancel, saving.cancelled) = (false, false, Cancel::default(), None);
+        saving.percent.store(0, Relaxed);
+        self.order_save_off();
+    }
+
+    /// 壓縮好了，或不做了：恢復自動存檔，收到確認才算做完。本來就停著的不動它。
+    fn wrap_up(&mut self) {
+        if self.saving.as_ref().is_some_and(|saving| saving.keep_off) { self.saved() } else { self.order_save_on() }
     }
 
     /// 已經回答過「沒有收到確認」的，現在知道結果了：補上紀錄和期限。
@@ -1748,6 +1829,7 @@ impl Keeper {
             players: self.players.clone(),
             saving: self.saving.as_ref().map(|saving| saving.percent.load(Relaxed)),
             autosave_off: self.autosave_off,
+            held: self.held,
             not_in_cloud: self.not_in_cloud,
             sending: self.sending.is_some(),
             lists: self.revision,
@@ -1824,6 +1906,9 @@ impl Keeper {
                     return;
                 };
                 saving.packing = false;
+                if saving.disturbed && result.as_ref().is_err_and(backup::is_cancelled) {
+                    return self.save_again();
+                }
                 saving.result = Some(match result {
                     Ok(saved) => Ok(saved.file),
                     Err(e) if backup::is_cancelled(&e) && saving.interrupted => Err(INTERRUPTED.into()),
@@ -1832,7 +1917,7 @@ impl Keeper {
                     Err(e) => Err(e.to_string()),
                 });
                 // 要停止時，`save-on` 已經和 `stop` 一起送出了。
-                if self.catching_up || self.asked { self.saved() } else { self.order_save_on() }
+                if self.catching_up || self.asked { self.saved() } else { self.wrap_up() }
             }
             Event::Settled(left, reason) => {
                 self.sending = None;
@@ -1973,7 +2058,7 @@ impl Keeper {
         // 先恢復自動存檔，再關閉。備份反正不要了，不等它收好：磁碟沒有回應時，伺服器會一直不知道要關閉。
         // 伺服器照順序執行，所以也不必等前一個指令的回覆。送不進去（外掛關掉了 Java 的輸入）也算關閉中，
         // 等太久時才能強制結束。
-        if self.saving.is_some() || self.autosave_off {
+        if self.saving.as_ref().is_some_and(|saving| !saving.keep_off) || self.autosave_off {
             let _ = self.say("save-on");
         }
         let _ = self.say("stop");
@@ -2010,10 +2095,16 @@ impl Keeper {
         if !self.phrases.has("commands.save.success") {
             return Err("讀不到遊戲的語言檔，不能在執行中備份。請先停止伺服器再備份。".into());
         }
-        self.saving = Some(Saving::new(manual));
+        self.saving = Some(Saving { keep_off: self.held, ..Saving::new(manual) });
         // 線上的名單可能被假的訊息改過，先核對：有人在線上時，備份之後世界還會改變。
         self.counted = false;
         self.look_at_players();
+        self.order_save_off();
+        self.announce();
+        Ok(())
+    }
+
+    fn order_save_off(&mut self) {
         self.orders.push_back(Order {
             command: "save-off".into(),
             good: &["commands.save.disabled", "commands.save.alreadyOff"],
@@ -2021,8 +2112,6 @@ impl Keeper {
             limit: REPLY,
             goal: Goal::SaveOff,
         });
-        self.announce();
-        Ok(())
     }
 
     /// 這種指令已經在等回覆，或還在排隊。
@@ -2077,7 +2166,7 @@ impl Keeper {
         let Some(saving) = &mut self.saving else {
             // 備份之外只會重送 `save-on`。
             if goal == Goal::SaveOn && matches!(reply, Reply::Good) {
-                self.autosave_off = false;
+                (self.autosave_off, self.held) = (false, false);
                 self.announce();
             }
             return;
@@ -2091,6 +2180,7 @@ impl Keeper {
                 limit: FLUSH,
                 goal: Goal::SaveAll,
             }),
+            (Goal::SaveAll, Reply::Good) if saving.disturbed => self.save_again(),
             (Goal::SaveAll, Reply::Good) if !stopped => self.pack(world(&self.folder, &self.config)),
             (Goal::SaveOff | Goal::SaveAll, reply) => {
                 saving.result = Some(Err(match reply {
@@ -2099,10 +2189,11 @@ impl Keeper {
                     Reply::Bad(_) => "伺服器說沒有存檔成功，磁碟空間可能不夠".into(),
                     _ => "伺服器沒有確認存檔".into(),
                 }));
-                self.order_save_on();
+                self.wrap_up();
             }
             (Goal::SaveOn, reply) => {
                 self.autosave_off = !matches!(reply, Reply::Good);
+                self.held &= self.autosave_off;
                 // 備份開始之前重送的，不是這次備份的最後一步。
                 if saving.result.is_some() {
                     self.saved();
@@ -2185,6 +2276,11 @@ impl Keeper {
         // 一個欄位只能執行一個指令。
         if text.chars().any(char::is_control) {
             return Err("指令裡不能有換行或控制字元。".into());
+        }
+        // 這幾個會讓正在做的備份不完整。
+        let word = text.split(' ').next().map(|word| word.strip_prefix("minecraft:").unwrap_or(word));
+        if self.saving.is_some() && word.is_some_and(|word| ["save-all", "save-off", "save-on"].contains(&word)) {
+            return Err("正在備份，這個指令會讓備份不完整。請等備份做完再送，或先取消備份。".into());
         }
         if text.starts_with("whitelist ") {
             self.keep_settings();
