@@ -252,6 +252,12 @@ enum Goal {
         /// 前一步沒做到，這是在放回原來的樣子；完成後回答這個原因。
         undoing: Option<&'static str>,
     },
+    /// 重新載入完了，從清單看真的換了沒有。
+    Packed {
+        act: packs::Act,
+        asked: Option<(u64, u64)>,
+        waited: bool,
+    },
     Deliver {
         who: String,
         asked: (u64, u64),
@@ -408,6 +414,8 @@ struct Keeper {
     /// 執行中存的設定，遊戲可能會蓋掉。
     kept: settings::Kept,
     waiting_acts: Vec<Act>,
+    /// 伺服器最近一次說啟用了哪些資料包。
+    enabled: Vec<String>,
     sentences: Sentences,
     /// 等著查座標的死亡，最早的在前。
     dying: VecDeque<Dying>,
@@ -601,6 +609,7 @@ impl Keeper {
             unlifted: BTreeSet::new(),
             kept: settings::Kept::default(),
             waiting_acts: vec![],
+            enabled: vec![],
             sentences: Sentences::new(&phrases),
             dying: VecDeque::new(),
             death_count: 0,
@@ -1110,7 +1119,7 @@ impl Keeper {
     fn look_at_packs(&mut self, asked: Option<(u64, u64)>) {
         self.orders.push_back(Order {
             command: "datapack list enabled".into(),
-            good: &["commands.datapack.list.enabled.success", "commands.datapack.list.enabled.none"],
+            good: packs::LISTED,
             bad: &[],
             limit: REPLY,
             goal: Goal::Packs(asked),
@@ -1147,7 +1156,12 @@ impl Keeper {
                 self.orders.push_front(next(command, rest, None));
                 return;
             }
-            (None, Reply::Good) => "",
+            // 遊戲先說「啟用」才重新載入，載入失敗就不會換。所以等它載入完，從清單看才知道。
+            (None, Reply::Good) => {
+                let goal = Goal::Packed { act, asked, waited };
+                self.orders.push_front(Order { command: "datapack list enabled".into(), good: packs::LISTED, bad: &[], limit: RELOAD, goal });
+                return;
+            }
             // 停止時放進去的，伺服器啟動時會自己啟用：等著要做的已經達成了。
             (None, Reply::Bad("commands.datapack.enable.failed" | "commands.datapack.disable.failed")) if waited => "",
             (None, Reply::Bad(key)) => explain_pack(key),
@@ -1159,6 +1173,10 @@ impl Keeper {
             self.orders.push_front(next(command, vec![], Some(problem)));
             return;
         }
+        self.pack_done(act, asked, waited, problem);
+    }
+
+    fn pack_done(&mut self, act: packs::Act, asked: Option<(u64, u64)>, waited: bool, problem: &str) {
         if waited {
             let _ = players::change_pending_packs(&self.folder, |all| all.retain(|other| *other != act));
             if !problem.is_empty() {
@@ -1318,7 +1336,7 @@ impl Keeper {
         let left = self.waiting.take().map(|(order, _)| order).into_iter().chain(std::mem::take(&mut self.orders));
         for order in left.collect::<Vec<_>>() {
             let asked = match order.goal {
-                Goal::Player { asked, .. } | Goal::Pack { asked, .. } | Goal::Packs(asked) => asked,
+                Goal::Player { asked, .. } | Goal::Pack { asked, .. } | Goal::Packed { asked, .. } | Goal::Packs(asked) => asked,
                 Goal::Deliver { asked, .. } => Some(asked),
                 _ => None,
             };
@@ -1502,9 +1520,10 @@ impl Keeper {
     fn heard(&mut self, goal: &Goal, reply: Reply, text: &str) {
         match goal {
             Goal::List => self.online(text),
-            Goal::Packs(_) => {
+            Goal::Packs(_) | Goal::Packed { .. } => {
                 if let Some(args) = self.phrases.is("commands.datapack.list.enabled.success", text) {
                     let enabled = args.last().map(|list| packs::names(list)).unwrap_or_default();
+                    self.enabled.clone_from(&enabled);
                     self.broadcast(&encode(&Tell::Packs { enabled }), false);
                 }
             }
@@ -1912,6 +1931,15 @@ impl Keeper {
                 return self.reply_to(asked, problem);
             }
             Goal::Pack { act, rest, asked, waited, undoing } => return self.packed(act, rest, asked, waited, undoing, &reply),
+            Goal::Packed { act, asked, waited } => {
+                let changed = self.enabled.contains(&act.id()) != matches!(act, packs::Act::Disable { .. });
+                let problem = match reply {
+                    Reply::Good if changed => "",
+                    Reply::Good => "伺服器重新載入失敗，所以沒有改變。這個資料包的內容可能有錯，原因請看主控台。",
+                    _ => "沒有收到伺服器的確認，請看清單有沒有改變。",
+                };
+                return self.pack_done(act, asked, waited, problem);
+            }
             Goal::Deliver { who, asked } => {
                 let problem = match &reply {
                     Reply::Good => "",

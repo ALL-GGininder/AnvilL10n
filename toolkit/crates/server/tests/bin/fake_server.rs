@@ -203,6 +203,12 @@ fn main() {
                 let at = enabled.iter().position(|one| *one == name);
                 match (what, at) {
                     ("enable", _) if name.contains("沒有") => fake.say("commands.datapack.unknown", &[&name]),
+                    // 先說啟用才重新載入；內容有錯時不會換。
+                    ("enable", None) if name.contains("壞掉") => {
+                        fake.say("commands.datapack.modify.enable", &[&name]);
+                        sleep(Duration::from_millis(300));
+                        fake.log("重新載入失敗，沿用原來的");
+                    }
                     ("enable", None) if after == "after" && name.contains("不行") => fake.say("commands.datapack.unknown", &[&name]),
                     ("enable", None) if !looked && !known.contains(&name) => fake.say("commands.datapack.unknown", &[&name]),
                     ("enable", None) => {

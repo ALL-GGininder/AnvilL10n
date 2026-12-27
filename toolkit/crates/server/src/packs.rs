@@ -271,6 +271,11 @@ impl Act {
         }
     }
 
+    /// 伺服器的清單怎麼叫它。內建的沒有 `file/`。
+    pub fn id(&self) -> String {
+        id(self.name())
+    }
+
     pub fn check(&self) -> Result<(), String> {
         let ok = |name: &str| plain_name(name) && !name.contains(['"', '\\']);
         let after = if let Self::Move { after: Some(after), .. } = self { after.strip_prefix("file/").unwrap_or(after) } else { "a" };
@@ -279,7 +284,7 @@ impl Act {
 
     /// 要依序送出的指令。名稱放在引號裡，所以空白和中文都不會變成別的指令。
     pub fn commands(&self) -> Vec<String> {
-        let quoted = |name: &str| if name.contains('/') || name == "vanilla" { format!("\"{name}\"") } else { format!("\"file/{name}\"") };
+        let quoted = |name: &str| format!("\"{}\"", id(name));
         match self {
             Self::Enable { name } => vec![format!("datapack enable {}", quoted(name))],
             Self::Disable { name } => vec![format!("datapack disable {}", quoted(name))],
@@ -294,6 +299,11 @@ impl Act {
     }
 }
 
+fn id(name: &str) -> String {
+    if name.contains('/') || name == "vanilla" { name.into() } else { format!("file/{name}") }
+}
+
+pub const LISTED: &[&str] = &["commands.datapack.list.enabled.success", "commands.datapack.list.enabled.none"];
 pub const GOOD: &[&str] = &["commands.datapack.modify.enable", "commands.datapack.modify.disable"];
 pub const BAD: &[&str] = &[
     "commands.datapack.enable.failed",

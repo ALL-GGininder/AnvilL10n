@@ -1604,6 +1604,8 @@ fn data_packs_are_changed_while_running() {
     // 停用之後排不進去：照原來的方式再啟用，不會就這樣不見。
     check(Pack::Enable { name: name("不行.zip") }, None, &[a, "vanilla", b, "file/不行.zip"]);
     check(Pack::Move { name: name("不行.zip"), after: Some(name("vanilla")) }, Some("找不到這個資料包"), &[a, "vanilla", b, "file/不行.zip"]);
+    // 說了「啟用」之後重新載入失敗：清單沒有變，不能說做好了。
+    check(Pack::Enable { name: name("壞掉.zip") }, Some("重新載入失敗"), &[a, "vanilla", b, "file/不行.zip"]);
     let bad = window.ask(|id| Ask::Pack { id, act: Pack::Enable { name: name("b\" stop") } });
     assert!(bad.unwrap_err().contains("名稱"));
     assert!(players::pending_packs(&server.folder).is_empty());
