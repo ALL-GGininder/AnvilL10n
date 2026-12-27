@@ -152,6 +152,83 @@ fn any_real_file_name_comes_back() {
     assert_eq!(read("加入的"), all);
 }
 
+/// 有檔案讀不到：說出是哪一個，不能少了檔案還說備份好了。只是暫時占著的就等一下。
+#[test]
+fn an_unreadable_file_is_named_and_never_left_out() {
+    let setup = Setup::new();
+    let world = setup.files().join("world");
+    let hold = |name: &str| fs::OpenOptions::new().read(true).share_mode(0).open(world.join(name)).unwrap();
+    let try_save = || save(&setup.folder, &setup.config, "world", true, false, &setup.fallback(), &Cancel::default(), NOTHING);
+    fs::write(world.join("region/lod.sqlite"), "資料庫").unwrap();
+    fs::write(world.join("region/lod.sqlite-shm"), "索引").unwrap();
+    fs::write(world.join("region/x-shm"), "旁邊沒有資料庫").unwrap();
+    fs::write(world.join("lock"), "").unwrap();
+    // 整個檔案被占著，或只鎖住一段。
+    let locked = fs::OpenOptions::new().read(true).write(true).open(world.join("region/lod.sqlite")).unwrap();
+    for (name, held) in [("region/r.0.0.mca", Some(hold("region/r.0.0.mca"))), ("region/x-shm", Some(hold("region/x-shm"))), ("region/lod.sqlite", None)] {
+        if held.is_none() {
+            locked.lock().unwrap();
+        }
+        let error = try_save().unwrap_err();
+        assert!(error.to_string().contains(&format!("「world/{name}」")), "{error}");
+        assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
+        assert!(book(&setup.folder).saved.is_empty() && setup.count().0 == 0);
+    }
+    drop(locked);
+
+    let brief = hold("region/r.0.0.mca");
+    let saved = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(brief);
+        });
+        try_save().unwrap()
+    });
+    assert_eq!((saved.told(), saved.skipped.len()), (saved.file.clone(), 0));
+
+    // 資料庫的索引會自己重建，可以少；空的檔案讀不讀得到都一樣。
+    let held = [hold("region/lod.sqlite-shm"), hold("lock")];
+    let saved = try_save().unwrap();
+    assert!(saved.told().contains("world/region/lod.sqlite-shm") && saved.skipped.len() == 1, "{}", saved.told());
+    drop(held);
+    fs::remove_file(world.join("region/lod.sqlite-shm")).unwrap();
+    let before = snapshot(&world);
+    setup.restore(saved.local.as_ref().unwrap(), GO).unwrap();
+    assert_eq!(snapshot(&world), before);
+}
+
+/// 備份的途中刪掉的檔案（例如模組的暫存檔）要說出來。一次少很多或整個資料夾不見，是有人在搬動世界，不能算備份好了。
+#[test]
+fn files_removed_during_a_backup_are_told() {
+    for (count, folder) in [(3, false), (30, false), (3, true)] {
+        let setup = Setup::new();
+        let place = setup.files().join("world/暫存");
+        fs::create_dir_all(&place).unwrap();
+        for at in 0..count {
+            fs::write(place.join(format!("{at}.tmp")), "x").unwrap();
+        }
+        let removed = Cell::new(false);
+        let remove = |_: u64, _: u64| {
+            if removed.replace(true) {
+                return;
+            }
+            fs::remove_dir_all(&place).unwrap();
+            if !folder {
+                fs::create_dir(&place).unwrap();
+            }
+        };
+        let result = save(&setup.folder, &setup.config, "world", true, false, &setup.fallback(), &Cancel::default(), &remove);
+        if count == 3 && !folder {
+            let saved = result.unwrap();
+            assert_eq!(saved.skipped.len(), 3);
+            assert!(saved.told().contains("world/暫存/0.tmp"), "{}", saved.told());
+        } else {
+            assert!(result.unwrap_err().to_string().contains("world/暫存/"), "{count} {folder}");
+            assert_eq!(setup.count().0, 0);
+        }
+    }
+}
+
 /// 第 5 條：每一步失敗，原來的世界都在，也沒有留下半成品。原版和三個資料夾的 Paper 各一次。
 #[test]
 fn a_failed_restore_changes_nothing() {

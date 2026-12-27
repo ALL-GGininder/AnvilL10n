@@ -39,6 +39,8 @@ const HALF: &str = ".anvilkit-restore-";
 const RESTORING: &str = ".anvilkit-restoring.json";
 /// 保留的空間，不把磁碟塞滿。
 const ROOM: u64 = 512 << 20;
+/// 備份的途中最多可以不見幾個檔案；再多就是有人在搬動世界，不能算備份好了。
+const GONE: usize = 20;
 
 /// zip 裡的說明。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,11 +89,20 @@ pub struct Saved {
     /// 同名的世界換過幾次，見 [`continues`]。
     #[serde(default)]
     pub line: u32,
+    /// 沒有放進去的檔案和原因，見 [`pack`]。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<String>,
 }
 
 impl Saved {
     fn in_cloud(&self) -> bool {
         self.cloud.is_some() || self.google.is_some()
+    }
+
+    /// 寫進事件的說明。
+    pub fn told(&self) -> String {
+        let more = if self.skipped.is_empty() { String::new() } else { format!("。沒有放進去：{}", self.skipped.join("、")) };
+        self.file.clone() + &more
     }
 }
 
@@ -239,6 +250,41 @@ fn invalid(reason: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason.into())
 }
 
+/// 別的程式占著整個檔案，或鎖住其中一段。
+fn is_busy(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(32 | 33))
+}
+
+/// 說出是世界裡的哪一個檔案。`ResourceBusy` 代表等一下可能就好了。
+fn unreadable(name: &str, e: io::Error) -> io::Error {
+    if is_busy(&e) {
+        return io::Error::new(io::ErrorKind::ResourceBusy, format!("「{name}」正被別的程式占著，讀不到"));
+    }
+    io::Error::other(format!("讀不到「{name}」：{e}"))
+}
+
+/// 打開並讀第一段。暫時被占著，或正在換成新的檔案時，等一下就好。
+fn first(path: &Path, buffer: &mut [u8]) -> io::Result<(File, usize)> {
+    let mut open = || {
+        let mut file = File::open(path)?;
+        let read = file.read(buffer)?;
+        Ok((file, read))
+    };
+    match open() {
+        Err(e) if io::Error::kind(&e) == io::ErrorKind::NotFound => {
+            sleep(Duration::from_millis(100));
+            open()
+        }
+        Err(_) => retry(open),
+        done => done,
+    }
+}
+
+/// SQLite 的 `-shm` 是資料庫的索引，每次打開都會重建，所以少了它也沒有少資料。資料庫在用時常常讀不到。
+fn is_rebuilt(path: &Path) -> bool {
+    path.to_str().and_then(|text| text.strip_suffix("-shm")).is_some_and(|main| Path::new(main).is_file())
+}
+
 /// 資料夾裡的一個檔案或資料夾。
 struct Item {
     path: PathBuf,
@@ -252,14 +298,16 @@ struct Item {
 /// 資料夾裡全部的檔案和資料夾，照名稱排。
 fn walk(root: &Path) -> io::Result<Vec<Item>> {
     let root = paths::exact(root);
+    let world = root.parent().unwrap_or(&root).to_path_buf();
+    let shown = |path: &Path| path.strip_prefix(&world).unwrap_or(path).to_string_lossy().replace('\\', "/");
     let (mut all, mut folders) = (vec![], vec![root.clone()]);
     while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(&folder)? {
+        for entry in fs::read_dir(&folder).map_err(|e| unreadable(&shown(&folder), e))? {
             let entry = entry?;
             let kind = entry.file_type()?;
             // 連結可能指到世界外面，不跟過去。
             if kind.is_symlink() {
-                return Err(invalid(format!("世界裡有連結「{}」，不能備份", entry.file_name().to_string_lossy())));
+                return Err(invalid(format!("世界裡有連結「{}」，不能備份", shown(&entry.path()))));
             }
             let about = entry.metadata()?;
             let size = if kind.is_dir() { 0 } else { about.len() };
@@ -291,10 +339,12 @@ fn hex(hasher: Sha256) -> String {
 }
 
 /// 把世界（一個或三個資料夾）壓成 `to`，並重新開啟檢查。`progress` 收到（做好的, 全部）的位元組。
-/// 傳回大小和 SHA-256。
+/// 傳回大小、SHA-256，以及沒有放進去的檔案。
+///
+/// 有一個檔案讀不到就不算備份好了。只有兩種可以跳過，而且一定要說：途中已經刪掉的，以及 [`is_rebuilt`] 的。
 pub fn pack(
     folders: &[PathBuf], about: &About, to: &Path, cancel: &Cancel, progress: &dyn Fn(u64, u64),
-) -> io::Result<(u64, String)> {
+) -> io::Result<(u64, String, Vec<String>)> {
     let mut all = Vec::new();
     for folder in folders {
         let world = folder.file_name().ok_or_else(|| invalid("世界沒有名稱"))?.to_string_lossy().into_owned();
@@ -324,6 +374,7 @@ pub fn pack(
     zip.write_all(&serde_json::to_vec_pretty(about)?)?;
     let mut done = 0;
     let mut buffer = vec![0; 1 << 18];
+    let mut skipped = vec![];
     for (path, name, size, is_folder) in &all {
         // 只在兩次寫入之間看有沒有取消：寫到一半失敗的話，`ZipWriter` 收尾時會算錯位置而當掉。
         if cancel.is() {
@@ -333,24 +384,36 @@ pub fn pack(
             zip.add_directory(format!("{name}/"), SimpleFileOptions::default())?;
             continue;
         }
+        // 開始寫進 zip 之後就不能跳過，所以先讀第一段。
+        let there = path.parent().is_some_and(Path::is_dir);
+        let (mut file, mut read) = match first(path, &mut buffer) {
+            Ok((file, read)) => (Some(file), read),
+            // 只用來占位置的空檔案，讀不讀得到都一樣。
+            Err(e) if is_busy(&e) && *size == 0 => (None, 0),
+            Err(e) if is_busy(&e) && is_rebuilt(path) => {
+                skipped.push(format!("{name}（資料庫打開時會自己重建）"));
+                continue;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && there && skipped.len() < GONE => {
+                skipped.push(format!("{name}（備份的途中刪掉了）"));
+                continue;
+            }
+            Err(e) => return Err(unreadable(name, e)),
+        };
         zip.start_file(name.as_str(), options(name, *size))?;
-        let mut file = File::open(path)?;
-        loop {
-            if cancel.is() {
-                return Err(cancelled());
-            }
-            let read = file.read(&mut buffer)?;
-            if read == 0 {
-                break;
-            }
+        while let Some(file) = file.as_mut().filter(|_| read > 0) {
             zip.write_all(&buffer[..read])?;
             done += read as u64;
             progress(done.min(total), total);
+            if cancel.is() {
+                return Err(cancelled());
+            }
+            read = retry(|| file.read(&mut buffer)).map_err(|e| unreadable(name, e))?;
         }
     }
     let file = zip.finish()?;
     file.sync_all()?;
-    let files = all.iter().filter(|(.., is_folder)| !is_folder).count();
+    let files = all.iter().filter(|(.., is_folder)| !is_folder).count() - skipped.len();
     let world = folders[0].file_name().unwrap_or_default().to_string_lossy();
     let hashing = Cell::new(false);
     let written = Hashed { file: File::open(&unfinished.0)?, at: 0, done: 0, hasher: Sha256::new(), on: &hashing };
@@ -368,7 +431,7 @@ pub fn pack(
     retry(|| fs::rename(&unfinished.0, to))?;
     // 換好名稱之後，`.part` 就不是這一份的了。
     unfinished.0.clear();
-    Ok((size, sum))
+    Ok((size, sum, skipped))
 }
 
 /// 讀的時候順便算整個檔案的 SHA-256，不用為了雜湊再讀一次。跳過的地方會補讀，讀過的不會重複算。
@@ -601,7 +664,7 @@ pub fn save(
     let level = level::read_any(&places[0]).unwrap_or_default();
     // `level-name` 可以是下一層或外面的位置，檔名只用最後一段，才不會跑到別的資料夾。
     let short = places[0].file_name().unwrap_or_default().to_string_lossy();
-    let (file, to, (size, sha256)) = (1..1_000)
+    let (file, to, (size, sha256, skipped)) = (1..1_000)
         .map(
             |number| if number == 1 { format!("{short}-{stamp}.zip") } else { format!("{short}-{stamp}-{number}.zip") },
         )
@@ -620,7 +683,7 @@ pub fn save(
     let mut saved = Saved {
         file, world, version, core, time, manual, size, sha256,
         local: Some(to), cloud: None, google: None, hold, stay: false,
-        seed: level.seed, ticks: level.ticks, line: 0,
+        seed: level.seed, ticks: level.ticks, line: 0, skipped,
     };
     // 讀不到時照呼叫的一方說的：它要先確定是哪一個世界才會叫我們做。
     let current = worlds::in_use(folder, config).map_or(true, |now| same_world(&saved.world, &now));
@@ -781,7 +844,7 @@ fn copy(from: &Path, to: &Path, saved: &Saved, cancel: &Cancel) -> io::Result<Pa
     Ok(to.into())
 }
 
-pub(crate) fn retry<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn retry<T>(mut action: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for wait in [100, 300, 1_000] {
         match action() {
             Err(e) if !matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {

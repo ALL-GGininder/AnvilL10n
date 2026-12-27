@@ -317,6 +317,8 @@ struct Saving {
     result: Option<Result<String, String>>,
     /// 伺服器關閉或當掉才取消的，不是使用者取消的。
     interrupted: bool,
+    /// 有檔案正被別的程式占著，等一下可能就好了。
+    busy: bool,
 }
 
 impl Saving {
@@ -329,6 +331,7 @@ impl Saving {
             other: false,
             result: None,
             interrupted: false,
+            busy: false,
         }
     }
 }
@@ -376,6 +379,9 @@ struct Keeper {
     unwritten: bool,
     /// 上次自動備份失敗的時間。紀錄寫不進去時也要等下一次排定的時間。
     failed_at: u64,
+    /// 有檔案被占著而沒有備份成功：什麼時候再試，以及已經試過幾次。
+    soon: Option<Instant>,
+    busy: u32,
     /// 名單在備份之前核對過了。
     counted: bool,
     /// 有人進來或離開，但是看不出是誰，要用 `list` 核對。
@@ -580,6 +586,8 @@ impl Keeper {
             dirty: false,
             unwritten: false,
             failed_at: 0,
+            soon: None,
+            busy: 0,
             counted: false,
             recount: false,
             stop_after: false,
@@ -856,7 +864,7 @@ impl Keeper {
                 if sent.clone().count() < EAGER || sent.next_back().is_some_and(|(_, at)| at.elapsed() >= PAUSE) {
                     self.order_save_on();
                 }
-            } else if due(&self.folder, &self.config, self.failed_at)
+            } else if (due(&self.folder, &self.config, self.failed_at) || self.soon.take_if(|at| *at <= Instant::now()).is_some())
                 && let Err(reason) = self.back_up(false)
             {
                 // 等下一次排定的時間，不要每秒都試。
@@ -1634,8 +1642,9 @@ impl Keeper {
                 }
                 if let Some(saving) = &mut self.saving {
                     saving.packing = false;
+                    saving.busy = result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::ResourceBusy);
                     saving.result = Some(match result {
-                        Ok(saved) => Ok(saved.file),
+                        Ok(saved) => Ok(saved.told()),
                         Err(e) if backup::is_cancelled(&e) && saving.interrupted => Err(INTERRUPTED.into()),
                         Err(e) if backup::is_cancelled(&e) => Err("取消了".into()),
                         Err(e) if e.kind() == io::ErrorKind::StorageFull => Err("放備份的磁碟空間不夠".into()),
@@ -1933,6 +1942,7 @@ impl Keeper {
         let Some(saving) = self.saving.take() else { return };
         match saving.result {
             Some(Ok(file)) => {
+                (self.soon, self.busy) = (None, 0);
                 note(&self.folder, What::BackedUp, &file);
                 self.settle();
             }
@@ -1940,6 +1950,10 @@ impl Keeper {
                 // 自動備份失敗時，等下一次排定的時間，不要一直重試。因為停止或當掉才沒做成的，下次啟動再補做。
                 if !saving.manual && !saving.other && !saving.interrupted && !self.stop_after {
                     self.postpone();
+                    // 只是有檔案被占著的話，過幾分鐘再試，不要等到隔天。試了三次還不行才等下一次。
+                    let again = saving.busy && self.busy < 3;
+                    self.busy = if again { self.busy + 1 } else { 0 };
+                    self.soon = again.then(|| Instant::now() + often() * 5);
                 }
                 note(&self.folder, What::BackupFailed, &reason);
             }

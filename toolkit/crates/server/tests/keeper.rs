@@ -615,6 +615,29 @@ fn unreadable_settings_are_not_started() {
     assert_eq!(server.press_start(), "");
 }
 
+/// 有檔案被占著，自動備份沒有做成：說出是哪一個，過一下就再試，不用等到下一次排定的時間。
+#[test]
+fn a_busy_file_is_tried_again_soon() {
+    let mut server = Server::new("");
+    server.world(1);
+    let file = server.files().join("world/region/lod.sqlite");
+    fs::write(&file, vec![0; 32 << 10]).unwrap();
+    let busy = fs::File::open(&file).unwrap();
+    busy.lock().unwrap();
+    server.configure(|config| config.backup.every = anvilkit_server::folder::Every::Day);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake join Alex").unwrap();
+    window.players(&["Alex"]);
+    // 剛才那次備份是兩天前。
+    backup::change(&server.folder, |book| book.last = journal::now() - 2 * 86_400).unwrap();
+    let reason = server.event(What::BackupFailed);
+    assert!(reason.contains("world/region/lod.sqlite"), "{reason}");
+    drop(busy);
+    server.event(What::BackedUp);
+}
+
 /// P6-U1 第 2 條：沒有同意 EULA 就不會執行 Java。
 #[test]
 fn java_never_runs_without_the_eula() {
