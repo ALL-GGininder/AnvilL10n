@@ -283,6 +283,10 @@ pub fn create(
     progress(Step::List);
     let server = Versions::fetch_until(cancel)?.server(&wish.version)?;
     cancel.check()?;
+    if wish.core == Core::Fabric {
+        // 還沒有支援的話，不必等下載完才說。
+        cores::fabric_loader(&wish.version, cancel)?;
+    }
     // 官方原版的 jar。Paper 的另外放，它自己也會用到。
     let (mut game, mut build) = (SERVER_JAR.to_owned(), None);
     if wish.core == Core::Paper {

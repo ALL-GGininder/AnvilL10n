@@ -178,6 +178,10 @@ fn replace(
     }
     progress(Progress::Step(Step::List));
     let server = Versions::fetch_until(cancel)?.server(&to.version)?;
+    if to.core == Core::Fabric {
+        // 還沒有支援的話，不必等下載完才說。
+        cores::fabric_loader(&to.version, cancel)?;
+    }
     // 先下載好，才不會備份完了才發現沒有網路。只在原版和 Fabric 之間換時，遊戲的檔案相同。
     let new = files.join(NEW_JAR);
     let _unfinished = Unused { folder, jar: new.clone() };
@@ -197,6 +201,11 @@ fn replace(
     };
     java::prepare(home, &server.java, cancel, &|done, total| progress(Progress::Step(Step::Java { done, total })))?;
     let text = lang::read(&game).map_err(failed("讀不到遊戲的語言檔"))?;
+    cores::clear(folder).map_err(failed("寫不進檔案"))?;
+    if to.core == Core::Fabric {
+        progress(Progress::Step(Step::Core));
+        cores::prepare_fabric(folder, &to.version, cancel)?;
+    }
 
     // 還沒產生世界時沒有東西要備份。
     let saved = if files.join(&world).join("level.dat").exists() {
@@ -208,11 +217,6 @@ fn replace(
     };
     cancel.check()?;
 
-    cores::clear(folder).map_err(failed("寫不進檔案"))?;
-    if to.core == Core::Fabric {
-        progress(Progress::Step(Step::Core));
-        cores::prepare_fabric(folder, &to.version, cancel)?;
-    }
     let mut next = config.clone();
     next.version.clone_from(&to.version);
     next.core = to.core;
@@ -283,6 +287,7 @@ impl Drop for Unused<'_> {
     fn drop(&mut self) {
         if !marker(self.folder).exists() {
             let _ = fs::remove_file(&self.jar);
+            cores::drop_new(self.folder);
             release(self.folder);
         }
     }

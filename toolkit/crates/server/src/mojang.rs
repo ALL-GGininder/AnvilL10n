@@ -123,7 +123,7 @@ impl Versions {
             downloads: BTreeMap<String, Link>,
             java_version: Needs,
         }
-        let none = || FetchError::Network { what: version.into(), reason: "官方清單上沒有這個版本".into() };
+        let none = || FetchError::Absent(format!("官方清單上沒有這個版本（{version}）"));
         let (_, remote) = self.0.iter().find(|(id, _)| id == version).ok_or_else(none)?;
         let mut info: Info = parse(version, &verified(version, remote, &self.1)?)?;
         let jar = info.downloads.remove("server").ok_or_else(none)?.remote();
@@ -151,7 +151,7 @@ pub fn java(component: &str, cancel: &Cancel) -> Result<Vec<JavaFile>, FetchErro
     let what = "Java 的清單";
     let mut all: BTreeMap<String, BTreeMap<String, Vec<Build>>> = parse(what, &text(&address(JAVA), LIMIT, cancel)?)?;
     let build = all.remove("windows-x64").and_then(|mut kinds| kinds.remove(component)).and_then(|mut b| b.pop());
-    let build = build.ok_or_else(|| FetchError::Network { what: what.into(), reason: format!("沒有 {component}") })?;
+    let build = build.ok_or_else(|| FetchError::Absent(format!("Mojang 沒有提供這種 Java（{component}）")))?;
     let list: Files = parse(what, &verified(what, &build.manifest.remote(), cancel)?)?;
     let mut files = Vec::new();
     for (path, mut file) in list.files {

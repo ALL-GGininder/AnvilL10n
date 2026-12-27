@@ -47,7 +47,7 @@ impl Cancel {
 #[derive(Debug)]
 pub enum FetchError {
     Cancelled,
-    /// 連不上、斷線，或伺服器沒有這個檔案。
+    /// 連不上或斷線。
     Network { what: String, reason: String },
     /// 官方本來就沒有，再試也不會有。內容是整句說明，不含句號。
     Absent(String),
@@ -196,9 +196,10 @@ pub fn patient<T>(cancel: &Cancel, mut action: impl FnMut() -> Result<T, (FetchE
 
 /// 網路的錯誤，以及再試可不可能會好：網站上沒有的檔案，再試也沒有。
 pub fn network(what: &str, error: &io::Error) -> (FetchError, bool) {
-    let missing = error.kind() == io::ErrorKind::NotFound;
-    let reason = if missing { "網站上沒有這個檔案".into() } else { error.to_string() };
-    (FetchError::Network { what: what.into(), reason }, !missing)
+    if error.kind() == io::ErrorKind::NotFound {
+        return (FetchError::Absent(format!("沒有下載到 {what}：網站上沒有這個檔案")), false);
+    }
+    (FetchError::Network { what: what.into(), reason: error.to_string() }, true)
 }
 
 fn once(

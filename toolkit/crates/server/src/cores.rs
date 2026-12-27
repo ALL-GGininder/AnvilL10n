@@ -122,8 +122,9 @@ pub fn fabric_loader(game: &str, cancel: &Cancel) -> Result<String, FetchError> 
         stable: bool,
     }
     let what = "Fabric 的清單";
-    let all: Vec<Entry> = parse(what, &text(&address(&format!("{META}/{game}")), LIMIT, cancel)?)?;
-    let none = || FetchError::Network { what: what.into(), reason: format!("Fabric 還沒有支援 {game}") };
+    let none = || FetchError::Absent(format!("Fabric 還沒有支援 {game}，請先用別的版本"));
+    let all = text(&address(&format!("{META}/{game}")), LIMIT, cancel);
+    let all: Vec<Entry> = parse(what, &all.map_err(|e| if matches!(e, FetchError::Absent(_)) { none() } else { e })?)?;
     let version = all.into_iter().find(|entry| entry.loader.stable).map(|entry| entry.loader.version).ok_or_else(none)?;
     // 版本會放進網址，不能有奇怪的字。
     if version.chars().all(|c| c.is_ascii_alphanumeric() || ".+-_".contains(c)) { Ok(version) } else { Err(odd(what, "版本")) }

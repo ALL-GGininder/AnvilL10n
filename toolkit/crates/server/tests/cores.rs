@@ -257,6 +257,8 @@ fn changing_the_kind_can_be_undone() {
     fs::write(world.join("level.dat"), "壞掉").unwrap();
     assert!(switch(Core::Fabric).unwrap_err().to_string().contains("備份沒有成功"));
     fs::write(world.join("level.dat"), common::level(1)).unwrap();
+    // 備份之前就下載好了，下一次不會再下載；拿掉才看得出內容不同時不換。
+    fs::remove_dir_all(folder.path().join("fabric-libraries")).unwrap();
     SITE.put(LOADER, b"changed");
     assert!(switch(Core::Fabric).is_err());
     assert_eq!((config().core, cores::installed_loader(&folder)), (Core::Vanilla, None));
@@ -324,6 +326,46 @@ fn a_fabric_server_is_imported_untouched() {
         assert_eq!((config.core, config.jar.as_deref().unwrap_or("server.jar")), (Core::Fabric, jar));
         assert!(arguments(&folder).unwrap().contains(&format!("-Dfabric.gameJarPath={jar}")));
     }
+}
+
+/// Fabric 還沒有支援，或它的檔案下載不到：先說才備份，不能每試一次就多一份不會自動刪的備份。
+#[test]
+fn a_missing_loader_is_noticed_before_the_backup() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let folder = setup.make(Core::Fabric).unwrap();
+    let world = put_world(&folder);
+    let list = SITE.files.lock().unwrap()["/meta/26.1"].clone();
+    let up = || upgrade(&setup.home, &folder, "26.1", None, &Cancel::default(), &|_| {}).map_err(|e| e.to_string());
+    let nothing = |what: &str| {
+        assert!(backup::book(&folder).saved.is_empty(), "{what}");
+        assert_eq!(folder.config().unwrap().version, "1.21.11", "{what}");
+        assert!(!folder.path().join("fabric-new.json").exists(), "{what}");
+    };
+    for answer in [&b"[]"[..], b"!404"] {
+        SITE.put("/meta/26.1", answer);
+        SITE.asked.lock().unwrap().clear();
+        let error = up().unwrap_err();
+        assert!(error.contains("還沒有支援 26.1") && !error.contains("確認網路"), "{error}");
+        assert!(!SITE.asked.lock().unwrap().contains(&"/26.1/server.jar".into()), "不必先下載伺服器");
+        nothing("還沒有支援");
+    }
+    let error = setup.make_as(Core::Fabric, "26.1", false, false).unwrap_err().to_string();
+    assert!(error.contains("還沒有支援 26.1"), "{error}");
+    SITE.put("/meta/26.1", &list);
+    fs::remove_dir_all(folder.path().join("fabric-libraries")).unwrap();
+    SITE.put(LOADER, b"!404");
+    let missing = up().unwrap_err();
+    SITE.put(LOADER, b"loader");
+    assert!(missing.contains("fabric-loader-0.20.1.jar"), "{missing}");
+    nothing("下載不到");
+    // 準備好了，備份卻沒有成功。
+    fs::write(world.join("level.dat"), "壞掉").unwrap();
+    assert!(up().unwrap_err().contains("備份沒有成功"));
+    nothing("沒有備份");
+    fs::write(world.join("level.dat"), common::level(1)).unwrap();
+    up().unwrap();
+    assert!(arguments(&folder).is_ok() && backup::book(&folder).saved.len() == 1);
 }
 
 /// 防毒或清理軟體刪掉伺服器自己的一個檔案：檢查要看得到，重新下載就好；別的檔案都不動。

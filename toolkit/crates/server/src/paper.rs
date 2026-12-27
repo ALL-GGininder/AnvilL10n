@@ -39,7 +39,7 @@ fn list(path: &str, cancel: &Cancel) -> Result<Vec<u8>, FetchError> {
             Ok(_) => Ok(out),
             Err(_) if cancel.is() => Err((FetchError::Cancelled, false)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                Err((FetchError::Network { what: "Paper".into(), reason: "這個遊戲版本沒有 Paper".into() }, false))
+                Err((FetchError::Absent("這個遊戲版本沒有 Paper".into()), false))
             }
             Err(e) => Err(network("Paper 的清單", &e)),
         }
@@ -112,7 +112,7 @@ pub fn identify(game: &str, jar: &Path) -> Result<Option<Build>, FetchError> {
     match every_build(game, &Cancel::default()) {
         Ok(all) => Ok(all.into_iter().find(same)),
         // 這個版本沒有 Paper。
-        Err(FetchError::Network { reason, .. }) if reason.contains("沒有 Paper") => Ok(None),
+        Err(FetchError::Absent(_)) => Ok(None),
         Err(e) => Err(e),
     }
 }
