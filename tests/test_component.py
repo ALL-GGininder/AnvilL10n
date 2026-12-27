@@ -90,7 +90,9 @@ def test_loading_nbtlib_leaves_the_real_numpy_alone():
 
 
 @pytest.mark.parametrize("code", ["utf-8", "utf-16-le"])
-def test_local_paths_are_found(tmp_path, code):
+def test_local_paths_are_found(tmp_path, monkeypatch, code):
+    # runneradmin 是官方檔案裡本來就有的名稱；在 GitHub 上執行時，這台電腦的使用者剛好也叫這個
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\someone")
     (tmp_path / "clean.txt").write_text(r"C:\Windows\System32 與 C:\Users\runneradmin\x", encoding="utf-8")
     assert package.local_paths(tmp_path) == []
     data = b"\0\1" + str(Path.home() / "x.py").upper().encode(code)
