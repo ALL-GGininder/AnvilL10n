@@ -154,9 +154,10 @@ fn main() {
         let _ = fs::write("autosave.txt", "on");
     }
     let settings = fs::read_to_string("server.properties").ok();
-    // 真的伺服器：改其中一項時，把啟動時讀到的整份設定寫回去，只換這一項。
+    // 真的伺服器：改其中一項時，把啟動時讀到的整份設定寫回去，只換這一項。每次寫檔，開頭都有時間。
     let store = |key: &str, value: &str| {
-        let mut all: Vec<String> = settings.iter().flat_map(|text| text.lines()).filter(|line| !line.starts_with(&format!("{key}="))).map(str::to_owned).collect();
+        let mut all = vec!["#Minecraft server properties".to_owned(), format!("#{:?}", std::time::SystemTime::now())];
+        all.extend(settings.iter().flat_map(|text| text.lines()).filter(|line| !line.starts_with('#') && !line.starts_with(&format!("{key}="))).map(str::to_owned));
         all.push(format!("{key}={value}"));
         fs::write("server.properties", all.join("\n") + "\n").unwrap();
     };

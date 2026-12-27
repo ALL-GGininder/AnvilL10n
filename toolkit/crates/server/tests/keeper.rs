@@ -2997,6 +2997,11 @@ fn waiting_copies_are_sent_after_the_start() {
     assert_eq!(zips(&cloud), 1, "啟動後沒有再試");
 }
 
+/// 遊戲寫的設定檔。每次寫檔，開頭都有這兩行，AnvilKit 看時間就知道是遊戲寫的。
+fn by_game(text: &str) -> String {
+    format!("#Minecraft server properties\n#{:?}\n{text}", std::time::SystemTime::now())
+}
+
 #[test]
 fn saved_settings_survive_the_whitelist_switch() {
     let mut server = Server::new("");
@@ -3017,7 +3022,7 @@ fn saved_settings_survive_the_whitelist_switch() {
     std::thread::sleep(Duration::from_millis(1_500));
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains("max-players=50") && text.contains("white-list=false"), "{text}");
-    fs::write(&file, "max-players=20\nwhite-list=true\n").unwrap();
+    fs::write(&file, by_game("max-players=20\nwhite-list=true\n")).unwrap();
     window.command("fake log [Alex: 開始檢查]").unwrap();
     std::thread::sleep(Duration::from_millis(500));
     let text = fs::read_to_string(&file).unwrap();
@@ -3047,7 +3052,7 @@ fn saved_settings_survive_the_idle_timeout_command() {
     std::thread::sleep(Duration::from_millis(500));
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains("motd=新的") && text.contains("player-idle-timeout=30"), "{text}");
-    fs::write(&file, "motd=舊的\nplayer-idle-timeout=5\nwhite-list=false\n").unwrap();
+    fs::write(&file, by_game("motd=舊的\nplayer-idle-timeout=5\nwhite-list=false\n")).unwrap();
     window.command("fake log [Alex: 5 分鐘沒動就請出去]").unwrap();
     std::thread::sleep(Duration::from_millis(500));
     let text = fs::read_to_string(&file).unwrap();
@@ -3814,19 +3819,29 @@ fn any_order_of_events_ends_well() {
                 }
             }
         }
-        // 狀態可能早就好了，不會再送，所以問一次。
-        window.link.send(&Ask::State { id: 1_999 }).unwrap();
-        // 電腦忙的時候，前面送的「當掉」可能這時才發生，要再等它重開。
-        loop {
-            window.wait_for(20, |window, _| {
+        // 電腦忙的時候，前面送的「當掉」可能這時才發生，剛進來的人也跟著不見，要等它重開之後再加入一次。
+        let here = |window: &Window| window.status.last().is_some_and(|status| status.players.iter().any(|name| name == "Steve"));
+        let begin = Instant::now();
+        while !here(&window) {
+            assert!(begin.elapsed() < Duration::from_secs(120), "第 {seed} 組 {done:?}：{:?}", window.status.last());
+            // 狀態可能早就好了，不會再送，所以問一次。
+            window.link.send(&Ask::State { id: 1_999 }).unwrap();
+            window.wait_for(60, |window, _| {
                 window.status.last().is_some_and(|status| status.state == State::Running && status.saving.is_none())
             });
-            if window.command("fake join Steve").is_ok() {
-                break;
+            let _ = window.command("fake join Steve");
+            for _ in 0..100 {
+                while let Ok(message) = window.told.try_recv() {
+                    if let Tell::State(status) = message {
+                        window.status.push(status);
+                    }
+                }
+                if here(&window) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
-            window.link.send(&Ask::State { id: 1_999 }).unwrap();
         }
-        window.until(|window, _| window.status.last().is_some_and(|status| status.players.iter().any(|name| name == "Steve")));
         // 有時候正在備份就停止。
         if seed % 2 == 0 {
             window.link.send(&Ask::Backup { id: 2_000 }).unwrap();
