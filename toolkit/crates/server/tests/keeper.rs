@@ -220,10 +220,10 @@ impl Window {
         }
     }
 
-    /// 等目前的備份結束。
+    /// 等目前的備份結束。除錯版壓縮很慢，見 [`Server::event`]。
     fn idle(&mut self) {
         if self.status.last().is_none_or(|status| status.saving.is_some()) {
-            self.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_none()));
+            self.wait_for(300, |window, _| window.status.last().is_some_and(|status| status.saving.is_none()));
         }
     }
 
@@ -3386,7 +3386,7 @@ fn players_with_a_dot_can_be_managed() {
     window.command("fake log [紅] .Steve 摔扁了").unwrap();
     let deaths = || journal::read::<Death>(&deaths::file(&server.folder));
     let deadline = Instant::now() + SOON;
-    while deaths().iter().filter(|death| death.place.is_some()).count() == 0 {
+    while deaths().len() < 2 || deaths().iter().all(|death| death.place.is_none()) {
         assert!(Instant::now() < deadline, "{:?}", deaths());
         std::thread::sleep(Duration::from_millis(30));
     }
@@ -3450,7 +3450,7 @@ fn a_backup_interrupted_by_stop_is_made_up() {
     assert_eq!((server.count(What::BackedUp), server.count(What::BackupFailed)), (0, 1), "太快了，沒有測到");
     server.start();
     let mut window = server.open();
-    window.wait_for(60, |_, message| matches!(message, Tell::State(status) if status.state == State::Running));
+    window.wait_for(300, |_, message| matches!(message, Tell::State(status) if status.state == State::Running));
     std::thread::sleep(Duration::from_secs(3));
     assert!(server.count(What::BackedUp) == 1 || window.status.last().unwrap().saving.is_some(), "{:?}", server.events());
 }
