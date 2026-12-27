@@ -7,6 +7,7 @@
 export * from "./base";
 export * from "./controls";
 export * from "./display";
+export * from "./hasty";
 export * from "./layout";
 export * from "./list";
 export * from "./menu";

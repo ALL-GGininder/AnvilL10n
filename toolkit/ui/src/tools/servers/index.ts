@@ -24,6 +24,8 @@ export const servers: kit.Tab = {
   id: "servers",
   title: "伺服器",
   mount(panel) {
+    // 清單、按鈕常常在按下之後換掉，連按時不能按到換上來的那一個。
+    kit.steady(panel);
     let screen: Screen = { close: () => {} };
     /** 換一個畫面之前，先收掉原本的。 */
     const go = (show: () => Screen) => {

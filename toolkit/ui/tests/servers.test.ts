@@ -2112,6 +2112,37 @@ test("建立：世界的名稱太長時，不會把表情符號切成一半", as
   expect(called("server_create")[0].args.wish.name).toBe(`${"a".repeat(59)}😀`);
 });
 
+/** 像真的滑鼠按一下。 */
+const tap = async (node: HTMLElement) => {
+  node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  if (!(node as HTMLButtonElement).disabled) node.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true, cancelable: true }));
+  await settle();
+};
+test("連按：「啟動」換成「停止」、停好換回「啟動」、只剩放上雲端時，等的時候一直點都不算", async () => {
+  const { card } = await page("");
+  await tap(button("啟動")!);
+  await status({ state: "starting" });
+  await tap(button("停止")!);
+  expect(asks("stop")).toHaveLength(0);
+  await status({ state: "running" });
+  await wait(550);
+  await tap(button("停止")!);
+  expect(asks("stop")).toHaveLength(1);
+  await status({ state: "stopping" });
+  await tap(button("停止")!);
+  await status({ state: "stopping", sending: true });
+  await tap(button("停止")!);
+  expect(asks("stop"), "一直點就不等雲端了").toHaveLength(1);
+  card.condition = "stopped";
+  card.status = null;
+  await told("gone");
+  await tap(button("啟動")!);
+  expect(called("server_start")).toHaveLength(1);
+  await wait(550);
+  await tap(button("啟動")!);
+  expect(called("server_start")).toHaveLength(2);
+});
+
 const copies = () => document.getElementById([...document.querySelectorAll("label")].find((node) => node.textContent === "每個世界留幾份自動備份")!.htmlFor) as HTMLInputElement;
 test("備份：打到一半時伺服器的狀態變了，正在打的字和焦點都還在，也不會存起來", async () => {
   await kept("備份");

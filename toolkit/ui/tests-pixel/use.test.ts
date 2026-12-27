@@ -663,6 +663,33 @@ describe("伺服器：真的滑鼠和鍵盤", () => {
     await page.key("Tab");
     await expect.poll(plan).toEqual({ at: "04:00", keep: 16 });
   });
+
+  const did = () => page.eval<string[]>(`[...fake.calls.map(({ name }) => name).filter((name) => /start|repair/.test(name)), ...fake.asks.map((ask) => ask.do)]`);
+  test("一直點「啟動」不會剛啟動就停止，一直點「停止」不會停好又啟動", async () => {
+    await open(`fake.add("a"); fake.delay.server_start = 400;`, ["伺服器 a"]);
+    const spot = await at("啟動");
+    for (let i = 0; i < 8; i++) { await tap(spot, Math.min(i + 1, 3)); await sleep(100); }
+    expect(await did()).toEqual(["server_start"]);
+    await sleep(600);
+    await tap(spot);
+    await page.eval(`setTimeout(() => fake.become("a", null), 400); 0`);
+    for (let i = 0; i < 8; i++) { await tap(spot); await sleep(100); }
+    expect(await did()).toEqual(["server_start", "stop"]);
+  });
+
+  test("危險的按鈕按兩下，第二下不會變成彈窗裡的確定", async () => {
+    // 這個大小時，兩顆「換成空的」剛好疊在一起。
+    await open(`fake.add("a").players.broken = [{ file: "ops.json", index: 0, who: "", reason: "沒有名稱" }, { file: "banned-players.json", index: null, who: "", reason: "少了括號" }];`, ["伺服器 a", "玩家"], [960, 540]);
+    const spot = await at("把封鎖的玩家換成空的");
+    await tap(spot);
+    await tap(spot, 2);
+    expect(await page.eval(`document.querySelector("dialog .kit-actions button:last-child").getBoundingClientRect().top < ${spot.y}`)).toBe(true);
+    expect(await did()).toEqual([]);
+    // 停手之後照樣按得到。
+    await sleep(600);
+    await tap(await at("換成空的"));
+    expect(await did()).toEqual(["server_repair"]);
+  });
 });
 
 test("內建字型沒有的字改用系統字型，不會是方框", async () => {

@@ -1,5 +1,6 @@
 // 蓋在畫面上的東西：彈出選單、彈窗、通知。
 import { type Child, content, el, guiPixel, newId, text } from "./base";
+import { fresh, steady } from "./hasty";
 
 /** 彈出的東西要放在最上層的彈窗裡，否則會被彈窗蓋住。 */
 const host = (near: Element) => near.closest("dialog") ?? document.querySelector("#app") ?? document.body;
@@ -96,6 +97,9 @@ export function dialog(options: DialogOptions): HTMLDialogElement {
   });
   document.body.append(node);
   node.showModal();
+  // 彈窗的按鈕可能剛好在原本那一顆的上面，按兩下的第二下不能當成確定。
+  steady(node);
+  fresh(node);
   // 有欄位時直接可以打字；否則焦點在第一顆按鈕，不停在可以捲動的內容上。
   if (options.calm) {
     node.tabIndex = -1;

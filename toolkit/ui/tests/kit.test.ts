@@ -1,8 +1,8 @@
 // 元件的行為：鍵盤操作、ARIA、回報的值。長相由 tests-pixel 檢查。
 import { beforeAll, beforeEach, expect, test, vi } from "vitest";
 import {
-  type TableRow, button, checkbox, colorButton, colorPicker, dialog, draggable, dropTarget, dropdown, enchantRow, entry, field, filters, flyout, numberField,
-  progress, scale, scaleChoice, scrollArea, searchField, setScale, sideMenu, slider, slot, slotGrid, tabs, textArea, textField, toast, tooltipBox, translationTable, virtualList,
+  type TableRow, button, checkbox, colorButton, colorPicker, dialog, draggable, dropTarget, dropdown, enchantRow, entry, field, filters, flyout, fresh, numberField,
+  progress, scale, scaleChoice, scrollArea, searchField, setScale, sideMenu, slider, slot, slotGrid, steady, tabs, textArea, textField, toast, tooltipBox, translationTable, virtualList,
 } from "../src/kit";
 
 beforeAll(() => {
@@ -372,6 +372,56 @@ test("彈窗有名稱，關閉後移除並通知", () => {
   expect([box.open, document.getElementById(box.getAttribute("aria-labelledby")!)?.textContent]).toEqual([true, "附魔等級"]);
   box.querySelector("button")!.click();
   expect([closed.mock.calls.length, document.querySelector("dialog")]).toEqual([1, null]);
+});
+
+/** 像真的滑鼠在 (`x`, 0) 按一下；按鈕停用時收不到 `click`。 */
+const tap = (node: HTMLButtonElement, x = 0) => {
+  pointer(node, "pointerdown", x);
+  if (!node.disabled) node.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true, cancelable: true }));
+};
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+test("連按：彈窗剛打開時不收滑鼠，停手之後才收；鍵盤照常", async () => {
+  const yes = vi.fn();
+  const open = () => { const box = dialog({ title: "刪除？", body: [], actions: [button("刪除", yes)] }); return box.querySelector("button")!; };
+  const from = show(button("刪除", () => {}));
+  tap(from);
+  const first = open();
+  tap(first);
+  await wait(300);
+  tap(first);
+  await wait(300);
+  // 離打開已經超過半秒，但是一直沒有停手。
+  tap(first);
+  expect(yes).not.toHaveBeenCalled();
+  await wait(550);
+  tap(first);
+  expect(yes).toHaveBeenCalledTimes(1);
+  // 按 Enter 或由程式按的，`detail` 是 0。
+  open().click();
+  expect(yes).toHaveBeenCalledTimes(2);
+});
+
+test("連按：同一個位置換上來的按鈕不算，別的位置和沒有換過的照常", async () => {
+  const [first, second, other] = [vi.fn(), vi.fn(), vi.fn()];
+  const area = show(document.createElement("div"));
+  steady(area);
+  area.append(button("第一列", first));
+  tap(area.querySelector("button")!, 200);
+  tap(area.querySelector("button")!, 200);
+  expect(first).toHaveBeenCalledTimes(2);
+  area.replaceChildren(button("第二列", second), button("別的", other));
+  const [next, far] = area.querySelectorAll("button");
+  tap(next, 200);
+  expect(second).not.toHaveBeenCalled();
+  tap(far, 300);
+  expect(other).toHaveBeenCalledTimes(1);
+  tap(next, 200);
+  expect(second).toHaveBeenCalledTimes(1);
+  // 沒有換掉，但是意思變了。
+  fresh(next);
+  tap(next, 200);
+  expect(second).toHaveBeenCalledTimes(1);
 });
 
 test("彈窗裡有欄位時，打開就能直接打字", () => {
