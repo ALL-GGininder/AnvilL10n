@@ -26,7 +26,8 @@ use anvilkit_server::settings;
 use anvilkit_server::tray;
 use anvilkit_server::trouble::Trouble;
 
-const SOON: Duration = Duration::from_secs(10);
+/// 只有失敗時才會等這麼久。同時跑很多測試時，壓縮一份就可能要十幾秒。
+const SOON: Duration = Duration::from_secs(30);
 /// 自編的句子：和官方的不同，程式只能靠鍵認出來。
 const LANG: &str = r#"{"commands.stop.stopping":"要關門了","multiplayer.player.joined":"歡迎 %s 光臨",
     "multiplayer.player.joined.renamed":"歡迎 %s（以前叫 %s）光臨","multiplayer.player.left":"%s 回家了",
@@ -1253,6 +1254,19 @@ impl Server {
         }
     }
 
+    /// 等到開始壓縮。不看百分比：狀態一秒才送一次，電腦很快時看不到中間的數字。
+    fn packing(&self) {
+        let begin = Instant::now();
+        let started = || {
+            let all = fs::read_dir(self.dir.path().join("備份").join(&self.folder.id));
+            all.into_iter().flatten().flatten().any(|entry| entry.path().extension().is_some_and(|kind| kind == "part"))
+        };
+        while !started() {
+            assert!(begin.elapsed() < SOON, "沒有開始備份");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     fn zips(&self) -> Vec<String> {
         let place = self.dir.path().join("備份").join(&self.folder.id);
         let mut all: Vec<String> = fs::read_dir(place).into_iter().flatten().flatten().map(|e| e.file_name().into_string().unwrap()).collect();
@@ -1316,13 +1330,13 @@ fn stopping_during_a_backup_is_orderly() {
     let mut window = server.open();
     window.state(State::Running);
     window.ask(|id| Ask::Backup { id }).unwrap();
-    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    server.packing();
     window.ask(|id| Ask::CancelBackup { id }).unwrap();
     window.idle();
     assert_eq!((server.event(What::BackupFailed), server.autosave(), server.zips().len()), ("取消了".into(), "on".into(), 0));
 
     window.ask(|id| Ask::Backup { id }).unwrap();
-    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    server.packing();
     window.ask(|id| Ask::Stop { id }).unwrap();
     server.wait();
     assert_eq!(server.events().last(), Some(&What::Stopped));
@@ -1342,7 +1356,7 @@ fn a_crash_during_a_backup_leaves_nothing() {
     let mut window = server.open();
     window.state(State::Running);
     window.ask(|id| Ask::Backup { id }).unwrap();
-    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    server.packing();
     server.java().end().unwrap();
     server.wait();
     assert!(server.zips().is_empty());
@@ -1499,6 +1513,7 @@ impl Server {
         let mut window = self.open();
         window.state(State::Running);
         window.ask(|id| Ask::Backup { id }).unwrap();
+        // 要等到真的卡在那個檔案。百分比會停在那裡，所以一定看得到。
         window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
         (window, stuck)
     }
@@ -1605,7 +1620,6 @@ fn automatic_backups_follow_the_plan() {
 #[test]
 fn joining_during_a_backup_counts_for_the_next_one() {
     let mut server = Server::new("");
-    // 太大時，忙碌的電腦來不及在時限內做完一份。
     server.world(20);
     server.configure(|config| config.backup.every = anvilkit_server::folder::Every::Hours);
     server.start();
@@ -1615,7 +1629,7 @@ fn joining_during_a_backup_counts_for_the_next_one() {
     window.command("fake join Alex").unwrap();
     window.command("fake leave Alex").unwrap();
     for (stays, expected) in [(false, 1), (true, 2), (true, 3)] {
-        window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+        server.packing();
         window.command("fake join Steve").unwrap();
         window.players(&["Steve"]);
         assert!(window.status.last().unwrap().saving.is_some(), "要在壓縮途中進來");
@@ -2058,6 +2072,26 @@ fn a_dead_server_is_ended_and_restarted() {
     }
 }
 
+/// 不再回答，也沒有輸出，但是還在寫磁碟：可能是很大的世界還在存。寫完才能結束它。
+#[test]
+fn a_dead_server_that_is_still_writing_is_not_ended() {
+    for told in [true, false] {
+        let mut server = Server::new("");
+        server.configure(|config| config.restart = true);
+        server.start();
+        let mut window = server.open();
+        window.state(State::Running);
+        let java = server.java();
+        window.command("fake write 4000").unwrap();
+        let begin = Instant::now();
+        die(&window, told);
+        window.state(State::Waiting);
+        assert!(begin.elapsed() >= Duration::from_secs(4), "{told} {:?}", begin.elapsed());
+        assert!(!java.alive());
+        window.state(State::Running);
+    }
+}
+
 /// 沒有說存檔失敗，也沒有開自動重開：可能還在存檔，由使用者決定。使用者按過停止的，不再重開。
 #[test]
 fn a_dead_server_is_left_to_the_user() {
@@ -2189,7 +2223,7 @@ fn a_backup_interrupted_by_a_crash_is_marked() {
     let mut window = server.open();
     window.state(State::Running);
     window.ask(|id| Ask::Backup { id }).unwrap();
-    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    server.packing();
     server.java().end().unwrap();
     window.state(State::Waiting);
     window.state(State::Running);
@@ -2460,7 +2494,7 @@ fn joining_during_a_backup_counts() {
     let mut window = server.open();
     window.state(State::Running);
     window.ask(|id| Ask::Backup { id }).unwrap();
-    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    server.packing();
     window.command("fake join Alex").unwrap();
     window.players(&["Alex"]);
     assert!(window.status.last().unwrap().saving.is_some(), "太快了，沒有測到");
@@ -3220,7 +3254,7 @@ fn a_backup_interrupted_by_stop_is_made_up() {
     let mut window = server.open();
     window.state(State::Running);
     window.command("fake join Alex").unwrap();
-    window.until(|window, _| window.status.last().is_some_and(|status| status.saving.is_some_and(|percent| percent > 0)));
+    server.packing();
     window.ask(|id| Ask::Stop { id }).unwrap();
     server.wait();
     assert_eq!((server.count(What::BackedUp), server.count(What::BackupFailed)), (0, 1), "太快了，沒有測到");

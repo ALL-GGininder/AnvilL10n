@@ -2643,3 +2643,47 @@ test("資料包：問要不要移除的時候在遊戲裡啟用了，也會先�
   await vi.waitFor(() => expect(called("server_pack_remove")).toHaveLength(1));
   expect(asks("pack").map(({ args }) => args.ask.act)).toEqual([{ pack: "disable", name: "a.zip" }]);
 });
+
+test("備份：換同步資料夾時說清楚舊的不會搬過去；取消就不換", async () => {
+  world.plan = { ...world.plan, to: "cloud_folder", cloud_folder: "D:\\舊的雲端" };
+  world.saved = [copy({ here: true, there: true, cloud: "D:\\舊的雲端\\a.zip" }), copy({ file: "world-2.zip", here: false, there: true, cloud: "D:\\舊的雲端\\b.zip" })];
+  world.answers.pick_path = () => "E:\\新的雲端";
+  await page("備份");
+  await press("換同步資料夾");
+  expect(shown()).toContain("以前的 2 份不會搬過去，還留在 D:\\舊的雲端");
+  await press("取消");
+  expect(called("server_backup_plan")).toHaveLength(0);
+  await press("換同步資料夾");
+  await press("換過去");
+  expect(called("server_backup_plan").at(-1)!.args).toMatchObject({ plan: { to: "cloud_folder", cloud_folder: "E:\\新的雲端" } });
+});
+
+test("備份：換本機的位置時，說以前的還在原來的地方", async () => {
+  world.saved = [copy()];
+  world.answers.pick_path = () => "E:\\備份";
+  await page("備份");
+  await press("換本機的備份位置");
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("以前的備份還在原來的位置");
+});
+
+test("備份：壓縮好之後還要核對，不會一直停在 100%", async () => {
+  await kept("備份");
+  await status({ saving: 40 });
+  expect(shown()).toContain("正在備份，40%");
+  await status({ saving: 100 });
+  expect(shown()).toContain("壓縮好了，正在核對");
+  expect(shown()).not.toContain("100%");
+});
+
+test("備份：先說哪些不在裡面、哪些不能直接還原", async () => {
+  world.answers.server_backups = () => ({ ...COMMANDS.server_backups({}) as ServerBackups, core: "paper", world: "../外面", outside: true });
+  await page("備份");
+  expect(shown()).toContain("外掛另外開的世界");
+  expect(shown()).toContain("世界「../外面」放在伺服器的資料夾外面");
+});
+
+test("總覽：伺服器的檔案放在會同步到雲端的資料夾時提醒", async () => {
+  world.answers.server_place = () => ({ lan: null, port: 25565, files: "C:\\OneDrive\\桌面\\伺服器", synced: true });
+  await page("總覽");
+  expect(shown()).toContain("看起來會同步到雲端");
+});

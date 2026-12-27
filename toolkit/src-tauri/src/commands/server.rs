@@ -380,6 +380,8 @@ pub struct Place {
     lan: Option<String>,
     port: u16,
     files: PathBuf,
+    /// 看起來放在會同步到雲端的資料夾裡。
+    synced: bool,
 }
 
 #[tauri::command(async)]
@@ -387,7 +389,7 @@ pub fn server_place(id: String, home: State<'_, Home>) -> Reply<Place> {
     let (folder, config) = configured(&home, &id)?;
     let files = folder.files(&config);
     let properties = Properties::parse(&fs::read(files.join("server.properties")).unwrap_or_default());
-    Ok(Place { lan: lan(), port: check::port(&properties), files })
+    Ok(Place { lan: lan(), port: check::port(&properties), synced: backup::is_synced(&files), files })
 }
 
 /// 這台電腦在區域網路的位址。UDP 的「連線」只決定要走哪一張網路卡，不會送出任何資料。

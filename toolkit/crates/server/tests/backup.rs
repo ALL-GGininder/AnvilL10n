@@ -488,12 +488,59 @@ fn the_default_place_is_really_local() {
     let profile = Path::new(r"C:\Users\someone");
     let place = |documents: Option<&str>| default_folder(documents.map(PathBuf::from), profile);
     assert_eq!(place(Some(r"C:\Users\someone\Documents")), Path::new(r"C:\Users\someone\Documents\AnvilKit 備份"));
-    for synced in [r"C:\Users\someone\OneDrive\文件", r"C:\Users\someone\OneDrive - 學校\Documents", r"D:\Dropbox\Documents"] {
+    let base = r"C:\Users\someone";
+    for synced in ["OneDrive", "OneDrive - 學校", "Dropbox", "Dropbox (Personal)", "Dropbox (某公司)", "iCloudDrive", "iCloud Drive"].map(|name| format!(r"{base}\{name}\Documents")) {
+        let synced = synced.as_str();
         assert!(is_synced(Path::new(synced)), "{synced}");
         assert_eq!(place(Some(synced)), profile.join("AnvilKit 備份"));
     }
     assert_eq!(place(None), profile.join("AnvilKit 備份"));
     assert!(is_synced(Path::new(r"G:\我的雲端硬碟\備份")) && !is_synced(Path::new(r"D:\OneDriveBackup\x")));
+}
+
+/// 換了同步資料夾：新的裡面也要有最新的一份，舊的留在原來的地方，都還能還原。
+#[test]
+fn a_new_cloud_folder_gets_the_newest_copy() {
+    let mut setup = Setup::new();
+    let old = setup.cloudy();
+    let all: Vec<Saved> = (0..3).map(|_| {
+        let saved = setup.save(true);
+        assert_eq!(setup.settle(), (0, None));
+        saved
+    }).collect();
+    let new = setup.dir.path().join("新的雲端");
+    fs::create_dir_all(&new).unwrap();
+    let before = setup.config.backup.clone();
+    setup.config.backup.cloud_folder = Some(new.clone());
+    plan_changed(&setup.folder, &before, &setup.config.backup, true).unwrap();
+    assert_eq!(setup.settle(), (0, None));
+    let places: Vec<PathBuf> = book(&setup.folder).saved.into_iter().map(|saved| saved.cloud.unwrap()).collect();
+    assert_eq!(places, [old.join("a").join(&all[0].file), old.join("a").join(&all[1].file), new.join("a").join(&all[2].file)]);
+    assert!(places.iter().all(|path| path.is_file()) && old.join("a").join(&all[2].file).is_file());
+    // 不會每次都再放一次。
+    let time = |path: &Path| fs::metadata(path).unwrap().modified().unwrap();
+    let first = time(&places[2]);
+    assert_eq!(setup.settle(), (0, None));
+    assert_eq!((time(&places[2]), setup.count()), (first, (1, 1)));
+}
+
+/// 用 WSL 等打開過「區分大小寫」的資料夾：兩個檔案還原時會變成同一個，要在備份時就說是哪兩個。
+#[test]
+fn files_that_differ_only_in_case_are_told() {
+    let setup = Setup::new();
+    let place = setup.files().join("world/data");
+    fs::create_dir_all(&place).unwrap();
+    let plain = place.to_string_lossy().replace('/', "\\");
+    let done = std::process::Command::new("fsutil").args(["file", "setCaseSensitiveInfo", &plain, "enable"]).output().unwrap();
+    if !done.status.success() {
+        eprintln!("這台電腦不能打開區分大小寫，沒有測到");
+        return;
+    }
+    fs::write(place.join("Map.dat"), "大").unwrap();
+    fs::write(place.join("map.dat"), "小").unwrap();
+    let error = save(&setup.folder, &setup.config, "world", true, false, &setup.fallback(), &Cancel::default(), NOTHING).unwrap_err().to_string();
+    assert!(error.contains("Map.dat") && error.contains("map.dat"), "{error}");
+    assert!(book(&setup.folder).saved.is_empty() && setup.count().0 == 0);
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -900,7 +947,7 @@ fn a_damaged_copy_is_replaced_by_the_other_one() {
     assert!(error.contains("本機的那一份：檔案壞了") && error.contains("雲端的那一份：檔案壞了"), "{error}");
     fs::remove_file(saved.local.as_ref().unwrap()).unwrap();
     fs::remove_file(&cloud).unwrap();
-    assert!(again("world").unwrap_err().to_string().contains("找不到這一份備份的檔案"));
+    assert!(again("world").unwrap_err().to_string().contains("找不到備份「"));
     assert!(again("../外面").is_err());
     assert_eq!(snapshot(&setup.files()), before);
 }

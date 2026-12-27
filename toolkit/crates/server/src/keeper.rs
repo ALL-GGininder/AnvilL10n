@@ -608,6 +608,8 @@ struct Keeper {
     helped: bool,
     /// 最後一次有輸出。
     spoke: Instant,
+    /// 當掉之後 Java 一共寫了多少位元組，什麼時候看的，以及最後一次變多。
+    wrote: Option<(u64, Instant, Instant)>,
     players: Vec<String>,
     patience: Duration,
     name: String,
@@ -809,6 +811,7 @@ impl Keeper {
             probed: None,
             helped: false,
             spoke: Instant::now(),
+            wrote: None,
             players: vec![],
             patience: patience(),
             name: config.name.clone(),
@@ -879,6 +882,7 @@ impl Keeper {
         (self.ready, self.dirty, self.asked, self.reason) = (None, false, false, "");
         (self.held, self.played, self.saved_at) = (false, false, Instant::now());
         (self.broken, self.unsaved, self.probed, self.helped, self.early) = (false, None, None, false, false);
+        self.wrote = None;
         let took: Option<Took> = read_json(&self.folder.stop_file()).ok().flatten();
         self.slow = took.is_some_and(|took| u128::from(took.ms) >= SLOW.as_millis());
         self.become_(State::Starting);
@@ -967,16 +971,33 @@ impl Keeper {
     /// 也不會重開。說了存檔失敗，或開了自動重開、很久沒有動靜時，幫它結束。
     /// 物品名稱裡有換行時，玩家做得出假的一行，但是做不到讓伺服器不回答，所以一定要問過。
     fn end_dead(&mut self) {
-        let Some(java) = self.java.filter(|_| self.state == State::Stopping && !self.killed && !self.helped) else { return };
+        let dead = self.state == State::Stopping && !self.killed && !self.helped && (self.broken || self.unsaved.is_some());
+        let Some(java) = self.java.filter(|_| dead) else { return };
+        let wrote = self.still_writing(java);
         let past = |at: Option<Instant>, wait: Duration| at.is_some_and(|at| at.elapsed() >= wait);
         let wait = HELP.min(self.patience);
-        let quiet = past(self.closing, self.patience) && past(Some(self.spoke), self.patience);
-        let wanted = past(self.unsaved, wait) || (self.broken && self.config.restart && !self.asked && quiet);
+        // 大的世界可能存很久都沒有輸出：還在寫磁碟就是還在存，不能結束它。
+        let quiet = past(self.closing, self.patience) && past(Some(self.spoke.max(wrote)), self.patience);
+        let failed = past(self.unsaved, wait) && past(Some(wrote), wait);
+        let wanted = failed || (self.broken && self.config.restart && !self.asked && quiet);
         if wanted && past(self.probed, wait) {
             // 只試一次；結束不了的話，之後由使用者按「強制結束」，那時會說原因。
             self.helped = java.end().is_ok_and(|ended| ended);
             self.probed = None;
         }
+    }
+
+    /// Java 最後一次寫磁碟是什麼時候；第一次看的時候算剛剛才寫。
+    fn still_writing(&mut self, java: Identity) -> Instant {
+        let now = Instant::now();
+        let (count, seen, last) = self.wrote.unwrap_or((0, now, now));
+        if self.wrote.is_some() && seen.elapsed() < LOOK.min(self.patience / 10) {
+            return last;
+        }
+        let total = java.written();
+        let last = if total == count { last } else { now };
+        self.wrote = Some((total, now, last));
+        last
     }
 
     /// 備份壓縮到一半就取消，等它收好自己的檔案；途中照樣收訊息。傳回 `true` 是沒有在壓縮了。

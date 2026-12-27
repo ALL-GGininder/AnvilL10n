@@ -585,7 +585,7 @@ fn going_back_finds_a_backup_that_was_moved() {
     let good = fs::read(&zip).unwrap();
     fs::write(&zip, "同名的別的檔案").unwrap();
     let error = go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap_err().to_string();
-    assert!(error.contains("找不到換之前的備份") && error.contains(&place.display().to_string()), "{error}");
+    assert!(error.contains("找不到備份「") && error.contains(&place.display().to_string()), "{error}");
     assert_eq!(folder.config().unwrap().version, "26.1");
     fs::write(&zip, good).unwrap();
     go_back(&folder, &Cancel::default(), &|_, _| {}).map_err(|e| e.to_string()).unwrap();

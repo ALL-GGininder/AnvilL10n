@@ -339,6 +339,16 @@ fn main() {
             ["fake", "dead"] => loop {
                 sleep(Duration::from_secs(1));
             },
+            // 大的世界還在存：另一個執行緒一直寫磁碟。
+            ["fake", "write", ms] => {
+                let end = std::time::Instant::now() + Duration::from_millis(ms.parse().unwrap());
+                std::thread::spawn(move || {
+                    while std::time::Instant::now() < end {
+                        fs::write("saving.bin", [1; 4_096]).unwrap();
+                        sleep(Duration::from_millis(100));
+                    }
+                });
+            }
             ["fake", "exit", code] => exit(code.parse().unwrap_or(0)),
             ["fake", "later", rest] => {
                 let (ms, text) = rest.split_once(' ').unwrap();

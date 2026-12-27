@@ -4,8 +4,8 @@
 //! `worlds/<世界>.json`，圖示放在旁邊的 `.png`。切換只能在伺服器停止時做。
 
 use std::collections::BTreeMap;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -66,6 +66,62 @@ pub fn in_use(folder: &Folder, config: &Config) -> io::Result<String> {
     });
     let text = text.map_err(|e| io::Error::other(format!("讀不到 server.properties，不知道使用中的是哪一個世界：{e}")))?;
     Ok(Properties::parse(&text).get("level-name").filter(|name| !name.is_empty()).unwrap_or("world").into())
+}
+
+/// 刪除 Paper 的世界時，三個資料夾先收在一起：`<世界>-刪除-<時間>`。
+const DELETING: &str = "-刪除-";
+
+/// `placing.json`：正在放進去的 Paper 世界。
+#[derive(Serialize, Deserialize)]
+struct Placing {
+    name: String,
+}
+
+fn placing_file(folder: &Folder) -> PathBuf {
+    folder.path().join("placing.json")
+}
+
+/// 改世界之前先整理上次做到一半就被結束的。要先獨占這個伺服器的資料夾。
+pub fn tidy(folder: &Folder, config: &Config) -> io::Result<()> {
+    backup::tidy(folder, config)?;
+    let files = folder.files(config);
+    undo_import(folder, &files);
+    undo_delete(&files);
+    Ok(())
+}
+
+/// 加入 Paper 的世界時，地獄和終界先放好，主世界還沒有：把它們拿掉，否則清單會多出兩個假的世界，
+/// 也不能再用同一個名稱。這是複製出來的，原來的還在。
+fn undo_import(folder: &Folder, files: &Path) {
+    let marked = placing_file(folder);
+    let Ok(Some(Placing { name })) = read_json(&marked) else { return };
+    if plain_name(&name) && !level::there(&files.join(&name)) {
+        for place in SIDES.iter().map(|end| files.join(format!("{name}{end}"))) {
+            if place.exists() && backup::retry(|| fs::remove_dir_all(&place)).is_err() {
+                return;
+            }
+        }
+    }
+    let _ = fs::remove_file(marked);
+}
+
+/// 刪除到一半，或回收失敗又放不回去的，放回原位；要刪的話再按一次。原位已經有別的就不動。
+fn undo_delete(files: &Path) {
+    for entry in fs::read_dir(files).into_iter().flatten().flatten() {
+        let (bundle, name) = (entry.path(), entry.file_name());
+        let Some((world, time)) = name.to_str().and_then(|name| name.rsplit_once(DELETING)) else { continue };
+        if time.is_empty() || !time.bytes().all(|b| b.is_ascii_digit()) || !bundle.is_dir() {
+            continue;
+        }
+        for name in ["", SIDES[0], SIDES[1]].map(|end| format!("{world}{end}")) {
+            let (from, to) = (bundle.join(&name), files.join(&name));
+            if from.is_dir() && !to.exists() {
+                let _ = backup::retry(|| fs::rename(&from, &to));
+            }
+        }
+        // 只刪得掉空的。
+        let _ = fs::remove_dir(bundle);
+    }
 }
 
 fn own_file(folder: &Folder, world: &str) -> PathBuf {
@@ -267,7 +323,7 @@ pub enum Stage {
 pub fn switch(
     folder: &Folder, config: &Config, to: &str, step: &dyn Fn(Stage) -> io::Result<()>,
 ) -> io::Result<()> {
-    backup::tidy(folder, config)?;
+    tidy(folder, config)?;
     recover(folder, config)?;
     let from = in_use(folder, config)?;
     if same_world(&from, to) {
@@ -384,7 +440,7 @@ pub fn import(
     folder: &Folder, config: &Config, from: &Path, name: &str, cancel: &Cancel, progress: &dyn Fn(u64, u64),
 ) -> io::Result<()> {
     let files = folder.files(config);
-    backup::tidy(folder, config)?;
+    tidy(folder, config)?;
     check_name(folder, config, name)?;
     let half = HalfWay(files.join(format!(".anvilkit-restore-import-{}", now())));
     let unpacked = half.0.join("world");
@@ -447,18 +503,25 @@ pub fn import(
     settings.extend(pick(["peaceful", "easy", "normal", "hard"], level.difficulty).map(|value| ("difficulty".into(), value)));
     settings.extend(level.hardcore.map(|value| ("hardcore".into(), value.to_string())));
     // 主世界最後才放進去：中途失敗時清單裡不會出現缺了地獄和終界的世界。
+    let marked = placing_file(folder);
+    if !sides.is_empty() {
+        write_json(&marked, &Placing { name: name.into() })?;
+    }
     let mut placed: Vec<PathBuf> = Vec::new();
     for end in sides.iter().copied().chain([""]) {
         let to = files.join(format!("{name}{end}"));
         let _ = fs::remove_file(half.0.join(format!("world{end}")).join("session.lock"));
         if let Err(e) = fs::rename(half.0.join(format!("world{end}")), &to) {
-            for (at, placed) in placed.iter().enumerate() {
-                let _ = fs::rename(placed, half.0.join(format!("back{at}")));
+            let back = placed.iter().enumerate().filter(|(at, placed)| fs::rename(placed, half.0.join(format!("back{at}"))).is_ok()).count();
+            // 沒有全部收回來的話留著記號，下次再整理。
+            if back == placed.len() {
+                let _ = fs::remove_file(&marked);
             }
             return Err(e);
         }
         placed.push(to);
     }
+    let _ = fs::remove_file(marked);
     write_json(&own_file(folder, name), &Own { settings, icon: false, fresh: true, since: 0 })
 }
 
@@ -500,7 +563,7 @@ pub fn peek(path: &Path) -> io::Result<Peek> {
     let own = |entry: &&unpack::Entry, name: &str| !entry.folder && entry.path.split_last().is_some_and(|(last, before)| last == name && before == folder);
     let level = entries.iter().find(|entry| own(entry, "level.dat")).ok_or(io::ErrorKind::NotFound)?;
     let mut bytes = Vec::new();
-    io::Read::read_to_end(&mut io::Read::take(zip.by_index(level.index)?, 32 << 20), &mut bytes)?;
+    zip.by_index(level.index)?.take(32 << 20).read_to_end(&mut bytes)?;
     Ok(Peek { level: level::parse(&bytes)?, resources: entries.iter().any(|entry| own(&entry, "resources.zip")) })
 }
 
@@ -556,18 +619,27 @@ fn copy(from: &Path, to: &Path, cancel: &Cancel, done: &mut u64, total: u64, pro
         if kind.is_dir() {
             copy(&entry.path(), &target, cancel, done, total, progress)?;
         } else {
-            *done += fs::copy(entry.path(), &target)?;
-            // 唯讀也會一起複製過來，伺服器就寫不進去。
-            let mut permissions = fs::metadata(&target)?.permissions();
-            if permissions.readonly() {
-                #[allow(clippy::permissions_set_readonly_false)]
-                permissions.set_readonly(false);
-                fs::set_permissions(&target, permissions)?;
-            }
+            *done += copy_file(&entry.path(), &target)?;
             progress(*done, total);
         }
     }
     Ok(())
+}
+
+/// 只複製內容：唯讀也一起複製過來的話，伺服器就寫不進去。寫進磁碟才算完，和 [`unpack::extract`] 相同。
+fn copy_file(from: &Path, to: &Path) -> io::Result<u64> {
+    let (mut from, mut to) = (File::open(from)?, File::create_new(to)?);
+    let (mut buffer, mut size) = (vec![0; 1 << 18], 0);
+    loop {
+        let read = from.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        to.write_all(&buffer[..read])?;
+        size += read as u64;
+    }
+    to.sync_all()?;
+    Ok(size)
 }
 
 struct HalfWay(PathBuf);
@@ -581,7 +653,7 @@ impl Drop for HalfWay {
 /// 移到資源回收筒。正在使用的不能刪。`recycle` 平常是移到資源回收筒，測試時換成別的。
 pub fn delete(folder: &Folder, config: &Config, world: &str, recycle: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     let files = folder.files(config);
-    backup::tidy(folder, config)?;
+    tidy(folder, config)?;
     let active = in_use(folder, config)?;
     if same_world(&active, world) {
         return Err(refused("這個世界正在使用。請先切換到別的世界。"));
@@ -601,16 +673,17 @@ pub fn delete(folder: &Folder, config: &Config, world: &str, recycle: &dyn Fn(&P
         [only] => recycle(only)?,
         // Paper 的三個資料夾要一起成功：先收進同一個資料夾，再整個移到資源回收筒。
         several => {
-            let bundle = files.join(format!("{world}-刪除-{}", now()));
+            let bundle = files.join(format!("{world}{DELETING}{}", now()));
             fs::create_dir(&bundle)?;
             let inside = |place: &PathBuf| bundle.join(place.file_name().unwrap_or_default());
             let done = several.iter().try_for_each(|place| fs::rename(place, inside(place))).and_then(|()| recycle(&bundle));
             if let Err(e) = done {
-                for place in several.iter().filter(|place| !place.exists()) {
-                    let _ = fs::rename(inside(place), place);
+                // 防毒軟體可能正在看剛搬過去的檔案，所以多試幾次。
+                undo_delete(&files);
+                if bundle.exists() {
+                    let bundle = bundle.file_name().unwrap_or_default().to_string_lossy();
+                    return Err(io::Error::other(format!("{e}；現在也放不回原位，檔案在伺服器資料夾的「{bundle}」裡，重新打開「世界」頁時會再試一次")));
                 }
-                // 只刪得掉空的：放不回去的話，裡面的世界還在。
-                let _ = fs::remove_dir(&bundle);
                 return Err(e);
             }
         }
@@ -630,6 +703,7 @@ pub fn sweep(folder: &Folder, config: &Config) -> io::Result<()> {
     backup::sweep(folder, config, &backup::fallback())?;
     upgrade::recover(folder).map_err(|e| io::Error::new(e.kind(), format!("上次換到一半的檔案整理不好（{e}）")))?;
     let _ = recover(folder, config);
+    let _ = tidy(folder, config);
     if let Ok(now) = in_use(folder, config) {
         let _ = backup::change(folder, |book| book.follow(&now));
     }

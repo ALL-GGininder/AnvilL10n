@@ -34,6 +34,10 @@ fn failed(what: &'static str) -> impl Fn(io::Error) -> String {
 #[tauri::command(async)]
 pub fn server_worlds(id: String, home: State<'_, Home>) -> Reply<Vec<World>> {
     let (folder, config) = configured(&home, &id)?;
+    // 上次加入或刪除到一半就被結束的，先整理好才列；正在執行或做別的事時不動。
+    if let Ok(Some(_lock)) = folder.lock() {
+        let _ = worlds::tidy(&folder, &config);
+    }
     Ok(worlds::list(&folder, &config))
 }
 

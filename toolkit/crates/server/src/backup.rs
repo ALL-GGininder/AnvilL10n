@@ -210,9 +210,11 @@ pub fn is_synced(path: &Path) -> bool {
     by_variable
         || path.components().any(|part| {
             let part = part.as_os_str().to_string_lossy().to_lowercase();
-            ["onedrive", "dropbox", "google drive", "google 雲端硬碟", "my drive", "我的雲端硬碟", "icloud drive"]
+            // 有兩個帳號時，後面會加上「 - 名稱」或「 (名稱)」。
+            ["onedrive", "dropbox", "google drive", "google 雲端硬碟", "my drive", "我的雲端硬碟", "icloud drive", "iclouddrive"]
                 .iter()
-                .any(|name| part == *name || part.starts_with(&format!("{name} - ")))
+                .filter_map(|name| part.strip_prefix(name))
+                .any(|rest| rest.is_empty() || rest.starts_with(" - ") || rest.starts_with(" ("))
         })
 }
 
@@ -384,6 +386,14 @@ pub fn pack(
             }
         }
     }
+    // 打開過「區分大小寫」的資料夾（例如用 WSL）可以有只差大小寫的兩個檔案，還原時會變成同一個。
+    let mut names = HashMap::with_capacity(all.len());
+    for (_, name, ..) in &all {
+        if let Some(other) = names.insert(name.to_lowercase(), name) {
+            return Err(invalid(format!("「{other}」和「{name}」只差大小寫，還原時會變成同一個，所以沒有備份。請把其中一個改名")));
+        }
+    }
+    drop(names);
     let total: u64 = all.iter().map(|(_, _, size, _)| size).sum();
     if let Some(parent) = to.parent() {
         fs::create_dir_all(parent)?;
@@ -822,7 +832,12 @@ pub fn send(folder: &Folder, plan: &BackupPlan, cancel: &Cancel) -> (usize, Opti
     let Some(cloud) = plan.cloud_folder.as_ref().filter(|_| plan.to == Place::CloudFolder) else { return (0, None) };
     let Some(into) = cloud_place(folder, plan) else { return (0, None) };
     let (mut left, mut reason) = (0, None);
-    let waiting: Vec<Saved> = book(folder).saved.into_iter().filter(|saved| !saved.in_cloud() && !saved.stay).collect();
+    // 換過同步資料夾之後，新的裡面還沒有。本機還有的才放過去，其他的留在原來的資料夾。
+    let elsewhere = |saved: &Saved| {
+        saved.cloud.as_ref().is_some_and(|path| path.parent() != Some(&into)) && saved.local.as_ref().is_some_and(|path| path.is_file())
+    };
+    let wanted = |saved: &Saved| (!saved.in_cloud() && !saved.stay) || elsewhere(saved);
+    let waiting: Vec<Saved> = book(folder).saved.into_iter().filter(wanted).collect();
     for saved in waiting {
         // 使用者自己刪掉了，沒有東西可以放。放它的資料夾也不在時，可能是磁碟沒有接上，下次再試。
         if saved.local.as_ref().is_some_and(|path| !path.exists() && path.parent().is_some_and(Path::is_dir)) {
@@ -1050,7 +1065,7 @@ struct Settled {
 }
 
 /// 從伺服器的資料夾算起的位置，沒有指到外面。
-pub(crate) fn is_inside(name: &str) -> bool {
+pub fn is_inside(name: &str) -> bool {
     let mut parts = Path::new(name).components().filter(|part| *part != Component::CurDir).peekable();
     parts.peek().is_some() && parts.all(|part| matches!(part, Component::Normal(_)))
 }
@@ -1212,8 +1227,10 @@ pub fn restore(
     if core != Core::Paper && SIDES.iter().any(|end| entries.iter().any(|entry| entry.path[0] == format!("{from}{end}"))) {
         return Err(invalid("這是 Paper 的世界，地獄和終界在另外的資料夾，原版和 Fabric 讀不到"));
     }
-    verify(&mut archive, &entries, &from, None, cancel)?;
     let total: u64 = entries.iter().map(|entry| entry.size).sum();
+    // 還沒開始解開，先讀過一次。
+    progress(0, total);
+    verify(&mut archive, &entries, &from, None, cancel)?;
     if free(files)? < total + ROOM {
         return Err(io::ErrorKind::StorageFull.into());
     }

@@ -80,8 +80,9 @@ export const size = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(
 function doingText(doing: ServerDoing): [string, number] {
   const percent = "total" in doing ? 100 * (doing.done / (doing.total || 1)) : 0;
   switch (doing.step) {
-    case "backup": return [`正在備份（${size(doing.done)}／${size(doing.total)}）`, percent];
-    case "restore": return [`正在還原（${size(doing.done)}／${size(doing.total)}）`, percent];
+    // 壓縮好之後，和解開之前，都要整份讀一次來核對；大的世界要好幾分鐘，不說的話看起來像卡住了。
+    case "backup": return [doing.done < doing.total ? `正在備份（${size(doing.done)}／${size(doing.total)}）` : `壓縮好了，正在核對（${size(doing.total)}）`, percent];
+    case "restore": return [doing.done ? `正在還原（${size(doing.done)}／${size(doing.total)}）` : `正在核對備份的內容（${size(doing.total)}）`, percent];
     case "import": return [`正在複製（${size(doing.done)}／${size(doing.total)}）`, percent];
     case "jar": return ["正在下載伺服器", percent];
     case "java": return ["正在下載 Java", percent];

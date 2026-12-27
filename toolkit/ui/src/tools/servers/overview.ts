@@ -5,7 +5,7 @@ import { isAway } from "../shared/away";
 import { backupWarnings, confirm, failed, job, redraw } from "./desk";
 import type { Context, Section } from "./server";
 import { usageLine } from "./usage";
-import { TROUBLES, eventText, eventTone, howLong, problemText, reasonOf, timeText } from "./words";
+import { TROUBLES, eventText, eventTone, howLong, problemText, reasonOf, savingText, timeText } from "./words";
 
 /** 伺服器結束之後才可能寫下的，和它怎麼結束的無關。 */
 const ASIDE = new Set(["backed_up", "backup_failed", "cloud_failed", "act_failed", "restore_undone", "records_reset"]);
@@ -21,6 +21,8 @@ export function overviewSection(context: Context): Section {
   const usage = usageLine(id, () => visible && context.card().condition === "kept");
   const node = kit.scrollArea("總覽", state, usage.node, kit.heading("最近的事件"), events);
   let turn = 0;
+  /** 伺服器的檔案放在會同步到雲端的資料夾時，是哪裡。 */
+  const synced = serverPlace(id).then((place) => (place.synced ? place.files : null)).catch(() => null);
 
   const eula = () => kit.panel("menu",
     kit.text("使用前要先同意 Minecraft 的 EULA", "warning", { wrap: true }),
@@ -113,7 +115,7 @@ export function overviewSection(context: Context): Section {
           kit.button("強制結束", () => confirm("強制結束伺服器？", ["還沒存檔的改變會不見，世界也可能壞掉。先看看主控台有沒有在存檔。"], "強制結束", () =>
             live.ask((ask) => ({ do: "kill", id: ask, sure: true })).catch((error) => failed("沒有結束", error)))),
         ] : []),
-        ...(status?.state === "starting" ? [kit.message("info", status.saving !== undefined ? `上次錯過了自動備份，正在補做（${status.saving}%），做完就會啟動。按「停止」的話就不啟動。` : "正在啟動。第一次要產生世界，可能要一兩分鐘。Windows 詢問防火牆時，要讓同一個網路的朋友加入就選「允許」。")] : []),
+        ...(status?.state === "starting" ? [kit.message("info", status.saving !== undefined ? `上次錯過了自動備份，正在補做（${savingText(status.saving)}），做完就會啟動。按「停止」的話就不啟動。` : "正在啟動。第一次要產生世界，可能要一兩分鐘。Windows 詢問防火牆時，要讓同一個網路的朋友加入就選「允許」。")] : []),
         ...(status?.state === "stopping" ? [kit.message("info", status.sending ? "正在關閉，還要把備份放上雲端。再按一次「停止」就不等雲端，下次啟動時再放。" : status.starting ? "還在啟動，啟動完就會關閉。模組很多時可能要好幾分鐘。" : "正在存檔並關閉…")] : []),
         ...backupWarnings(status),
         ...(starting ? [] : await address().catch(() => [])),
@@ -143,6 +145,11 @@ export function overviewSection(context: Context): Section {
       body.unshift(kit.message("error", latest.what === "failed" ? `上次沒有啟動成功：${TROUBLES[latest.trouble ?? "unknown"]}` : `上次自己當掉了（${latest.detail}）。${latest.trouble ? TROUBLES[latest.trouble] : ""}`),
         ...(latest.mods ?? []).map((line) => kit.text(line, "soft", { wrap: true })),
         ...(latest.what === "crashed" || latest.trouble === "mods" || (latest.trouble ?? "unknown") === "unknown" ? [lines, kit.button("複製這幾行", () => navigator.clipboard.writeText(last).then(() => kit.toast("已複製")))] : []));
+    }
+    const place = await synced;
+    if (mine !== turn) return;
+    if (place !== null && condition !== "unusable") {
+      body.push(kit.message("warning", `伺服器的檔案放在 ${place}，看起來會同步到雲端。伺服器執行時一直在寫入，同步軟體可能會鎖住檔案，或傳上去寫到一半的。請在同步軟體的設定裡排除這個資料夾，或下次建立時選別的位置；要放雲端的話，用備份就好。`));
     }
     redraw(state, body);
     clock = timed && { at: 0, make: timed };

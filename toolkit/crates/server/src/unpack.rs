@@ -171,6 +171,8 @@ pub fn extract(
             out.write_all(&buffer[..read])?;
             progress(done + written);
         }
+        // 接著就會換上去並說做好了。內容還沒寫進磁碟就斷電的話，會留下大小正確、裡面都是 0 的檔案。
+        out.sync_all()?;
         done += written;
         made.push(target);
     }

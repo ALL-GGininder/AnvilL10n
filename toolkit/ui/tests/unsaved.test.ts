@@ -122,6 +122,12 @@ test("右鍵選單裡有「重新整理」，所以不打開；打字的地方�
   };
   const terminal = Object.assign(document.createElement("div"), { className: "xterm" });
   expect([right(document.createElement("button")), right(document.createElement("input")), right(document.createElement("textarea")), right(terminal)]).toEqual([true, false, false, false]);
+  // 選了主控台的文字時，要能用滑鼠複製。
+  const line = Object.assign(document.createElement("p"), { textContent: "主控台" });
+  expect(right(line)).toBe(true);
+  getSelection()!.selectAllChildren(line);
+  expect(right(line)).toBe(false);
+  getSelection()!.removeAllRanges();
 });
 
 test("工作做到一半時重新載入，也要先問", () => {

@@ -117,6 +117,8 @@ pub struct Backups {
     folder: PathBuf,
     synced: bool,
     world: String,
+    /// 使用中的世界放在伺服器的資料夾外面，備份之後不能直接還原。
+    outside: bool,
     /// 新的在前。
     saved: Vec<Copy>,
     /// 換版本或種類之後還沒有成功啟動過，可以換回什麼。
@@ -159,6 +161,7 @@ pub fn server_backups(id: String, home: State<'_, Home>) -> Reply<Backups> {
     Ok(Backups {
         synced: backup::is_synced(&place),
         folder: place,
+        outside: !backup::is_inside(&keeper::world(&folder, &config)),
         world: keeper::world(&folder, &config),
         saved,
         core: config.core,

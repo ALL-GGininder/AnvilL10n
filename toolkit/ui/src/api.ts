@@ -523,7 +523,7 @@ export const askServer = (link: number, ask: ServerAsk) => invoke<void>("server_
 export const leaveServer = (link: number) => invoke<void>("server_leave", { link });
 export const endLostServer = (id: string, sure: boolean) => invoke<void>("server_end_lost", { id, sure });
 export const serverEvents = (id: string) => invoke<{ events: ServerEvent[]; last: string }>("server_events", { id });
-export const serverPlace = (id: string) => invoke<{ lan: string | null; port: number; files: string }>("server_place", { id });
+export const serverPlace = (id: string) => invoke<{ lan: string | null; port: number; files: string; /** 看起來放在會同步到雲端的資料夾裡。 */ synced: boolean }>("server_place", { id });
 export const renameServer = (id: string, name: string) => invoke<void>("server_rename", { id, name });
 /** 移到資源回收筒；檔案在別的位置時只從清單拿掉。 */
 export const removeServer = (id: string) => invoke<void>("server_remove", { id });
@@ -586,7 +586,7 @@ export interface ServerBackup {
   /** 沒有放進去的檔案和原因。 */
   skipped?: string[];
 }
-export interface ServerBackups { plan: BackupPlan; folder: string; synced: boolean; world: string; saved: ServerBackup[]; core: ServerCore; build: number | null; previous: { version: string; core: ServerCore; build: number | null } | null }
+export interface ServerBackups { plan: BackupPlan; folder: string; synced: boolean; world: string; /** 使用中的世界放在伺服器的資料夾外面，不能直接還原。 */ outside: boolean; saved: ServerBackup[]; core: ServerCore; build: number | null; previous: { version: string; core: ServerCore; build: number | null } | null }
 export type ServerDoing = ServerStep | { step: "backup" | "restore" | "import"; done: number; total: number };
 
 export const serverSettings = (id: string) => invoke<ServerSettings>("server_settings", { id });

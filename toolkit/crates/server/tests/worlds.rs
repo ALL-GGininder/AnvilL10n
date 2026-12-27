@@ -6,6 +6,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -310,6 +311,76 @@ fn a_paper_world_is_three_folders() {
     cancel.now();
     assert!(import(&setup.folder, &setup.config, &from, "不要", &cancel, &|_, _| {}).is_err());
     assert!(fs::read_dir(setup.files()).unwrap().flatten().all(|entry| !entry.file_name().to_string_lossy().contains("不要")));
+}
+
+/// 加入 Paper 的世界時被結束，只放好地獄和終界：不能變成兩個假的世界，也要能再用同一個名稱加入。
+#[test]
+fn a_paper_import_that_was_cut_short_is_cleaned_up() {
+    let mut setup = Setup::new();
+    setup.config.core = Core::Paper;
+    let marked = setup.folder.path().join("placing.json");
+    for end in ["_nether", "_the_end"] {
+        setup.world(&format!("新{end}"), 100);
+    }
+    setup.world("別的_nether", 100);
+    fs::write(&marked, r#"{"name":"新"}"#).unwrap();
+    tidy(&setup.folder, &setup.config).unwrap();
+    assert_eq!(setup.names(), ["world", "別的_nether"], "別的世界不能動");
+    assert!(!marked.exists());
+    // 三個都放好了才被結束的，是完整的。
+    for end in ["", "_nether", "_the_end"] {
+        setup.world(&format!("新{end}"), 100);
+    }
+    fs::write(&marked, r#"{"name":"新"}"#).unwrap();
+    tidy(&setup.folder, &setup.config).unwrap();
+    assert!(!marked.exists() && setup.files().join("新_nether/level.dat").is_file());
+    // 內容奇怪的不能刪到別的地方。
+    for name in ["../a", "", "world/region"] {
+        fs::write(&marked, serde_json::json!({ "name": name }).to_string()).unwrap();
+        tidy(&setup.folder, &setup.config).unwrap();
+    }
+    assert_eq!(setup.names(), ["world", "別的_nether", "新"]);
+}
+
+/// 刪除 Paper 的世界到一半被結束，或回收失敗時防毒軟體正在看裡面的檔案：世界要回到原位，不能從清單消失。
+#[test]
+fn a_paper_world_is_put_back_when_deleting_fails() {
+    let mut setup = Setup::new();
+    setup.config.core = Core::Paper;
+    for name in ["乙", "乙_nether", "乙_the_end"] {
+        setup.world(name, 100);
+    }
+    let files = setup.files();
+    let whole = || ["乙", "乙_nether", "乙_the_end"].iter().all(|name| files.join(name).join("level.dat").is_file());
+    let looking = Cell::new(None);
+    let bin = |bundle: &Path| {
+        let file = fs::File::options().read(true).share_mode(3).open(bundle.join("乙/level.dat")).unwrap();
+        looking.set(Some(std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(file);
+        })));
+        Err(io::Error::other("回收失敗"))
+    };
+    assert!(delete(&setup.folder, &setup.config, "乙", &bin).is_err());
+    looking.take().unwrap().join().unwrap();
+    assert!(whole());
+    // 一直放不回去的，說出在哪裡，下次再試。
+    let stuck = Cell::new(None);
+    let bin = |bundle: &Path| {
+        stuck.set(Some(fs::File::options().read(true).share_mode(3).open(bundle.join("乙_nether/level.dat")).unwrap()));
+        Err(io::Error::other("回收失敗"))
+    };
+    let error = delete(&setup.folder, &setup.config, "乙", &bin).unwrap_err().to_string();
+    assert!(error.contains("乙-刪除-") && !whole(), "{error}");
+    drop(stuck.take());
+    tidy(&setup.folder, &setup.config).unwrap();
+    assert!(whole());
+    // 名稱只是有點像的，和原位已經有別的，都不動。
+    for name in ["地圖-刪除-備註/地圖", "乙-刪除-123/乙"] {
+        fs::create_dir_all(files.join(name)).unwrap();
+    }
+    tidy(&setup.folder, &setup.config).unwrap();
+    assert!(files.join("地圖-刪除-備註/地圖").is_dir() && files.join("乙-刪除-123/乙").is_dir() && whole());
 }
 
 #[test]

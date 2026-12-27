@@ -15,7 +15,8 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_BREAKAWAY_FROM_JOB, CreateProcessW, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess,
+    CREATE_BREAKAWAY_FROM_JOB, CreateProcessW, GetCurrentProcess, GetExitCodeProcess, GetProcessIoCounters, GetProcessTimes,
+    IO_COUNTERS, OpenProcess,
     PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTUPINFOW,
     SetProcessShutdownParameters, TerminateProcess, WaitForSingleObject,
 };
@@ -63,6 +64,19 @@ impl Identity {
         // SAFETY: handle 還開著。
         let running = unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT;
         (running && started(process.as_raw_handle()).is_ok_and(|at| at == self.started)).then_some(process)
+    }
+
+    /// 到現在一共寫了多少位元組，連同它用來執行的同名程式。讀不到的不算。
+    pub fn written(self) -> u64 {
+        let count = |one: Self| {
+            let process = one.open(0)?;
+            // SAFETY: 全部是 0 的結構是有效的初值，只寫入區域變數；handle 還開著。
+            unsafe {
+                let mut all: IO_COUNTERS = zeroed();
+                (GetProcessIoCounters(process.as_raw_handle(), &mut all) != 0).then_some(all.WriteTransferCount)
+            }
+        };
+        [self].into_iter().chain(self.inner()).filter_map(count).sum()
     }
 
     /// 只看，不能結束它。

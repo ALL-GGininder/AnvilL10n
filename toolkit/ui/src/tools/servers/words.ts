@@ -68,6 +68,9 @@ export const eventText = (event: ServerEvent) => EVENTS[event.what] + (event.det
 export const eventTone = (event: ServerEvent): Tone =>
   ["failed", "crashed", "refused", "backup_failed", "act_failed", "gave_up"].includes(event.what) ? "error" : ["cut_short", "killed", "cloud_failed", "restore_undone", "records_reset"].includes(event.what) ? "warning" : "soft";
 
+/** 備份做到哪裡。壓縮好之後還要整份讀一次來核對，大的世界要好幾分鐘。 */
+export const savingText = (percent: number) => (percent < 100 ? `${percent}%` : "壓縮好了，正在核對");
+
 /** 不是今年的才寫年份。 */
 export const timeText = (seconds: number) => new Date(seconds * 1000).toLocaleString("zh-TW", { ...(new Date(seconds * 1000).getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }), month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 

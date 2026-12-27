@@ -6,7 +6,7 @@ import * as kit from "../../kit";
 import { changeNodes, fullName } from "./cores";
 import { arrange, backUpRunning, backupWarnings, confirm, failed, job, redraw, size } from "./desk";
 import type { Context, Section } from "./server";
-import { CORES, reasonOf, timeText } from "./words";
+import { CORES, reasonOf, savingText, timeText } from "./words";
 
 const DAYS = ["日", "一", "二", "三", "四", "五", "六"];
 
@@ -93,8 +93,9 @@ export function backupsSection(context: Context): Section {
         }), { disabled: running() }));
     }
     rows.push(...backupWarnings(status));
+    if (view?.outside) rows.push(kit.message("warning", `世界「${view.world}」放在伺服器的資料夾外面。備份照樣會做，但是不能從下面的清單直接還原；要用的時候，請到「世界」頁按「加入 zip」，選那一份備份。`));
     if (status?.saving !== undefined) {
-      rows.push(kit.message("info", status.state === "starting" ? `正在補做錯過的備份，${status.saving}%。做完就會啟動。` : `正在備份，${status.saving}%。玩家可以繼續玩。`), kit.progress("備份", status.saving),
+      rows.push(kit.message("info", status.state === "starting" ? `正在補做錯過的備份，${savingText(status.saving)}。做完就會啟動。` : `正在備份，${savingText(status.saving)}。玩家可以繼續玩。`), kit.progress("備份", status.saving),
         kit.button("取消備份", () => {
           cancelled = true;
           return live.ask((ask) => ({ do: "cancel_backup", id: ask })).catch((error) => { cancelled = false; failed("沒有取消", error); });
@@ -122,18 +123,19 @@ export function backupsSection(context: Context): Section {
   };
   /** 從本機改成雲端時，先問舊的要不要一起放上去。 */
   const save = (next: Partial<BackupPlan>) => {
+    const olds = view!.saved.filter((saved) => saved.here && !saved.there).length;
     const store = (bring: boolean) => {
       storing++;
       queue = queue.then(async () => {
         try {
           // 另一個視窗可能剛改過別的：以現在存的為準，只換這一項。
           await saveBackupPlan(id, { ...(await serverBackups(id)).plan, ...next }, bring);
-          kit.toast("已經存檔", running() ? "重新啟動伺服器後生效" : "");
+          const old = next.folder !== undefined && olds ? "以前的備份還在原來的位置，照樣可以還原" : "";
+          kit.toast("已經存檔", [old, running() ? "重新啟動伺服器後生效" : ""].filter(Boolean).join("。"));
         } catch (error) { failed("沒有存檔", error); }
         if (--storing === 0) await load();
       });
     };
-    const olds = view!.saved.filter((saved) => saved.here && !saved.there).length;
     if (view!.plan.to !== "local" || (next.to ?? "local") === "local" || !olds) return store(true);
     let answered = false;
     const answer = (bring: boolean) => { answered = true; box.close(); store(bring); };
@@ -148,8 +150,15 @@ export function backupsSection(context: Context): Section {
   };
   const pickCloud = async () => {
     const folder = await pickPath({ kind: "folder", title: "選擇雲端硬碟軟體的同步資料夾" }).catch(() => null);
-    if (folder !== null) change({ to: "cloud_folder", cloud_folder: folder });
-    else drawPlan();
+    if (folder === null) return drawPlan();
+    const go = () => change({ to: "cloud_folder", cloud_folder: folder });
+    const { plan: { cloud_folder: before }, saved } = view!;
+    const left = saved.filter(({ there }) => there).length;
+    if (before === null || before === folder || !left) return go();
+    confirm("換到這個同步資料夾？", [
+      `之後的備份會放進 ${folder}。每個世界最新的一份，下次備份或啟動時也會放過去。`,
+      `以前的 ${left} 份不會搬過去，還留在 ${before}，照樣可以還原。把它們刪掉，或停用那個帳號的話，就只剩最新的一份。`,
+    ], "換過去", go, () => drawPlan());
   };
 
   // 這些一直用同一個，只改內容：換掉的話，打到一半的字會被瀏覽器當成打完了存起來，打開的選單也會自己關掉。
@@ -236,7 +245,10 @@ export function backupsSection(context: Context): Section {
         kit.button("還原", () => restore(copy), { disabled: !path || running() }));
     }) : [kit.text("還沒有備份", "muted")]),
     ...(running() && saved.length ? [kit.text("要還原的話，請先停止伺服器。", "soft")] : []),
-    ...(view!.core === "paper" ? [kit.text("Paper 的備份可能有三個世界資料夾，不能直接當單人世界用。", "muted", { wrap: true })] : []),
+    ...(view!.core === "paper" ? [
+      kit.text("只備份目前使用的世界，和它的地獄、終界。外掛另外開的世界，和外掛自己的資料（plugins 資料夾），不在備份裡。", "muted", { wrap: true }),
+      kit.text("Paper 的備份可能有三個世界資料夾，不能直接當單人世界用。", "muted", { wrap: true }),
+    ] : []),
     ...changeNodes(context, view!, running(), load));
   };
 

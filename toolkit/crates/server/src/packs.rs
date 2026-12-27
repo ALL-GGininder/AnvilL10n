@@ -18,6 +18,7 @@ use zip::result::ZipError;
 use crate::check::free;
 use crate::fetch::Cancel;
 use crate::folder::{Config, Folder};
+use crate::jar;
 use crate::keeper::world;
 use crate::lang::entry;
 use crate::nbt::{self, Tag};
@@ -134,13 +135,13 @@ pub fn inspect(path: &Path, server: Format) -> Pack {
             let terrain = fs::read_dir(path.join("data")).into_iter().flatten().flatten().any(has);
             return Ok((about, range, terrain));
         }
-        // `zip` 的說明是英文的程式錯誤，看不出要怎麼辦。
-        let explain = |e: io::Error| match e.get_ref() {
-            Some(inner) if inner.is::<ZipError>() => "檔案不完整、有密碼，或用了特別的壓縮方式。請重新下載，或解開之後用 Windows 內建的壓縮重做".to_owned(),
+        let broken = |e: io::Error| if jar::opens(path).is_err() { format!("{e}，請重新下載") } else { e.to_string() };
+        let (mut zip, entries) = unpack::open(path).map_err(broken)?;
+        let unreadable = |e: io::Error| match e.get_ref() {
+            Some(inner) if inner.is::<ZipError>() => "讀不到 pack.mcmeta，可能有密碼，或用了特別的壓縮方式。請解開之後用 Windows 內建的壓縮重做".to_owned(),
             _ => e.to_string(),
         };
-        let (mut zip, entries) = unpack::open(path).map_err(explain)?;
-        let text = entry(&mut zip, META, META_LIMIT).map_err(explain)?;
+        let text = entry(&mut zip, META, META_LIMIT).map_err(unreadable)?;
         let text = text.ok_or_else(|| {
             let deeper = entries.iter().any(|entry| entry.path.len() > 1 && entry.path.last().is_some_and(|last| last == META));
             if deeper { "多包了一層資料夾，請解開之後重新壓縮裡面的內容" } else { "裡面沒有 pack.mcmeta" }.to_owned()
