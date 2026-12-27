@@ -2235,3 +2235,14 @@ test("物品產生器：「送到伺服器」連按，只開一個彈窗", async
   await settle();
   expect(document.querySelectorAll("dialog")).toHaveLength(1);
 });
+
+test("玩家：清單檔在外面已經改好了，按「移除壞掉的」時不會再動它", async () => {
+  world.players.broken = [{ file: "banned-players.json", index: 0, who: "", reason: "沒有名稱" }];
+  await page("玩家");
+  world.players.broken = [];
+  await press("移除壞掉的");
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(called("server_repair")).toHaveLength(0);
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("已經沒有壞掉的");
+  expect(button("移除壞掉的")).toBeUndefined();
+});

@@ -561,6 +561,13 @@ pub fn repair(folder: &Folder, config: &Config, file: &str, remove: Option<&[usi
     if !FILES.contains(&file) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    // 畫面上的是之前讀的。檔案在外面改過之後，同樣的第幾筆可能是好的，整個檔案也可能已經讀得懂。
+    let broken: Vec<Option<usize>> =
+        read(folder, config).broken.into_iter().filter(|broken| broken.file == file).map(|broken| broken.index).collect();
+    let still = remove.map_or(broken.contains(&None), |remove| remove.iter().all(|index| broken.contains(&Some(*index))));
+    if !still {
+        return Err(io::Error::other("檔案在外面改過，沒有動它。請看現在的內容再決定"));
+    }
     let path = folder.files(config).join(file);
     let copy = (1..1_000)
         .map(|number| path.with_file_name(format!("{file}.原檔-{number}")))
@@ -756,6 +763,20 @@ mod tests {
         assert!(lists.broken.is_empty());
         assert_eq!(names(&lists.allowed), ["Alex", "Steve"]);
         assert!(repair(&folder, &config, "../server.json", None).is_err());
+    }
+
+    /// 畫面還是舊的，使用者已經用記事本改好了：好的那幾筆不能被當成壞的刪掉。
+    #[test]
+    fn files_fixed_by_hand_are_left_alone() {
+        let (_dir, folder, config) = setup();
+        let row = |id: &str, name: &str| format!(r#"{{"uuid":"{ID}{id}","name":"{name}"}}"#);
+        let good = format!("[{},{}]", row("1", "Alex"), row("2", "Steve"));
+        for remove in [Some(&[0][..]), None] {
+            put(&folder, &config, "banned-players.json", &good);
+            assert!(repair(&folder, &config, "banned-players.json", remove).is_err());
+            assert_eq!(fs::read_to_string(folder.files(&config).join("banned-players.json")).unwrap(), good);
+        }
+        assert_eq!(fs::read_dir(folder.files(&config)).unwrap().count(), 1, "沒有動它，也不留副本");
     }
 
     /// 停止時：移除直接改檔案；新增等啟動，封鎖排在最前面；相反的互相抵銷。

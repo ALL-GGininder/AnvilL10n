@@ -103,6 +103,20 @@ export function playersSection(context: Context): Section {
     return kit.row(kit.text(name, "normal", { wrap: true }), kit.text(note, "muted", { wrap: true }), kit.spacer(), ...actions);
   };
 
+  /** 使用者可能已經用記事本改好了，問之前先重讀。 */
+  const repair = async (file: string) => {
+    await load();
+    const items = data!.broken.filter((item) => item.file === file);
+    if (!items.length) return kit.toast(`${FILES[file]}已經沒有壞掉的`, "檔案在外面改過了");
+    const whole = items.some((item) => item.index === null);
+    confirm(whole ? `把${FILES[file]}換成空的？` : `移除 ${items.length} 筆？`, [
+      ...(whole ? [file === "whitelist.json" ? "白名單會是空的，要重新加人。" : file.startsWith("banned") ? "以前封鎖的人都進得來了。" : "所有人都不再是 OP。"] : []),
+      "會先複製一份原檔，放在伺服器的資料夾裡。",
+    ], whole ? "換成空的" : "移除", async () => {
+      try { kit.toast("修好了", `原檔在 ${await repairPlayers(id, file, whole ? null : items.map((item) => item.index!))}`, 10); } catch (error) { failed("沒有修好", error); }
+      await load();
+    });
+  };
   const drawNotes = () => {
     if (!data) return;
     const broken = new Map<string, typeof data.broken>();
@@ -112,13 +126,7 @@ export function playersSection(context: Context): Section {
       ...[...broken].flatMap(([file, items]) => {
         const whole = items.some((item) => item.index === null);
         const say = whole ? `${FILES[file]}的檔案讀不懂：${items[0].reason}。` : `${FILES[file]}裡有 ${items.length} 筆壞掉：${items.map((item) => `第 ${item.index! + 1} 筆${item.who && `（${item.who}）`}${item.reason}`).join("、")}。`;
-        return [kit.message("error", say), kit.button(whole ? `把${FILES[file]}換成空的` : "移除壞掉的", () => confirm(whole ? `把${FILES[file]}換成空的？` : `移除 ${items.length} 筆？`, [
-          ...(whole ? [file === "whitelist.json" ? "白名單會是空的，要重新加人。" : file.startsWith("banned") ? "以前封鎖的人都進得來了。" : "所有人都不再是 OP。"] : []),
-          "會先複製一份原檔，放在伺服器的資料夾裡。",
-        ], whole ? "換成空的" : "移除", async () => {
-          try { kit.toast("修好了", `原檔在 ${await repairPlayers(id, file, whole ? null : items.map((item) => item.index!))}`, 10); } catch (error) { failed("沒有修好", error); }
-          await load();
-        }), { disabled: context.card().condition !== "stopped" })];
+        return [kit.message("error", say), kit.button(whole ? `把${FILES[file]}換成空的` : "移除壞掉的", () => repair(file), { disabled: context.card().condition !== "stopped" })];
       }),
       ...(data.pending.length ? [kit.heading("下次啟動後套用"), ...data.pending.map((next) => kit.row(kit.text(actText(next), "normal", { wrap: true }), kit.spacer(), kit.button("不要了", async () => {
         await forgetPlayerAct(id, next).catch((error) => failed("沒有取消", error));
