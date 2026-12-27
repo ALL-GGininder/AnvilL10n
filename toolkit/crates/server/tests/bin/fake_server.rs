@@ -70,6 +70,13 @@ fn main() {
     let fake = Fake { lang, paper: has("paper"), offline: has("offline") };
     // 證明 Java 真的被執行過，以及用了哪些參數。
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // `fake later` 開的程式：伺服器結束之後還占著輸出，過一陣子才說話。
+    if let [later, ms, text] = &args[..]
+        && later == "later"
+    {
+        sleep(Duration::from_millis(ms.parse().unwrap()));
+        return fake.log(text);
+    }
     let _ = fs::write("ran.txt", args.join("\n"));
 
     if args.iter().any(|arg| arg == "--initSettings") {
@@ -106,12 +113,13 @@ fn main() {
     fake.log("Starting minecraft server");
     println!("沒有時間開頭的行");
     // `fail:` 後面接主控台的句子，空白用底線、換行用 `|` 代替。`stay` 是失敗了卻不結束；`say:` 是說了照樣啟動。
+    // 和真的一樣寫在標準輸出：分成兩邊的話，和前面那幾行的先後順序會不一定。
     let said = |start: &str| mode.split_whitespace().find_map(|word| word.strip_prefix(start)).map(|text| text.replace('_', " ").replace('|', "\n"));
     if let Some(text) = said("say:") {
-        eprintln!("{text}");
+        println!("{text}");
     }
     if let Some(text) = said("fail:") {
-        eprintln!("{text}");
+        println!("{text}");
         while has("stay") {
             sleep(Duration::from_secs(1));
         }
@@ -302,6 +310,11 @@ fn main() {
                 sleep(Duration::from_secs(1));
             },
             ["fake", "exit", code] => exit(code.parse().unwrap_or(0)),
+            ["fake", "later", rest] => {
+                let (ms, text) = rest.split_once(' ').unwrap();
+                let mut later = std::process::Command::new(std::env::current_exe().unwrap());
+                later.args(["later", ms, text]).stdin(std::process::Stdio::null()).spawn().unwrap();
+            }
             ["fake", "raw", text] => println!("{text}"),
             // 名稱裡有換行的物品：主控台會真的換行。這裡用 `|` 代替。
             ["fake", "split", text] => fake.log(&text.replace('|', "\n")),

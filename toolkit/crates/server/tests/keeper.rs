@@ -562,6 +562,9 @@ fn the_end_of_a_lost_server_is_told_right() {
     let mut server = Server::new("log");
     let java = server.lose();
     assert_eq!(presence(&server.folder).unwrap(), Presence::Lost(java));
+    // 玩家打的字不算。
+    let mut log = fs::File::options().append(true).open(server.files().join("logs/latest.log")).unwrap();
+    std::io::Write::write_all(&mut log, b"[12:00:00] [Server thread/INFO]: <Alex> x]: Stopping server\n").unwrap();
     java.end().unwrap();
     server.wait_end(java);
     assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
@@ -2033,6 +2036,25 @@ fn a_failed_start_with_the_same_words_is_still_a_failed_start() {
     std::thread::sleep(Duration::from_secs(4));
     assert_eq!(server.events(), [What::Started, What::Ready]);
     assert_eq!(window.status.last().unwrap().state, State::Running);
+}
+
+/// 伺服器當掉之後，它開的程式還占著輸出，等著重開時才說話：不能當成正在關閉，否則永遠不會重開，也停不掉。
+#[test]
+fn words_after_the_end_do_not_stop_the_restart() {
+    let mut server = Server::new("");
+    server.configure(|config| config.restart = true);
+    let mut command = server.command();
+    server.keeper = Some(command.env(RESTART_ENV, "2500,2500,2500,60000").spawn().unwrap());
+    let mut window = server.open();
+    window.state(State::Running);
+    // 輸出沒有關掉時，保管程序等 2 秒就不等了。
+    window.command("fake later 3000 要關門了").unwrap();
+    crash(&window);
+    window.state(State::Waiting);
+    window.line("要關門了");
+    assert_eq!(window.status.last().unwrap().state, State::Waiting);
+    window.state(State::Running);
+    assert_eq!(server.count(What::Started), 2);
 }
 
 /// 第 5 條：再試也不會好的，只啟動一次就停下；其他的照樣再試。
