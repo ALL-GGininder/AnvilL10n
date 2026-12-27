@@ -2177,17 +2177,10 @@ fn only_real_crashes_restart() {
     assert_eq!(server.count(What::Started), 2);
 }
 
-/// 記憶體爆掉：主執行緒死了，Java 卻一直留著。順序和真的伺服器相同；`told` 是有沒有說存檔失敗（1.20.6 沒有說）。
+/// 記憶體爆掉。`told` 是有沒有說存檔失敗（1.20.6 沒有說）。
 fn die(window: &Window, told: bool) {
-    let send = |text: &str| window.link.send(&Ask::Command { id: 900, text: text.into() }).unwrap();
-    send("fake error Encountered an unexpected exception");
-    send("fake raw java.lang.OutOfMemoryError: Java heap space");
-    send("fake log Stopping server");
-    send("fake log Saving worlds");
-    if told {
-        send("fake error Exception stopping the server");
-    }
-    send("fake dead");
+    let text = if told { "fake die told" } else { "fake die quiet" };
+    window.link.send(&Ask::Command { id: 900, text: text.into() }).unwrap();
 }
 
 impl Server {
@@ -3147,6 +3140,26 @@ fn numbers_are_saved_without_spaces() {
     let servers = Servers::new(&Home::at(server.dir.path()));
     anvilkit_server::settings::save(&servers, &server.folder, &server.folder.config().unwrap(), &changes, None).unwrap();
     assert_eq!(fs::read_to_string(&file).unwrap(), "server-port=25570\n");
+}
+
+/// 伺服器已經寫進檔案、還沒回答時，剛好輪到每秒一次的檢查：不能當成別人做的，多記一筆。
+#[test]
+fn our_own_acts_are_recorded_once_even_when_the_answer_is_late() {
+    let mut server = Server::new("lag");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(1_200));
+    for made in [
+        Act::BanIp { target: name("Alex"), reason: String::new() },
+        Act::Ban { name: name("Steve"), reason: String::new(), until: None },
+        Act::Allow { name: name("Efe") },
+    ] {
+        act(&mut window, made).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(1_500));
+    let done: Vec<_> = server.history().iter().map(|done| (done.act, done.here)).collect();
+    assert_eq!(done, [(Kind::BanIp, true), (Kind::Ban, true), (Kind::Allow, true)], "{:?}", server.history());
 }
 
 #[test]

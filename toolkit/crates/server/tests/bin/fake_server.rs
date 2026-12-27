@@ -16,6 +16,8 @@ struct Fake {
     paper: bool,
     /// 離線模式：名稱的大小寫不同就是另一個人。
     offline: bool,
+    /// 清單的檔案已經寫好，過一下才回答。
+    lag: bool,
 }
 
 impl Fake {
@@ -59,6 +61,9 @@ impl Fake {
             rows.retain(|row| !same(row));
         }
         fs::write(file, serde_json::to_vec(&rows).unwrap()).unwrap();
+        if self.lag {
+            sleep(Duration::from_millis(1_500));
+        }
         self.say(&format!("{say}.success"), &[name]);
     }
 }
@@ -67,7 +72,7 @@ fn main() {
     let lang = fs::read("../lang.json").ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default();
     let mode = fs::read_to_string("fake.txt").unwrap_or_default();
     let has = |word: &str| mode.split_whitespace().any(|mode| mode == word);
-    let fake = Fake { lang, paper: has("paper"), offline: has("offline") };
+    let fake = Fake { lang, paper: has("paper"), offline: has("offline"), lag: has("lag") };
     // 證明 Java 真的被執行過，以及用了哪些參數。
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `fake later` 開的程式：伺服器結束之後還占著輸出，過一陣子才說話。
@@ -340,10 +345,19 @@ fn main() {
             }
             ["fake", "log", text] => fake.log(text),
             ["fake", "error", text] => fake.line("ERROR", text),
-            // 主執行緒死了、Java 還留著：什麼都不再處理。
-            ["fake", "dead"] => loop {
-                sleep(Duration::from_secs(1));
-            },
+            // 記憶體爆掉：主執行緒死了，Java 卻一直留著，之後什麼都不處理。順序和真的伺服器相同。
+            ["fake", "die", rest] => {
+                fake.line("ERROR", "Encountered an unexpected exception");
+                println!("java.lang.OutOfMemoryError: Java heap space");
+                fake.log("Stopping server");
+                fake.log("Saving worlds");
+                if rest == "told" {
+                    fake.line("ERROR", "Exception stopping the server");
+                }
+                loop {
+                    sleep(Duration::from_secs(1));
+                }
+            }
             // 大的世界還在存：另一個執行緒一直寫磁碟。
             ["fake", "write", ms] => {
                 let end = std::time::Instant::now() + Duration::from_millis(ms.parse().unwrap());

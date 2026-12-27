@@ -1147,6 +1147,10 @@ impl Keeper {
 
     /// 在遊戲裡或主控台改過白名單、OP、封鎖時，記下來並通知視窗。
     fn watch_lists(&mut self) {
+        // 自己送的還在等回覆：檔案可能已經改了，這時看會以為是別人做的，之後又記一筆。
+        if self.waiting.as_ref().is_some_and(|(order, _)| matches!(order.goal, Goal::Player { .. })) {
+            return;
+        }
         let touched = players::touched(&self.folder, &self.config);
         if self.touched == Some(touched) {
             return;
