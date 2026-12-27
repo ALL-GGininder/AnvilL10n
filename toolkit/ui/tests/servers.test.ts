@@ -2367,3 +2367,22 @@ test("備份：還原別的世界或別種伺服器的備份時說清楚，說�
   await press("還原");
   expect(called("server_restore").at(-1)!.args).toMatchObject({ file: "1", world: "乙" });
 });
+
+test("有背景程序但是一直連不上：說明原因和怎麼停止，不說「啟動中」；連上之後就不見", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  add("a", { condition: "kept", status: null });
+  world.answers.server_open = () => Promise.reject("連不上伺服器（存取被拒）。");
+  await open();
+  expect(shown()).toContain("沒有回應");
+  await enter("a");
+  expect(shown(), "只有一次連不上時，還不用說").toContain("正在連上伺服器");
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(shown()).toContain("連不上它的背景程序：連不上伺服器（存取被拒）。");
+  expect(shown()).toContain("在遊戲裡輸入 /stop");
+  expect(shown()).not.toContain("啟動中");
+  delete world.answers.server_open;
+  await vi.advanceTimersByTimeAsync(2500);
+  await status({});
+  expect(shown()).not.toContain("連不上它的背景程序");
+  expect(button("停止")!.disabled).toBe(false);
+});

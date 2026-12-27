@@ -92,6 +92,10 @@ export function overviewSection(context: Context): Section {
       if (status?.state === "running") timed = () => kit.message("done", `可以加入了，已經執行 ${howLong(Date.now() / 1000 - status.since)}。`);
       body = [
         ...(timed ? [timed()] : []),
+        ...(live.trouble !== null ? [
+          kit.message("error", `伺服器在執行，但是連不上它的背景程序：${live.trouble}`),
+          kit.text("會一直重試。這時看不到主控台，也不能從這裡停止。要停止的話，請在工作列右下角的 AnvilKit 圖示按右鍵，或請有管理權限的玩家在遊戲裡輸入 /stop。", "soft", { wrap: true }),
+        ] : status ? [] : [kit.message("info", "正在連上伺服器…")]),
         ...(status?.state === "waiting" ? [
           kit.row(kit.button("現在重開", () => live.ask((ask) => ({ do: "restart", id: ask })).catch((error) => failed("沒有重開", error)), { tone: "primary" }),
             kit.button("不要重開", () => live.ask((ask) => ({ do: "stop", id: ask })).catch((error) => failed("沒有取消", error)))),

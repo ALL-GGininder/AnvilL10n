@@ -1,6 +1,7 @@
 // 和保管程序的連線：狀態、主控台、送出要求。斷線後可以從上次收到的那一行接下去。
 import { Channel } from "@tauri-apps/api/core";
 import { type ServerAsk, type ServerHeard, type ServerLine, type ServerStatus, askServer, leaveServer, openServer } from "../../api";
+import { reasonOf } from "./words";
 
 /** 主控台留多少行，和保管程序相同。 */
 const LINES = 2000;
@@ -10,6 +11,8 @@ export interface Live {
   readonly status: ServerStatus | null;
   readonly lines: ServerLine[];
   readonly connected: boolean;
+  /** 一直連不上的原因；連上了，或只有一次沒連上時是 `null`。 */
+  readonly trouble: string | null;
   /** 連上去；已經連著或正在連就不做事。 */
   open(): Promise<void>;
   close(): void;
@@ -31,6 +34,8 @@ export function live(id: string): Live {
   let lines: ServerLine[] = [];
   let [run, after] = ["0", 0];
   let asked = 0;
+  /** 連續幾次連不上，和最後一次的原因。 */
+  let [failures, why] = [0, ""];
   const waiting = new Map<number, { done(): void; failed(reason: string): void }>();
   const changed: (() => void)[] = [];
   const packed: ((enabled: string[]) => void)[] = [];
@@ -98,6 +103,7 @@ export function live(id: string): Live {
     get status() { return status; },
     get lines() { return lines; },
     get connected() { return link !== null && !closed; },
+    get trouble() { return failures > 1 ? why : null; },
     async open() {
       if (closed || opening || link !== null) return;
       opening = true;
@@ -111,11 +117,14 @@ export function live(id: string): Live {
           if (next !== null && next === link) lost();
         };
         next = await openServer(id, run, after, out);
+        failures = 0;
         if (closed || gone) void leaveServer(next);
         else link = next;
         if (gone && !closed) lost();
-      } catch {
-        // 剛好停止了；由呼叫的一方再看一次狀態。
+      } catch (error) {
+        // 只有一次可能是剛好停止了，由呼叫的一方再看一次狀態；一直這樣才說明。
+        why = reasonOf(error);
+        if (++failures === 2 && !closed) changed.forEach((listener) => listener());
       } finally { opening = false; }
     },
     close() {
