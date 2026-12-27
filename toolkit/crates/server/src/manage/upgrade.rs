@@ -496,7 +496,7 @@ fn put_away(folder: &Folder, files: &Path, config: &Config, previous: &Previous)
 }
 
 #[cfg(test)]
-#[path = "../tests/common/mod.rs"]
+#[path = "../../tests/common/mod.rs"]
 mod common;
 
 #[cfg(test)]

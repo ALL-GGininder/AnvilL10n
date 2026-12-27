@@ -243,7 +243,7 @@ pub fn text(url: &str, limit: u64, cancel: &Cancel) -> Result<Vec<u8>, FetchErro
 }
 
 #[cfg(test)]
-#[path = "../tests/common/site.rs"]
+#[path = "../../tests/common/site.rs"]
 mod site;
 
 #[cfg(test)]
