@@ -2256,3 +2256,13 @@ test("備份：另一個視窗剛改成雲端，這裡改份數不會把它改�
   expect(world.plan).toMatchObject({ keep: 20, to: "cloud_folder", cloud_folder: "D:\\雲端" });
   expect(button("雲端硬碟（同步資料夾）"), "畫面也要換成現在的").toBeDefined();
 });
+
+test("備份：打開這一頁時正在備份，做完之後清單也有新的那一份", async () => {
+  await kept("");
+  await status({ saving: 99 });
+  await press("備份");
+  expect(shown()).toContain("還沒有備份");
+  world.saved = [copy({ manual: true })];
+  await status({});
+  expect(shown()).not.toContain("還沒有備份");
+});

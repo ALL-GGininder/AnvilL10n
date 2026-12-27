@@ -240,7 +240,8 @@ export function backupsSection(context: Context): Section {
       drawList();
     } catch (error) { now.replaceChildren(kit.message("error", reasonOf(error))); }
   };
-  let saving = false;
+  // 打開這一頁時可能已經在備份。
+  let saving = live.status?.saving !== undefined;
   live.onStatus(() => {
     drawNow();
     const busy = live.status?.saving !== undefined;
