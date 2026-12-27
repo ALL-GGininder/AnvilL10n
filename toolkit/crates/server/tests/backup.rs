@@ -740,6 +740,27 @@ fn the_same_file_is_not_an_extra_copy() {
     assert_eq!(setup.count().0, 4);
 }
 
+/// 同步資料夾是本機備份的網路路徑：設定時就要看得出來；以前已經這樣設定的，手動備份一份都不能少。
+#[test]
+fn a_network_path_to_the_local_backups_is_the_same_place() {
+    let mut setup = Setup::new();
+    let root = setup.dir.path().join("備份資料夾");
+    fs::create_dir_all(&root).unwrap();
+    let way = PathBuf::from(root.to_string_lossy().replace('/', "\\").replacen("C:", r"\\localhost\C$", 1));
+    if !way.is_dir() {
+        eprintln!("這台電腦不能用網路路徑連到自己，沒有測到");
+        return;
+    }
+    setup.config.backup.folder = Some(root);
+    setup.config.backup.to = Place::CloudFolder;
+    setup.config.backup.cloud_folder = Some(way);
+    for exists in [false, true] {
+        assert!(overlaps(&setup.folder, &setup.config.backup, &setup.fallback()), "資料夾建立了：{exists}");
+        let made: Vec<Saved> = (0..3).map(|_| setup.save(true)).inspect(|_| _ = setup.settle()).collect();
+        assert!(made.iter().all(|saved| saved.local.as_ref().unwrap().is_file()), "手動備份被刪掉了");
+    }
+}
+
 /// 這種設定不收：不管怎麼寫，也不管資料夾建立了沒有。
 #[test]
 fn the_cloud_folder_cannot_be_the_local_one() {

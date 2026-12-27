@@ -30,7 +30,7 @@ use crate::keeper::{What, note, world as in_use};
 use crate::schedule::Local;
 use crate::unpack::{self, Entry};
 use crate::worlds::same_world;
-use crate::{level, nbt};
+use crate::{level, nbt, paths};
 
 const ABOUT: &str = "anvilkit-backup.json";
 /// 還原時解到這個開頭的資料夾，做完就改名。
@@ -475,22 +475,7 @@ fn cloud_place(folder: &Folder, plan: &BackupPlan) -> Option<PathBuf> {
 
 /// 本機的和同步資料夾裡的其實是同一個地方：等於只有一份，不能這樣設定。
 pub fn overlaps(folder: &Folder, plan: &BackupPlan, fallback: &Path) -> bool {
-    cloud_place(folder, plan).is_some_and(|cloud| same_place(&local_folder(folder, plan, fallback), &cloud))
-}
-
-/// 兩個寫法是不是同一個位置：不分大小寫，也看穿連結和 `..`。還不存在的部分照名稱比。
-fn same_place(one: &Path, two: &Path) -> bool {
-    let real = |path: &Path| {
-        let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
-        let found = path.ancestors().find_map(|up| Some((fs::canonicalize(up).ok()?, path.strip_prefix(up).ok()?)));
-        // 用 `components` 重新組合，結尾有沒有 `\` 才會相同。
-        let real: PathBuf = match found {
-            Some((real, rest)) => real.components().chain(rest.components()).collect(),
-            None => path.components().collect(),
-        };
-        real.to_string_lossy().to_lowercase()
-    };
-    real(one) == real(two)
+    cloud_place(folder, plan).is_some_and(|cloud| paths::same(&local_folder(folder, plan, fallback), &cloud))
 }
 
 /// 備份的方式從 `from` 改成 `to`，在存檔之前先改紀錄。從本機改成雲端時，`bring` 是只在本機的
@@ -719,6 +704,16 @@ pub(crate) fn retry<T>(action: impl Fn() -> io::Result<T>) -> io::Result<T> {
     action()
 }
 
+/// 不讓別人開本機的時候，雲端的照樣打得開（或已經不在），才確定是兩個檔案。
+/// 有些網路磁碟看不出位置相同，所以刪之前再看一次；看不出來時當成同一個，只會少刪。
+fn apart(local: &Path, cloud: &Path) -> bool {
+    let missing = |e: io::Error| e.kind() == io::ErrorKind::NotFound;
+    match File::options().read(true).share_mode(0).open(local) {
+        Ok(_alone) => File::open(cloud).map_or_else(missing, |_| true),
+        Err(e) => missing(e),
+    }
+}
+
 /// 照保留的份數刪掉舊的。只處理有紀錄的；手動備份永遠至少留一份完整的。
 ///
 /// 選雲端硬碟時：確認放上去之後，本機每個世界只留最新的一份；沒有確認的全部留著。
@@ -737,7 +732,7 @@ pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
     };
     // 本機和雲端的位置可能是同一個檔案，刪了一邊兩邊都沒有。
     let one_file = |saved: &Saved| match (&saved.local, &saved.cloud) {
-        (Some(local), Some(cloud)) => same_place(local, cloud),
+        (Some(local), Some(cloud)) => paths::same(local, cloud) || !apart(local, cloud),
         _ => false,
     };
     // 每個世界最新的一份放好了沒有。還沒放好時，本機的全部留著。
@@ -1068,6 +1063,23 @@ mod tests {
         assert_eq!(lost.kind(), io::ErrorKind::ConnectionAborted);
         assert!(!is_cancelled(&lost));
         assert!(is_cancelled(&cancelled()));
+    }
+
+    /// 位置看不出相同時，還有這一關：同一個檔案一定看得出來。
+    #[test]
+    fn one_file_under_two_names_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (dir.path().join("a"), dir.path().join("b"));
+        fs::write(&one, "x").unwrap();
+        assert!(apart(&one, &two) && apart(&two, &one), "有一邊已經不在了");
+        fs::write(&two, "x").unwrap();
+        assert!(apart(&one, &two));
+        let plain = one.to_string_lossy().replace('/', "\\");
+        for (same, there) in [(one.clone(), true), (plain.replacen("C:", r"\\localhost\C$", 1).into(), false)] {
+            // 有些電腦不能用網路路徑連到自己。
+            assert!(same.is_file() || !there);
+            assert!(!same.is_file() || !apart(&one, &same), "{}", same.display());
+        }
     }
 
     /// 不管怎麼跳、讀幾次、從什麼時候開始算，雜湊都和整份重讀的相同，讀到的內容也沒有變。

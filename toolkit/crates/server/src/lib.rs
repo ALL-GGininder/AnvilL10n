@@ -19,6 +19,7 @@
 //! | `trouble.rs` | 啟動失敗的原因 |
 //! | `packs.rs` | 資料包與伺服器資源包 |
 //! | `paper.rs` | Paper 的官方清單與檔案 |
+//! | `paths.rs` | 認出同一個位置的不同寫法 |
 //! | `players.rs` | 白名單、OP、封鎖與操作紀錄 |
 //! | `power.rs` | 不讓電腦睡眠 |
 //! | `phrases.rs` | 用遊戲語言檔的句子比對主控台的內容 |
@@ -60,6 +61,7 @@ pub mod mojang;
 pub mod nbt;
 pub mod packs;
 pub mod paper;
+pub mod paths;
 pub mod phrases;
 pub mod pipe;
 pub mod players;
