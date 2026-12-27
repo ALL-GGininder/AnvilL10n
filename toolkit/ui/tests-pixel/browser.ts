@@ -28,7 +28,7 @@ export class Page {
       else if (message.method === "Runtime.bindingCalled" && message.params.name === "askTest") void this.#answer(JSON.parse(message.params.payload));
       else if (message.method === "Runtime.exceptionThrown") this.errors.push(message.params.exceptionDetails.exception?.description ?? "例外");
       else if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error") this.errors.push(JSON.stringify(message.params.args[0]));
-      else if (message.method === "Log.entryAdded" && message.params.entry.level === "error") this.errors.push(message.params.entry.text);
+      else if (message.method === "Log.entryAdded" && message.params.entry.level === "error") this.errors.push([message.params.entry.text, message.params.entry.url].filter(Boolean).join(" "));
     };
   }
 
