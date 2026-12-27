@@ -57,7 +57,8 @@ jobs:
         name: 取出這個流程自己的核對程式
         # 測試舊版的修正分支時，那裡可能沒有這支程式
         run: |
-          git fetch --quiet --depth=1 origin "$GITHUB_SHA"
+          # 已經有就不抓：--depth=1 會把完整的歷史截斷，後面就不能和目標分支比較
+          git cat-file -e "$GITHUB_SHA^{commit}" 2> /dev/null || git fetch --quiet --depth=1 origin "$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/flow"
           git archive "$GITHUB_SHA" tools/release_check.py | tar -x -C "$RUNNER_TEMP/flow"
       - name: 主程式各處的版本相同
