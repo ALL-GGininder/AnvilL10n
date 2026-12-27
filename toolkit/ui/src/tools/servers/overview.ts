@@ -119,7 +119,7 @@ export function overviewSection(context: Context): Section {
     const latest = own[gaveUp ? 1 : 0];
     const broken = condition === "stopped" && (latest?.what === "failed" || latest?.what === "crashed");
     if (condition === "stopped" && latest?.what === "cut_short") {
-      body.unshift(kit.message("warning", latest.detail?.startsWith("結束代碼")
+      body.unshift(kit.message("warning", latest.detail && !latest.detail.startsWith("Windows")
         ? `上次關閉的途中，伺服器還沒存完就結束了（${latest.detail}）。最後的改變可能沒有存到；世界有問題的話，可以從備份還原。`
         : "上次沒有正常停止，例如 Windows 關機或停電。最後的改變可能沒有存到。關機或登出之前，請先停止伺服器。"));
     }

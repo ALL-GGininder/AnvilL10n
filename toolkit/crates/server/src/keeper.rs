@@ -1,7 +1,8 @@
 //! 保管程序：`anvilkit.exe server run <編號>`（計畫 4.1、4.2）。
 //!
 //! 一個伺服器一個，沒有視窗。它啟動 Java、收主控台的內容、送指令；視窗關掉後照樣執行。
-//! **不自動強制結束 Java**：關閉太久時只說明，由使用者確認。
+//! **不自動強制結束 Java**：關閉太久時只說明，由使用者確認。唯一的例外是伺服器已經當掉、
+//! 也不再回答，Java 卻留著不結束，見 [`Keeper::end_dead`]。
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
@@ -63,6 +64,10 @@ const LOOK: Duration = Duration::from_secs(1);
 const LAST: usize = 50;
 /// 伺服器真的開始關閉時一定會說的，不管是誰要求的。固定是英文，不在語言檔裡。
 const CLOSING: &str = "Stopping server";
+/// 存檔時發生錯誤，等級是 ERROR。之後不會再有人存檔。
+const UNSAVED: &str = "Exception stopping the server";
+/// 當掉的伺服器說存檔失敗之後，等多久還沒結束就幫它結束。Java 正常要 6 秒左右收尾。
+const HELP: Duration = Duration::from_secs(10);
 /// 關閉多久之後才能強制結束。
 const PATIENCE: Duration = Duration::from_secs(60);
 /// 關閉花了這麼久以上的，關機時可能存不完：Windows 最多等 5 秒。
@@ -444,6 +449,16 @@ struct Keeper {
     closing: Option<Instant>,
     stuck: bool,
     killed: bool,
+    /// 說了當掉的那一句；還會回答的話就不是真的。
+    broken: bool,
+    /// 什麼時候說存檔失敗了。
+    unsaved: Option<Instant>,
+    /// 當掉之後什麼時候問的，還沒有回答。
+    probed: Option<Instant>,
+    /// 當掉之後沒有自己結束，由這裡結束了。
+    helped: bool,
+    /// 最後一次有輸出。
+    spoke: Instant,
     players: Vec<String>,
     patience: Duration,
     name: String,
@@ -624,6 +639,11 @@ impl Keeper {
             closing: None,
             stuck: false,
             killed: false,
+            broken: false,
+            unsaved: None,
+            probed: None,
+            helped: false,
+            spoke: Instant::now(),
             players: vec![],
             patience: patience(),
             name: config.name.clone(),
@@ -687,6 +707,7 @@ impl Keeper {
         (self.closing, self.stuck, self.killed, self.autosave_off) = (None, false, false, false);
         (self.ready, self.dirty, self.stop_after, self.asked, self.reason) = (None, false, false, false, "");
         (self.held, self.played, self.saved_at) = (false, false, Instant::now());
+        (self.broken, self.unsaved, self.probed, self.helped) = (false, None, None, false);
         let took: Option<Took> = read_json(&self.folder.stop_file()).ok().flatten();
         self.slow = took.is_some_and(|took| u128::from(took.ms) >= SLOW.as_millis());
         self.become_(State::Starting);
@@ -725,6 +746,7 @@ impl Keeper {
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
             self.tick();
+            self.end_dead();
             if self.closing.is_some_and(|since| since.elapsed() >= self.patience) && !self.stuck {
                 self.stuck = true;
                 self.announce();
@@ -765,6 +787,22 @@ impl Keeper {
                 self.leave();
                 return refused.map_or(Ok(()), Err);
             }
+        }
+    }
+
+    /// 伺服器當掉之後，Java 可能一直留著（真的 1.20.6 和 26.4.1，記憶體爆掉時）：世界不會再存，
+    /// 也不會重開。說了存檔失敗，或開了自動重開、很久沒有動靜時，幫它結束。
+    /// 物品名稱裡有換行時，玩家做得出假的一行，但是做不到讓伺服器不回答，所以一定要問過。
+    fn end_dead(&mut self) {
+        let Some(java) = self.java.filter(|_| self.state == State::Stopping && !self.killed && !self.helped) else { return };
+        let past = |at: Option<Instant>, wait: Duration| at.is_some_and(|at| at.elapsed() >= wait);
+        let wait = HELP.min(self.patience);
+        let quiet = past(self.closing, self.patience) && past(Some(self.spoke), self.patience);
+        let wanted = past(self.unsaved, wait) || (self.broken && self.config.restart && !self.asked && quiet);
+        if wanted && past(self.probed, wait) {
+            self.helped = java.end().is_ok_and(|ended| ended);
+            // 結束不了的話，過一陣子再問一次、再試。
+            self.probed = None;
         }
     }
 
@@ -1191,7 +1229,8 @@ impl Keeper {
 
     /// 停止、當掉或啟動失敗之後，要不要重開，多久以後。
     fn next_try(&mut self, what: What, trouble: Option<Trouble>) -> Option<Duration> {
-        if !self.config.restart {
+        // 要停止時剛好當掉的，也不再重開。
+        if !self.config.restart || self.asked || self.killed {
             return None;
         }
         let (waits, stable) = restarts();
@@ -1232,9 +1271,19 @@ impl Keeper {
             saving.result.get_or_insert_with(|| Err(INTERRUPTED.into()));
             self.saved();
         }
-        let orderly = code == Some(0);
-        let code = code.map_or("沒有結束代碼".into(), |code| format!("結束代碼 {code}"));
+        let orderly = code == Some(0) && self.unsaved.is_none();
+        let code = match code {
+            _ if self.helped => "沒有自己結束，已經幫它結束".into(),
+            _ if self.killed && self.broken => "沒有自己結束，由你強制結束".into(),
+            Some(code) => format!("結束代碼 {code}"),
+            None => "沒有結束代碼".into(),
+        };
+        // 啟動失敗時常有同一句，但是那時還沒有東西要存。
+        let unsaved = self.unsaved.is_some() && self.ready.is_some();
+        let code = if unsaved { format!("存檔時發生錯誤，最後的改變可能沒有存到；{code}") } else { code };
         let what = match self.state {
+            // 當掉之後常常還會存檔，結束代碼也可能是 0。
+            _ if self.broken => if self.ready.is_some() { What::Crashed } else { What::Failed },
             _ if self.killed => What::Killed,
             // 還沒存完就結束了：Windows 不等它，或是存檔途中當掉。
             State::Stopping if !orderly => What::CutShort,
@@ -1246,12 +1295,21 @@ impl Keeper {
         if matches!(what, What::Failed | What::Crashed) {
             let all = self.lines.iter().filter(|line| line.number > self.before);
             let all: Vec<&str> = all.map(|line| line.text.as_str()).collect();
-            let last = &all[all.len().saturating_sub(LAST)..];
+            let end = all.len().saturating_sub(LAST);
+            // 當掉的那一句後面常有幾十行堆疊，從它的前面一點開始，才看得到原因。
+            let died = all.iter().position(|line| self.broken && line.ends_with(trouble::DYING));
+            let from = died.map_or(end, |at| end.min(at.saturating_sub(10)));
+            let last = &all[from..all.len().min(from + LAST)];
             // 看不出原因時，畫面會附上這幾行。
             let _ = write_file(&self.folder.last_lines(), players::hide_addresses(&last.join("\n")).as_bytes());
             if what == What::Failed {
-                let (found, names) = trouble::explain(last, &all);
-                (trouble, mods) = (Some(found), names);
+                let mut found = trouble::explain(last, &all);
+                if found.0 == Trouble::Unknown {
+                    found = trouble::explain(&all[end..], &all);
+                }
+                (trouble, mods) = (Some(found.0), found.1);
+            } else {
+                trouble = trouble::memory(last);
             }
         }
         let detail = match what {
@@ -1303,9 +1361,14 @@ impl Keeper {
         let line = plain(line.trim_end_matches('\r'));
         let parsed = parse(self.core, &line);
         let level = parsed.as_ref().map(|line| line.level);
-        if let Some(line) = parsed.filter(|line| line.level == Level::Info) {
+        self.spoke = Instant::now();
+        if let Some(line) = parsed {
             let text = line.text.to_owned();
-            self.understand(&text);
+            match line.level {
+                Level::Info => self.understand(&text),
+                Level::Error => self.complain(&text),
+                Level::Warn => {}
+            }
         }
         let mut line = line.into_owned();
         line.truncate(line.floor_char_boundary(WIDTH));
@@ -1318,11 +1381,34 @@ impl Keeper {
         }
     }
 
+    /// 伺服器自己的錯誤，整行相同才算；玩家打的字都不是這個等級。
+    /// 模組也可能說一樣的話、照樣執行，所以馬上問一次：主執行緒死了就不會回答。
+    fn complain(&mut self, text: &str) {
+        match text {
+            trouble::DYING => {
+                self.broken = true;
+                if self.state != State::Stopping {
+                    self.closing_itself();
+                }
+            }
+            UNSAVED if self.state == State::Stopping && self.unsaved.is_none() => self.unsaved = Some(Instant::now()),
+            _ => return,
+        }
+        // 不排隊：前面的指令可能永遠不會有回覆。外掛可以蓋掉 `list`，加上前綴的蓋不掉。
+        let list = if self.core == Core::Paper { "minecraft:list uuids" } else { "list uuids" };
+        if self.probed.is_none() && self.say(list).is_ok() {
+            self.probed = Some(Instant::now());
+        }
+    }
+
     /// 從系統訊息看狀態。聊天、玩家打的指令和物品名稱裡的換行都是玩家控制得了的，
     /// 所以假冒的句子最多讓顯示不準；停止、備份和封鎖不能只憑這裡看到的就當成做好了。
     fn understand(&mut self, text: &str) {
         if self.answered(text) {
             return;
+        }
+        if self.probed.is_some() {
+            self.online(text);
         }
         // 遊戲改白名單的開關時，蓋掉了執行中存的設定。
         if self.announced("commands.whitelist.enabled", text) || self.announced("commands.whitelist.disabled", text) {
@@ -1337,7 +1423,11 @@ impl Keeper {
                 self.held = false;
             }
         }
-        if self.state == State::Starting && text.starts_with("Done (") {
+        // 啟動途中說過當掉，結果還是啟動好了：是模組自己的錯誤。
+        let starting = self.state == State::Starting || (self.broken && self.ready.is_none() && !self.asked);
+        if starting && text.starts_with("Done (") {
+            (self.broken, self.unsaved, self.probed) = (false, None, None);
+            (self.closing, self.stuck) = (None, false);
             note(&self.folder, What::Ready, "");
             self.become_(State::Running);
             // 上次沒放上雲端的再試一次。
@@ -1524,14 +1614,16 @@ impl Keeper {
             .map(|all| all.split(", ").map(bare).filter(|name| is_shown(name)).collect())
             .unwrap_or_default();
         self.counted = true;
+        let broken = self.broken;
+        (self.broken, self.unsaved, self.probed) = (false, None, None);
         if self.state == State::Stopping
             && !self.asked
             && !self.stop_after
-            && self.closing.is_some_and(|since| since.elapsed() >= DOUBT)
+            && (broken || self.closing.is_some_and(|since| since.elapsed() >= DOUBT))
         {
-            // 還在處理指令，所以剛才說要關閉的是假的。
+            // 還在處理指令，所以剛才說要關閉、或說當掉的是假的。
             (self.closing, self.stuck, self.reason) = (None, false, "");
-            self.become_(State::Running);
+            self.become_(if self.ready.is_some() { State::Running } else { State::Starting });
         }
         if names != self.players {
             self.players = names;

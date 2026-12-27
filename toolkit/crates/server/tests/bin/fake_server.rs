@@ -85,9 +85,16 @@ fn main() {
 
     fake.log("Starting minecraft server");
     println!("沒有時間開頭的行");
-    // `fail:` 後面接主控台的句子，空白用底線、換行用 `|` 代替。
-    if let Some(text) = mode.split_whitespace().find_map(|word| word.strip_prefix("fail:")) {
-        eprintln!("{}", text.replace('_', " ").replace('|', "\n"));
+    // `fail:` 後面接主控台的句子，空白用底線、換行用 `|` 代替。`stay` 是失敗了卻不結束；`say:` 是說了照樣啟動。
+    let said = |start: &str| mode.split_whitespace().find_map(|word| word.strip_prefix(start)).map(|text| text.replace('_', " ").replace('|', "\n"));
+    if let Some(text) = said("say:") {
+        eprintln!("{text}");
+    }
+    if let Some(text) = said("fail:") {
+        eprintln!("{text}");
+        while has("stay") {
+            sleep(Duration::from_secs(1));
+        }
         exit(1);
     }
     if has("slow") {
@@ -122,6 +129,8 @@ fn main() {
     // `online:` 後面是一開始就在線上的人。
     let mut online = mode.split_whitespace().find_map(|word| word.strip_prefix("online:")).unwrap_or_default().replace(',', ", ");
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+        // Paper 的每個指令都有 `minecraft:` 開頭的別名，外掛蓋不掉。
+        let line = if fake.paper { line.strip_prefix("minecraft:").unwrap_or(&line).to_owned() } else { line };
         let words: Vec<&str> = line.splitn(3, ' ').collect();
         match words[..] {
             ["stop"] if deaf => {}

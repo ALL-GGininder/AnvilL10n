@@ -678,7 +678,9 @@ fn failures_have_a_reason() {
         assert_eq!(server.events(), [What::Started, What::Failed]);
         let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
         assert_eq!(last.trouble, Some(trouble), "{text}");
-        assert!(fs::read_to_string(server.folder.last_lines()).unwrap().contains(&text.replace('_', " ").replace('|', "\n")));
+        let last = fs::read_to_string(server.folder.last_lines()).unwrap();
+        // 標準輸出的那一行可能夾在中間。
+        assert!(text.replace('_', " ").split('|').all(|line| last.contains(line)), "{last}");
     }
 }
 
@@ -1527,6 +1529,125 @@ fn only_real_crashes_restart() {
     window.ask(|id| Ask::Stop { id }).unwrap();
     assert!(server.wait() < Duration::from_secs(3));
     assert_eq!(server.count(What::Started), 2);
+}
+
+/// 記憶體爆掉：主執行緒死了，Java 卻一直留著。順序和真的伺服器相同；`told` 是有沒有說存檔失敗（1.20.6 沒有說）。
+fn die(window: &Window, told: bool) {
+    let send = |text: &str| window.link.send(&Ask::Command { id: 900, text: text.into() }).unwrap();
+    send("fake error Encountered an unexpected exception");
+    send("fake raw java.lang.OutOfMemoryError: Java heap space");
+    send("fake log Stopping server");
+    send("fake log Saving worlds");
+    if told {
+        send("fake error Exception stopping the server");
+    }
+    send("fake dead");
+}
+
+impl Server {
+    fn crashed(&self) -> Happened {
+        journal::read::<Happened>(&self.folder.events()).into_iter().rfind(|event| event.what == What::Crashed).unwrap()
+    }
+}
+
+/// 真的 1.20.6 和 26.4.1 記憶體爆掉之後都不會自己結束：要幫它結束，再照設定重開。
+#[test]
+fn a_dead_server_is_ended_and_restarted() {
+    for told in [true, false] {
+        let mut server = Server::new("");
+        server.configure(|config| config.restart = true);
+        server.start();
+        let mut window = server.open();
+        window.state(State::Running);
+        let first = server.java();
+        die(&window, told);
+        window.state(State::Stopping);
+        window.state(State::Waiting);
+        assert!(!first.alive());
+        window.state(State::Running);
+        let crashed = server.crashed();
+        assert_eq!(crashed.trouble, Some(Trouble::Heap));
+        assert!(crashed.detail.contains("幫它結束"), "{}", crashed.detail);
+        assert_eq!(crashed.detail.contains("存檔時發生錯誤"), told);
+        assert!(fs::read_to_string(server.folder.last_lines()).unwrap().contains("OutOfMemoryError"));
+    }
+}
+
+/// 沒有說存檔失敗，也沒有開自動重開：可能還在存檔，由使用者決定。使用者按過停止的，不再重開。
+#[test]
+fn a_dead_server_is_left_to_the_user() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    die(&window, false);
+    window.until(|_, message| matches!(message, Tell::State(status) if status.stuck));
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(server.java().alive());
+    window.ask(|id| Ask::Kill { id, sure: true }).unwrap();
+    server.wait();
+    assert_eq!(server.events().last(), Some(&What::Crashed));
+    assert!(server.crashed().detail.contains("由你強制結束"));
+
+    let mut server = Server::new("");
+    server.configure(|config| config.restart = true);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    die(&window, true);
+    window.state(State::Stopping);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    assert_eq!((server.events().last(), server.count(What::Started)), (Some(&What::Crashed), 1), "{:?}", server.events());
+}
+
+/// 玩家的話不算；模組說了一樣的錯誤、伺服器照樣在執行的，問一次就知道，不能把它結束。
+#[test]
+fn a_server_that_still_answers_is_not_dead() {
+    let mut server = Server::new("");
+    server.configure(|config| config.restart = true);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let java = server.java();
+    for text in ["<Alex> Encountered an unexpected exception", "Encountered an unexpected exception", "Exception stopping the server"] {
+        window.command(&format!("fake log {text}")).unwrap();
+    }
+    window.command("fake error 別的錯誤").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(window.status.iter().all(|status| status.state != State::Stopping));
+    window.command("fake error Encountered an unexpected exception").unwrap();
+    window.command("fake error Exception stopping the server").unwrap();
+    window.state(State::Stopping);
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(java.alive());
+    // 之後正常停止，不能還說是當掉。
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    assert_eq!(server.events(), [What::Started, What::Ready, What::Stopped]);
+}
+
+/// 啟動失敗時也有同一句，大多會自己結束。沒有結束的一樣幫它結束，原因照樣說得出來。
+#[test]
+fn a_failed_start_with_the_same_words_is_still_a_failed_start() {
+    let line = |text: &str| format!("[12:00:00] [Server thread/ERROR]: {text}");
+    let died = format!("{}|java.net.UnknownHostException: x|{}", line("Encountered an unexpected exception"), line("Exception stopping the server"));
+    for stay in ["", " stay"] {
+        let mut server = Server::new(&format!("fail:{}{stay}", died.replace(' ', "_")));
+        server.start();
+        server.wait();
+        let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
+        assert_eq!((server.events(), last.trouble), (vec![What::Started, What::Failed], Some(Trouble::Address)));
+    }
+    // 模組說了一樣的錯誤，但是照樣啟動好了。
+    let mut server = Server::new(&format!("start:500 say:{}", died.replace(' ', "_")));
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(server.events(), [What::Started, What::Ready]);
+    assert_eq!(window.status.last().unwrap().state, State::Running);
 }
 
 /// 第 5 條：再試也不會好的，只啟動一次就停下；其他的照樣再試。
