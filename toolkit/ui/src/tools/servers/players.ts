@@ -14,6 +14,7 @@ const DONE: Record<PlayerActKind, string> = {
   allow: "加進白名單", disallow: "從白名單移除", op: "設成 OP", deop: "取消 OP", ban: "封鎖", pardon: "解除封鎖", ban_ip: "封鎖 IP", pardon_ip: "解除封鎖 IP",
   kick: "踢出", level: "改 OP 等級", gate_on: "打開白名單", gate_off: "關閉白名單", deliver: "送東西給", unknown: "其他",
 };
+const OUTSIDE = "伺服器正在 AnvilKit 外面執行，在這裡改沒有用。請在它的主控台做，或先停止它。";
 const LIMITS = [["0", "一直封鎖"], ["3600", "1 小時"], ["86400", "1 天"], ["604800", "7 天"], ["2592000", "30 天"]] as const;
 
 const actText = (act: PlayerAct) => {
@@ -37,6 +38,7 @@ export function playersSection(context: Context): Section {
   /** 執行中送給伺服器，停止時改檔案或記下來。 */
   const act = async (next: PlayerAct) => {
     try {
+      if (context.card().condition === "outside") throw OUTSIDE;
       if (kept() && next.act !== "level") await live.ask((ask) => ({ do: "player", id: ask, act: next }));
       else if (!(await actOnPlayer(id, next))) kit.toast("記下來了", "下次啟動後套用");
       return true;
@@ -108,6 +110,7 @@ export function playersSection(context: Context): Section {
     const broken = new Map<string, typeof data.broken>();
     data.broken.forEach((item) => broken.set(item.file, [...(broken.get(item.file) ?? []), item]));
     notes.replaceChildren(
+      ...(context.card().condition === "outside" ? [kit.message("info", OUTSIDE)] : []),
       ...(!data.whitelist && view === "allowed" ? [kit.row(kit.message("warning", "白名單現在沒有打開，任何人都進得來。"), kit.button("打開白名單", () => act({ act: "gate", on: true })))] : []),
       ...[...broken].flatMap(([file, items]) => {
         const whole = items.some((item) => item.index === null);
@@ -138,11 +141,12 @@ export function playersSection(context: Context): Section {
         if (await act({ act: "ban_ip", target: wanted, reason: "" })) field.setValue("");
         return;
       }
-      if (!/^[A-Za-z0-9_]{3,16}$/.test(wanted)) return field.setInvalid("玩家名稱是 3 到 16 個英文字母、數字或底線");
+      // 手機版的玩家前面多一個「.」。
+      if (!/^(?=.{3,16}$)\.?[A-Za-z0-9_]+$/.test(wanted)) return field.setInvalid("玩家名稱是 3 到 16 個英文字母、數字或底線");
       if (kind === "ban") return ban(wanted);
       if (await act({ act: kind, name: wanted })) field.setValue("");
     };
-    const field = kit.textField("", (next) => { name = next; field.setInvalid(null); }, { label: "名稱", placeholder: kind === "ban_ip" ? "IPv4 位址，或線上玩家的名稱" : "玩家名稱" });
+    const field = kit.textField("", (next) => { name = next; field.setInvalid(null); }, { label: "名稱", placeholder: kind !== "ban_ip" ? "玩家名稱" : kept() ? "IPv4 位址，或線上玩家的名稱" : "IPv4 位址" });
     field.input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) void go(); });
     add.replaceChildren(kit.row(field, kit.button({ allow: "加進白名單", op: "設成 OP", ban: "封鎖", ban_ip: "封鎖 IP" }[kind], go, { tone: "primary" })));
   };

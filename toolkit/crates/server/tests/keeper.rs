@@ -22,6 +22,7 @@ use anvilkit_server::pipe::{self, Stream};
 use anvilkit_server::players::{self, Act, Done, Kind};
 use anvilkit_server::power::POWER_ENV;
 use anvilkit_server::process::Identity;
+use anvilkit_server::settings;
 use anvilkit_server::tray;
 use anvilkit_server::trouble::Trouble;
 
@@ -34,7 +35,9 @@ const LANG: &str = r#"{"commands.stop.stopping":"要關門了","multiplayer.play
     "commands.save.saving":"存一下，請等等",
     "commands.whitelist.add.success":"讓 %s 進來","commands.whitelist.add.failed":"早就可以進來",
     "commands.whitelist.remove.success":"不讓 %s 進來","commands.whitelist.remove.failed":"本來就進不來",
-    "commands.whitelist.enabled":"開始檢查","commands.whitelist.disabled":"不檢查了","commands.op.success":"%s 當管理員","commands.op.failed":"早就是管理員",
+    "commands.whitelist.enabled":"開始檢查","commands.whitelist.disabled":"不檢查了",
+    "commands.whitelist.alreadyOn":"本來就在檢查","commands.whitelist.alreadyOff":"本來就不檢查",
+    "commands.setidletimeout.success":"%s 分鐘沒動就請出去","commands.op.success":"%s 當管理員","commands.op.failed":"早就是管理員",
     "commands.deop.success":"%s 不當管理員","commands.deop.failed":"本來就不是","commands.ban.success":"趕走 %s",
     "commands.ban.failed":"早就趕走了","commands.pardon.success":"原諒 %s","commands.pardon.failed":"沒有趕走過",
     "commands.banip.success":"擋下 %s","commands.pardonip.success":"放行 %s","argument.player.unknown":"沒這個人",
@@ -2242,6 +2245,8 @@ fn data_packs_are_changed_while_running() {
     // 停用之後排不進去：照原來的方式再啟用，不會就這樣不見。
     check(Pack::Enable { name: name("不行.zip") }, None, &[a, "vanilla", b, "file/不行.zip"]);
     check(Pack::Move { name: name("不行.zip"), after: Some(name("vanilla")) }, Some("找不到這個資料包"), &[a, "vanilla", b, "file/不行.zip"]);
+    // 說了「啟用」之後重新載入失敗：清單沒有變，不能說做好了。
+    check(Pack::Enable { name: name("壞掉.zip") }, Some("重新載入失敗"), &[a, "vanilla", b, "file/不行.zip"]);
     let bad = window.ask(|id| Ask::Pack { id, act: Pack::Enable { name: name("b\" stop") } });
     assert!(bad.unwrap_err().contains("名稱"));
     assert!(players::pending_packs(&server.folder).is_empty());
@@ -2801,6 +2806,86 @@ fn saved_settings_survive_the_whitelist_switch() {
     assert!(text.contains("max-players=50") && text.contains("white-list=true"), "{text}");
 }
 
+impl Server {
+    fn save_settings(&self, changes: &[(&str, &str)]) {
+        let servers = Servers::new(&Home::at(self.dir.path()));
+        let changes = changes.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect();
+        settings::save(&servers, &self.folder, &self.folder.config().unwrap(), &changes, None).unwrap();
+    }
+}
+
+/// 遊戲裡的 `/setidletimeout` 也會把啟動時的整份設定寫回去；在遊戲裡打、在主控台打都一樣。
+#[test]
+fn saved_settings_survive_the_idle_timeout_command() {
+    let mut server = Server::new("");
+    let file = server.files().join("server.properties");
+    fs::write(&file, "motd=舊的\nplayer-idle-timeout=0\nwhite-list=false\n").unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    server.save_settings(&[("motd", "新的")]);
+    window.command("setidletimeout 30").unwrap();
+    window.line("30 分鐘沒動就請出去");
+    std::thread::sleep(Duration::from_millis(500));
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("motd=新的") && text.contains("player-idle-timeout=30"), "{text}");
+    fs::write(&file, "motd=舊的\nplayer-idle-timeout=5\nwhite-list=false\n").unwrap();
+    window.command("fake log [Alex: 5 分鐘沒動就請出去]").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("motd=新的") && text.contains("player-idle-timeout=5"), "{text}");
+    // 設定頁說的「目前用的」要跟著換。
+    let running = settings::running(&server.folder);
+    assert_eq!((running["motd"].as_str(), running["player-idle-timeout"].as_str()), ("舊的", "5"));
+}
+
+/// 存好設定時，同步軟體剛好占著檔案：不能當成沒有設定，之後打開白名單就全部變回舊的。
+#[test]
+fn saved_settings_survive_a_busy_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut server = Server::new("");
+    let file = server.files().join("server.properties");
+    fs::write(&file, "motd=舊的\nwhite-list=false\n").unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(1_200));
+    server.save_settings(&[("motd", "新的")]);
+    let busy = fs::File::options().read(true).share_mode(0).open(&file).unwrap();
+    std::thread::sleep(Duration::from_millis(1_500));
+    drop(busy);
+    act(&mut window, Act::Gate { on: true }).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("motd=新的") && text.contains("white-list=true"), "{text}");
+}
+
+/// 在設定頁關掉白名單，還沒重新啟動就反悔。伺服器說本來就開著，不會寫檔，下次啟動卻要照按的。
+#[test]
+fn a_whitelist_opened_again_stays_open_after_a_restart() {
+    let mut server = Server::new("");
+    let file = server.files().join("server.properties");
+    fs::write(&file, "motd=a\nwhite-list=true\n").unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    server.save_settings(&[("white-list", "false"), ("motd", "b")]);
+    act(&mut window, Act::Gate { on: true }).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("white-list=true") && text.contains("motd=b"), "{text}");
+    // 玩家可以讓主控台多出一整行假的，不能憑這一句就關掉。
+    window.command("fake log 不檢查了").unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((fs::read_to_string(&file).unwrap(), settings::running(&server.folder)["white-list"].as_str()), (text, "true"));
+    // 在遊戲裡關掉的看得到現在的樣子，也找得到是誰做的。
+    let before = window.status.last().unwrap().lists;
+    window.command("whitelist off").unwrap();
+    window.until(|window, _| window.status.last().is_some_and(|status| status.lists > before));
+    assert_eq!(settings::running(&server.folder)["white-list"], "false");
+    server.recorded(|done| (done.act, done.here) == (Kind::GateOff, false));
+    let done: Vec<_> = server.history().into_iter().map(|done| (done.act, done.here)).collect();
+    assert_eq!(done, [(Kind::GateOn, true), (Kind::GateOff, false)]);
+}
+
 #[test]
 fn lists_saved_by_notepad_are_readable() {
     let server = Server::new("");
@@ -3007,6 +3092,48 @@ fn players_with_a_dot_count() {
     assert!(backup::book(&server.folder).dirty, "不會自動備份");
 }
 
+/// Paper 的外掛蓋掉 `ban`、`list`、`give` 時，還是要用原版的：限時封鎖不能變成永久的。
+#[test]
+fn plugins_do_not_answer_for_the_game() {
+    let mut server = Server::new("paper plugin online:Alex");
+    server.start();
+    let mut window = server.open();
+    window.players(&["Alex"]);
+    act(&mut window, ban("Rude", Some(2))).unwrap();
+    window.ask(|id| Ask::Deliver { id, command: "/give @p minecraft:stone".into(), version: "1.21.11".into(), to: Some(name("Alex")) }).unwrap();
+    // 錯在開頭幾個字時，遊戲顯示的可能沒有 `minecraft:`。
+    let wrong = window.ask(|id| Ask::Deliver { id, command: "/give @p 寫錯".into(), version: "1.21.11".into(), to: Some(name("Alex")) });
+    assert!(wrong.unwrap_err().contains("看不懂"));
+    server.recorded(|done| done.act == Kind::Pardon && done.problem.is_empty());
+    assert!(server.lists().banned.is_empty());
+}
+
+/// 手機版的玩家也能封鎖、送東西，死亡時查得到在哪裡；在隊伍裡也不會認成沒有「.」的那一位。
+#[test]
+fn players_with_a_dot_can_be_managed() {
+    use anvilkit_server::deaths::{self, Death};
+    let mut server = Server::new("paper online:Steve,.Steve");
+    server.start();
+    let mut window = server.open();
+    window.players(&["Steve", ".Steve"]);
+    act(&mut window, Act::Op { name: name(".Steve") }).unwrap();
+    act(&mut window, Act::Ban { name: name(".Steve"), reason: String::new(), until: None }).unwrap();
+    assert_eq!((names(&server.lists().ops), names(&server.lists().banned)), (vec![name(".Steve")], vec![name(".Steve")]));
+    let give = |id| Ask::Deliver { id, command: "/give @p minecraft:stone".into(), version: "1.21.11".into(), to: Some(name(".Steve")) };
+    window.ask(give).unwrap();
+    assert_eq!(fs::read_to_string(server.files().join("delivered.txt")).unwrap(), "give .Steve minecraft:stone");
+    window.command("fake place .Steve {pos: [I; 1, 64, -3], dimension: \"minecraft:overworld\"}").unwrap();
+    window.command("fake log .Steve 摔扁了").unwrap();
+    window.command("fake log [紅] .Steve 摔扁了").unwrap();
+    let deaths = || journal::read::<Death>(&deaths::file(&server.folder));
+    let deadline = Instant::now() + SOON;
+    while deaths().iter().filter(|death| death.place.is_some()).count() == 0 {
+        assert!(Instant::now() < deadline, "{:?}", deaths());
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(deaths().iter().map(|death| death.player.clone()).collect::<Vec<_>>(), [".Steve", ".Steve"]);
+}
+
 /// 看到寫到一半或壞掉的清單時，不能記成每個人都被解除。
 #[test]
 fn an_unreadable_list_is_not_a_pardon() {
@@ -3024,6 +3151,28 @@ fn an_unreadable_list_is_not_a_pardon() {
     fs::write(&file, &text).unwrap();
     std::thread::sleep(Duration::from_millis(2_500));
     assert!(server.history_elsewhere().is_empty(), "{:?}", server.history_elsewhere());
+}
+
+/// 清單改了，防毒軟體剛好占著它：放開之後沒有再改，還是要看到改了什麼。
+#[test]
+fn a_busy_list_is_read_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(1_200));
+    let file = server.files().join("ops.json");
+    fs::write(&file, r#"[{"uuid":"00000000-0000-0000-0000-000000000001","name":"Steve","level":4}]"#).unwrap();
+    let busy = fs::File::options().read(true).share_mode(0).open(&file).unwrap();
+    let shown = std::thread::scope(|scope| {
+        let shown = scope.spawn(|| players::read_patiently(&server.folder, &server.folder.config().unwrap()));
+        std::thread::sleep(Duration::from_millis(1_200));
+        drop(busy);
+        shown.join().unwrap()
+    });
+    assert!(shown.broken.is_empty() && names(&shown.ops) == ["Steve"], "畫面說讀不懂：{:?}", shown.broken);
+    server.recorded(|done| (done.act, done.who.as_str()) == (Kind::Op, "Steve"));
 }
 
 /// 關機或停止打斷的自動備份，下次啟動要補做；當掉打斷的已經會補。
@@ -3293,6 +3442,82 @@ fn a_ban_right_after_a_pardon_is_not_lifted() {
     server.recorded(|done| (done.act, done.here, done.time) == (Kind::Pardon, true, done.time));
     std::thread::sleep(Duration::from_secs(5));
     assert!(server.lists().banned.is_empty());
+}
+
+fn ban(name: &str, seconds: Option<u64>) -> Act {
+    Act::Ban { name: name.into(), reason: String::new(), until: seconds.map(|seconds| journal::now() + seconds) }
+}
+
+/// 離線模式：`Steve` 是永久封鎖，到期時要放的是 `steve`。
+#[test]
+fn the_right_person_is_released() {
+    let mut server = Server::new("offline");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    act(&mut window, ban("Steve", None)).unwrap();
+    act(&mut window, ban("steve", Some(2))).unwrap();
+    server.recorded(|done| done.act == Kind::Pardon);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(names(&server.lists().banned), ["Steve"]);
+}
+
+/// 到期時那個名稱已經是別人的，指令放不了；停止時照 UUID 放出來，不能變成永久封鎖。
+#[test]
+fn a_renamed_person_is_released_when_the_server_stops() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    act(&mut window, ban("Soon", Some(1))).unwrap();
+    window.command("fake renamed Soon").unwrap();
+    window.line("沒有趕走過");
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(names(&server.lists().banned), ["Soon"]);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    assert!(server.lists().banned.is_empty(), "{:?}", server.lists().banned);
+}
+
+/// 用別的方法開過，在那裡解除又改成永久封鎖：以前的期限不能把他放出來。
+#[test]
+fn a_ban_made_again_elsewhere_is_not_lifted() {
+    let mut server = Server::new("");
+    let config = server.folder.config().unwrap();
+    let made = |day: u8| {
+        let row = format!(r#"[{{"uuid":"00000000-0000-0000-0000-000000000001","name":"Rude","created":"2026-12-{day} 09:00:00 +0800","expires":"forever"}}]"#);
+        fs::write(server.files().join("banned-players.json"), row).unwrap();
+    };
+    made(26);
+    players::set_timers(&server.folder, &[("rude".to_owned(), journal::now() + 4)].into()).unwrap();
+    players::write_expiry(&server.folder, &config).unwrap();
+    made(27);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(names(&server.lists().banned), ["Rude"], "永久封鎖被解除了");
+}
+
+/// 啟動時防毒軟體剛好占著 `bans.json`：以前的期限不能忘掉，新的也要記下來。
+#[test]
+fn time_limits_survive_a_busy_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut server = Server::new("");
+    let row = r#"[{"uuid":"00000000-0000-0000-0000-000000000001","name":"Early","created":"1","expires":"forever"}]"#;
+    fs::write(server.files().join("banned-players.json"), row).unwrap();
+    let until = journal::now() + 3_600;
+    players::set_timers(&server.folder, &[("early".to_owned(), until)].into()).unwrap();
+    let busy = fs::File::options().read(true).share_mode(0).open(server.folder.path().join("bans.json")).unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    act(&mut window, Act::Ban { name: name("Other"), reason: String::new(), until: Some(until) }).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    drop(busy);
+    std::thread::sleep(Duration::from_millis(2_500));
+    let limits: Vec<_> = server.lists().banned.into_iter().map(|entry| (entry.name, entry.until)).collect();
+    assert_eq!(limits, [(name("Early"), Some(until)), (name("Other"), Some(until))]);
 }
 
 /// 一直沒有恢復自動存檔時，別的指令不能排在一長串重送的後面。

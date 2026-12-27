@@ -1,6 +1,6 @@
 [
  {"title": "玩法", "fields": [
-  {"key": "motd", "name": "伺服器清單上的說明", "note": "加入前看到的那一行字，可以用 § 加顏色。", "kind": "text", "world": true},
+  {"key": "motd", "name": "伺服器清單上的說明", "note": "加入前看到的字，最多顯示兩行，可以用 § 加顏色。", "kind": "text", "world": true},
   {"key": "gamemode", "name": "遊戲模式", "note": "新玩家第一次進來時的模式。", "kind": "choice", "choices": [{"value": "survival", "label": "生存"}, {"value": "creative", "label": "創造"}, {"value": "adventure", "label": "冒險"}, {"value": "spectator", "label": "旁觀"}], "world": true},
   {"key": "force-gamemode", "name": "每次進來都換回這個模式", "note": "關閉時，玩家保留上次離開時的模式。", "kind": "bool", "world": true},
   {"key": "difficulty", "name": "難度", "kind": "choice", "choices": [{"value": "peaceful", "label": "和平"}, {"value": "easy", "label": "簡單"}, {"value": "normal", "label": "普通"}, {"value": "hard", "label": "困難"}], "world": true},

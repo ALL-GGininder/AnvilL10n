@@ -140,17 +140,30 @@ fn main() {
         let _ = fs::write("autosave.txt", "on");
     }
     let settings = fs::read_to_string("server.properties").ok();
+    // 真的伺服器：改其中一項時，把啟動時讀到的整份設定寫回去，只換這一項。
+    let store = |key: &str, value: &str| {
+        let mut all: Vec<String> = settings.iter().flat_map(|text| text.lines()).filter(|line| !line.starts_with(&format!("{key}="))).map(str::to_owned).collect();
+        all.push(format!("{key}={value}"));
+        fs::write("server.properties", all.join("\n") + "\n").unwrap();
+    };
+    let mut gate = settings.as_deref().is_some_and(|text| text.lines().any(|line| line == "white-list=true"));
     let mut deaf = has("deaf");
     let (mut autosave, mut mute, mut broken, mut saves) = (true, false, false, 0);
     let mut places: HashMap<String, String> = HashMap::new();
+    let mut renamed = String::new();
     let mut enabled = vec!["vanilla".to_owned(), "file/a.zip".to_owned()];
     // 和真的伺服器一樣：沒有列過清單，就不認得剛放進去的資料包。
     let (mut known, mut looked) = (enabled.clone(), false);
     // `online:` 後面是一開始就在線上的人。
     let mut online = mode.split_whitespace().find_map(|word| word.strip_prefix("online:")).unwrap_or_default().replace(',', ", ");
     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-        // Paper 的每個指令都有 `minecraft:` 開頭的別名，外掛蓋不掉。
-        let line = if fake.paper { line.strip_prefix("minecraft:").unwrap_or(&line).to_owned() } else { line };
+        // Paper 替原版的指令多留一個 `minecraft:` 開頭的；沒有開頭的可能被外掛蓋掉，回答就不同。
+        let bare = line.strip_prefix("minecraft:").filter(|_| fake.paper);
+        if has("plugin") && bare.is_none() && ["list", "ban ", "kick ", "give "].iter().any(|start| line.starts_with(start)) {
+            fake.log("外掛自己的回答");
+            continue;
+        }
+        let line = bare.unwrap_or(&line).to_owned();
         let words: Vec<&str> = line.splitn(3, ' ').collect();
         match words[..] {
             ["stop"] if deaf => {}
@@ -190,17 +203,26 @@ fn main() {
             }
             ["whitelist", "add", name] => fake.list("whitelist.json", "name", name, true, "commands.whitelist.add"),
             ["whitelist", "remove", name] => fake.list("whitelist.json", "name", name, false, "commands.whitelist.remove"),
+            // 已經是這樣時只說一聲，不會重寫設定檔。
+            ["whitelist", rest @ ("on" | "off")] if settings.is_some() && gate == (rest == "on") => {
+                fake.say(if gate { "commands.whitelist.alreadyOn" } else { "commands.whitelist.alreadyOff" }, &[]);
+            }
             ["whitelist", rest @ ("on" | "off")] if settings.is_some() => {
-                // 和原版一樣：把啟動時讀到的整份設定寫回去，只換這一項。
-                let mut all: Vec<String> = settings.iter().flat_map(|text| text.lines()).filter(|line| !line.starts_with("white-list=")).map(str::to_owned).collect();
-                all.push(format!("white-list={}", rest == "on"));
-                fs::write("server.properties", all.join("\n") + "\n").unwrap();
-                fake.say(if rest == "on" { "commands.whitelist.enabled" } else { "commands.whitelist.disabled" }, &[]);
+                gate = rest == "on";
+                store("white-list", if gate { "true" } else { "false" });
+                fake.say(if gate { "commands.whitelist.enabled" } else { "commands.whitelist.disabled" }, &[]);
+            }
+            ["setidletimeout", minutes] => {
+                store("player-idle-timeout", minutes);
+                fake.say("commands.setidletimeout.success", &[minutes]);
             }
             ["whitelist", rest] => fake.say(if rest == "on" { "commands.whitelist.enabled" } else { "commands.whitelist.disabled" }, &[]),
             ["op", name] => fake.list("ops.json", "name", name, true, "commands.op"),
             ["deop", name] => fake.list("ops.json", "name", name, false, "commands.deop"),
             ["ban", name] | ["ban", name, _] => fake.list("banned-players.json", "name", name, true, "commands.ban"),
+            // 這個名稱現在是別人的，伺服器找到的是沒有封鎖的那一位。
+            ["pardon", name] if renamed == name => fake.say("commands.pardon.failed", &[]),
+            ["fake", "renamed", name] => renamed = name.into(),
             ["pardon", name] => fake.list("banned-players.json", "name", name, false, "commands.pardon"),
             ["ban-ip", ip] | ["ban-ip", ip, _] => fake.list("banned-ips.json", "ip", ip, true, "commands.banip"),
             ["pardon-ip", ip] => fake.list("banned-ips.json", "ip", ip, false, "commands.pardonip"),
@@ -235,6 +257,12 @@ fn main() {
                 let at = enabled.iter().position(|one| *one == name);
                 match (what, at) {
                     ("enable", _) if name.contains("沒有") => fake.say("commands.datapack.unknown", &[&name]),
+                    // 先說啟用才重新載入；內容有錯時不會換。
+                    ("enable", None) if name.contains("壞掉") => {
+                        fake.say("commands.datapack.modify.enable", &[&name]);
+                        sleep(Duration::from_millis(300));
+                        fake.log("重新載入失敗，沿用原來的");
+                    }
                     ("enable", None) if after == "after" && name.contains("不行") => fake.say("commands.datapack.unknown", &[&name]),
                     ("enable", None) if !looked && !known.contains(&name) => fake.say("commands.datapack.unknown", &[&name]),
                     ("enable", None) => {
@@ -267,7 +295,7 @@ fn main() {
                     fake.log("Some other problem at position 5");
                     fake.log("...give Alex<--[這裡]");
                 } else if line.starts_with("give") {
-                    fake.say("commands.give.success.single", &["1", "x", "Alex"]);
+                    fake.say("commands.give.success.single", &["1", "x", if words[1] == "@a" { "Alex" } else { words[1] }]);
                 } else {
                     fake.say(if line.contains(" summon ") { "commands.summon.success" } else { "commands.setblock.success" }, &["x", "y", "z"]);
                 }

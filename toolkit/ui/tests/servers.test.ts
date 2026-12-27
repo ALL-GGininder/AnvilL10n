@@ -517,6 +517,41 @@ test("設定：沒有存就離開時先問", async () => {
   expect(called("server_save_settings")).toHaveLength(0);
 });
 
+test("設定：兩行的說明改幾個字，換行還在；照檔案的寫法打也可以", async () => {
+  add("a");
+  world.values.motd = "第一行\n第二行";
+  FIELDS.push({ key: "motd", name: "伺服器清單上的說明", kind: "text" });
+  try {
+    await open();
+    await enter("a");
+    await press("設定");
+    const type = async (text: string) => {
+      const area = document.querySelector<HTMLTextAreaElement>("textarea")!;
+      area.value = text;
+      area.dispatchEvent(new Event("input"));
+      await press("存檔");
+    };
+    expect(document.querySelector("textarea")!.value).toBe("第一行\n第二行");
+    await type("第一行\n第二行！");
+    expect(called("server_save_settings").at(-1)!.args.changes).toEqual({ motd: "第一行\n第二行！" });
+    await type("\\u00A7a甲\\n乙");
+    expect(called("server_save_settings").at(-1)!.args.changes).toEqual({ motd: "§a甲\n乙" });
+  } finally { FIELDS.pop(); }
+});
+
+test("資料包：停止時剛加入的，說下次啟動時會啟用，也可以先停用", async () => {
+  add("a");
+  world.packs = { ...world.packs, enabled: ["vanilla"], disabled: ["file/b.zip"], packs: world.packs.packs.slice(0, 2) };
+  await open();
+  await enter("a");
+  await press("資料包與資源包");
+  const row = (name: string) => [...document.querySelectorAll(".kit-row")].find((node) => node.textContent?.startsWith(name))!.textContent;
+  expect(row("a.zip")).toContain("下次啟動時會啟用停用");
+  expect(row("b.zip")).toContain("停用啟用");
+  await press("停用");
+  expect(called("server_pack_later").at(-1)!.args.act).toEqual({ pack: "disable", name: "a.zip" });
+});
+
 test("設定：執行中標示要重新啟動才生效", async () => {
   add("a", { condition: "kept", status: RUNNING });
   world.running = { ...world.values, "max-players": "10" };
@@ -650,6 +685,29 @@ test("玩家：停止時記下來；封鎖 OP、移除最後一位 OP 之前先�
   await press("紀錄");
   expect(shown()).toContain("設成 OP Alex　遊戲或主控台");
   expect(shown()).toContain("沒有做到：已經封鎖了。");
+});
+
+test("玩家：在外面開啟時不送出，說明要去哪裡改；停止時收手機版的名稱", async () => {
+  const { card } = add("a", { condition: "outside" });
+  await open();
+  await enter("a");
+  await press("玩家");
+  await press("封鎖");
+  expect(shown()).toContain("請在它的主控台做");
+  await press("解除");
+  expect(shown()).toContain("沒有做到：解除封鎖：Rude");
+  expect(called("server_player_act")).toHaveLength(0);
+  await press("知道了");
+  card.condition = "stopped";
+  await press("返回");
+  await enter("a");
+  await press("玩家");
+  expect(shown()).not.toContain("請在它的主控台做");
+  await press("白名單");
+  for (const bad of [".", "..abc", "@a", ".a b", ".abcdefghijklmnop"]) await typeName(bad);
+  expect(called("server_player_act")).toHaveLength(0);
+  await typeName(".Steve");
+  expect(called("server_player_act").at(-1)!.args.act).toEqual({ act: "allow", name: ".Steve" });
 });
 
 test("玩家：清單檔壞掉時說得出是哪一筆，確認之後才修", async () => {

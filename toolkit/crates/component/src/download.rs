@@ -75,10 +75,48 @@ pub fn download_as(
     progress: &dyn Fn(u64),
     stop: &dyn Fn() -> bool,
 ) -> io::Result<u64> {
+    begin(agent, url, true, out, limit, progress, stop)
+}
+
+/// 網站要轉到別的網址，見 [`download_here`]。
+#[derive(Debug)]
+pub struct Moved {
+    pub status: u32,
+    pub to: String,
+}
+
+impl std::fmt::Display for Moved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "網站轉到 {}（{}）", self.to, self.status)
+    }
+}
+
+impl std::error::Error for Moved {}
+
+/// 和 [`download_as`] 相同，但是不跟著轉址：要轉時，錯誤裡是 [`Moved`]。
+pub fn download_here(
+    url: &str,
+    out: &mut impl Write,
+    limit: u64,
+    progress: &dyn Fn(u64),
+    stop: &dyn Fn() -> bool,
+) -> io::Result<u64> {
+    begin("AnvilKit", url, false, out, limit, progress, stop)
+}
+
+fn begin(
+    agent: &str,
+    url: &str,
+    follow: bool,
+    out: &mut impl Write,
+    limit: u64,
+    progress: &dyn Fn(u64),
+    stop: &dyn Fn() -> bool,
+) -> io::Result<u64> {
     let (send, parts) = sync_channel(4);
     let (agent, url) = (agent.to_owned(), url.to_owned());
     std::thread::Builder::new().spawn(move || {
-        let end = receive(&agent, &url, &send);
+        let end = receive(&agent, &url, follow, &send);
         let _ = send.send(end.map(|()| None));
     })?;
     collect(&parts, out, limit, progress, stop)
@@ -116,7 +154,7 @@ fn collect(
 }
 
 /// 連線並把內容一段一段送出去。沒有人收時就停止。
-fn receive(agent: &str, url: &str, send: &SyncSender<Part>) -> io::Result<()> {
+fn receive(agent: &str, url: &str, follow: bool, send: &SyncSender<Part>) -> io::Result<()> {
     let url = wide(url);
     // SAFETY: 字串都以 0 結尾，而且活得比呼叫久；緩衝區的長度照實傳入；handle 由 Handle 關閉。
     unsafe {
@@ -145,6 +183,10 @@ fn receive(agent: &str, url: &str, send: &SyncSender<Part>) -> io::Result<()> {
             null(),
             secure,
         ))?;
+        if !follow {
+            let never = WINHTTP_DISABLE_REDIRECTS;
+            check(WinHttpSetOption(request.0, WINHTTP_OPTION_DISABLE_FEATURE, (&raw const never).cast(), 4))?;
+        }
         check(WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0))?;
         check(WinHttpReceiveResponse(request.0, null_mut()))?;
 
@@ -159,6 +201,16 @@ fn receive(agent: &str, url: &str, send: &SyncSender<Part>) -> io::Result<()> {
         ))?;
         if status == 404 {
             return Err(io::ErrorKind::NotFound.into());
+        }
+        if !follow && matches!(status, 300..=303 | 307 | 308) {
+            // 第一次只問有多長（位元組）。
+            let mut size = 0u32;
+            WinHttpQueryHeaders(request.0, WINHTTP_QUERY_LOCATION, null(), null_mut(), &mut size, null_mut());
+            let mut to = vec![0u16; size as usize / 2 + 1];
+            let mut size = (to.len() * 2) as u32;
+            check(WinHttpQueryHeaders(request.0, WINHTTP_QUERY_LOCATION, null(), to.as_mut_ptr().cast(), &mut size, null_mut()))?;
+            to.truncate(size as usize / 2);
+            return Err(io::Error::other(Moved { status, to: String::from_utf16_lossy(&to) }));
         }
         if status != 200 {
             return Err(io::Error::other(format!("伺服器回應 {status}")));

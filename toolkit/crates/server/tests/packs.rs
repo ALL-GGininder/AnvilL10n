@@ -208,3 +208,71 @@ fn checking_a_stalled_address_can_be_cancelled() {
     let error = done.recv_timeout(std::time::Duration::from_secs(5)).expect("取消之後 5 秒還沒有停");
     assert!(error.contains("已經取消"), "{error}");
 }
+
+/// 玩家的遊戲（Java）只跟著轉到同一種協定的網址，也不會把中文換成 `%E8…`。檢查的結果要和玩家一樣。
+#[test]
+fn resource_packs_are_fetched_like_the_game_does() {
+    let site = Site::open();
+    let pack = common::zip(&[("pack.mcmeta", meta(r#""min_format":75,"max_format":75"#).as_bytes())]);
+    site.put("/%E8%B3%87%E6%BA%90%E5%8C%85.zip", &pack);
+    let check = |url: &str| check_resource(url, (75, 0), &Cancel::default(), &|_| {});
+    // 第一個要求轉到 `to`。
+    let moved = |status: u32, to: String| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/舊的.zip", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4_096]);
+            let _ = write!(stream, "HTTP/1.1 {status} Moved\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        });
+        url
+    };
+    let plain = format!("{}/資源包.zip", site.url);
+    let checked = check(&plain).unwrap();
+    let saved = format!("{}/%E8%B3%87%E6%BA%90%E5%8C%85.zip", site.url);
+    assert_eq!(resource_settings(Some((&plain, &checked)))["resource-pack"], saved);
+    let plain = saved;
+    assert_eq!(check(&moved(302, plain.clone())).unwrap().sha1, checked.sha1);
+    let secure = plain.replace("http://", "https://");
+    let refused = check(&moved(301, secure)).unwrap_err();
+    assert!(refused.contains("請改填：https://") && refused.ends_with("%E5%8C%85.zip"), "{refused}");
+    assert!(check(&moved(308, plain)).unwrap_err().contains("請改填：http://"));
+}
+
+/// 1.21.9～1.21.11 的資源包格式是 69～75，已經用新的寫法。
+#[test]
+fn new_resource_packs_fit_new_servers() {
+    let site = Site::open();
+    for pack in [r#""min_format":69,"max_format":75"#, r#""pack_format":69,"min_format":[69,0],"max_format":[75,0]"#] {
+        let url = site.put("/a.zip", &common::zip(&[("pack.mcmeta", meta(pack).as_bytes())]));
+        for server in [(69, 0), (75, 0)] {
+            assert_eq!(check_resource(&url, server, &Cancel::default(), &|_| {}).unwrap().fits, Some(true), "{pack} {server:?}");
+        }
+    }
+}
+
+/// 加入之後，伺服器真的讀得到；複製到一半的不能被當成資料包；選錯檔案時說得出怎麼辦。
+#[test]
+fn added_packs_are_seen_only_when_complete() {
+    let setup = Setup::new(NEW);
+    let good = meta(r#""min_format":94,"max_format":94"#);
+    assert_eq!(setup.add("PACK.ZIP", &[("pack.mcmeta", good.as_bytes())]).unwrap().name, "PACK.zip");
+    let from = setup.dir.path().join("資料夾");
+    fs::create_dir_all(from.join("z")).unwrap();
+    fs::write(from.join("pack.mcmeta"), &good).unwrap();
+    (0..800).for_each(|at| fs::write(from.join(format!("z/{at}.txt")), "x").unwrap());
+    std::thread::scope(|scope| {
+        let adding = scope.spawn(|| add(&setup.folder, &setup.config, &from, &Cancel::default()).unwrap());
+        while !adding.is_finished() {
+            for entry in fs::read_dir(setup.place()).unwrap().flatten() {
+                assert!(!entry.file_name().to_string_lossy().starts_with('.'), "伺服器會載入複製到一半的");
+            }
+        }
+    });
+    assert!(setup.place().join("資料夾/z/799.txt").is_file());
+    let broken = setup.dir.path().join("壞的.zip");
+    fs::write(&broken, [b"Rar!".as_slice(), &[7; 500]].concat()).unwrap();
+    let reason = add(&setup.folder, &setup.config, &broken, &Cancel::default()).unwrap_err().to_string();
+    assert!(reason.contains("重新下載") && !reason.contains("Zip"), "{reason}");
+}

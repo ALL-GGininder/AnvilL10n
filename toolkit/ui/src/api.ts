@@ -675,7 +675,11 @@ export interface DataPack {
   terrain: boolean;
   problem: string | null;
 }
-export interface ServerPacks { world: string; packs: DataPack[]; enabled: string[] | null; pending: PackAct[] }
+export interface ServerPacks {
+  world: string; packs: DataPack[]; enabled: string[] | null; pending: PackAct[];
+  /** 停用過的，沒有時省略。兩邊都沒有的，下次啟動時遊戲會自己啟用。 */
+  disabled?: string[];
+}
 export interface CheckedPack { sha1: string; id: string; size: number; about: string; fits: boolean | null }
 export interface WorldPeek { level: NonNullable<ServerWorld["level"]>; /** 附有資源包，伺服器不會自動給玩家。 */ resources: boolean }
 

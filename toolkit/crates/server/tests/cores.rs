@@ -723,6 +723,22 @@ fn statistics_keep_the_rest() {
     assert!(paper::stop_statistics(other.path()).is_err());
 }
 
+/// 新的 `paper-plugin.yml` 另外寫前置；`required: false` 的不是一定要。
+#[test]
+fn paper_plugins_name_what_they_need() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = Servers::new(&Home::at(dir.path())).folder("a").unwrap();
+    let config = Config { core: Core::Paper, ..Config::new("甲", "1.21.11") };
+    folder.save(&config).unwrap();
+    let about = "name: Shop\nversion: '1'\nmain: a.B\n# dependencies:\ndependencies:\n  bootstrap:\n    Early:\n      load: BEFORE\n  server:\n    'Vault':\n      load: BEFORE\n      required: true\n    LuckPerms:\n      required: false\n    Maps: { load: AFTER, required: false }\n    Core: {}\npermissions:\n  server:\n    x: 1\n";
+    let from = dir.path().join("Shop.JAR");
+    fs::write(&from, common::zip(&[("paper-plugin.yml", about.as_bytes())])).unwrap();
+    addons::add(&folder, &config, &from).unwrap();
+    let all = addons::list(&folder, &config).unwrap();
+    // 只有小寫的 `.jar` 會載入。
+    assert_eq!((all[0].file.as_str(), &all[0].missing[..]), ("Shop.jar", &["Early", "Vault", "Core"].map(String::from)[..]));
+}
+
 /// 外掛自己的「Exception reading」不是世界壞了。
 #[test]
 fn a_plugin_warning_is_not_a_broken_world() {

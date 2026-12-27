@@ -620,6 +620,7 @@ pub fn delete(folder: &Folder, config: &Config, world: &str, recycle: &dyn Fn(&P
     }
     // 之後同名的新世界不是這一個。
     let _ = backup::change(folder, |book| book.waiting.retain(|other| !same_world(other, world)));
+    let _ = crate::players::forget_world(folder, world);
     Ok(())
 }
 

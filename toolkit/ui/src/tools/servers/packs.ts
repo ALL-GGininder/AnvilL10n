@@ -54,9 +54,11 @@ export function packsSection(context: Context): Section {
   const row = (pack: DataPack): HTMLElement => {
     const own = `file/${pack.name}`;
     const at = enabled?.indexOf(own) ?? -1;
-    const on = enabled === null ? null : at >= 0;
+    // 停止時剛加入的：遊戲下次啟動時會自己啟用。
+    const fresh = context.card().condition === "stopped" && enabled !== null && at < 0 && !data!.disabled?.includes(own);
+    const on = enabled === null ? null : at >= 0 || fresh;
     const waiting = data!.pending.find((next) => next.name === pack.name);
-    const state = pack.problem ? kit.text("不能使用", "error") : waiting ? kit.text(`下次啟動後${{ enable: "啟用", disable: "停用", move: "調整順序" }[waiting.pack]}`, "warning") : on === null ? kit.text("還不知道有沒有啟用", "muted") : on ? kit.text("啟用中", "done") : kit.text("停用", "muted");
+    const state = pack.problem ? kit.text("不能使用", "error") : waiting ? kit.text(`下次啟動後${{ enable: "啟用", disable: "停用", move: "調整順序" }[waiting.pack]}`, "warning") : on === null ? kit.text("還不知道有沒有啟用", "muted") : fresh ? kit.text("下次啟動時會啟用", "warning") : on ? kit.text("啟用中", "done") : kit.text("停用", "muted");
     const files = (enabled ?? []).filter((name) => name.startsWith("file/"));
     const place = files.indexOf(own);
     const usable = !pack.problem && (ready() || context.card().condition === "stopped");
@@ -207,7 +209,8 @@ export function packsSection(context: Context): Section {
         return false;
       }
     };
-    const words = kit.textField(prompt, (next) => { prompt = next; }, { font: "system" });
+    // 有好幾行時，單行的輸入框會把換行弄丟。
+    const words = (prompt.includes("\n") ? kit.textArea : kit.textField)(prompt, (next) => { prompt = next; }, { font: "system" });
     // 遊戲要的是文字元件；一般的文字包成 JSON 才不會讀錯。
     words.input.addEventListener("change", () => void save({ "resource-pack-prompt": prompt && !isComponent(prompt) ? JSON.stringify({ text: prompt }) : prompt }));
     const must = kit.checkbox("一定要使用：拒絕的玩家會離線", values["require-resource-pack"] === "true", async (next) => {

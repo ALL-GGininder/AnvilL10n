@@ -81,7 +81,9 @@ impl Sentences {
 /// 隊伍可以在名稱前後加字，例如「[紅] Alex」。傳回是線上的哪一位。
 /// 聊天和 `/say` 也會有「誰」和「說了什麼」，所以有 `<`、前面是別人的名稱時不算。
 pub(crate) fn in_team(shown: &str, online: &[String]) -> Option<String> {
-    let part = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    // 手機版玩家的名稱用「.」開頭。沒有這種玩家時，旁邊的句點是隊伍加的。
+    let dotted = online.iter().any(|name| name.starts_with('.'));
+    let part = |c: char| c.is_ascii_alphanumeric() || c == '_' || (dotted && c == '.');
     if shown.starts_with("* ")
         || shown.contains(" issued server command: ")
         || shown.starts_with("Named entity ")
