@@ -480,6 +480,34 @@ fn two_servers_can_share_a_folder() {
     assert_eq!(fs::read_dir(place.join("a")).unwrap().count(), 2, "沒有留下 .part");
 }
 
+/// 使用者複製伺服器的資料夾來試模組，備份的紀錄也跟著複製。複製出來的只能刪自己做的，本機和雲端都一樣。
+#[test]
+fn a_copied_server_keeps_the_backups_of_the_original() {
+    for cloudy in [false, true] {
+        let mut setup = Setup::new();
+        setup.config.backup.keep = 2;
+        if cloudy {
+            setup.cloudy();
+        }
+        for _ in 0..2 {
+            setup.save(false);
+            setup.settle();
+        }
+        let originals: Vec<PathBuf> =
+            book(&setup.folder).saved.into_iter().flat_map(|saved| [saved.local, saved.cloud]).flatten().collect();
+        let copy = Servers::new(&Home::at(setup.dir.path().join("home"))).folder("b").unwrap();
+        copy_tree(setup.folder.path(), copy.path());
+        for _ in 0..3 {
+            save(&copy, &setup.config, "world", false, false, &setup.fallback(), &Cancel::default(), NOTHING).unwrap();
+            send(&copy, &setup.config.backup, &Cancel::default());
+            prune(&copy, &setup.config.backup).unwrap();
+        }
+        assert!(originals.iter().all(|path| path.is_file()), "雲端 {cloudy}：原本那個的備份被刪了");
+        assert_eq!(book(&copy).saved.len(), 2, "複製出來的照樣算自己的份數");
+        assert_eq!(fs::read_dir(setup.fallback().join("b")).unwrap().count(), if cloudy { 1 } else { 2 });
+    }
+}
+
 /// 還原到一半斷電，或程式被結束：下次啟動前先整理好。不管停在哪一步，都是完整的一邊，不會少了世界。
 #[test]
 fn a_restore_that_was_cut_off_is_settled_later() {

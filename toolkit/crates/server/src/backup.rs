@@ -772,8 +772,13 @@ pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
     let book = book(folder);
     let cloudy = plan.to != Place::Local;
     let keep = plan.keep.max(1) as usize;
+    // 使用者複製伺服器的資料夾時，紀錄也跟著複製。別的伺服器做的只從紀錄拿掉，檔案不刪。
+    let own = |path: &Path| path.parent().and_then(Path::file_name).is_some_and(|name| name.eq_ignore_ascii_case(&folder.id));
     // 放它的資料夾也不在時，可能是磁碟沒有接上，不能當成已經刪掉。
     let remove = |path: &Path| {
+        if !own(path) {
+            return true;
+        }
         let gone = || match fs::remove_file(path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
