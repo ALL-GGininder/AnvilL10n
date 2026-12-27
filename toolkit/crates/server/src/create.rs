@@ -193,7 +193,8 @@ fn sweep(servers: &Servers) {
         let Ok(Some(held)) = hold(&lock) else { continue };
         let path = servers.path().join(name);
         // 有 `server.json` 的已經做好了，不能刪；拿掉記號，以後也不會再當成做到一半的。
-        let settled = !path.exists() || path.join("server.json").exists() || fs::remove_dir_all(&path).is_ok();
+        // 上次剛被結束時，它叫起來的 Java 還會在裡面執行一下，所以刪不掉時多試幾次。
+        let settled = !path.exists() || path.join("server.json").exists() || retry(|| fs::remove_dir_all(&path)).is_ok();
         drop(held);
         if settled {
             let _ = fs::remove_file(lock);
