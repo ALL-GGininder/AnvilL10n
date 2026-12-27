@@ -613,8 +613,8 @@ fn unused(servers: &Servers) -> Result<(String, Folder), CreateError> {
     let start = now();
     (start..start + 1_000)
         .map(|number| format!("s{number}"))
-        // 別的視窗可能正在用同一個編號建立。
-        .filter(|id| !servers.path().join(format!("new-{id}.lock")).exists())
+        // 別的視窗可能正在用同一個編號建立；資料夾還在的可能已經做好，只差改名，不能蓋掉。
+        .filter(|id| ["", ".lock"].iter().all(|end| !servers.path().join(format!("new-{id}{end}")).exists()))
         .find_map(|id| servers.folder(&id).filter(|folder| !folder.path().exists()).map(|folder| (id, folder)))
         .ok_or_else(|| CreateError::Failed("找不到可以用的編號。".into()))
 }

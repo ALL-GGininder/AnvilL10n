@@ -688,6 +688,23 @@ fn a_half_made_server_is_cleaned_up() {
     assert!(!servers.join("new-s2").exists() && !servers.join("new-s2.lock").exists());
 }
 
+/// 寫好 `server.json`、還沒改名就被結束的已經做好了。編號是秒數，同一秒內（或時鐘往回調）再建立一個，
+/// 不能做進同一個資料夾，把前一個蓋掉。
+#[test]
+fn a_finished_server_is_not_built_over() {
+    let (_dir, home) = home();
+    let servers = Servers::new(&home);
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+    let done: Vec<Folder> = (now..now + 60).map(|number| servers.folder(&format!("new-s{number}")).unwrap()).collect();
+    for folder in &done {
+        folder.save(&Config::new("之前的", "1.21.11")).unwrap();
+        fs::write(folder.path().with_extension("lock"), "").unwrap();
+    }
+    make(&home, &wish("新的", "1.21.11")).unwrap();
+    assert!(done.iter().all(|folder| folder.config().is_ok_and(|config| config.name == "之前的")));
+    assert_eq!(servers.list().len(), done.len() + 1);
+}
+
 /// 使用者自己放進 `servers` 的資料夾，名稱剛好用 `new-` 開頭：不能當成建立到一半的刪掉。
 #[test]
 fn a_folder_that_only_looks_half_made_is_kept() {
