@@ -41,7 +41,10 @@ pub fn end_lost(folder: &Folder) -> Result<(), String> {
     let none = || String::from("這個伺服器沒有失去控制。");
     let _lock = folder.lock().map_err(|e| e.to_string())?.ok_or_else(none)?;
     let java = left_over(folder).map_err(|e| format!("不能確認是哪一個程序（{e}）。"))?.ok_or_else(none)?;
-    java.end().map_err(cannot_end)?;
+    if !java.end().map_err(cannot_end)? {
+        // 剛好自己結束了：照自己結束的記。
+        return left_over(folder).map(drop).map_err(|e| e.to_string());
+    }
     // Windows 要一點時間才真的結束它。
     let begin = Instant::now();
     while java.alive() && begin.elapsed() < Duration::from_secs(3) {

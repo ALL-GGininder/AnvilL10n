@@ -852,6 +852,14 @@ test("總覽：關閉途中當掉，不說成關機或停電", async () => {
   expect(shown()).not.toContain("Windows 關機或停電");
 });
 
+test("總覽：失去控制之後自己結束的，不說成關機或停電", async () => {
+  add("a").events = [{ time: 2, what: "lost_ended" }, { time: 1, what: "ready" }];
+  await open();
+  await enter("a");
+  expect(shown()).toContain("失去控制的伺服器結束了，不確定有沒有存完");
+  expect(shown()).not.toContain("上次沒有正常停止");
+});
+
 test("總覽：沒存完之後又正常停止過，就不再提醒", async () => {
   add("a").events = [{ time: 4, what: "stopped" }, { time: 3, what: "ready" }, ...CUT_SHORT];
   await open();

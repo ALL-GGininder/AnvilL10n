@@ -133,6 +133,10 @@ fn main() {
     let number = |key: &str| mode.split_whitespace().find_map(|word| word.strip_prefix(key)?.parse::<u64>().ok());
     // `start:` 後面是啟動要幾毫秒。
     sleep(Duration::from_millis(number("start:").unwrap_or(0)));
+    // 啟動要比「關閉算慢」的 3 秒更久。
+    if has("loading") {
+        sleep(Duration::from_millis(3_500));
+    }
     if !has("never") {
         fake.log("Done (1.234s)! For help, type \"help\"");
     }
@@ -372,8 +376,8 @@ fn main() {
             _ => fake.log(&format!("收到：{line}")),
         }
     }
-    // 輸入關掉之後，真的伺服器會繼續執行。
-    loop {
-        sleep(Duration::from_secs(1));
+    // 輸入關掉之後，真的伺服器會繼續執行。有 `quit.txt` 就像玩家輸入了 `/stop`。
+    while !fs::exists("quit.txt").unwrap_or(false) {
+        sleep(Duration::from_millis(50));
     }
 }

@@ -117,6 +117,9 @@ pub struct Took {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Running {
     pub java: Identity,
+    /// 看過它失去控制。之後結束時，不知道是照常關閉還是被結束的。
+    #[serde(default)]
+    pub lost: bool,
 }
 
 /// `events.jsonl` 的一筆。
@@ -144,6 +147,8 @@ pub enum What {
     Stopped,
     /// 還沒存完檔就結束了，例如 Windows 關機或停電。
     CutShort,
+    /// 失去控制之後自己結束了，不知道有沒有存完檔，例如玩家輸入了 `/stop`。
+    LostEnded,
     /// 還沒啟動完成就結束了。
     Failed,
     Crashed,
@@ -197,21 +202,12 @@ pub fn run(home: &Home, id: &str, tray: bool) -> Result<(), String> {
     result
 }
 
-/// 和 [`Running`] 是同一個檔案。
-#[derive(Serialize, Deserialize)]
-struct Left {
-    java: Identity,
-    /// 看過它失去控制：保管程序先不見，Java 還活著，所以不是關機或停電。
-    #[serde(default)]
-    lost: bool,
-}
-
 /// 沒有保管程序時，上次的 Java 還在的話是哪一個。要先獨占這個伺服器的資料夾。
 pub(crate) fn left_over(folder: &Folder) -> io::Result<Option<Identity>> {
     let path = folder.run_file();
     let mut tries = 0;
     let left = loop {
-        match read_json::<Left>(&path) {
+        match read_json::<Running>(&path) {
             // 讀不懂的認不出是哪個程序，不能亂結束別的程式。
             Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {
                 let _ = fs::remove_file(&path);
@@ -229,27 +225,19 @@ pub(crate) fn left_over(folder: &Folder) -> io::Result<Option<Identity>> {
     };
     if left.java.alive() {
         if !left.lost {
-            let _ = write_json(&path, &Left { lost: true, ..left });
+            let _ = write_json(&path, &Running { lost: true, ..left });
         }
         return Ok(Some(left.java));
     }
     // 正常結束時保管程序會拿掉它，還在就是兩個都突然不見了。刪不掉時不記，否則每看一次就多一筆。
-    if fs::remove_file(&path).is_ok() && !end_is_told(folder) {
+    if fs::remove_file(&path).is_ok() && !end_is_noted(folder) {
         match left.lost {
             true if stopped_alone(folder) => note(folder, What::Stopped, "背景程序不見之後，在遊戲裡停止的"),
-            true => note(folder, What::CutShort, "背景程序不見之後，伺服器也突然結束了"),
+            true => note(folder, What::LostEnded, ""),
             false => note(folder, What::CutShort, ""),
         }
     }
     Ok(None)
-}
-
-/// 上一次怎麼結束的已經記過了，只是那時別的程式開著 `run.json`，沒有刪掉。
-fn end_is_told(folder: &Folder) -> bool {
-    use What::{Crashed, CutShort, Failed, Killed, Started, Stopped};
-    let events = journal::read::<Happened>(&folder.events());
-    let last = events.iter().rfind(|event| matches!(event.what, Started | Stopped | CutShort | Failed | Crashed | Killed));
-    last.is_some_and(|event| event.what != Started)
 }
 
 /// 從伺服器自己的紀錄看，它是不是正常關閉的：最後說了要關閉，而且沒有當掉。
@@ -277,6 +265,16 @@ pub(crate) fn cannot_end(error: io::Error) -> String {
         return "沒有結束：這個伺服器是用系統管理員身分開的。請用系統管理員身分開啟 AnvilKit 再試。".into();
     }
     format!("沒有結束（{error}）。")
+}
+
+/// 最近一次執行已經記下怎麼結束的，只是 `run.json` 沒有刪掉。
+fn end_is_noted(folder: &Folder) -> bool {
+    use What::{Crashed, CutShort, Failed, Killed, LostEnded, Ready, Started, Stopped};
+    let events: Vec<Happened> = journal::read(&folder.events());
+    let last = events.iter().rev().map(|event| event.what).find(|what| {
+        matches!(what, Started | Ready | Stopped | CutShort | LostEnded | Failed | Crashed | Killed)
+    });
+    last.is_some_and(|what| !matches!(what, Started | Ready))
 }
 
 /// 視窗查看狀態時會碰到這個檔案一下，所以試幾次才算真的有另一個。
@@ -676,7 +674,7 @@ fn launch(
             return Err(format!("不能確認 Java 有沒有啟動（{e}）。"));
         }
     };
-    let _ = write_json(&folder.run_file(), &Running { java: identity });
+    let _ = write_json(&folder.run_file(), &Running { java: identity, lost: false });
     let _ = settings::remember(folder, config);
     note(folder, What::Started, &config.version);
     for output in [child.stdout.take().map(boxed), child.stderr.take().map(boxed)].into_iter().flatten() {
@@ -1603,10 +1601,16 @@ impl Keeper {
             _ => &code,
         };
         write(&self.folder, what, detail, trouble, mods);
-        if let Some(since) = self.closing.filter(|_| what == What::Stopped && orderly && !self.early) {
-            self.took(since.elapsed());
-        }
         let _ = fs::remove_file(self.folder.run_file());
+        // 沒有啟動完成的，花的時間不是在存檔。不是正常結束的，只能證明至少要這麼久。
+        if let Some(took) = self.closing.map(|since| since.elapsed())
+            && self.ready.is_some()
+            && !self.early
+            && matches!(what, What::Stopped | What::Killed)
+            && (orderly || took >= SLOW)
+        {
+            self.took(took);
+        }
         // 還在等回覆的要求不會有結果了。
         self.late.clear();
         let left = self.waiting.take().map(|(order, _)| order).into_iter().chain(std::mem::take(&mut self.orders));
@@ -1703,6 +1707,12 @@ impl Keeper {
         // 啟動完了，現在才真的開始關閉。
         if self.early && (text.starts_with("Done (") || text == CLOSING || self.announced("commands.stop.stopping", text)) {
             (self.early, self.stuck, self.closing) = (false, false, Some(Instant::now()));
+            if text.starts_with("Done (") {
+                self.ready = self.closing;
+            }
+            if let Some(tray) = &self.tray {
+                tray.set_starting(false);
+            }
             self.announce();
         }
         // 遊戲改這幾項時，蓋掉了執行中存的設定。
@@ -2367,6 +2377,10 @@ impl Keeper {
             }
             other => other,
         };
+        if goal == Goal::SaveOn && matches!(reply, Reply::Good) {
+            // 不管之前是誰停下來的，現在確定會自動存檔了。
+            self.hold(false);
+        }
         let Some(saving) = &mut self.saving else {
             // 備份之外只會重送 `save-on`。
             if goal == Goal::SaveOn && matches!(reply, Reply::Good) {

@@ -3,7 +3,7 @@
 
 use std::fs::{self, File};
 use std::io;
-use std::mem::{offset_of, zeroed};
+use std::mem::zeroed;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
@@ -85,42 +85,32 @@ pub fn memory() -> u64 {
 /// 有別的程式在這個連接埠等連線。只看 Windows 的清單：
 /// 自己占用一下來試的話，防火牆會跳出來問要不要允許 AnvilKit 使用網路。
 pub fn port_used(port: u16) -> bool {
-    listeners().iter().any(|(_, other)| *other == port)
+    !holders(port).is_empty()
 }
 
-/// 伺服器只在 `ip`（`server-ip`）等連線時，這個連接埠會不會衝突：只有相同的位址才算。
-/// 別的程式占著全部的位址時不一定會衝突，真的會的話，伺服器啟動時會說。空的是全部的位址。
-fn port_taken(ip: &str, port: u16) -> bool {
-    let ip = if ip == "localhost" { Some(IpAddr::V4(Ipv4Addr::LOCALHOST)) } else { ip.parse().ok() };
-    match ip.filter(|ip: &IpAddr| !ip.is_unspecified()) {
-        Some(ip) => listeners().contains(&(ip, port)),
-        None => port_used(port),
-    }
+/// 伺服器只用 `server-ip` 那一個位址時，別的位址上的不會衝突。沒有填或認不出來的，當成全部都用。
+fn port_taken(properties: &Properties, port: u16) -> bool {
+    let own: Option<IpAddr> = properties.get("server-ip").and_then(|text| text.trim().parse().ok());
+    let own = own.map(|own| own.to_canonical()).filter(|own| !own.is_unspecified());
+    holders(port).iter().any(|other| own.is_none_or(|own| other.is_unspecified() || *other == own))
 }
 
-/// 正在等連線的位址和連接埠。
-fn listeners() -> Vec<(IpAddr, u16)> {
+/// 誰在這個連接埠等連線：它們用的位址。
+fn holders(port: u16) -> Vec<IpAddr> {
     // 位址和連接埠都是網路的位元組順序；連接埠只用到前兩個位元組。
-    let port = |value: u32| u16::from_be(value as u16);
-    let v4 = table(AF_INET, size_of::<MIB_TCPROW_OWNER_PID>(), |row| {
-        let at = |bytes: usize| row[bytes / 4];
-        let ip = Ipv4Addr::from(at(offset_of!(MIB_TCPROW_OWNER_PID, dwLocalAddr)).to_ne_bytes());
-        (ip.into(), port(at(offset_of!(MIB_TCPROW_OWNER_PID, dwLocalPort))))
-    });
-    let v6 = table(AF_INET6, size_of::<MIB_TCP6ROW_OWNER_PID>(), |row| {
-        let at = offset_of!(MIB_TCP6ROW_OWNER_PID, ucLocalAddr) / 4;
-        let mut ip = [0; 16];
-        for (to, from) in ip.chunks_exact_mut(4).zip(&row[at..at + 4]) {
-            to.copy_from_slice(&from.to_ne_bytes());
-        }
-        (Ipv6Addr::from(ip).into(), port(row[offset_of!(MIB_TCP6ROW_OWNER_PID, dwLocalPort) / 4]))
-    });
-    [v4, v6].concat()
+    let own = |address: IpAddr, found: u32| (u16::from_be(found as u16) == port).then(|| address.to_canonical());
+    let v4 = listening::<MIB_TCPROW_OWNER_PID>(AF_INET)
+        .into_iter()
+        .filter_map(|row| own(Ipv4Addr::from(row.dwLocalAddr.to_ne_bytes()).into(), row.dwLocalPort));
+    let v6 = listening::<MIB_TCP6ROW_OWNER_PID>(AF_INET6)
+        .into_iter()
+        .filter_map(|row| own(Ipv6Addr::from(row.ucLocalAddr).into(), row.dwLocalPort));
+    v4.chain(v6).collect()
 }
 
-/// Windows 的清單。`row` 是一筆多長（位元組），`read` 從一筆讀出位址和連接埠。
+/// 正在等連線的全部清單。`Row` 要和 `family` 相符。
 /// 讀不到時當成沒有；真的衝突的話，伺服器啟動時會說。
-fn table(family: ADDRESS_FAMILY, row: usize, read: impl Fn(&[u32]) -> (IpAddr, u16)) -> Vec<(IpAddr, u16)> {
+fn listening<Row: Copy>(family: ADDRESS_FAMILY) -> Vec<Row> {
     // 開頭是筆數，後面每一筆的欄位都是 4 的倍數，所以用 `u32` 放。
     let mut table: Vec<u32> = vec![0; 1_024];
     // 讀的時候可能剛好變多，所以多試幾次。
@@ -133,7 +123,9 @@ fn table(family: ADDRESS_FAMILY, row: usize, read: impl Fn(&[u32]) -> (IpAddr, u
         match code {
             NO_ERROR => {
                 let count = table[0] as usize;
-                return table[1..].chunks_exact(row / 4).take(count).map(read).collect();
+                let rows = table[1..].chunks_exact(size_of::<Row>() / 4).take(count);
+                // SAFETY: 每一塊剛好是一筆的大小，內容都是整數，任何值都有效。
+                return rows.map(|one| unsafe { one.as_ptr().cast::<Row>().read_unaligned() }).collect();
             }
             ERROR_INSUFFICIENT_BUFFER => table = vec![0; size as usize / 4 + 256],
             _ => break,
@@ -206,7 +198,7 @@ pub fn check(home: &Home, folder: &Folder, config: &Config) -> Vec<Problem> {
     }
     let properties = Properties::parse(&fs::read(files.join("server.properties")).unwrap_or_default());
     let port = port(&properties);
-    if port_taken(properties.get("server-ip").unwrap_or_default().trim(), port) {
+    if port_taken(&properties, port) {
         found.push(Problem::Port { port });
     }
     let world = files.join(properties.get("level-name").filter(|name| !name.is_empty()).unwrap_or("world"));
@@ -309,6 +301,20 @@ mod tests {
         assert!(!broken());
         fs::write(world.join("level.dat_old"), "").unwrap();
         assert!(broken());
+    }
+
+    /// 填了 `server-ip` 時，只有同一個位址（或用全部位址的程式）才會衝突。
+    #[test]
+    fn a_listener_on_another_address_is_not_in_the_way() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let taken = |text: &str| port_taken(&Properties::parse(text.as_bytes()), port);
+        for text in ["", "server-ip=\n", "server-ip=127.0.0.1\n", "server-ip=0.0.0.0\n", "server-ip=localhost\n"] {
+            assert!(taken(text), "{text}");
+        }
+        assert!(!taken("server-ip=127.0.0.2\n"));
+        // 真的可以同時使用。
+        drop(TcpListener::bind((Ipv4Addr::new(127, 0, 0, 2), port)).unwrap());
     }
 
     /// 連出去的連線也有連接埠，但不是在等別人連進來。
