@@ -79,6 +79,13 @@ pub struct Build {
     pub remote: Remote,
 }
 
+impl Build {
+    /// 官方的檔案就是這個雜湊（SHA-256）。
+    pub fn is(&self, sum: &str) -> bool {
+        matches!(&self.remote.sum, Sum::Sha256(own) if own.eq_ignore_ascii_case(sum))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Builds {
     /// 最新的穩定版。
@@ -105,15 +112,11 @@ pub fn exact(game: &str, number: u32, cancel: &Cancel) -> Result<Build, FetchErr
     found.ok_or_else(|| FetchError::Absent(format!("PaperMC 已經沒有 {game} 的第 {number} 版")))
 }
 
-/// 這個檔案是官方的哪一次建置；不是官方的就是 `None`。
-pub fn identify(game: &str, jar: &Path) -> Result<Option<Build>, FetchError> {
-    let Ok(sum) = crate::backup::sha256(jar, &Cancel::default()) else { return Ok(None) };
-    let same = |build: &Build| matches!(&build.remote.sum, Sum::Sha256(other) if other.eq_ignore_ascii_case(&sum));
-    match every_build(game, &Cancel::default()) {
-        Ok(all) => Ok(all.into_iter().find(same)),
-        // 這個版本沒有 Paper。
-        Err(FetchError::Absent(_)) => Ok(None),
-        Err(e) => Err(e),
+/// 這個遊戲版本全部的建置，匯入時用 [`Build::is`] 認是哪一次；這個版本沒有 Paper 時是空的。
+pub fn known(game: &str, cancel: &Cancel) -> Result<Vec<Build>, FetchError> {
+    match every_build(game, cancel) {
+        Err(FetchError::Absent(_)) => Ok(vec![]),
+        all => all,
     }
 }
 

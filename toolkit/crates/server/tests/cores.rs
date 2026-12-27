@@ -503,6 +503,65 @@ fn another_kind_is_not_imported_as_vanilla() {
     assert_eq!(adopt(&setup.home, "b", &place).unwrap().config().unwrap().core, Core::Paper);
 }
 
+/// 資料夾裡有好幾個伺服器：用平常用的那一個，看不出來就不匯入。選到新的，世界一啟動就升級。
+#[test]
+fn the_server_in_use_is_imported() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let (now, new) = (common::jar("1.21.11", LANG), common::jar("26.1", LANG));
+    let other = common::zip(&[("version.json", br#"{"id":"1.21.11","world_version":4671,"java_component":"java-runtime-delta","java_version":21}"#)]);
+    let two: &[(&str, &[u8])] = &[("minecraft_server.1.21.11.jar", &now), ("server.jar", &new)];
+    let mixed: &[(&str, &[u8])] = &[("server.jar", &now), ("purpur-1.21.11.jar", &other)];
+    let (old_paper, new_paper) = (paper_jar(10), paper_jar(11));
+    let papers: &[(&str, &[u8])] = &[("old.jar", &old_paper), ("paper.jar", &new_paper), ("server.jar", &now), ("cache/mojang_1.21.11.jar", &now)];
+    // 世界的版本（0 是還沒有世界）、啟動檔、要用哪一個；空的是不能猜，說明裡要列出每一個。
+    let cases = [
+        ("和世界同一版的", two, 4_671, "", "minecraft_server.1.21.11.jar"),
+        ("世界已經升級過", two, 4_786, "", "server.jar"),
+        ("還沒有世界，用新的", two, 0, "", "server.jar"),
+        ("還沒有世界，照啟動檔", two, 0, "java -Xmx4G -jar .\\Minecraft_Server.1.21.11.jar nogui", "minecraft_server.1.21.11.jar"),
+        ("世界是別的版本", two, 4_600, "", ""),
+        ("註解不算", two, 4_600, "@REM java -jar server.jar\r\nrem minecraft_server.1.21.11.jar", ""),
+        ("世界是別的版本，照啟動檔", two, 4_600, "set JAR=server.jar\r\njava -jar %JAR%", "server.jar"),
+        ("旁邊有不認得的", mixed, 4_671, "", ""),
+        ("旁邊有不認得的，照啟動檔", mixed, 4_671, "java -jar \"server.jar\" nogui", "server.jar"),
+        ("Paper 用新的建置", papers, 4_671, "", "paper.jar"),
+        ("Paper 照啟動檔", papers, 4_671, "java -jar old.jar", "old.jar"),
+    ];
+    for (what, jars, world, script, expected) in cases {
+        let place = setup.dir.path().join(what);
+        fs::create_dir_all(place.join("cache")).unwrap();
+        jars.iter().for_each(|(name, bytes)| fs::write(place.join(name), bytes).unwrap());
+        fs::write(place.join("run.bat"), script).unwrap();
+        if world != 0 {
+            fs::create_dir_all(place.join("world")).unwrap();
+            fs::write(place.join("world/level.dat"), common::level(world)).unwrap();
+        }
+        let before = files_of(&place);
+        match adopt(&setup.home, what, &place) {
+            Ok(folder) => assert_eq!(folder.jar(&folder.config().unwrap()), place.join(expected), "{what}"),
+            Err(e) => {
+                let text = e.to_string();
+                assert!(expected.is_empty() && jars.iter().all(|(name, _)| text.contains(name)) && text.contains("移到別的地方"), "{what}：{text}");
+            }
+        }
+        assert_eq!(files_of(&place), before, "{what}");
+    }
+    // 啟動檔用的是不認得的那一個。
+    let place = setup.dir.path().join("旁邊有不認得的");
+    fs::write(place.join("run.bat"), "java -jar purpur-1.21.11.jar").unwrap();
+    let error = adopt(&setup.home, "a", &place).unwrap_err().to_string();
+    assert!(error.contains("「purpur-1.21.11.jar」不是官方的"), "{error}");
+    // 一個遊戲版本只向 PaperMC 要一次清單。
+    let place = setup.dir.path().join("很多");
+    fs::create_dir_all(place.join("cache")).unwrap();
+    (0..20).for_each(|at| fs::write(place.join(format!("tool-{at}.jar")), paper_jar(100 + at)).unwrap());
+    fs::write(place.join("cache/mojang_1.21.11.jar"), &now).unwrap();
+    SITE.asked.lock().unwrap().clear();
+    assert!(adopt(&setup.home, "a", &place).is_err());
+    assert_eq!(SITE.asked.lock().unwrap().iter().filter(|path| path.ends_with("/builds")).count(), 1);
+}
+
 /// P6-U12 第 1 條：沒有這個版本、只有測試版、有穩定版。沒有勾選就拿不到測試版。
 #[test]
 fn test_builds_are_only_used_when_asked() {

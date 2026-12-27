@@ -17,8 +17,9 @@ pub fn zip(files: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// 假的 `server.jar`：只有我們會讀的兩個檔案。
 pub fn jar(version: &str, lang: &str) -> Vec<u8> {
+    let world = if version.starts_with("26.") { 4_786 } else { 4_671 };
     let about = format!(
-        r#"{{"id":"{version}","world_version":4671,"java_component":"java-runtime-delta","java_version":21}}"#
+        r#"{{"id":"{version}","world_version":{world},"java_component":"java-runtime-delta","java_version":21}}"#
     );
     zip(&[("version.json", about.as_bytes()), ("assets/minecraft/lang/en_us.json", lang.as_bytes())])
 }
