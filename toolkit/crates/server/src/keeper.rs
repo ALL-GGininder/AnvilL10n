@@ -61,6 +61,8 @@ const AGAIN: Duration = Duration::from_secs(5);
 const LOOK: Duration = Duration::from_secs(1);
 /// 當掉或啟動失敗時留下最後幾行。
 const LAST: usize = 50;
+/// 伺服器真的開始關閉時一定會說的，不管是誰要求的。固定是英文，不在語言檔裡。
+const CLOSING: &str = "Stopping server";
 /// 關閉多久之後才能強制結束。
 const PATIENCE: Duration = Duration::from_secs(60);
 /// 關閉花了這麼久以上的，關機時可能存不完：Windows 最多等 5 秒。
@@ -446,7 +448,7 @@ struct Keeper {
     patience: Duration,
     name: String,
     tray: Option<Tray>,
-    /// 為什麼停止；空的是使用者要求的。
+    /// 為什麼停止；空的是使用者要求的，或主控台已經說是誰。
     reason: &'static str,
 }
 
@@ -683,7 +685,7 @@ impl Keeper {
         let (java, input) = launch(&self.home, &self.folder, &self.config, self.round, &self.tell)?;
         (self.java, self.input) = (Some(java), input);
         (self.closing, self.stuck, self.killed, self.autosave_off) = (None, false, false, false);
-        (self.ready, self.dirty, self.stop_after, self.asked) = (None, false, false, false);
+        (self.ready, self.dirty, self.stop_after, self.asked, self.reason) = (None, false, false, false, "");
         (self.held, self.played, self.saved_at) = (false, false, Instant::now());
         let took: Option<Took> = read_json(&self.folder.stop_file()).ok().flatten();
         self.slow = took.is_some_and(|took| u128::from(took.ms) >= SLOW.as_millis());
@@ -1234,8 +1236,8 @@ impl Keeper {
         let code = code.map_or("沒有結束代碼".into(), |code| format!("結束代碼 {code}"));
         let what = match self.state {
             _ if self.killed => What::Killed,
-            // Windows 不等它存完就結束了 Java。
-            State::Stopping if self.hurry && !orderly => What::CutShort,
+            // 還沒存完就結束了：Windows 不等它，或是存檔途中當掉。
+            State::Stopping if !orderly => What::CutShort,
             State::Stopping => What::Stopped,
             State::Starting => What::Failed,
             _ => What::Crashed,
@@ -1252,7 +1254,12 @@ impl Keeper {
                 (trouble, mods) = (Some(found), names);
             }
         }
-        write(&self.folder, what, if matches!(what, What::Stopped | What::CutShort) { self.reason } else { &code }, trouble, mods);
+        let detail = match what {
+            What::Stopped => self.reason,
+            What::CutShort if !self.reason.is_empty() => self.reason,
+            _ => &code,
+        };
+        write(&self.folder, what, detail, trouble, mods);
         if let Some(since) = self.closing.filter(|_| what == What::Stopped && orderly) {
             self.took(since.elapsed());
         }
@@ -1357,12 +1364,13 @@ impl Keeper {
             return;
         }
         if self.announced("commands.stop.stopping", text) && self.state != State::Stopping {
-            // 世界要開始存檔了，這時壓縮的備份不可靠。
-            if let Some(saving) = &mut self.saving {
-                saving.interrupted = true;
-                saving.cancel.now();
-            }
-            self.stopping();
+            self.closing_itself();
+            return;
+        }
+        // 地圖關掉 `logAdminCommands`，或外掛自己關閉伺服器時，只有這一句。啟動途中的是啟動失敗。
+        if text == CLOSING && self.state == State::Running {
+            self.reason = "由遊戲裡的 OP 或外掛停止";
+            self.closing_itself();
             return;
         }
         let typed = by_player(text);
@@ -1522,7 +1530,7 @@ impl Keeper {
             && self.closing.is_some_and(|since| since.elapsed() >= DOUBT)
         {
             // 還在處理指令，所以剛才說要關閉的是假的。
-            (self.closing, self.stuck) = (None, false);
+            (self.closing, self.stuck, self.reason) = (None, false, "");
             self.become_(State::Running);
         }
         if names != self.players {
@@ -1534,6 +1542,15 @@ impl Keeper {
     fn stopping(&mut self) {
         self.closing = Some(Instant::now());
         self.become_(State::Stopping);
+    }
+
+    /// 不是這裡要求的關閉。世界要開始存檔了，這時壓縮的備份不可靠。
+    fn closing_itself(&mut self) {
+        if let Some(saving) = &mut self.saving {
+            saving.interrupted = true;
+            saving.cancel.now();
+        }
+        self.stopping();
     }
 
     fn become_(&mut self, state: State) {
@@ -1759,6 +1776,9 @@ impl Keeper {
             self.again = None;
             note(&self.folder, What::Stopped, "不要重開");
             return Ok(());
+        }
+        if !self.hurry {
+            self.reason = "";
         }
         // 先取消備份、恢復自動存檔，再關閉。
         if let Some(saving) = &self.saving {

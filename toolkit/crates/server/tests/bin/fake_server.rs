@@ -127,7 +127,9 @@ fn main() {
             ["stop"] if deaf => {}
             ["stop"] => {
                 fake.say("commands.stop.stopping", &[]);
-                exit(0);
+                // `stopms:` 是存檔要幾毫秒，`stopcode:` 是結束代碼。
+                sleep(Duration::from_millis(number("stopms:").unwrap_or(0)));
+                exit(number("stopcode:").unwrap_or(0) as i32);
             }
             // 自動存檔。`mute` 之後不回覆，但照樣做。
             ["save-off"] => {
@@ -257,6 +259,12 @@ fn main() {
                 fake.say("multiplayer.player.left", &[name]);
             }
             ["fake", "log", text] => fake.log(text),
+            ["fake", "error", text] => fake.line("ERROR", text),
+            // 主執行緒死了、Java 還留著：什麼都不再處理。
+            ["fake", "dead"] => loop {
+                sleep(Duration::from_secs(1));
+            },
+            ["fake", "exit", code] => exit(code.parse().unwrap_or(0)),
             ["fake", "raw", text] => println!("{text}"),
             // 名稱裡有換行的物品：主控台會真的換行。這裡用 `|` 代替。
             ["fake", "split", text] => fake.log(&text.replace('|', "\n")),

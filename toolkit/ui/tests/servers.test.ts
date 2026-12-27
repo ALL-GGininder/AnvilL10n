@@ -745,6 +745,14 @@ test("總覽：關機或停電時沒存完，要說出來", async () => {
   expect(shown()).toContain("沒有正常停止，最後的改變可能沒有存到：Windows 要登出或關機");
 });
 
+test("總覽：關閉途中當掉，不說成關機或停電", async () => {
+  add("a").events = [{ time: 2, what: "cut_short", detail: "結束代碼 5" }, { time: 1, what: "ready" }];
+  await open();
+  await enter("a");
+  expect(shown()).toContain("還沒存完就結束了（結束代碼 5）");
+  expect(shown()).not.toContain("Windows 關機或停電");
+});
+
 test("總覽：沒存完之後又正常停止過，就不再提醒", async () => {
   add("a").events = [{ time: 4, what: "stopped" }, { time: 3, what: "ready" }, ...CUT_SHORT];
   await open();

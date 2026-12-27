@@ -62,6 +62,7 @@ both_consoles! {
     waiting_changes_are_sent_after_the_start
     a_crash_does_not_lose_waiting_changes
     timed_bans_end_by_themselves
+    a_stop_without_the_sentence_is_still_a_stop
     the_player_list_is_checked_after_the_start
     deaths_are_recorded_with_their_places
 }
@@ -794,6 +795,19 @@ fn a_server_cut_short_by_windows_is_told() {
     let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
     assert_eq!((last.what, last.detail.as_str()), (What::CutShort, "Windows 要登出或關機"));
     assert_eq!(took(&server), Some(3_000));
+}
+
+/// 按了停止，但是存檔途中當掉：不能寫成一般的「停止了」。
+#[test]
+fn a_server_that_dies_while_saving_is_told() {
+    let mut server = Server::new("stopcode:5");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
+    assert_eq!((last.what, last.detail.as_str()), (What::CutShort, "結束代碼 5"));
 }
 
 /// 關機時 Windows 列出來的名稱和說明：要看得出是哪一個伺服器、在等什麼。
@@ -1839,6 +1853,27 @@ fn stopping_from_the_game_is_not_a_crash() {
     crash(&window);
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!((server.count(What::Started), server.count(What::Crashed)), (1, 0), "{:?}", server.events());
+}
+
+/// 地圖關掉 `logAdminCommands`，或外掛自己關閉伺服器時，主控台只有固定的「Stopping server」。
+/// 一樣是正常停止，不能當成當掉又自己開起來；這一句是假的時候也看得出來。
+fn a_stop_without_the_sentence_is_still_a_stop(core: &str) {
+    let mut server = Server::new(core);
+    server.configure(|config| config.restart = true);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake log <Alex> Stopping server").unwrap();
+    window.command("fake log Stopping server").unwrap();
+    window.state(State::Stopping);
+    window.state(State::Running);
+    window.command("fake log Stopping server").unwrap();
+    window.command("fake log Saving players").unwrap();
+    window.link.send(&Ask::Command { id: 900, text: "fake exit 0".into() }).unwrap();
+    server.wait();
+    let last = journal::read::<Happened>(&server.folder.events()).pop().unwrap();
+    assert_eq!((last.what, server.count(What::Started)), (What::Stopped, 1), "{:?}", server.events());
+    assert!(last.detail.contains("外掛"), "{}", last.detail);
 }
 
 #[test]
