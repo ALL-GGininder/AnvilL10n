@@ -2282,8 +2282,10 @@ fn a_server_that_still_answers_is_not_dead() {
     window.command("fake error 別的錯誤").unwrap();
     std::thread::sleep(Duration::from_millis(500));
     assert!(window.status.iter().all(|status| status.state != State::Stopping));
-    window.command("fake error Encountered an unexpected exception").unwrap();
-    window.command("fake error Exception stopping the server").unwrap();
+    // 不等回覆：很快就會回到執行中，等的時候會把「關閉中」一起讀掉。
+    for (id, text) in [(900, "Encountered an unexpected exception"), (901, "Exception stopping the server")] {
+        window.link.send(&Ask::Command { id, text: format!("fake error {text}") }).unwrap();
+    }
     window.state(State::Stopping);
     window.state(State::Running);
     std::thread::sleep(Duration::from_secs(5));

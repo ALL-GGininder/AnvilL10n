@@ -60,9 +60,13 @@ mod tests {
     fn a_running_process_has_usage() {
         let mut child = Command::new("ping").args(["-n", "30", "127.0.0.1"]).stdout(Stdio::null()).spawn().unwrap();
         let identity = Identity::of(&child).unwrap();
-        // 剛開的程序還沒有載入多少東西。
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        let usage = read(identity).unwrap();
+        // 剛開的程序還沒有載入多少東西；電腦很忙時要等久一點。
+        let begin = std::time::Instant::now();
+        let mut usage = read(identity).unwrap();
+        while usage.memory <= 100_000 && begin.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            usage = read(identity).unwrap();
+        }
         assert!(usage.memory > 100_000 && usage.memory < 1 << 30 && usage.cores > 0, "{usage:?}");
         child.kill().unwrap();
         child.wait().unwrap();
