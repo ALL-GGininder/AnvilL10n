@@ -454,6 +454,25 @@ mod tests {
         assert!(line(&long).is_err());
     }
 
+    /// 權限清單的文字，例如 `D:P(A;;FA;;;S-1-5-21-…)`。
+    fn rules(descriptor: &Local) -> String {
+        let mut text = null_mut();
+        // SAFETY: `descriptor` 是系統給的；`text` 用完就還。
+        unsafe {
+            check(ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor.0,
+                SDDL_REVISION_1,
+                DACL_SECURITY_INFORMATION,
+                &mut text,
+                null_mut(),
+            ))
+            .unwrap();
+            let _text = Local(text.cast());
+            let length = (0..).take_while(|at| *text.add(*at) != 0).count();
+            String::from_utf16_lossy(std::slice::from_raw_parts(text, length))
+        }
+    }
+
     /// 權限清單裡只有自己；沒有系統、管理員或「所有人」。
     #[test]
     fn only_the_current_user_is_allowed() {
@@ -461,21 +480,27 @@ mod tests {
         let me = me().unwrap();
         assert!(me.starts_with("S-1-"), "{me}");
         assert_eq!(owner(&client.0.pipe).unwrap(), me);
-        let (mut made, mut text) = (null_mut(), null_mut());
-        // SAFETY: 兩個都是系統給的指標，用完就還。
-        let rules = unsafe {
-            let pipe = client.0.pipe.as_raw_handle();
-            let what = DACL_SECURITY_INFORMATION;
+        // 管理員等內建帳號會寫成縮寫（例如 `LA`），所以預期的那一份也由系統轉成文字再比。
+        let expected = wide(&format!("D:P(A;;FA;;;{me})"));
+        let (mut found, mut only_me) = (null_mut(), null_mut());
+        // SAFETY: 字串以 0 結尾；兩個都是系統給的指標，由 `Local` 歸還。
+        let (found, only_me) = unsafe {
+            let (pipe, what) = (client.0.pipe.as_raw_handle(), DACL_SECURITY_INFORMATION);
             let null = null_mut();
-            assert_eq!(GetSecurityInfo(pipe, SE_KERNEL_OBJECT, what, null, null_mut(), null_mut(), null_mut(), &mut made), 0);
-            let _made = Local(made);
-            check(ConvertSecurityDescriptorToStringSecurityDescriptorW(made, SDDL_REVISION_1, what, &mut text, null_mut()))
-                .unwrap();
-            let _text = Local(text.cast());
-            let length = (0..).take_while(|at| *text.add(*at) != 0).count();
-            String::from_utf16_lossy(std::slice::from_raw_parts(text, length))
+            assert_eq!(
+                GetSecurityInfo(pipe, SE_KERNEL_OBJECT, what, null, null_mut(), null_mut(), null_mut(), &mut found),
+                0
+            );
+            let found = Local(found);
+            check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                expected.as_ptr(),
+                SDDL_REVISION_1,
+                &mut only_me,
+                null_mut(),
+            ))
+            .unwrap();
+            (found, Local(only_me))
         };
-        assert_eq!(rules.matches('(').count(), 1, "{rules}");
-        assert!(rules.starts_with("D:P(A;;") && rules.ends_with(&format!(";;;{me})")), "{rules}");
+        assert_eq!(rules(&found), rules(&only_me));
     }
 }

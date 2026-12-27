@@ -3855,29 +3855,23 @@ fn any_order_of_events_ends_well() {
                 }
             }
         }
-        // 電腦忙的時候，前面送的「當掉」可能這時才發生，剛進來的人也跟著不見，要等它重開之後再加入一次。
-        let here = |window: &Window| window.status.last().is_some_and(|status| status.players.iter().any(|name| name == "Steve"));
-        let begin = Instant::now();
-        while !here(&window) {
-            assert!(begin.elapsed() < Duration::from_secs(120), "第 {seed} 組 {done:?}：{:?}", window.status.last());
+        // 前面的可能還排著，電腦慢的時候現在是執行中，等一下才當掉。伺服器照順序做，看到這一句才是都做完了；
+        // 送的時候剛好當掉就不會出現，重開之後再送一次。
+        let ended = |window: &Window| window.lines.iter().any(|(_, line)| line.ends_with("]: 都做完了"));
+        while !ended(&window) {
             // 狀態可能早就好了，不會再送，所以問一次。
             window.link.send(&Ask::State { id: 1_999 }).unwrap();
-            window.wait_for(60, |window, _| {
+            window.wait_for(20, |window, _| {
                 window.status.last().is_some_and(|status| status.state == State::Running && status.saving.is_none())
             });
-            let _ = window.command("fake join Steve");
-            for _ in 0..100 {
-                while let Ok(message) = window.told.try_recv() {
-                    if let Tell::State(status) = message {
-                        window.status.push(status);
-                    }
-                }
-                if here(&window) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
+            if window.command("fake log 都做完了").is_ok() && !ended(&window) {
+                window.wait_for(20, |window, _| {
+                    ended(window) || window.status.last().is_some_and(|status| status.state != State::Running)
+                });
             }
         }
+        window.command("fake join Steve").unwrap();
+        window.until(|window, _| window.status.last().is_some_and(|status| status.players.iter().any(|name| name == "Steve")));
         // 有時候正在備份就停止。
         if seed % 2 == 0 {
             window.link.send(&Ask::Backup { id: 2_000 }).unwrap();

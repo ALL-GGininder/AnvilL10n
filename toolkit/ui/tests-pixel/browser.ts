@@ -1,5 +1,5 @@
 // 用遠端偵錯協定（CDP）操作 Edge 或主程式的 WebView2 視窗。只用 Node 內建的 WebSocket。
-import { type ChildProcess, execFile, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +28,7 @@ export class Page {
       else if (message.method === "Runtime.bindingCalled" && message.params.name === "askTest") void this.#answer(JSON.parse(message.params.payload));
       else if (message.method === "Runtime.exceptionThrown") this.errors.push(message.params.exceptionDetails.exception?.description ?? "例外");
       else if (message.method === "Runtime.consoleAPICalled" && message.params.type === "error") this.errors.push(JSON.stringify(message.params.args[0]));
-      else if (message.method === "Log.entryAdded" && message.params.entry.level === "error") this.errors.push(message.params.entry.text);
+      else if (message.method === "Log.entryAdded" && message.params.entry.level === "error") this.errors.push([message.params.entry.text, message.params.entry.url].filter(Boolean).join(" "));
     };
   }
 
@@ -235,8 +235,19 @@ export async function openEdge(zoom = 1): Promise<Browser> {
 export async function openApp(exe: string, env: Record<string, string> = {}, folder = mkdtempSync(join(tmpdir(), "anvilkit-app-"))): Promise<Browser> {
   // 視窗被別的程式整個蓋住時，平常會停止繪圖，也收不到滑鼠移動；測試時不要停，才能一邊用電腦一邊測。
   const args = "--remote-debugging-port=0 --disable-backgrounding-occluded-windows --force-color-profile=srgb";
+  const portFile = join(folder, "webview/EBWebView/DevToolsActivePort");
+  rmSync(portFile, { force: true }); // 上次開啟留下來的連接埠已經不能用了
   const child = spawn(exe, [], { stdio: "ignore", env: { ...process.env, ANVILKIT_HOME: folder, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: args, ...env } });
   // 連不上時也要關掉，不留下沒人管的視窗。
-  const page = await Page.connect(join(folder, "webview/EBWebView/DevToolsActivePort")).catch((error) => { child.kill(); throw error; });
+  const page = await Page.connect(portFile).catch((error: Error) => {
+    // 說明走到哪一步，才分得出是主程式沒開好、WebView2 沒開好，還是連不上。
+    const step = child.exitCode !== null ? `主程式已經結束（${child.exitCode}）`
+      : !existsSync(join(folder, "webview")) ? "主程式還沒有開始建立視窗"
+      : !existsSync(portFile) ? "WebView2 還沒有打開偵錯連線" : "有連接埠，但是連不上頁面";
+    // 上一個視窗的 WebView2 還沒結束，或電腦太忙時，從開始的時間看得出來。
+    const programs = spawnSync("powershell", ["-NoProfile", "-Command", `[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter "Name='anvilkit.exe' OR Name='msedgewebview2.exe'" | ForEach-Object { "$($_.ProcessId) ← $($_.ParentProcessId) $($_.CreationDate.ToString('HH:mm:ss.f')) $($_.Name) $([regex]::Match($_.CommandLine, '--type=\\S+'))" }; "現在 $((Get-Date).ToString('HH:mm:ss.f'))，CPU $((Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average)%"`], { encoding: "utf8" }).stdout;
+    child.kill();
+    throw new Error(`${error.message}：${step}（主程式是 ${child.pid}）\n${programs}`);
+  });
   return { page, pid: child.pid!, close: () => closeApp(child, page), stop: () => stop(closeApp(child, page), folder) };
 }

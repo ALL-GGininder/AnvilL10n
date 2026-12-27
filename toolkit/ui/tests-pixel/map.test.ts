@@ -2,7 +2,7 @@
 //
 // 只有 Windows 的選擇視窗和剪貼簿由測試代答，其他都經過主程式。`ANVILKIT_SHOTS` 是要留下截圖的資料夾。
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { type Browser, type Page, openApp, resizeWindow } from "./browser";
@@ -233,8 +233,12 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     await screen.shot("exported");
     await screen.click("關閉");
     expect(screen.asked.at(-1)).toMatchObject({ kind: "save", name: "海風小鎮-中文.zip" });
-    const listed = execFileSync(join(process.env.SystemRoot!, "System32/tar.exe"), ["-xOf", out, "lang.json"], { encoding: "utf8" });
-    expect(JSON.parse(listed)).toEqual(before);
+    // 英文版 Windows 的 tar 打不開參數裡有中文的路徑，所以用英文檔名，在那個資料夾裡執行。
+    const exported = () => {
+      copyFileSync(out, join(files, "exported.zip"));
+      return JSON.parse(execFileSync(join(process.env.SystemRoot!, "System32/tar.exe"), ["-xOf", "exported.zip", "lang.json"], { cwd: files, encoding: "utf8" }));
+    };
+    expect(exported()).toEqual(before);
 
     // 選到已有的檔案時，Windows 的視窗問過了，所以直接取代。
     writeFileSync(out, "舊的檔案");
@@ -242,7 +246,7 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     await screen.click("匯出地圖");
     await screen.shows("已匯出");
     await screen.click("關閉");
-    expect(JSON.parse(execFileSync(join(process.env.SystemRoot!, "System32/tar.exe"), ["-xOf", out, "lang.json"], { encoding: "utf8" }))).toEqual(before);
+    expect(exported()).toEqual(before);
   });
 
   test("表格：匯出、改一筆、預覽後才套用", async () => {

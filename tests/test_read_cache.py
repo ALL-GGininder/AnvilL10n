@@ -173,22 +173,26 @@ WRITER = """
 import sys
 from pathlib import Path
 from anvill10n.workspace import lock, records
-path = Path(sys.argv[1])
+path, enough = map(Path, sys.argv[1:])
 print("ready", flush=True)
 sys.stdin.readline()
-for number in range(1, 61):
+number = 0
+while number < 60 or not enough.exists():
+    number += 1
     with lock(path, 30):
         found = records.load(path)
         found[0].translation = f"第 {number} 次"
         records.save(path, found)
+print(number, flush=True)
 """
 
 
-def test_queries_are_never_older_than_their_revision(service, path):
-    """另一個程序連續寫入時，8 個執行緒同時查詢。"""
+def test_queries_are_never_older_than_their_revision(service, path, tmp_path):
+    """另一個程序連續寫入時，8 個執行緒同時查詢。至少寫 60 次，並寫到查詢看過 6 個版本為止。"""
+    enough = tmp_path / "enough"
     first = records.revision(path)
-    writer = subprocess.Popen([sys.executable, "-X", "utf8", "-c", WRITER, str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    finished, seen = threading.Event(), []
+    writer = subprocess.Popen([sys.executable, "-X", "utf8", "-c", WRITER, str(path), str(enough)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    finished, seen, versions = threading.Event(), [], set()
 
     def query() -> None:
         while not finished.is_set():
@@ -196,6 +200,9 @@ def test_queries_are_never_older_than_their_revision(service, path):
             text = current.found[0].translation or ""
             number = int(text.split()[1]) if text.startswith("第 ") else 0
             seen.append((current.revision - first, number))
+            versions.add(current.revision - first)
+            if len(versions) > 5:
+                enough.touch()
 
     try:
         assert writer.stdout.readline() == "ready\n"
@@ -209,12 +216,13 @@ def test_queries_are_never_older_than_their_revision(service, path):
                 finished.set()
             for task in tasks:
                 task.result()
+        last = int(writer.stdout.readline())
     finally:
         writer.kill()
         writer.communicate()
     assert all(number >= written for written, number in seen), [pair for pair in seen if pair[1] < pair[0]][:5]
-    assert len({written for written, _ in seen}) > 5  # 真的在寫入時查詢過
-    assert service.read().found[0].translation == "第 60 次"
+    assert len(versions) > 5  # 真的在寫入時查詢過
+    assert last >= 60 and service.read().found[0].translation == f"第 {last} 次"
     assert shown(service.read()) == shown(Progress(path))
 
 
