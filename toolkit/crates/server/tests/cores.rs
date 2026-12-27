@@ -325,6 +325,49 @@ fn a_fabric_server_is_imported_untouched() {
     }
 }
 
+/// 旁邊還留著官方原版 jar 的別種伺服器：不能悄悄當成原版，用原版打開世界，模組加的東西會消失。
+#[test]
+fn another_kind_is_not_imported_as_vanilla() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let make = |name: &str, extra: &[&str]| {
+        let place = setup.dir.path().join(name);
+        for path in [&["server.jar", "world/level.dat"], extra].concat() {
+            let bytes = if path == "server.jar" { common::jar("1.21.11", LANG) } else { common::level(4671) };
+            fs::create_dir_all(place.join(path).parent().unwrap()).unwrap();
+            fs::write(place.join(path), bytes).unwrap();
+        }
+        place
+    };
+    for (kind, signs) in [
+        ("Quilt", &["quilt-server-launch.jar", "libraries/org/quiltmc/quilt-loader/a.jar"][..]),
+        ("NeoForge", &["libraries/net/neoforged/neoforge/21.11.1/win_args.txt", "mods/a.jar"]),
+        ("Forge", &["libraries/net/minecraftforge/forge/1.21.11-61.0.1/win_args.txt", "mods/a.jar"]),
+        ("Purpur", &["purpur.yml", "bukkit.yml", "plugins/a.jar"]),
+        ("Spigot", &["bukkit.yml", "spigot.yml"]),
+        ("Paper", &["world_nether/level.dat"]),
+        ("模組", &["mods/a.jar"]),
+    ] {
+        let place = make(kind, signs);
+        let before = files_of(&place);
+        let error = adopt(&setup.home, kind, &place).unwrap_err().to_string();
+        assert!(error.contains(kind) && error.contains("移到別的地方"), "{kind}：{error}");
+        assert_eq!(files_of(&place), before, "{kind}");
+    }
+    assert!(Servers::new(&setup.home).list().is_empty());
+    // 已經不用的移走之後就可以。
+    let place = make("以前用過 Spigot", &["bukkit.yml"]);
+    assert!(adopt(&setup.home, "a", &place).is_err());
+    fs::rename(place.join("bukkit.yml"), setup.dir.path().join("bukkit.yml")).unwrap();
+    assert_eq!(adopt(&setup.home, "a", &place).unwrap().config().unwrap().core, Core::Vanilla);
+    // 官方的 Paper 也會下載 NeoForge 的工具，不能認錯。
+    let place = make("官方的 Paper", &["bukkit.yml", "plugins/a.jar", "libraries/net/neoforged/AutoRenamingTool/a.jar"]);
+    fs::write(place.join("server.jar"), paper_jar(10)).unwrap();
+    fs::create_dir_all(place.join("cache")).unwrap();
+    fs::write(place.join("cache/mojang_1.21.11.jar"), common::jar("1.21.11", LANG)).unwrap();
+    assert_eq!(adopt(&setup.home, "b", &place).unwrap().config().unwrap().core, Core::Paper);
+}
+
 /// P6-U12 第 1 條：沒有這個版本、只有測試版、有穩定版。沒有勾選就拿不到測試版。
 #[test]
 fn test_builds_are_only_used_when_asked() {

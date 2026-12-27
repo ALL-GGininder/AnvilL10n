@@ -322,6 +322,67 @@ fn move_out(files: &Path, chosen: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) ->
     Ok(())
 }
 
+/// 別種伺服器自己的檔案，原版、Fabric 和 Paper 都不會有。
+/// Paper 也會用到 `net/neoforged` 的工具，所以要看到最裡面那一層。
+const OTHERS: [(&str, &str); 9] = [
+    ("quilt-server-launch.jar", "Quilt"),
+    (".quilt", "Quilt"),
+    ("libraries/org/quiltmc/quilt-loader", "Quilt"),
+    ("libraries/net/neoforged/neoforge", "NeoForge"),
+    ("libraries/net/minecraftforge/forge", "Forge"),
+    ("purpur.yml", "Purpur"),
+    ("pufferfish.yml", "Pufferfish"),
+    ("leaves.yml", "Leaves"),
+    ("config/leaf-global.yml", "Leaf"),
+];
+
+fn is_jar(path: &Path) -> bool {
+    path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("jar")) && path.is_file()
+}
+
+/// 不能猜是哪一種。`signs` 是看出來的檔案，`still` 是還在用的話要怎麼做。
+fn another_kind(what: &str, signs: &[String], still: &str) -> CreateError {
+    let signs = signs.iter().take(5).map(|sign| format!("「{sign}」")).collect::<Vec<_>>().join("、");
+    CreateError::Failed(format!(
+        "這個資料夾裡有{signs}，{what}。用錯種類打開，世界裡的東西可能會消失，所以沒有匯入，也沒有修改任何檔案。{still}已經不用了的話，請把{signs}移到別的地方，再匯入一次。"
+    ))
+}
+
+/// 旁邊常常還留著一個官方的 `server.jar`，所以不能只看 jar。要在當成原版、Fabric 或 Paper 之前先看。
+fn refuse_others(files: &Path) -> Result<(), CreateError> {
+    let found: Vec<_> = OTHERS.into_iter().filter(|(path, _)| files.join(path).exists()).collect();
+    let Some((_, kind)) = found.first() else { return Ok(()) };
+    let signs: Vec<_> = found.iter().filter(|(_, other)| other == kind).map(|(path, _)| (*path).to_owned()).collect();
+    Err(another_kind(&format!("看起來是 {kind} 的伺服器，只支援原版、Fabric 和 Paper"), &signs, ""))
+}
+
+/// 沒有認出是官方的 Paper 之後：還有外掛、模組，或地獄和終界分開放，就不能當成單純的原版。
+fn refuse_unknown(files: &Path, fabric: bool) -> Result<(), CreateError> {
+    let has_jar = |folder: &str| fs::read_dir(files.join(folder)).into_iter().flatten().flatten().any(|entry| is_jar(&entry.path()));
+    let settings = ["bukkit.yml", "spigot.yml", "config/paper-global.yml"].into_iter().filter(|path| files.join(path).exists());
+    let mut signs: Vec<String> = settings.map(str::to_owned).collect();
+    if has_jar("plugins") {
+        signs.push("plugins".into());
+    }
+    let world = level_name(files);
+    signs.extend(["_nether", "_the_end"].map(|end| format!("{world}{end}")).into_iter().filter(|name| files.join(name).join("level.dat").exists()));
+    if !signs.is_empty() {
+        let still = "還在用 Paper 的話，請先用原來的方式啟動一次；Spigot 這類的不支援。";
+        return Err(another_kind("看起來是 Spigot 或 Paper，但是沒有認得的官方 Paper", &signs, still));
+    }
+    if !fabric && has_jar("mods") {
+        let still = "是 Fabric 的話，請先用原來的方式啟動一次；別種模組伺服器不支援。";
+        return Err(another_kind("看起來裝了模組，但是認不出是 Fabric", &["mods".into()], still));
+    }
+    Ok(())
+}
+
+/// 目前使用的世界叫什麼。
+fn level_name(files: &Path) -> String {
+    let properties = Properties::parse(&fs::read(files.join("server.properties")).unwrap_or_default());
+    properties.get("level-name").filter(|name| !name.is_empty()).unwrap_or("world").into()
+}
+
 /// 匯入現有的伺服器：檔案留在原來的地方，**不搬動、不複製，也不修改**。
 ///
 /// 遊戲本身要是官方的：`jar` 的雜湊要和 Mojang 給的相同。看得出是 Fabric 的，就當成 Fabric。
@@ -333,11 +394,8 @@ pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateErro
         return Err(CreateError::Name("這個伺服器已經在清單裡了。".into()));
     }
     let entries = fs::read_dir(files).map_err(failed("打不開這個資料夾"))?;
-    let mut jars: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("jar")) && path.is_file())
-        .collect();
+    refuse_others(files)?;
+    let mut jars: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|path| is_jar(path)).collect();
     // 新的 Fabric 啟動檔把遊戲放在這裡。
     jars.extend(fs::read_dir(files.join(".fabric/server")).into_iter().flatten().flatten().map(|entry| entry.path()));
     if let Some(folder) = adopt_paper(&servers, name, files, &jars)? {
@@ -347,6 +405,7 @@ pub fn adopt(home: &Home, name: &str, files: &Path) -> Result<Folder, CreateErro
     let fabric = files.join("fabric-server-launch.jar").is_file()
         || files.join(".fabric").is_dir()
         || jars.iter().any(|path| path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("fabric-server-mc.")));
+    refuse_unknown(files, fabric)?;
     // 有好幾個時先看 `server.jar`。
     jars.sort_by_key(|path| path.file_name().is_none_or(|name| name != "server.jar"));
     let found = jars.iter().find_map(|path| jar::about(path).ok().map(|about| (path, about)));
