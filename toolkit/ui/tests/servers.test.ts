@@ -5,6 +5,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BackupPlan, ServerAddon, ServerBackup, ServerBackups, ServerCard, ServerEvent, ServerField, ServerHeard, ServerPacks, ServerPlayers, ServerProblem, ServerStatus } from "../src/api";
 import { tabs } from "../src/kit";
+import { output } from "../src/tools/items/shared/shell";
 import { servers } from "../src/tools/servers";
 import { askBeforeClosing } from "../src/tools/servers/closing";
 import { enableHosting, hostMap } from "../src/tools/servers/host";
@@ -2189,4 +2190,17 @@ test("送到伺服器：按下之後才換選單，也送給按下時選的那�
   expect(called("server_ask").at(-1)!.args.ask).toMatchObject({ do: "deliver", to: "Alex" });
   await told({ told: { is: "answer", id: 1, error: null } });
   expect(document.querySelector(".kit-toasts")!.textContent).toContain("送出去了Alex");
+});
+
+test("物品產生器：「送到伺服器」連按，只開一個彈窗", async () => {
+  add("a", { condition: "kept", status: { ...RUNNING, players: ["Alex"] } });
+  const { nodes, show } = output({ version: "1.21.11" } as never, document.createElement("div"), async () => {}, () => "");
+  document.body.append(...nodes);
+  show("/give @p stone", []);
+  const slow = later<void>();
+  world.answers.server_list = () => slow.promise.then(() => COMMANDS.server_list({}));
+  for (let i = 0; i < 3; i++) await press("送到伺服器");
+  slow.done();
+  await settle();
+  expect(document.querySelectorAll("dialog")).toHaveLength(1);
 });
