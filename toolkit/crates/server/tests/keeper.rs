@@ -615,6 +615,28 @@ fn unreadable_settings_are_not_started() {
     assert_eq!(server.press_start(), "");
 }
 
+/// 執行中把 `level-name` 改成下次要用的世界：備份的是正在跑的那一個。
+#[test]
+fn a_running_server_backs_up_its_own_world() {
+    let mut server = Server::new("");
+    server.world(1);
+    copy_world(&server, "下一個");
+    fs::write(server.files().join("world/正在玩"), "x").unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    fs::write(server.files().join("server.properties"), "level-name=下一個\n").unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    assert!(server.event(What::BackedUp).starts_with("world-"));
+    assert_eq!(backup::book(&server.folder).saved[0].world, "world");
+}
+
+fn copy_world(server: &Server, name: &str) {
+    let to = server.files().join(name);
+    fs::create_dir_all(&to).unwrap();
+    fs::copy(server.files().join("world/level.dat"), to.join("level.dat")).unwrap();
+}
+
 /// 有檔案被占著，自動備份沒有做成：說出是哪一個，過一下就再試，不用等到下一次排定的時間。
 #[test]
 fn a_busy_file_is_tried_again_soon() {

@@ -263,7 +263,7 @@ pub async fn server_restore(app: AppHandle, id: String, file: String, progress: 
         backup::restore(zip, &folder.files(&config), &world, config.core, cancel, &report, &|_| Ok(()))
             .map_err(refused("沒有還原，原來的世界還在"))?;
         // 換回舊的世界也算改變，下次照樣要備份。
-        let _ = backup::change(&folder, |book| book.dirty = true);
+        let _ = backup::change(&folder, |book| book.touch(&world));
         Ok(())
     })
     .await

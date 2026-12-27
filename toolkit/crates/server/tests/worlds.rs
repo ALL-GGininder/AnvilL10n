@@ -489,6 +489,56 @@ fn unsaved_changes_follow_their_world() {
     assert!(!dirty());
 }
 
+/// 使用者自己改 `level-name` 換世界，沒有從世界頁切換：以前那一個玩過的部分還是要補備份。
+#[test]
+fn a_world_changed_by_hand_is_not_forgotten() {
+    let setup = Setup::new();
+    setup.world("乙", 4_671);
+    let start = || {
+        sweep(&setup.folder, &setup.config).unwrap();
+        (book(&setup.folder).dirty, left_behind(&setup.folder, &setup.config))
+    };
+    let back_up = |world: &str| {
+        save(&setup.folder, &setup.config, world, false, false, &setup.dir.path().join("備份"), &Cancel::default(), &|_, _| {}).unwrap();
+    };
+    change(&setup.folder, |book| book.touch("world")).unwrap();
+    assert_eq!(start(), (true, vec![]));
+    setup.set("level-name", "乙");
+    assert_eq!(start(), (false, vec!["world".into()]));
+    // 新的這一個也玩過之後，兩個都記得。
+    change(&setup.folder, |book| book.touch("乙")).unwrap();
+    assert_eq!(start(), (true, vec!["world".into()]));
+    setup.set("level-name", "world");
+    assert_eq!(start(), (true, vec!["乙".into()]));
+    // 執行中才改 `level-name` 時，備份的是正在跑的那一個，不能把別的當成備份過。
+    back_up("乙");
+    assert_eq!(start(), (true, vec![]));
+    setup.set("level-name", "乙");
+    back_up("world");
+    assert_eq!(start(), (false, vec![]));
+    // 以前的紀錄沒有寫是哪一個，當成使用中的。
+    change(&setup.folder, |book| (book.dirty, book.changed) = (true, None)).unwrap();
+    assert_eq!(start(), (true, vec![]));
+    setup.switch("world");
+    assert_eq!(start(), (false, vec!["乙".into()]));
+}
+
+/// 加入的世界玩過之後，原來的那一份就不同了：伺服器換了版本再用它，啟動之前要先備份。
+#[test]
+fn an_added_world_that_was_played_is_backed_up_before_an_upgrade() {
+    let setup = Setup::new();
+    let from = setup.dir.path().join("家");
+    fs::create_dir_all(&from).unwrap();
+    fs::write(from.join("level.dat"), common::level(4_671)).unwrap();
+    setup.import(&from, "家").unwrap();
+    let about = br#"{"id":"26.4.1","world_version":5141,"java_component":"x","java_version":25}"#;
+    fs::write(setup.files().join("server.jar"), common::zip(&[("version.json", about)])).unwrap();
+    assert!(!will_upgrade(&setup.folder, &setup.config, "家"), "剛加入的，原來的還在");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    setup.world("家", 4_671);
+    assert!(will_upgrade(&setup.folder, &setup.config, "家"));
+}
+
 /// 備份過的世界不見了：啟動前要說，不然遊戲會產生全新的。還沒產生過的新世界不算。
 #[test]
 fn a_missing_world_is_told_before_the_start() {

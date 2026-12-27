@@ -898,7 +898,7 @@ impl Keeper {
 
     /// 記下有人進來過，之後才會自動備份。寫不進去時由 [`Self::tick`] 再試。
     fn remember_change(&mut self) {
-        self.unwritten = backup::change(&self.folder, |book| book.dirty = true).is_err();
+        self.unwritten = backup::change(&self.folder, |book| book.touch(&self.world)).is_err();
     }
 
     /// 自動備份沒有做成：等下一次排定的時間。
@@ -1901,7 +1901,8 @@ impl Keeper {
                 limit: FLUSH,
                 goal: Goal::SaveAll,
             }),
-            (Goal::SaveAll, Reply::Good) if !stopped => self.pack(world(&self.folder, &self.config)),
+            // 執行中改了 `level-name` 也一樣：正在跑的還是啟動時的那一個。
+            (Goal::SaveAll, Reply::Good) if !stopped => self.pack(self.world.clone()),
             (Goal::SaveOff | Goal::SaveAll, reply) => {
                 saving.result = Some(Err(match reply {
                     _ if saving.interrupted => INTERRUPTED.into(),

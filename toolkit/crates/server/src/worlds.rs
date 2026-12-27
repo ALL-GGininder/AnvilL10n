@@ -281,6 +281,7 @@ pub fn switch(
     // 先記下現在的樣子，才寫記號：看到記號時，紀錄一定是這一次的，不會放回以前的圖示。
     keep_own(folder, config, &from)?;
     backup::change(folder, |book| {
+        book.follow(&from);
         // 這個世界還有沒備份的改變，切換走之後也要記得。
         if book.dirty && !book.waiting.iter().any(|world| same_world(world, &from)) {
             book.waiting.push(from.clone());
@@ -316,7 +317,10 @@ pub fn recover(folder: &Folder, config: &Config) -> io::Result<()> {
         put_icon(folder, config, &now)?;
     }
     if switched {
-        backup::change(folder, |book| book.dirty = book.waiting.iter().any(|world| same_world(world, &now)))?;
+        backup::change(folder, |book| {
+            (book.dirty, book.changed) = (false, None);
+            book.follow(&now);
+        })?;
     }
     fs::remove_file(switching_file(folder))
 }
@@ -459,15 +463,17 @@ pub fn import(
 }
 
 /// 下次啟動會把這個世界升級，而且還沒有升級之前的備份。換版本時只備份了當時使用中的世界。
-/// 剛加入的不算：加入時是複製，原來的還在。
+/// 剛加入、還沒玩過的不算：加入時是複製，原來的還在。
 pub fn will_upgrade(folder: &Folder, config: &Config, world: &str) -> bool {
     let place = folder.files(config).join(world);
+    let time = |path: PathBuf| fs::metadata(path).and_then(|file| file.modified()).ok();
+    let added = time(own_file(folder, world)).filter(|_| read_own(folder, world).fresh);
+    let changed = level::FILES.iter().find_map(|name| time(place.join(name)));
     let old = || level::read_any(&place).ok()?.data_version;
     let new = || jar::about(&folder.game_jar(config)).ok();
-    if read_own(folder, world).fresh || !old().zip(new()).is_some_and(|(old, new)| old < new.world) {
+    if added >= changed.max(Some(UNIX_EPOCH)) || !old().zip(new()).is_some_and(|(old, new)| old < new.world) {
         return false;
     }
-    let changed = level::FILES.iter().find_map(|name| fs::metadata(place.join(name)).and_then(|file| file.modified()).ok());
     let changed = changed.and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(u64::MAX, |at| at.as_secs());
     let there = |saved: &backup::Saved| {
         saved.google.is_some() || [&saved.local, &saved.cloud].into_iter().flatten().any(|path| path.is_file())
@@ -623,5 +629,8 @@ pub fn sweep(folder: &Folder, config: &Config) -> io::Result<()> {
     backup::sweep(folder, config, &backup::fallback())?;
     upgrade::recover(folder).map_err(|e| io::Error::new(e.kind(), format!("上次換到一半的檔案整理不好（{e}）")))?;
     let _ = recover(folder, config);
+    if let Ok(now) = in_use(folder, config) {
+        let _ = backup::change(folder, |book| book.follow(&now));
+    }
     Ok(())
 }

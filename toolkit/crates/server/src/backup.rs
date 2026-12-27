@@ -125,9 +125,37 @@ pub struct Book {
     /// 上次備份之後有玩家進來過，使用中的世界可能改變了。
     #[serde(default)]
     pub dirty: bool,
+    /// `dirty` 說的是哪一個世界；沒有記的是使用中的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed: Option<String>,
     /// 有改變、還沒備份就切換走的世界。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<String>,
+}
+
+impl Book {
+    /// `world` 有改變，還沒備份。
+    pub fn touch(&mut self, world: &str) {
+        self.follow(world);
+        (self.dirty, self.changed) = (true, Some(world.into()));
+    }
+
+    /// 現在使用的是 `now`。使用者自己改過 `level-name` 時，有改變的是以前那一個，要移到 `waiting` 才不會忘記。
+    pub fn follow(&mut self, now: &str) {
+        let waits = |book: &Self, world: &str| book.waiting.iter().any(|other| same_world(other, world));
+        if self.dirty {
+            let changed = self.changed.take().unwrap_or_else(|| now.into());
+            self.dirty = same_world(&changed, now);
+            if self.dirty {
+                self.changed = Some(changed);
+            } else if !waits(self, &changed) {
+                self.waiting.push(changed);
+            }
+        }
+        if waits(self, now) {
+            (self.dirty, self.changed) = (true, Some(now.into()));
+        }
+    }
 }
 
 fn book_file(folder: &Folder) -> PathBuf {
@@ -694,10 +722,13 @@ pub fn save(
         saved.line = before.map_or(0, |before| before.line + u32::from(!continues(before, &saved)));
         book.saved.push(saved.clone());
         book.waiting.retain(|world| !same_world(world, &saved.world));
-        if current {
+        let done = book.changed.as_ref().map_or(current, |world| same_world(world, &saved.world));
+        if done {
+            (book.dirty, book.changed) = (false, None);
+        }
+        if done || current {
             // 排程從最近一次備份重新算，手動的也算。
             book.last = book.last.max(time);
-            book.dirty = false;
         }
     });
     if let Err(e) = recorded {
