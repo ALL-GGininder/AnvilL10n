@@ -255,6 +255,7 @@ export function settingsSection(context: Context): Section {
       });
       return true;
     },
+    dirty,
     closed: forget,
   };
 }

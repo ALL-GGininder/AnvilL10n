@@ -2,7 +2,7 @@
 import { type ServerProblem, acceptEula, checkServer, downloadServerAgain, endLostServer, installServerJava, removeServer, renameServer, serverEvents, serverPlace, showEula, showInFolder } from "../../api";
 import * as kit from "../../kit";
 import { isAway } from "../shared/away";
-import { backupWarnings, confirm, failed, job, redraw } from "./desk";
+import { backupWarnings, confirm, copyText, failed, job, redraw } from "./desk";
 import type { Context, Section } from "./server";
 import { usageLine } from "./usage";
 import { TROUBLES, eventText, eventTone, howLong, problemText, reasonOf, savingText, timeText } from "./words";
@@ -56,10 +56,7 @@ export function overviewSection(context: Context): Section {
 
   const address = async (): Promise<HTMLElement[]> => {
     const { lan, port } = await serverPlace(id);
-    const copy = (text: string) => kit.button(text, async () => {
-      await navigator.clipboard.writeText(text);
-      kit.toast("已複製", text);
-    });
+    const copy = (text: string) => kit.button(text, () => copyText(text, "已複製", text));
     const suffix = port === 25565 ? "" : `:${port}`;
     return [
       kit.row("這台電腦：", copy(`localhost${suffix}`)),
@@ -125,7 +122,8 @@ export function overviewSection(context: Context): Section {
       body = await checkServer(id).then(idle, (error) => [kit.message("error", `不能檢查能不能啟動：${reasonOf(error)}`), kit.button("再檢查一次", draw)]);
     }
     if (mine !== turn) return;
-    const { events: all, last } = await serverEvents(id).catch(() => ({ events: [], last: "" }));
+    const diary = await serverEvents(id).catch((error) => ({ events: [], last: "", unread: reasonOf(error) }));
+    const { events: all, last } = diary;
     if (mine !== turn) return;
     // 「不再自動重開」後面那一筆才是當掉的原因。
     const own = all.filter(({ what }) => !ASIDE.has(what));
@@ -144,7 +142,7 @@ export function overviewSection(context: Context): Section {
       if (gaveUp) body.unshift(kit.message("error", `不再自動重開：${gaveUp.detail}。`));
       body.unshift(kit.message("error", latest.what === "failed" ? `上次沒有啟動成功：${TROUBLES[latest.trouble ?? "unknown"]}` : `上次自己當掉了（${latest.detail}）。${latest.trouble ? TROUBLES[latest.trouble] : ""}`),
         ...(latest.mods ?? []).map((line) => kit.text(line, "soft", { wrap: true })),
-        ...(latest.what === "crashed" || latest.trouble === "mods" || (latest.trouble ?? "unknown") === "unknown" ? [lines, kit.button("複製這幾行", () => navigator.clipboard.writeText(last).then(() => kit.toast("已複製")))] : []));
+        ...(latest.what === "crashed" || latest.trouble === "mods" || (latest.trouble ?? "unknown") === "unknown" ? [lines, kit.button("複製這幾行", () => copyText(last, "已複製", ""))] : []));
     }
     const place = await synced;
     if (mine !== turn) return;
@@ -153,6 +151,7 @@ export function overviewSection(context: Context): Section {
     }
     redraw(state, body);
     clock = timed && { at: 0, make: timed };
+    if ("unread" in diary) return events.replaceChildren(kit.text(`讀不到：${diary.unread}`, "error", { wrap: true }));
     events.replaceChildren(...(all.length ? all.slice(0, EVENTS).map((event) => kit.text(`${timeText(event.time)}　${eventText(event)}`, eventTone(event), { wrap: true })) : [kit.text("還沒有", "muted")]));
   };
 

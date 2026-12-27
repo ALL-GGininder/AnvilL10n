@@ -2,7 +2,7 @@
 import type { ServerLine } from "../../api";
 import * as kit from "../../kit";
 import type { LogLine } from "../../kit";
-import { failed } from "./desk";
+import { copyText, failed } from "./desk";
 import type { Context, Section } from "./server";
 
 const TONES = { info: "normal", warn: "warning", error: "error" } as const;
@@ -29,8 +29,7 @@ export function consoleSection({ live }: Context): Section {
   const copy = async () => {
     const chosen = String(getSelection() ?? "");
     const text = chosen && log.contains(getSelection()!.anchorNode) ? chosen : live.lines.filter(wanted).map((line) => line.text).join("\n");
-    await navigator.clipboard.writeText(text);
-    kit.toast("已複製", chosen ? "選取的內容" : "目前看得到的全部");
+    await copyText(text, "已複製", chosen ? "選取的內容" : "目前看得到的全部");
   };
 
   const history: string[] = [];

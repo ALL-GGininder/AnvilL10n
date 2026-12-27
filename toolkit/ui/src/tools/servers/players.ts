@@ -164,8 +164,9 @@ export function playersSection(context: Context): Section {
   const drawList = async () => {
     const mine = ++turn;
     if (view === "history") {
-      const all = await serverHistory(id).catch(() => []);
+      const all = await serverHistory(id).catch((error) => kit.message("error", `讀不到紀錄：${reasonOf(error)}`));
       if (mine !== turn) return;
+      if (!Array.isArray(all)) return list.replaceChildren(all);
       const lines = all.map((done) => ({ done, text: `${timeText(done.time)}　${DONE[done.act] ?? DONE.unknown}${done.who && ` ${done.who}`}　${done.here ? "AnvilKit" : "遊戲或主控台"}${done.problem ? `　沒有做到：${done.problem}` : ""}` }));
       const found = lines.filter(({ text }) => text.toLowerCase().includes(words));
       return list.replaceChildren(...(found.length ? found.slice(0, 300).map(({ done, text }) => kit.text(text, done.problem ? "error" : "soft", { wrap: true })) : [kit.text("沒有紀錄", "muted")]));

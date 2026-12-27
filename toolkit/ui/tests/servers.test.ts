@@ -2687,3 +2687,43 @@ test("總覽：伺服器的檔案放在會同步到雲端的資料夾時提醒",
   await page("總覽");
   expect(shown()).toContain("看起來會同步到雲端");
 });
+
+test("剪貼簿被占用時，複製位址和主控台要說沒有成功", async () => {
+  await kept("總覽");
+  const write = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("被占用"));
+  await press("localhost:25570");
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("沒有複製成功");
+  await press("主控台");
+  await press("複製");
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(document.querySelector(".kit-toasts")!.textContent).not.toContain("已複製");
+  write.mockRestore();
+});
+
+test("讀不到事件、紀錄和模組時說讀不到，不說沒有", async () => {
+  world.answers.server_events = () => Promise.reject("檔案被占用。");
+  world.answers.server_history = () => Promise.reject("檔案被占用。");
+  world.answers.server_addons = () => Promise.reject("檔案被占用。");
+  await page("總覽", { core: "fabric" });
+  expect(shown()).toContain("讀不到：檔案被占用。");
+  await press("玩家");
+  await press("紀錄");
+  expect(shown()).toContain("讀不到紀錄：檔案被占用。");
+  expect(shown()).not.toContain("沒有紀錄");
+  await press("備份");
+  await press("換成 原版");
+  expect(shown()).toContain("讀不到現在有哪些模組");
+});
+
+test("設定還沒存檔就按啟動，要先說這次用的是原來的", async () => {
+  await page("設定");
+  await fill("最多幾位玩家", "33");
+  await press("啟動");
+  expect(shown()).toContain("這次會用原來的設定啟動");
+  expect(called("server_start")).toHaveLength(0);
+  await press("取消");
+  expect(field("33"), "改到一半的不會不見").toBeDefined();
+  await press("啟動");
+  await press("照樣啟動");
+  expect(called("server_start")).toHaveLength(1);
+});

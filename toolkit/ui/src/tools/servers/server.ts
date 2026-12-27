@@ -24,6 +24,8 @@ export interface Section {
   shown?(): void;
   /** 要離開這一頁。傳回 `true` 是還有沒存的東西，問過之後由它決定要不要呼叫 `go`。 */
   leaving?(go: () => void): boolean;
+  /** 改過、還沒存檔。 */
+  dirty?(): boolean;
   /** 離開這個伺服器時呼叫。 */
   closed?(): void;
 }
@@ -72,7 +74,10 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
   const title = kit.text(first.name, "normal", { wrap: true });
   const state = kit.text("");
   const about = kit.text("", "muted");
-  const start = kit.button("啟動", () => void begin(), { tone: "primary" });
+  const start = kit.button("啟動", () => {
+    if (![...made.values()].some((section) => section.dirty?.())) return void begin();
+    confirm("設定還沒存檔", ["這次會用原來的設定啟動。要用新的，請先到「設定」按「存檔」。"], "照樣啟動", () => begin());
+  }, { tone: "primary" });
   const stop = kit.button("停止", () => line.ask((id) => ({ do: "stop", id })).catch((error) => failed(`「${card.name}」沒有停止`, error)));
   let busy = false;
   /** 右上角那一顆現在做什麼；還沒畫過是空的。 */

@@ -1,6 +1,7 @@
 // 死亡紀錄：誰、怎麼死的、在哪裡。只有從 AnvilKit 啟動時才有紀錄。
 import { type ServerDeath, serverDeaths } from "../../api";
 import * as kit from "../../kit";
+import { copyText } from "./desk";
 import type { Context, Section } from "./server";
 import { reasonOf, timeText } from "./words";
 
@@ -18,10 +19,7 @@ export function deathsSection(context: Context): Section {
       const { place } = death;
       const spot = place && `${place.x} ${place.y} ${place.z}`;
       return kit.row(kit.text(`${timeText(death.time)}　${death.say}`, "normal", { wrap: true }), kit.spacer(),
-        ...(place ? [kit.text(DIMENSIONS[place.dimension] ?? place.dimension, "muted"), kit.button(spot!, async () => {
-          await navigator.clipboard.writeText(spot!);
-          kit.toast("已複製座標", spot!);
-        })] : [kit.text("查不到座標", "muted")]));
+        ...(place ? [kit.text(DIMENSIONS[place.dimension] ?? place.dimension, "muted"), kit.button(spot!, () => copyText(spot!, "已複製座標", spot!))] : [kit.text("查不到座標", "muted")]));
     }) : [kit.text(all.length ? "找不到" : "還沒有人死亡。從 AnvilKit 啟動伺服器時才會記錄。", "muted", { wrap: true })]));
   };
   let reading = 0;

@@ -16,6 +16,10 @@ export function tell(title: string, words: string, kind: kit.MessageKind = "info
 /** 說明為什麼沒做到。 */
 export const failed = (title: string, error: unknown): void => tell(title, reasonOf(error), "error");
 
+/** 複製文字。剪貼簿被別的程式占住時要說，否則貼出去的是舊的。 */
+export const copyText = (text: string, title: string, note: string): Promise<void> =>
+  navigator.clipboard.writeText(text).then(() => kit.toast(title, note), () => kit.toast("沒有複製成功", "剪貼簿可能正被別的程式使用，請再按一次"));
+
 /** 會影響別人或回不去的動作，先說清楚再問。`lines` 要列出會影響什麼。取消或按 Esc 時呼叫 `onNo`。 */
 export function confirm(title: string, lines: string[], action: string, onYes: () => unknown, onNo: () => unknown = () => {}): void {
   let yes = false;

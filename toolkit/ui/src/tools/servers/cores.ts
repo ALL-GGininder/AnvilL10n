@@ -104,7 +104,8 @@ export function changeNodes(context: Context, view: ServerBackups, running: bool
   const change = async (to: ServerCore) => {
     const { version } = context.card();
     // 換掉之後模組就不會載入，先列出來。
-    const loaded = core === "fabric" ? (await serverAddons(id).catch(() => [])).filter((addon) => addon.enabled) : [];
+    const addons = core === "fabric" ? await serverAddons(id).catch(() => null) : [];
+    const loaded = (addons ?? []).filter((addon) => addon.enabled);
     if (to === "paper") {
       const has = await paperVersions().catch((error) => { if (!context.left()) failed("查不到 Paper 的版本", error); return null; });
       if (!has || context.left()) return;
@@ -121,6 +122,7 @@ export function changeNodes(context: Context, view: ServerBackups, running: bool
       body: [
         kit.text(ABOUT[to], "soft", { wrap: true }), ...(paper ? [paper.node] : []),
         ...(loaded.length ? [kit.message("warning", `現在有 ${loaded.length} 個模組，換過去之後不會載入。它們加的方塊、物品和生物會消失。`), kit.text(loaded.map(({ name }) => name).join("、"), "muted", { wrap: true })] : []),
+        ...(addons === null ? [kit.message("warning", "讀不到現在有哪些模組。換過去之後，模組都不會載入，它們加的方塊、物品和生物會消失。")] : []),
         ...(to === "paper" ? [kit.message("warning", "Paper 會搬動世界的檔案，之後不能直接換回原版或 Fabric。要回去的話，請用這次的備份。")] : []),
         kit.text("會先備份世界。備份沒有成功就不換。", "soft", { wrap: true }),
       ],
