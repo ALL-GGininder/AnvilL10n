@@ -535,11 +535,27 @@ fn upgrading_keeps_other_jars() {
     }
 }
 
+/// 位置有表情符號或太長時 Java 執行不了：下載之前就說，匯入時也不動。官方程式失敗時要說出原因。
+#[test]
+fn places_java_cannot_use_are_refused_first() {
+    let (dir, home) = home();
+    for (place, expected) in [(dir.path().join("🎮 伺服器"), "🎮"), (dir.path().join("長".repeat(150)).join("路".repeat(150)), "太長")] {
+        let wish = Wish { files: Some(place.clone()), ..wish("甲", "1.21.11") };
+        let error = create(&home, &wish, &Cancel::default(), &|step| panic!("已經開始做了：{step:?}")).unwrap_err().to_string();
+        assert!(error.contains(expected) && !place.exists(), "{error}");
+        fs::create_dir_all(&place).unwrap();
+        fs::write(place.join("server.jar"), common::jar("1.21.11", LANG)).unwrap();
+        let error = adopt(&home, "甲", &place).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+    assert!(Servers::new(&home).list().is_empty());
+}
+
 /// 整個 AnvilKit 資料夾和備份一起搬到別的位置（換電腦、磁碟代號改了）：照樣換得回去，同名的別的檔案不能用。
 #[test]
 fn going_back_finds_a_backup_that_was_moved() {
     let (dir, _) = home();
-    let (old, new) = (dir.path().join("舊電腦"), dir.path().join("新電腦"));
+    let (old, new) = (dir.path().join("old"), dir.path().join("new"));
     let (folder, _) = upgraded(&Home::at(old.join("AnvilKit")));
     let home = Home::at(old.join("AnvilKit"));
     upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();

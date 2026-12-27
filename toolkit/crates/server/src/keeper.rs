@@ -488,6 +488,8 @@ fn launch(
         .arg("-Dstderr.encoding=UTF-8")
         .args(cores::arguments(folder, config).map_err(|e| format!("不能啟動：{e}。請到「總覽」按「重新下載」。"))?)
         .current_dir(&files)
+        // 它比指令列優先，會蓋掉在「設定」選的記憶體。
+        .env_remove("_JAVA_OPTIONS")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

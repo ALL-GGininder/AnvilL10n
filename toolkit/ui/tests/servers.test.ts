@@ -221,7 +221,7 @@ test("查不到版本時可以再試", async () => {
 
 test("啟動前的問題一次列完，每一種都有說明", async () => {
   const problems: ServerProblem[] = [
-    { what: "folder", path: "E:\\伺服器" }, { what: "jar", reason: "x" }, { what: "no_java", needs: 21 }, { what: "old_java", found: 17, needs: 21 }, { what: "missing_java" },
+    { what: "folder", path: "E:\\伺服器" }, { what: "jar", reason: "x" }, { what: "no_java", needs: 21 }, { what: "old_java", found: 17, needs: 21 }, { what: "missing_java" }, { what: "place", reason: "太長" },
     { what: "port", port: 25565 }, { what: "world_used" }, { what: "world_newer", world: "26.4.1", server: "1.21.11" }, { what: "world_broken", reason: "x" },
     { what: "player_file", file: "ops.json", reason: "x" }, { what: "disk", free: 2 ** 30 }, { what: "memory", asked_mb: 99999, total_mb: 16384 },
   ];

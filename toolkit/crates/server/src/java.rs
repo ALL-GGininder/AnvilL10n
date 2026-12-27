@@ -6,13 +6,16 @@ use std::collections::{BTreeMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::ptr::null;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anvilkit_component::Home;
+use windows_sys::Win32::Globalization::{CP_ACP, CP_UTF8, GetACP, WC_NO_BEST_FIT_CHARS, WideCharToMultiByte};
 
 use crate::backup::retry;
 use crate::fetch::{Cancel, FetchError, Sum, fetch, matches};
@@ -29,6 +32,43 @@ const LIST: &str = "anvilkit-files.json";
 const JOBS: usize = 6;
 /// 啟動伺服器時，最多等別的視窗準備 Java 多久。
 const TURN: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
+
+/// Windows 最多只能在這麼多個字的資料夾裡執行程式。
+const DEEPEST: usize = 258;
+
+/// 能不能在這個資料夾執行伺服器。錯誤是給使用者看的原因。
+pub fn runs_in(files: &Path) -> Result<(), String> {
+    let length = files.as_os_str().encode_wide().count();
+    if length > DEEPEST {
+        return Err(format!("伺服器的路徑太長了（{length} 個字），Windows 只能在 {DEEPEST} 個字以內的資料夾執行程式。請用比較短的位置。"));
+    }
+    match files.to_string_lossy().chars().find(|c| *c > '\u{ffff}') {
+        // Java 找裡面的 jar 時會認錯這種字。
+        Some(c) => Err(format!("伺服器的路徑有「{c}」這種符號，Java 讀不到裡面的檔案。請改掉資料夾的名稱，或用別的位置。")),
+        None => Ok(()),
+    }
+}
+
+/// 能不能執行放在這裡的 Java：它用 Windows 的系統編碼找自己的檔案和讀參數，那個編碼沒有的字都不行。
+/// 例如繁體中文的 Windows 上，使用者名稱有 `ü` 或韓文。
+pub fn runs_from(place: &Path) -> Result<(), String> {
+    let known = |c: &char| {
+        let (mut unit, mut replaced) = ([0; 2], 0);
+        let text = c.encode_utf16(&mut unit);
+        // SAFETY: 只讀 `text`；沒有給放結果的地方，只問有沒有字被換掉。
+        unsafe {
+            GetACP() == CP_UTF8
+                || (WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, text.as_ptr(), text.len() as i32, std::ptr::null_mut(), 0, null(), &mut replaced) > 0 && replaced == 0)
+        }
+    };
+    match place.to_string_lossy().chars().find(|c| !c.is_ascii() && !known(c)) {
+        Some(c) => Err(format!(
+            "「{}」有 Java 讀不懂的字「{c}」，放在這裡的 Java 開不起來。這通常是 Windows 的使用者名稱。請用名稱沒有這種字的 Windows 帳號，或把環境變數 ANVILKIT_HOME 設成只有英文的資料夾，再重新開啟 AnvilKit。",
+            place.display()
+        )),
+        None => Ok(()),
+    }
+}
 
 /// 一個 Java 是第幾版。讀安裝資料夾的 `release`，不必執行它。
 pub fn major(java: &Path) -> Option<u32> {
@@ -352,6 +392,27 @@ mod tests {
         fs::write(root.join("bin/java.exe"), "").unwrap();
         fs::write(root.join("release"), format!("IMPLEMENTOR=\"x\"\r\nJAVA_VERSION=\"{version}\"\r\n")).unwrap();
         exe(root)
+    }
+
+    #[test]
+    fn places_java_cannot_use_are_explained() {
+        let long = |length: usize| PathBuf::from(format!("C:\\{}", "長".repeat(length - 3)));
+        assert_eq!(runs_in(&long(DEEPEST)), Ok(()));
+        assert!(runs_in(&long(DEEPEST + 1)).unwrap_err().contains("太長"));
+        assert_eq!(runs_in(Path::new("D:/한국어 é & 100%!")), Ok(()));
+        assert!(runs_in(Path::new("D:/🎮 伺服器")).unwrap_err().contains("🎮"));
+        assert_eq!(runs_from(Path::new("D:/a b/AnvilKit")), Ok(()));
+        // SAFETY: 只讀系統的設定。
+        if unsafe { GetACP() } != CP_UTF8 {
+            assert!(runs_from(Path::new("D:/😀/AnvilKit")).unwrap_err().contains("ANVILKIT_HOME"));
+        }
+        // SAFETY: 同上。
+        if unsafe { GetACP() } == 950 {
+            assert_eq!(runs_from(Path::new("D:/中文/AnvilKit")), Ok(()));
+            for name in ["Jürgen", "한국어", "简体"] {
+                assert!(runs_from(&Path::new("D:/").join(name)).is_err(), "{name}");
+            }
+        }
     }
 
     #[test]

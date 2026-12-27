@@ -19,6 +19,7 @@ use windows_sys::Win32::Networking::WinSock::{ADDRESS_FAMILY, AF_INET, AF_INET6}
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
+use crate::console::Core;
 use crate::folder::{Config, Folder};
 use crate::keeper::eula;
 use crate::properties::Properties;
@@ -41,6 +42,8 @@ pub enum Problem {
     OldJava { found: u32, needs: u32 },
     /// 指定的位置沒有 Java。
     MissingJava,
+    /// Java 不能在這個位置執行，或讀不懂路徑裡的字。
+    Place { reason: String },
     Port { port: u16 },
     WorldUsed,
     WorldNewer { world: String, server: String },
@@ -165,6 +168,12 @@ pub fn check(home: &Home, folder: &Folder, config: &Config) -> Vec<Problem> {
                 _ => {}
             },
         }
+    }
+    // 自己的 Java 和 Fabric 的函式庫都放在 AnvilKit 的資料夾。
+    let own = (config.java.is_none() || config.core == Core::Fabric).then_some(home.path());
+    let places = [own, config.java.as_deref()].into_iter().flatten().map(java::runs_from);
+    if let Some(reason) = [java::runs_in(&files)].into_iter().chain(places).find_map(Result::err) {
+        found.push(Problem::Place { reason });
     }
     let properties = Properties::parse(&fs::read(files.join("server.properties")).unwrap_or_default());
     let port = port(&properties);

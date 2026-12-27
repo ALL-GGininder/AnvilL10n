@@ -456,7 +456,7 @@ export type ServerRefusal = { kind: "cancelled" } | { kind: "name" | "failed"; m
 export type ServerProblem =
   | { what: "folder"; path: string }
   | { what: "eula" | "missing_java" | "world_used" }
-  | { what: "jar" | "world_broken"; reason: string }
+  | { what: "jar" | "place" | "world_broken"; reason: string }
   | { what: "no_java"; needs: number }
   | { what: "old_java"; found: number; needs: number }
   | { what: "port"; port: number }

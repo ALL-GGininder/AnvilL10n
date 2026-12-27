@@ -4,12 +4,12 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Read};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread::sleep;
+use std::thread::{self, sleep};
 use std::time::{Duration, Instant};
 
 use anvilkit_component::{CREATE_NO_WINDOW, Home};
@@ -277,6 +277,9 @@ pub fn create(
         }
         None => making.path().join("files"),
     };
+    // 不能用的位置先說，不必等下載完；`files` 比最後的位置長一點。
+    java::runs_from(home.path()).map_err(CreateError::Failed)?;
+    java::runs_in(&files).map_err(CreateError::Name)?;
     fs::create_dir_all(&files).map_err(failed("不能建立伺服器的資料夾"))?;
     if free(&files).is_ok_and(|free| free < ROOM) {
         return Err(CreateError::Failed("磁碟空間不夠，至少要有 1 GB。".into()));
@@ -507,6 +510,7 @@ pub fn adopt_until(home: &Home, name: &str, files: &Path, cancel: &Cancel) -> Re
         return Err(CreateError::Name(format!("這個資料夾在「{outer}」這個伺服器的資料夾裡面，移除它時會一起不見。請先把它移到別的地方，再匯入。")));
     }
     let entries = fs::read_dir(files).map_err(failed("打不開這個資料夾"))?;
+    java::runs_in(files).map_err(CreateError::Name)?;
     refuse_others(files)?;
     let mut jars: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).filter(|path| is_jar(path)).collect();
     // 新的 Fabric 啟動檔把遊戲放在這裡。
@@ -624,14 +628,25 @@ fn free_port(servers: &Servers) -> u16 {
 /// `--initSettings` 只寫這兩個檔案就結束，不會啟動伺服器，所以不需要先同意 EULA。
 pub fn settings(java: &Path, files: &Path, jar: &str, cancel: &Cancel) -> Result<(), CreateError> {
     let mut child = Command::new(java)
-        .args(["-Xmx1G", "-Dfile.encoding=UTF-8", "-jar", jar, "--initSettings", "--nogui"])
+        // 錯誤固定用英文，才不會變成亂碼。
+        .args(["-Xmx1G", "-Dfile.encoding=UTF-8", "-Duser.language=en", "-jar", jar, "--initSettings", "--nogui"])
         .current_dir(files)
+        .env_remove("_JAVA_OPTIONS")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(failed("不能執行 Java"))?;
+    // 開不起來時，原因在最前面幾行。要一直收，不然它寫滿了會停下來等。
+    let said = child.stderr.take().map(|mut out| {
+        thread::spawn(move || {
+            let mut text = Vec::new();
+            let _ = (&mut out).take(16 << 10).read_to_end(&mut text);
+            let _ = io::copy(&mut out, &mut io::sink());
+            text
+        })
+    });
     let start = Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -647,7 +662,12 @@ pub fn settings(java: &Path, files: &Path, jar: &str, cancel: &Cancel) -> Result
         }
     };
     if !status.success() || !files.join("server.properties").is_file() {
-        return Err(CreateError::Failed(format!("官方程式沒有產生設定檔（{status}）。")));
+        let said = said.and_then(|said| said.join().ok()).unwrap_or_default();
+        let said = String::from_utf8_lossy(&said);
+        let aside = |line: &str| line.starts_with("WARNING") || line.starts_with("Picked up ") || line.contains(" VM warning:");
+        let line = said.lines().map(str::trim).find(|line| !line.is_empty() && !aside(line));
+        let line = line.map(|line| format!("Java 說：{}", line.chars().take(300).collect::<String>())).unwrap_or_default();
+        return Err(CreateError::Failed(format!("官方程式沒有產生設定檔（{status}）。{line}")));
     }
     Ok(())
 }
