@@ -2171,3 +2171,22 @@ test("備份：填錯時說得出原因，改好就不見", async () => {
   }
   expect(world.plan).toMatchObject({ at: "05:00", keep: 5 });
 });
+
+test("送到伺服器：按下之後才換選單，也送給按下時選的那一位，通知寫的也是同一位", async () => {
+  add("a", { condition: "kept", status: { ...RUNNING, players: ["Alex", "Steve"] } });
+  add("b", { condition: "kept", status: { ...RUNNING, players: ["Bob"] } });
+  const slow = later<void>();
+  world.answers.server_open = (args) => slow.promise.then(() => COMMANDS.server_open(args));
+  await sendDialog("/give @p stone", "1.21.11");
+  await press("送出");
+  const menus = [...document.querySelectorAll<HTMLButtonElement>("dialog .kit-dropdown")];
+  expect(menus.map((node) => node.disabled)).toEqual([true, true]);
+  // 選單在按下之前就打開著，照樣選得到。
+  menus[1].disabled = false;
+  await choose("給：Alex", "Steve");
+  slow.done();
+  await settle();
+  expect(called("server_ask").at(-1)!.args.ask).toMatchObject({ do: "deliver", to: "Alex" });
+  await told({ told: { is: "answer", id: 1, error: null } });
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("送出去了Alex");
+});
