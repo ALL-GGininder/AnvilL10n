@@ -545,14 +545,17 @@ pub fn any_inside(folder: &Folder, places: &[PathBuf]) -> bool {
 }
 
 /// 備份的方式從 `from` 改成 `to`，在存檔之前先改紀錄。從本機改成雲端時，`bring` 是只在本機的
-/// 舊備份要不要一起放上去；不要的一直留在本機。
+/// 舊備份要不要一起放上去；不要的一直留在本機，改回本機之後才又照份數算。
 pub fn plan_changed(folder: &Folder, from: &BackupPlan, to: &BackupPlan, bring: bool) -> io::Result<()> {
-    if from.to != Place::Local || to.to == Place::Local {
-        return Ok(());
-    }
+    let stay = match (from.to, to.to) {
+        (Place::Local, Place::Local) => return Ok(()),
+        (_, Place::Local) => false,
+        (Place::Local, _) => !bring,
+        _ => return Ok(()),
+    };
     change(folder, |book| {
         for saved in book.saved.iter_mut().filter(|saved| !saved.in_cloud()) {
-            saved.stay = !bring;
+            saved.stay = stay;
         }
     })
 }
@@ -833,8 +836,9 @@ pub fn prune(folder: &Folder, plan: &BackupPlan) -> io::Result<()> {
     for saved in book.saved.iter().rev() {
         let first = !newest.contains_key(saved.world.as_str());
         let settled = *newest.entry(saved.world.as_str()).or_insert(saved.in_cloud());
-        // 超過份數的自動備份。選雲端時數的是雲端那一份；還沒放上去的不刪。
-        let counted = if cloudy { saved.in_cloud() && !saved.stay } else { saved.local.is_some() && !one_file(saved) };
+        // 超過份數的自動備份。選雲端時數的是雲端那一份；還沒放上去的不刪。說好留在本機的都不算：
+        // 執行中改成雲端時，保管程序到重新啟動之前還照著「本機」的設定做。
+        let counted = !saved.stay && if cloudy { saved.in_cloud() } else { saved.local.is_some() && !one_file(saved) };
         let replaced = *lines.entry(saved.world.as_str()).or_insert(saved.line) != saved.line;
         let mut spare = || {
             let others = others.entry(saved.world.as_str()).or_default();

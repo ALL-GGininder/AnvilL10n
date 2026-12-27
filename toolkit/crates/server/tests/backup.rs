@@ -708,6 +708,23 @@ fn copies_kept_back_can_be_brought_along_later() {
     assert_eq!(setup.count(), (1, 2));
 }
 
+/// 執行中改成雲端、舊的選「不要，留在本機」：重新啟動之前還照原來的設定做，也不能刪掉說好要留的。
+#[test]
+fn copies_kept_back_survive_the_old_plan() {
+    let mut setup = Setup::new();
+    setup.config.backup.keep = 1;
+    let old = setup.config.backup.clone();
+    let kept: Vec<PathBuf> = (0..2).map(|_| setup.save(false).local.unwrap()).collect();
+    setup.cloudy();
+    plan_changed(&setup.folder, &old, &setup.config.backup, false).unwrap();
+    for _ in 0..2 {
+        setup.save(false);
+        prune(&setup.folder, &old).unwrap();
+    }
+    assert!(kept.iter().all(|path| path.is_file()), "說好不會自動刪除的被刪了");
+    assert_eq!(setup.count().0, 3, "後來做的照份數留");
+}
+
 /// 有改變的世界各記各的：備份了另一個，不能把這一個當成也備份過。
 #[test]
 fn each_world_remembers_its_changes() {
