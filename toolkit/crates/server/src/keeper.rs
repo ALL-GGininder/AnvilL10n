@@ -266,7 +266,8 @@ fn stopped_alone(folder: &Folder) -> bool {
     };
     let text = read().unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
-    let said = |sentence: &str| text.lines().any(|line| line.ends_with(&format!("]: {sentence}")));
+    // 每一種伺服器寫進檔案的開頭都和原版的主控台相同。整句相符才算，玩家打的字才混不進來。
+    let said = |sentence: &str| text.lines().any(|line| parse(Core::Vanilla, line).is_some_and(|line| line.text == sentence));
     said(CLOSING) && !said(trouble::DYING) && !said(UNSAVED)
 }
 
@@ -972,8 +973,8 @@ impl Keeper {
         let quiet = past(self.closing, self.patience) && past(Some(self.spoke), self.patience);
         let wanted = past(self.unsaved, wait) || (self.broken && self.config.restart && !self.asked && quiet);
         if wanted && past(self.probed, wait) {
+            // 只試一次；結束不了的話，之後由使用者按「強制結束」，那時會說原因。
             self.helped = java.end().is_ok_and(|ended| ended);
-            // 結束不了的話，過一陣子再問一次、再試。
             self.probed = None;
         }
     }
@@ -1645,6 +1646,8 @@ impl Keeper {
     /// 模組也可能說一樣的話、照樣執行，所以馬上問一次：主執行緒死了就不會回答。
     fn complain(&mut self, text: &str) {
         match text {
+            // 結束之後才收到的不算，否則等著重開時會變成正在關閉。
+            _ if self.java.is_none() => return,
             trouble::DYING => {
                 (self.broken, self.early) = (true, false);
                 if self.state != State::Stopping {
@@ -1724,7 +1727,7 @@ impl Keeper {
             }
             return;
         }
-        if self.announced("commands.stop.stopping", text) && self.state != State::Stopping {
+        if self.announced("commands.stop.stopping", text) && self.state != State::Stopping && self.java.is_some() {
             self.closing_itself();
             return;
         }
