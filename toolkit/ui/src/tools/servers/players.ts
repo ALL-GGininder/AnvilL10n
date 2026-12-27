@@ -63,7 +63,7 @@ export function playersSection(context: Context): Section {
     });
   };
   const deop = (name: string) => {
-    const go = () => void act({ act: "deop", name });
+    const go = () => act({ act: "deop", name });
     if (data!.ops.length > 1) return go();
     confirm(`取消 ${name} 的 OP？`, ["這是最後一位 OP。之後在遊戲裡就沒有人能管理伺服器，只能從 AnvilKit 再加回來。"], "取消 OP", go);
   };
@@ -146,13 +146,14 @@ export function playersSection(context: Context): Section {
         if (await act({ act: "ban_ip", target: wanted, reason: "" })) field.setValue("");
         return;
       }
-      if (!/^[A-Za-z0-9_]{3,16}$/.test(wanted)) return field.setInvalid("玩家名稱是 3 到 16 個英文字母、數字或底線");
+      if (!/^[A-Za-z0-9_]{3,16}$/.test(wanted)) return field.setInvalid("玩家名稱是 3 到 16 個英文字母、數字或底線"), void kit.toast("這不是玩家名稱", "要 3 到 16 個英文字母、數字或底線");
       if (kind === "ban") return ban(wanted);
       if (await act({ act: kind, name: wanted })) field.setValue("");
     };
     const field = kit.textField("", (next) => { name = next; field.setInvalid(null); }, { label: "名稱", placeholder: kind === "ban_ip" ? "IPv4 位址，或線上玩家的名稱" : "玩家名稱" });
-    field.input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) void go(); });
-    add.replaceChildren(kit.row(field, kit.button({ allow: "加進白名單", op: "設成 OP", ban: "封鎖", ban_ip: "封鎖 IP" }[kind], go, { tone: "primary" })));
+    field.input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) button.click(); });
+    const button = kit.button({ allow: "加進白名單", op: "設成 OP", ban: "封鎖", ban_ip: "封鎖 IP" }[kind], go, { tone: "primary" });
+    add.replaceChildren(kit.row(field, button));
   };
 
   let turn = 0;
@@ -174,9 +175,14 @@ export function playersSection(context: Context): Section {
     else list.replaceChildren(...rows);
   };
   const draw = () => { drawNotes(); void drawList(); };
+  let reading = 0;
   const load = async () => {
+    const mine = ++reading;
     try {
-      data = await serverPlayers(id);
+      const next = await serverPlayers(id);
+      // 晚到的是舊的。
+      if (mine !== reading) return;
+      data = next;
       draw();
     } catch (error) { notes.replaceChildren(kit.message("error", reasonOf(error))); }
   };

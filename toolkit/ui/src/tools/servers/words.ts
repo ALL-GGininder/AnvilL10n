@@ -62,7 +62,8 @@ export const eventText = (event: ServerEvent) => EVENTS[event.what] + (event.det
 export const eventTone = (event: ServerEvent): Tone =>
   ["failed", "crashed", "refused", "backup_failed", "act_failed", "gave_up"].includes(event.what) ? "error" : ["cut_short", "killed", "cloud_failed", "restore_undone", "records_reset"].includes(event.what) ? "warning" : "soft";
 
-export const timeText = (seconds: number) => new Date(seconds * 1000).toLocaleString("zh-TW", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+/** 不是今年的才寫年份。 */
+export const timeText = (seconds: number) => new Date(seconds * 1000).toLocaleString("zh-TW", { ...(new Date(seconds * 1000).getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }), month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
 
 /** 已經多久，例如「2 小時 5 分」。 */
 export function howLong(seconds: number): string {

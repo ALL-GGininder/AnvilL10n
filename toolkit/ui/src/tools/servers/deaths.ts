@@ -24,9 +24,14 @@ export function deathsSection(context: Context): Section {
         })] : [kit.text("查不到座標", "muted")]));
     }) : [kit.text(all.length ? "找不到" : "還沒有人死亡。從 AnvilKit 啟動伺服器時才會記錄。", "muted", { wrap: true })]));
   };
+  let reading = 0;
   const load = async () => {
+    const mine = ++reading;
     try {
-      all = await serverDeaths(id);
+      const next = await serverDeaths(id);
+      // 晚到的是舊的。
+      if (mine !== reading) return;
+      all = next;
       const names = [...new Set(all.map((death) => death.player))].sort();
       if (player && !names.includes(player)) player = "";
       who.setOptions([{ value: "", label: "全部的玩家" }, ...names.map((name) => ({ value: name, label: name }))]);

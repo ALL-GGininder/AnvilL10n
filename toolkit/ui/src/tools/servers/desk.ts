@@ -8,6 +8,8 @@ import { reasonOf } from "./words";
 
 /** 只是說明，不用選。 */
 export function tell(title: string, words: string, kind: kit.MessageKind = "info"): void {
+  // 斷線時還在等回答的可能有好幾個，同樣的話只說一次。
+  if ([...document.querySelectorAll("dialog")].some((box) => box.textContent === `${title}${words}知道了`)) return;
   const box = kit.dialog({ title, body: [kit.message(kind, words)], actions: [kit.button("知道了", () => box.close())] });
 }
 

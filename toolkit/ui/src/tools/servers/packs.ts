@@ -227,9 +227,14 @@ export function packsSection(context: Context): Section {
       ] : []));
   };
 
+  let reading = 0;
   const load = async () => {
+    const mine = ++reading;
     try {
-      data = await serverPacks(id);
+      const next = await serverPacks(id);
+      // 晚到的是舊的，可能是上一個世界的。
+      if (mine !== reading) return;
+      data = next;
       if (!kept()) enabled = data.enabled;
       draw();
       if (ready()) await live.ask((ask) => ({ do: "packs", id: ask })).catch(() => {});
@@ -239,7 +244,9 @@ export function packsSection(context: Context): Section {
     enabled = names;
     draw();
     // 停止時記下來的可能剛做好，不能再列成「下次啟動後」。
-    if (data?.pending.length) void serverPacks(id).then((next) => { data = next; draw(); }, () => {});
+    if (!data?.pending.length) return;
+    const mine = ++reading;
+    void serverPacks(id).then((next) => { if (mine === reading) { data = next; draw(); } }, () => {});
   });
   const update = () => {
     void load();

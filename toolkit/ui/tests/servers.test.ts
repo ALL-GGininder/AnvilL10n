@@ -10,7 +10,7 @@ import { servers } from "../src/tools/servers";
 import { askBeforeClosing } from "../src/tools/servers/closing";
 import { enableHosting, hostMap } from "../src/tools/servers/host";
 import { sendDialog } from "../src/tools/servers/send";
-import { problemText } from "../src/tools/servers/words";
+import { problemText, timeText } from "../src/tools/servers/words";
 import { beforeClosing, guardWindow, keep } from "../src/tools/shared/unsaved";
 
 interface Fake { card: ServerCard; problems: ServerProblem[]; events: ServerEvent[]; last: string }
@@ -2385,4 +2385,97 @@ test("有背景程序但是一直連不上：說明原因和怎麼停止，不�
   await status({});
   expect(shown()).not.toContain("連不上它的背景程序");
   expect(button("停止")!.disabled).toBe(false);
+});
+
+test("時間：不是今年的寫出年份", () => {
+  const at = (year: number) => timeText(new Date(year, 0, 2, 3, 4).getTime() / 1000);
+  const now = new Date().getFullYear();
+  expect(at(now)).not.toContain(String(now));
+  expect(at(now - 1)).toContain(String(now - 1));
+  expect(at(2099)).toContain("2099");
+});
+
+test("清單：一次讀不到之後又讀得到，錯誤要消失", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  add("a");
+  await open();
+  world.answers.server_list = () => Promise.reject("測試的失敗");
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(shown()).toContain("讀不到伺服器的清單");
+  delete world.answers.server_list;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(shown()).not.toContain("讀不到伺服器的清單");
+  expect(shown()).toContain("伺服器 a");
+});
+
+test("加入世界：名稱是空的不能按「加入」", async () => {
+  await page("世界");
+  world.answers.pick_path = () => "D:\\地圖";
+  await press("加入世界資料夾");
+  await type(document.querySelector<HTMLInputElement>("dialog input")!, "  ");
+  expect(button("加入")!.disabled).toBe(true);
+});
+
+test("玩家：做完之前再按 Enter 或「取消 OP」都不理會；名稱不對時說得出原因", async () => {
+  world.players.ops = [{ name: "Alex", level: 4, bypass: false }, { name: "Steve", level: 4, bypass: false }];
+  await kept("玩家");
+  await press("OP");
+  for (let i = 0; i < 3; i++) await press("取消 OP");
+  expect(asks("player")).toHaveLength(1);
+  await press("白名單");
+  const input = await typeName("Notch");
+  for (let i = 0; i < 2; i++) input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  expect(asks("player")).toHaveLength(2);
+  await press("OP");
+  await typeName("a b");
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("3 到 16 個英文字母");
+});
+
+test("玩家、模組、死亡紀錄、資料包：晚到的舊內容不會蓋掉新的", async () => {
+  await page("", { core: "fabric" });
+  const old = { ...world.players, broken: [{ file: "ops.json", index: 0, who: "", reason: "舊的" }] };
+  for (const [tab, command, stale, sign] of [
+    ["玩家", "server_players", old, "舊的"], ["模組", "server_addons", [], "還沒有模組"], ["死亡紀錄", "server_deaths", [], "還沒有人死亡"], ["資料包與資源包", "server_packs", { ...world.packs, world: "舊的世界" }, "舊的世界"],
+  ] as [string, string, unknown, string][]) {
+    const slow = later<void>();
+    world.answers[command] = () => slow.promise.then(() => stale);
+    await press(tab);
+    delete world.answers[command];
+    await press("總覽");
+    await press(tab);
+    slow.done();
+    await settle();
+    expect(shown(), tab).not.toContain(sign);
+  }
+});
+
+test("主控台：斷線時還有好幾個指令在等，同樣的說明只跳一次", async () => {
+  await kept("主控台");
+  const input = document.querySelector<HTMLInputElement>("input[placeholder^=輸入指令]")!;
+  for (const command of ["say 1", "say 2", "say 3"]) {
+    await type(input, command);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await settle();
+  }
+  expect(asks("command")).toHaveLength(3);
+  await told("gone");
+  expect(document.querySelectorAll("dialog")).toHaveLength(1);
+});
+
+test("設定：記憶體不是整數或超出範圍時，用中文說明，不送出", async () => {
+  await page("設定");
+  for (const bad of ["4096.5", "-5", "99999999"]) {
+    await type(document.querySelector<HTMLInputElement>("[role=spinbutton]")!, bad);
+    await press("存檔");
+    expect(shown(), bad).toContain("記憶體要是 1024 到 14336 的整數");
+  }
+  expect(called("server_configure")).toHaveLength(0);
+});
+
+test("備份：換過本機的位置之後可以改回預設", async () => {
+  world.plan.folder = "E:\\別的";
+  await page("備份");
+  await press("改回預設的位置");
+  expect(world.plan.folder).toBeNull();
+  expect(button("改回預設的位置")).toBeUndefined();
 });

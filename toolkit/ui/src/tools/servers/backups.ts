@@ -177,6 +177,7 @@ export function backupsSection(context: Context): Section {
     const next = await pickPath({ kind: "folder", title: "選擇放備份的資料夾" }).catch(() => null);
     if (next !== null) change({ folder: next });
   });
+  const pickDefault = kit.button("改回預設的位置", () => change({ folder: null }));
   const [where, when] = [kit.heading("備份存到哪裡"), kit.heading("自動備份")];
   const limit = kit.text("超過時直接刪掉最舊的，不經過資源回收筒。手動備份不會自動刪除。", "muted", { wrap: true });
   const drawPlan = () => {
@@ -200,7 +201,7 @@ export function backupsSection(context: Context): Section {
     at.show(timed ? current.at : null);
     keep.show(String(current.keep));
     arrange(plan, [
-      where, place, about, ...(cloudy ? [otherCloud] : []), pickLocal,
+      where, place, about, ...(cloudy ? [otherCloud] : []), pickLocal, ...(current.folder === null ? [] : [pickDefault]),
       when, every, ...(hourly ? [hours.node] : []), ...(weekly ? [weekday] : []), ...(monthly ? [date.node] : []), ...(timed ? [at.node] : []), ...(current.every === "off" ? [] : [skips]), keep.node, limit,
     ]);
   };

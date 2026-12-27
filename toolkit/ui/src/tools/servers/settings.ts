@@ -56,6 +56,8 @@ export function settingsSection(context: Context): Section {
   const invalid = new Map<string, (reason: string | null) => void>();
 
   const save = async (stamp: string | null) => {
+    const most = Math.max(1024, view.total_mb - 2048);
+    if (machine && !(Number.isInteger(machine.memory_mb) && machine.memory_mb >= 1024 && machine.memory_mb <= most)) return say("error", `沒有存檔。記憶體要是 1024 到 ${most} 的整數（MB），要留 2 GB 給 Windows。`);
     say(null);
     invalid.forEach((mark) => mark(null));
     // 存檔的時候還可以繼續改，所以只拿掉送出去的那些。
