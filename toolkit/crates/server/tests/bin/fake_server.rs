@@ -255,6 +255,7 @@ fn main() {
                 fake.say("commands.list.players", &[&all.len().to_string(), "20", &all.join(", ")]);
             }
             ["fake", "online", names] => online = names.into(),
+            ["fake", "online"] => online.clear(),
             ["fake", "pause", ms] => sleep(Duration::from_millis(ms.parse().unwrap_or(0))),
             ["fake", "mute"] => mute = true,
             ["fake", "speak"] => mute = false,

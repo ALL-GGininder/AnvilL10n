@@ -68,6 +68,10 @@ const AGAIN: Duration = Duration::from_secs(5);
 const LOOK: Duration = Duration::from_secs(1);
 /// 當掉或啟動失敗時留下最後幾行。
 const LAST: usize = 50;
+/// 有人進來、斷線時，伺服器自己寫的固定句子，例如 `Alex[/127.0.0.1:50000] logged in with entity id 12 at (…)`。
+/// 「誰加入了」「誰離開了」常常被外掛和模組改掉，這兩句改不掉。
+const CAME: &str = "] logged in with entity id ";
+const WENT: &str = " lost connection: ";
 /// 伺服器真的開始關閉時一定會說的，不管是誰要求的。固定是英文，不在語言檔裡。
 const CLOSING: &str = "Stopping server";
 /// 存檔時發生錯誤，等級是 ERROR。之後不會再有人存檔。
@@ -412,6 +416,8 @@ struct Keeper {
     counted: bool,
     /// 有人進來或離開，但是看不出是誰，要用 `list` 核對。
     recount: bool,
+    /// 看連線紀錄，誰這時應該在（或不在）線上。過一下名單還不是這樣，就要核對。
+    expected: Vec<(String, bool, Instant)>,
     /// 真的要求停止了，也送出了 `stop`。主控台說要關閉的可能是假的，不能當成送過。
     asked: bool,
     /// 玩家的清單，和四個檔案最後改過的時間；`None` 是要重讀。
@@ -624,6 +630,7 @@ impl Keeper {
             failed_at: 0,
             counted: false,
             recount: false,
+            expected: vec![],
             asked: false,
             lists: Lists::default(),
             touched: None,
@@ -908,6 +915,10 @@ impl Keeper {
         if self.unwritten {
             self.remember_change();
         }
+        let (settled, waiting): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.expected).into_iter().partition(|(.., at)| at.elapsed() >= LOOK);
+        self.expected = waiting;
+        self.recount |= settled.iter().any(|(name, here, _)| self.players.contains(name) != *here);
         let doubtful =
             self.state == State::Stopping && !self.asked && self.closing.is_some_and(|since| since.elapsed() >= DOUBT);
         if doubtful || std::mem::take(&mut self.recount) {
@@ -955,6 +966,13 @@ impl Keeper {
             limit: REPLY,
             goal: Goal::Save,
         });
+    }
+
+    /// 這次執行有人進來過。
+    fn somebody_came(&mut self) {
+        if !std::mem::replace(&mut self.dirty, true) {
+            self.remember_change();
+        }
     }
 
     /// 記下有人進來過，之後才會自動備份。寫不進去時由 [`Self::tick`] 再試。
@@ -1383,6 +1401,7 @@ impl Keeper {
             self.reply_to(asked, Some("伺服器停止了，沒有收到結果。"));
         }
         self.players.clear();
+        self.expected.clear();
         match self.next_try(what, trouble) {
             Some(wait) => {
                 self.again = Some(Instant::now() + wait);
@@ -1521,15 +1540,22 @@ impl Keeper {
             return;
         }
         let typed = by_player(text);
+        if let Some((name, _)) = text.split_once(CAME).filter(|_| !typed).and_then(|(who, _)| who.split_once('[')) {
+            self.expected.push((name.into(), true, Instant::now()));
+            self.somebody_came();
+        }
+        if let Some((name, _)) = text.split_once(WENT).filter(|(name, _)| self.players.iter().any(|other| other == name)) {
+            self.expected.push((name.into(), false, Instant::now()));
+        }
         for key in ["multiplayer.player.joined", "multiplayer.player.joined.renamed"] {
             let Some(found) = self.phrases.is(key, text) else { continue };
             // 認不出是誰也算有人進來過，否則不會自動備份。
-            if !std::mem::replace(&mut self.dirty, true) {
-                self.remember_change();
-            }
-            match found.first().filter(|name| !typed && is_shown(name)) {
-                Some(name) if !self.players.iter().any(|other| other == name) => {
-                    self.players.push((*name).to_owned());
+            let name = found.first().filter(|name| !typed && is_plain(name)).map(|name| (*name).to_owned());
+            self.somebody_came();
+            // 前面可能有隊伍的字，所以不是單純的名稱都要核對。
+            match name {
+                Some(name) if !self.players.contains(&name) => {
+                    self.players.push(name);
                     self.announce();
                 }
                 Some(_) => {}
@@ -1677,6 +1703,9 @@ impl Keeper {
             // 還在處理指令，所以剛才說要關閉、或說當掉的是假的。
             (self.closing, self.stuck, self.reason) = (None, false, "");
             self.become_(if self.ready.is_some() { State::Running } else { State::Starting });
+        }
+        if !names.is_empty() {
+            self.somebody_came();
         }
         if names != self.players {
             self.players = names;

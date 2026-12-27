@@ -64,6 +64,7 @@ both_consoles! {
     timed_bans_end_by_themselves
     a_stop_without_the_sentence_is_still_a_stop
     the_player_list_is_checked_after_the_start
+    players_are_noticed_when_the_sentences_are_changed
     deaths_are_recorded_with_their_places
 }
 
@@ -2610,6 +2611,47 @@ fn a_slowly_confirmed_ban_still_ends() {
     let banned = server.lists().banned;
     assert_eq!(names(&banned), ["Soon"]);
     assert_eq!(banned[0].until, Some(until), "一小時的封鎖變成永久的");
+}
+
+/// 外掛和模組常常改掉「誰加入了」「誰離開了」的句子。伺服器自己寫的連線紀錄改不掉，
+/// 所以還是看得出有人進來過（才會自動備份）、線上有誰。
+fn players_are_noticed_when_the_sentences_are_changed(core: &str) {
+    let mut server = Server::new(core);
+    server.world(1);
+    server.configure(|config| config.backup.every = anvilkit_server::folder::Every::Hours);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake log <Bob> Alex[/127.0.0.1:50000] logged in with entity id 12 at (0.5, 64.0, 0.5)").unwrap();
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert!(!backup::book(&server.folder).dirty, "聊天不算");
+    window.command("fake online Alex").unwrap();
+    window.command("fake log Alex[/127.0.0.1:50000] logged in with entity id 12 at (0.5, 64.0, 0.5)").unwrap();
+    window.command("fake log + Alex 進來了，大家歡迎！").unwrap();
+    window.players(&["Alex"]);
+    server.event(What::BackedUp);
+    window.command("fake online").unwrap();
+    window.command("fake log Alex lost connection: Disconnected").unwrap();
+    window.command("fake log - Alex 走了").unwrap();
+    window.players(&[]);
+}
+
+/// 隊伍的前綴可以沒有空白。像名稱的也不能直接收下，要用伺服器的名單核對。
+#[test]
+fn a_prefix_without_a_space_is_not_part_of_the_name() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake online Alex").unwrap();
+    window.command("fake log 歡迎 紅隊Alex 光臨").unwrap();
+    window.players(&["Alex"]);
+    assert!(window.status.iter().all(|status| status.players.iter().all(|name| name == "Alex")));
+    // 全是英文字母的，要靠連線紀錄才看得出來。
+    window.command("fake online Alex, Bob").unwrap();
+    window.command("fake log Bob[/127.0.0.1:50001] logged in with entity id 13 at (0.5, 64.0, 0.5)").unwrap();
+    window.command("fake log 歡迎 VIPBob 光臨").unwrap();
+    window.players(&["Alex", "Bob"]);
 }
 
 /// 手機版玩家（Floodgate）的名稱以 `.` 開頭。
