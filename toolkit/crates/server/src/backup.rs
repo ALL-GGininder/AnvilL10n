@@ -530,10 +530,10 @@ fn verify<R: Read + Seek>(
         if *folder {
             continue;
         }
-        let mut file = zip.by_index(*index)?;
+        let mut file = zip.by_index(*index).map_err(unpack::explain)?;
         if path.len() == 2 && path[0] == world && level::FILES.contains(&path[1].as_str()) {
             let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)?;
+            file.read_to_end(&mut bytes).map_err(unpack::damaged)?;
             match level::parse(&bytes) {
                 Ok(_) => level = true,
                 Err(e) => _ = reason.get_or_insert(e),
@@ -544,7 +544,7 @@ fn verify<R: Read + Seek>(
                 if cancel.is() {
                     return Err(cancelled());
                 }
-                if file.read(&mut buffer)? == 0 {
+                if file.read(&mut buffer).map_err(unpack::damaged)? == 0 {
                     break;
                 }
             }

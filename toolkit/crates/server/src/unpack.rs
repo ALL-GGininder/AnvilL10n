@@ -4,7 +4,9 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
+use windows_sys::Win32::Globalization::{CP_OEMCP, MB_ERR_INVALID_CHARS, MultiByteToWideChar};
 use zip::ZipArchive;
+use zip::result::ZipError;
 
 use crate::fetch::Cancel;
 use crate::paths;
@@ -20,6 +22,33 @@ const LENGTH: usize = 1_000;
 
 fn refused(reason: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+/// zip 套件的說明是英文，換成看得懂的。
+pub fn explain(e: ZipError) -> io::Error {
+    refused(match e {
+        ZipError::Io(e) => return e,
+        ZipError::UnsupportedArchive(ZipError::PASSWORD_REQUIRED) => "這個 zip 有密碼，不能使用".into(),
+        ZipError::InvalidArchive(_) => "不是完整的 zip，可能沒有下載完，或檔案壞了".into(),
+        e => format!("這種 zip 不能使用（{e}）"),
+    })
+}
+
+/// 讀內容時的錯誤：不是 Windows 說的，就是檔案壞了。
+pub fn damaged(e: io::Error) -> io::Error {
+    if e.raw_os_error().is_some() { e } else { refused("檔案壞了，內容和壓縮的時候不同".into()) }
+}
+
+/// 沒有標示 UTF-8 的檔名是用這台電腦的字碼頁寫的，例如檔案總管壓縮的 zip（繁體中文是 Big5）；
+/// zip 套件會當成 CP437 而變成亂碼。Big5 有些字的後半是 `\`，所以要先解讀，才能換成 `/`。
+fn decode(raw: &[u8], page: u32) -> Option<String> {
+    if let Ok(name) = str::from_utf8(raw) {
+        return Some(name.into());
+    }
+    let (length, mut wide) = (i32::try_from(raw.len()).ok()?, vec![0u16; raw.len()]);
+    // SAFETY: 長度就是兩邊的大小；一個位元組最多變成一個字。
+    let count = unsafe { MultiByteToWideChar(page, MB_ERR_INVALID_CHARS, raw.as_ptr(), length, wide.as_mut_ptr(), length) };
+    if count > 0 { String::from_utf16(&wide[..count as usize]).ok() } else { None }
 }
 
 /// 磁碟上做得出來的一個名稱，不會跑到別的地方。
@@ -81,18 +110,19 @@ pub fn open_own<R: Read + Seek>(file: R) -> io::Result<(ZipArchive<R>, Vec<Entry
 }
 
 fn list<R: Read + Seek>(file: R, own: bool) -> io::Result<(ZipArchive<R>, Vec<Entry>)> {
-    let mut zip = ZipArchive::new(file)?;
+    let mut zip = ZipArchive::new(file).map_err(explain)?;
     if !own && zip.len() > COUNT {
         return Err(refused("裡面的檔案太多".into()));
     }
     let mut entries = Vec::with_capacity(zip.len());
     for index in 0..zip.len() {
-        let entry = zip.by_index_raw(index)?;
+        let entry = zip.by_index_raw(index).map_err(explain)?;
         if entry.is_symlink() {
             return Err(refused("裡面有連結，不能使用".into()));
         }
-        let name = entry.name()?.into_owned();
-        entries.push(Entry { index, path: safe(&name, own)?, folder: entry.is_dir(), size: entry.size() });
+        let name = decode(entry.name_raw(), CP_OEMCP).map_or_else(|| entry.name().map(|name| name.into_owned()), Ok);
+        let name = name.map_err(explain)?;
+        entries.push(Entry { index, path: safe(&name, own)?, folder: name.ends_with(['/', '\\']), size: entry.size() });
     }
     Ok((zip, entries))
 }
@@ -119,7 +149,7 @@ pub fn extract(
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
-        let file = zip.by_index(entry.index)?;
+        let file = zip.by_index(entry.index).map_err(explain)?;
         // 標示的大小可能是假的，所以實際解開時再限制一次。
         let mut file = file.take(entry.size + 1);
         // 名稱只差大小寫的兩個檔案在 Windows 是同一個，不能蓋掉前面的。
@@ -130,7 +160,7 @@ pub fn extract(
             if cancel.is() {
                 return Err(io::ErrorKind::Interrupted.into());
             }
-            let read = file.read(&mut buffer)?;
+            let read = file.read(&mut buffer).map_err(damaged)?;
             if read == 0 {
                 break;
             }
@@ -202,6 +232,38 @@ mod tests {
         // 只差大小寫：不能悄悄蓋掉。
         make(&zip, &[("a", b"1"), ("A", b"2")]);
         assert!(unpack(&zip, &dir.path().join("two")).is_err());
+    }
+
+    /// 繁體中文的檔案總管用 Big5 寫檔名，沒有標示。「功」「許」「蓋」的後半是反斜線，「育」的是直線。
+    #[test]
+    fn names_from_the_file_explorer_are_readable() {
+        for (raw, name) in [
+            (&b"\xA5\x5C\xAF\xE0\xA5\x5D"[..], "功能包"),
+            (b"w/\xB3\x5C/\xBB\x5C.txt", "w/許/蓋.txt"),
+            (b"\xA8\x7C", "育"),
+            ("世界/a".as_bytes(), "世界/a"),
+            (b"a\\b", "a\\b"),
+        ] {
+            assert_eq!(decode(raw, 950).as_deref(), Some(name));
+        }
+        assert_eq!(decode(b"\xA5", 950), None, "只有半個字");
+        // 整條路走一次；字碼頁不同的電腦不適用。
+        if decode(b"\xA5\x5C", CP_OEMCP).as_deref() != Some("功") {
+            eprintln!("這台電腦的字碼頁不是 Big5，只測了一半");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (zip, out) = (dir.path().join("a.zip"), dir.path().join("out"));
+        make(&zip, &[("w/QQQQQQ/a", b"1"), ("w/QQQQQQ.zip", b"2")]);
+        let mut bytes = fs::read(&zip).unwrap();
+        for at in 0..bytes.len() - 6 {
+            if &bytes[at..at + 6] == b"QQQQQQ" {
+                bytes[at..at + 6].copy_from_slice(b"\xA5\x5C\xAF\xE0\xA5\x5D");
+            }
+        }
+        fs::write(&zip, bytes).unwrap();
+        unpack(&zip, &out).unwrap();
+        assert!(out.join("w/功能包/a").is_file() && out.join("w/功能包.zip").is_file());
     }
 
     #[test]
