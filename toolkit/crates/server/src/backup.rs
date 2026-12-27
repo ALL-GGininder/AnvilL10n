@@ -242,6 +242,8 @@ fn invalid(reason: impl Into<String>) -> io::Error {
 /// 資料夾裡的一個檔案或資料夾。
 struct Item {
     path: PathBuf,
+    /// 從那個資料夾算起的位置，用 `/` 分隔。
+    name: String,
     size: u64,
     folder: bool,
     changed: Option<SystemTime>,
@@ -249,7 +251,8 @@ struct Item {
 
 /// 資料夾裡全部的檔案和資料夾，照名稱排。
 fn walk(root: &Path) -> io::Result<Vec<Item>> {
-    let (mut all, mut folders) = (vec![], vec![root.to_path_buf()]);
+    let root = paths::exact(root);
+    let (mut all, mut folders) = (vec![], vec![root.clone()]);
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(&folder)? {
             let entry = entry?;
@@ -260,7 +263,10 @@ fn walk(root: &Path) -> io::Result<Vec<Item>> {
             }
             let about = entry.metadata()?;
             let size = if kind.is_dir() { 0 } else { about.len() };
-            all.push(Item { path: entry.path(), size, folder: kind.is_dir(), changed: about.modified().ok() });
+            let path = entry.path();
+            let parts = path.strip_prefix(&root).map_err(io::Error::other)?.iter().map(|part| part.to_string_lossy());
+            let name = parts.collect::<Vec<_>>().join("/");
+            all.push(Item { path, name, size, folder: kind.is_dir(), changed: about.modified().ok() });
             if kind.is_dir() {
                 folders.push(entry.path());
             }
@@ -273,9 +279,9 @@ fn walk(root: &Path) -> io::Result<Vec<Item>> {
 /// 資料夾現在的樣子：每個檔案的位置、大小和修改的時間。只要有人玩過就會不同。讀不到時是 `None`。
 fn look(root: &Path) -> Option<String> {
     let mut hasher = Sha256::new();
-    for Item { path, size, changed, .. } in walk(root).ok()?.into_iter().filter(|item| !item.folder) {
+    for Item { name, size, changed, .. } in walk(root).ok()?.into_iter().filter(|item| !item.folder) {
         let changed = changed?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
-        hasher.update(format!("{}\n{size}\n{changed}\n", path.strip_prefix(root).ok()?.display()));
+        hasher.update(format!("{name}\n{size}\n{changed}\n"));
     }
     Some(hex(hasher))
 }
@@ -291,15 +297,12 @@ pub fn pack(
 ) -> io::Result<(u64, String)> {
     let mut all = Vec::new();
     for folder in folders {
-        let name = folder.file_name().ok_or_else(|| invalid("世界沒有名稱"))?.to_string_lossy().into_owned();
-        all.push((folder.clone(), name.clone(), 0, true));
-        for Item { path, size, folder: is_folder, .. } in walk(folder)? {
-            let rest = path.strip_prefix(folder).map_err(io::Error::other)?;
-            let rest: Vec<_> = rest.iter().map(|part| part.to_string_lossy()).collect();
-            let rest = rest.join("/");
+        let world = folder.file_name().ok_or_else(|| invalid("世界沒有名稱"))?.to_string_lossy().into_owned();
+        all.push((folder.clone(), world.clone(), 0, true));
+        for Item { path, name, size, folder: is_folder, .. } in walk(folder)? {
             // 伺服器一直鎖著它，內容也沒有意義。
-            if rest != "session.lock" {
-                all.push((path, format!("{name}/{rest}"), size, is_folder));
+            if name != "session.lock" {
+                all.push((path, format!("{world}/{name}"), size, is_folder));
             }
         }
     }
@@ -349,10 +352,9 @@ pub fn pack(
     file.sync_all()?;
     let files = all.iter().filter(|(.., is_folder)| !is_folder).count();
     let world = folders[0].file_name().unwrap_or_default().to_string_lossy();
-    let size = fs::metadata(&unfinished.0)?.len();
     let hashing = Cell::new(false);
     let written = Hashed { file: File::open(&unfinished.0)?, at: 0, done: 0, hasher: Sha256::new(), on: &hashing };
-    let (mut written, entries) = unpack::open_in(written, size)?;
+    let (mut written, entries) = unpack::open_own(written)?;
     // 開啟時會先跳到檔尾讀清單，之後才照順序讀內容。
     hashing.set(true);
     verify(&mut written, &entries, &world, Some(files), cancel)?;
@@ -361,6 +363,7 @@ pub fn pack(
     if to.exists() {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
+    let size = file.metadata()?.len();
     drop(file);
     retry(|| fs::rename(&unfinished.0, to))?;
     // 換好名稱之後，`.part` 就不是這一份的了。
@@ -1048,7 +1051,7 @@ pub fn restore(
         return Err(io::Error::new(io::ErrorKind::NotFound, "找不到伺服器的資料夾"));
     }
     recover(files)?;
-    let (mut archive, entries) = unpack::open(zip)?;
+    let (mut archive, entries) = unpack::open_own(File::open(zip)?)?;
     let from = source(&entries)?;
     if core != Core::Paper && SIDES.iter().any(|end| entries.iter().any(|entry| entry.path[0] == format!("{from}{end}"))) {
         return Err(invalid("這是 Paper 的世界，地獄和終界在另外的資料夾，原版和 Fabric 讀不到"));
@@ -1180,7 +1183,7 @@ mod tests {
     /// 和 `pack` 相同的核對：傳回順便算出來的雜湊。
     fn checked(path: &Path, files: Option<usize>) -> io::Result<String> {
         let on = Cell::new(false);
-        let (mut zip, entries) = unpack::open_in(hashed(path, &on), fs::metadata(path)?.len())?;
+        let (mut zip, entries) = unpack::open_own(hashed(path, &on))?;
         on.set(true);
         verify(&mut zip, &entries, "world", files, &Cancel::default())?;
         zip.into_inner().finish()

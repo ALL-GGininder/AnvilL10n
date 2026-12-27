@@ -175,7 +175,7 @@ pub fn size(folder: &Folder, config: &Config, world: &str, cancel: &Cancel) -> i
 
 fn measure(files: &Path, config: &Config, world: &str, cancel: &Cancel) -> io::Result<u64> {
     let mut total = 0;
-    let mut waiting = folders(files, config.core, world);
+    let mut waiting: Vec<PathBuf> = folders(files, config.core, world).iter().map(|folder| paths::exact(folder)).collect();
     while let Some(folder) = waiting.pop() {
         if cancel.is() {
             return Err(io::ErrorKind::ConnectionAborted.into());
@@ -403,9 +403,10 @@ pub fn import(
             return Err(io::ErrorKind::StorageFull.into());
         }
         let mut done = 0;
-        copy(&from, &unpacked, cancel, &mut done, total, progress)?;
+        copy(&paths::exact(&from), &paths::exact(&unpacked), cancel, &mut done, total, progress)?;
         for end in &sides {
-            copy(&beside(end), &half.0.join(format!("world{end}")), cancel, &mut done, total, progress)?;
+            let (from, to) = (beside(end), half.0.join(format!("world{end}")));
+            copy(&paths::exact(&from), &paths::exact(&to), cancel, &mut done, total, progress)?;
         }
         if measure(&half.0, config, "world", cancel)? != done {
             return Err(io::Error::other("複製的途中有檔案不見了"));

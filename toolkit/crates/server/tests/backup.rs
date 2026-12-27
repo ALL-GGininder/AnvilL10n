@@ -124,6 +124,34 @@ fn everything_comes_back() {
     assert_eq!(setup.count().0, 2);
 }
 
+/// 磁碟上做得出來的檔名都要能備份：`aux` 是資料包常用的函式名稱，很深的資料夾和結尾的點也一樣。
+/// 加入這種世界也不能少檔案。
+#[test]
+fn any_real_file_name_comes_back() {
+    use anvilkit_server::{paths::exact, worlds};
+    let setup = Setup::new();
+    let deep = "很深的/".repeat(70) + "a";
+    let names = ["datapacks/工具/data/a/function/aux.mcfunction", "con.nbt", "NUL", "com1", "結尾是點.", "點./空白 /b", &deep];
+    let read = |world: &str| -> Vec<Option<String>> {
+        let world = exact(&setup.files().join(world));
+        names.iter().map(|name| fs::read_to_string(world.join(name.replace('/', "\\"))).ok()).collect()
+    };
+    let all: Vec<Option<String>> = names.iter().map(|name| Some((*name).to_owned())).collect();
+    for name in names {
+        let path = exact(&setup.files().join("world")).join(name.replace('/', "\\"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, name).unwrap();
+    }
+    assert_eq!(read("world"), all);
+    let zip = setup.save(true).local.unwrap();
+    fs::remove_dir_all(setup.files().join("world")).unwrap();
+    setup.restore(&zip, GO).unwrap();
+    assert_eq!(read("world"), all);
+    fs::write(setup.files().join("server.jar"), common::jar("1.21.11", "{}")).unwrap();
+    worlds::import(&setup.folder, &setup.config, &setup.files().join("world"), "加入的", &Cancel::default(), NOTHING).unwrap();
+    assert_eq!(read("加入的"), all);
+}
+
 /// 第 5 條：每一步失敗，原來的世界都在，也沒有留下半成品。原版和三個資料夾的 Paper 各一次。
 #[test]
 fn a_failed_restore_changes_nothing() {

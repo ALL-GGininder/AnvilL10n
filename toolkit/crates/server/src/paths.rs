@@ -1,10 +1,11 @@
 //! 比較位置。同一個資料夾有很多種寫法：大小寫、`..`、連結、磁碟機代號、網路路徑。
 
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::mem::zeroed;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, GetFileInformationByHandle,
@@ -45,6 +46,23 @@ pub fn same(one: &Path, two: &Path) -> bool {
         || (plain(&one_rest) == plain(&two_rest) && number(&one).is_some_and(|found| number(&two) == Some(found)))
 }
 
+/// `\\?\` 開頭的寫法，裡面的名稱完全照字面。一般的寫法會去掉結尾的點和空白，Windows 10 還會把
+/// `aux.json` 當成裝置；這種檔案做得出來，遊戲也照常使用。
+pub fn exact(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let mut parts = path.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else { return path };
+    let mut all = OsString::from(r"\\?\");
+    match prefix.kind() {
+        Prefix::Disk(_) => all.push(prefix.as_os_str()),
+        Prefix::UNC(server, share) => [r"UNC\".as_ref(), server, r"\".as_ref(), share].iter().for_each(|part| all.push(part)),
+        // 已經是這種寫法。
+        _ => return path,
+    }
+    all.push(parts.as_path());
+    all.into()
+}
+
 /// `inner` 在 `outer` 裡面，或就是它。
 pub fn within(inner: &Path, outer: &Path) -> bool {
     let (there, rest) = real(inner);
@@ -54,6 +72,26 @@ pub fn within(inner: &Path, outer: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_paths_lead_to_the_same_place() {
+        for (path, expected) in [
+            (r"C:\a\b.", r"\\?\C:\a\b"),
+            ("C:/a/../b", r"\\?\C:\b"),
+            (r"C:\", r"\\?\C:\"),
+            (r"\\nas\share\a", r"\\?\UNC\nas\share\a"),
+            (r"\\?\C:\a.", r"\\?\C:\a."),
+        ] {
+            assert_eq!(exact(Path::new(path)), Path::new(expected), "{path}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // 一般的寫法做不出這幾個，或在有些 Windows 是別的東西。
+        for name in ["aux.json", "點.", "空白 "] {
+            fs::write(exact(dir.path()).join(name), name).unwrap();
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+        assert!(same(&exact(dir.path()), dir.path()));
+    }
 
     #[test]
     fn a_place_is_found_however_it_is_written() {

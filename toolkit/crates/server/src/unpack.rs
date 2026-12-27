@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use zip::ZipArchive;
 
 use crate::fetch::Cancel;
+use crate::paths;
 
 /// 解開之後最多幾個檔案、多少位元組。世界可以很大，所以總量由剩下的空間決定。
 const COUNT: usize = 2_000_000;
@@ -21,18 +22,19 @@ fn refused(reason: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
-/// Windows 不能當檔名的字。
+/// 磁碟上做得出來的一個名稱，不會跑到別的地方。
+fn is_possible(part: &str) -> bool {
+    !["", ".", ".."].contains(&part)
+        && !part.contains(['<', '>', ':', '"', '|', '?', '*', '\\', '/'])
+        && !part.chars().any(char::is_control)
+}
+
+/// 不管在哪個 Windows、用什麼程式都打得開的名稱。
 fn is_plain(part: &str) -> bool {
     const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
     let stem = part.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
     let port = stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit());
-    !part.is_empty()
-        && !["", ".", ".."].contains(&part)
-        && !part.ends_with(['.', ' '])
-        && !part.contains(['<', '>', ':', '"', '|', '?', '*', '\\', '/'])
-        && !part.chars().any(char::is_control)
-        && !DEVICES.contains(&stem.as_str())
-        && !port
+    is_possible(part) && !part.ends_with(['.', ' ']) && !DEVICES.contains(&stem.as_str()) && !port
 }
 
 /// 能不能當成一個資料夾或檔案的名稱。
@@ -41,14 +43,15 @@ pub fn plain_name(name: &str) -> bool {
 }
 
 /// zip 裡的名稱換成 `/` 分隔的安全路徑；資料夾的結尾沒有 `/`。
-fn safe(name: &str) -> io::Result<Vec<String>> {
+fn safe(name: &str, own: bool) -> io::Result<Vec<String>> {
     let name = name.replace('\\', "/");
     let name = name.strip_suffix('/').unwrap_or(&name);
-    if name.split('/').count() > DEPTH || name.encode_utf16().count() > LENGTH {
+    if !own && (name.split('/').count() > DEPTH || name.encode_utf16().count() > LENGTH) {
         return Err(refused("裡面的資料夾太多層，或檔名太長，不能使用".into()));
     }
     let parts: Vec<String> = name.split('/').map(str::to_owned).collect();
-    if parts.iter().all(|part| is_plain(part)) { Ok(parts) } else { Err(refused(format!("「{name}」這個檔名不能使用"))) }
+    let good = |part: &String| if own { is_possible(part) } else { is_plain(part) };
+    if parts.iter().all(good) { Ok(parts) } else { Err(refused(format!("「{name}」這個檔名不能使用"))) }
 }
 
 /// 裡面的一項。
@@ -63,28 +66,33 @@ pub struct Entry {
 pub fn open(path: &Path) -> io::Result<(ZipArchive<File>, Vec<Entry>)> {
     let file = File::open(path)?;
     let packed = file.metadata()?.len();
-    open_in(file, packed)
+    let (zip, entries) = list(file, false)?;
+    let total = entries.iter().fold(0u64, |total, entry| total.saturating_add(entry.size));
+    if total > packed.saturating_mul(RATIO).saturating_add(EXTRA) {
+        return Err(refused("解開之後大得不合理，不能使用".into()));
+    }
+    Ok((zip, entries))
 }
 
-/// 和 `open` 相同，但內容由 `file` 讀。`packed` 是壓縮檔的大小。
-pub fn open_in<R: Read + Seek>(file: R, packed: u64) -> io::Result<(ZipArchive<R>, Vec<Entry>)> {
+/// 開啟自己做的備份。裡面是磁碟上本來就有的東西，所以只擋會跑到外面的名稱：
+/// 照別人給的 zip 那麼嚴格的話，世界裡只要有一個 `aux.mcfunction` 就永遠不能備份。
+pub fn open_own<R: Read + Seek>(file: R) -> io::Result<(ZipArchive<R>, Vec<Entry>)> {
+    list(file, true)
+}
+
+fn list<R: Read + Seek>(file: R, own: bool) -> io::Result<(ZipArchive<R>, Vec<Entry>)> {
     let mut zip = ZipArchive::new(file)?;
-    if zip.len() > COUNT {
+    if !own && zip.len() > COUNT {
         return Err(refused("裡面的檔案太多".into()));
     }
     let mut entries = Vec::with_capacity(zip.len());
-    let mut total = 0u64;
     for index in 0..zip.len() {
         let entry = zip.by_index_raw(index)?;
         if entry.is_symlink() {
             return Err(refused("裡面有連結，不能使用".into()));
         }
         let name = entry.name()?.into_owned();
-        total = total.saturating_add(entry.size());
-        entries.push(Entry { index, path: safe(&name)?, folder: entry.is_dir(), size: entry.size() });
-    }
-    if total > packed.saturating_mul(RATIO).saturating_add(EXTRA) {
-        return Err(refused("解開之後大得不合理，不能使用".into()));
+        entries.push(Entry { index, path: safe(&name, own)?, folder: entry.is_dir(), size: entry.size() });
     }
     Ok((zip, entries))
 }
@@ -94,12 +102,13 @@ pub fn extract(
     zip: &mut ZipArchive<File>, entries: &[Entry], prefix: &[String], to: &Path, cancel: &Cancel,
     progress: &dyn Fn(u64),
 ) -> io::Result<()> {
-    fs::create_dir_all(to)?;
+    let to = paths::exact(to);
+    fs::create_dir_all(&to)?;
     let mut done = 0;
     let mut made = Vec::new();
     for entry in entries {
         let Some(rest) = entry.path.strip_prefix(prefix) else { continue };
-        let target: PathBuf = rest.iter().fold(to.to_path_buf(), |path, part| path.join(part));
+        let target: PathBuf = rest.iter().fold(to.clone(), |path, part| path.join(part));
         if entry.folder {
             fs::create_dir_all(&target)?;
             continue;
@@ -218,8 +227,19 @@ mod tests {
     #[test]
     fn deep_or_long_paths_are_refused() {
         let folders = |count: usize| "a/".repeat(count);
-        assert!(safe(&format!("{}b", folders(DEPTH - 1))).is_ok());
-        assert!(safe(&format!("{}b", folders(DEPTH))).is_err());
-        assert!(safe(&["a".repeat(250).as_str(); 4].join("/")).is_err());
+        assert!(safe(&format!("{}b", folders(DEPTH - 1)), false).is_ok());
+        assert!(safe(&format!("{}b", folders(DEPTH)), false).is_err());
+        assert!(safe(&["a".repeat(250).as_str(); 4].join("/"), false).is_err());
+    }
+
+    /// 自己做的備份：磁碟上有的都收，會跑到外面的還是不行。
+    #[test]
+    fn our_own_backups_can_have_any_real_name() {
+        for name in ["w/aux.mcfunction", "w/CON", "w/點.", "w/空白 /a", &format!("{}b", "a/".repeat(DEPTH))] {
+            assert!(safe(name, true).is_ok() && safe(name, false).is_err(), "{name}");
+        }
+        for name in ["../a", "a/../../b", "/a", "C:/a", "a\\..\\b", "a//b", "a:b", ".", ""] {
+            assert!(safe(name, true).is_err(), "{name}");
+        }
     }
 }
