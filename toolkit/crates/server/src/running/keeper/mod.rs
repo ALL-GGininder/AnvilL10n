@@ -34,7 +34,7 @@ use crate::backup::{self, Saved};
 use crate::console::{Core, Level, by_player, parse, plain};
 use crate::deaths::{self, Death, Place, Sentences};
 use crate::fetch::Cancel;
-use crate::folder::{Config, Every, Folder, Place as Where, Servers, read_json, write_file, write_json};
+use crate::folder::{Config, Every, Folder, Place as Where, Servers, is_settled, read_json, write_file, write_json};
 use crate::journal::{self, now};
 use crate::message::{Ask, PROTOCOL, Shown, State, Status, Tell, encode};
 use crate::phrases::Phrases;

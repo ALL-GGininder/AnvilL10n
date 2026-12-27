@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::console::Core;
-use crate::folder::{Config, Folder, Servers, read_json, write_file, write_json};
+use crate::folder::{Config, Folder, Servers, is_settled, read_json, write_file, write_json};
 use crate::properties::Properties;
 
 /// 一個值最長多少字。
@@ -229,6 +229,7 @@ impl Kept {
         if self.at == Some(at) {
             return Ok(());
         }
+        let mut used = None;
         self.seen = rewrite(folder, config, |e| e, |bytes, properties| {
             // 遊戲寫檔時先清空、再寫入，剛好在中間：不能當成設定都清掉了。
             if bytes.is_empty() && !self.seen.is_empty() {
@@ -243,12 +244,16 @@ impl Kept {
                         properties.set(&key, &value);
                     }
                 }
-                self.game = now;
-                self.remember(folder);
+                used = Some(now);
             }
             Ok(())
         })?;
-        self.at = Some(at);
+        // 寫好了才記：寫不進去的下次再試時，還要分得出哪一項是遊戲這次改的。
+        if let Some(used) = used {
+            self.game = used;
+            self.remember(folder);
+        }
+        self.at = is_settled(at).then_some(at);
         Ok(())
     }
 
@@ -468,15 +473,10 @@ mod tests {
         let path = file(&folder, &config);
         let game = |time: u32, motd: &str, idle: &str| {
             let text = format!("#Minecraft server properties\r\n#Sun Dec 27 0{time}:00:00 CST 2026\r\nmotd={motd}\r\nplayer-idle-timeout={idle}\r\nrcon.password=秘密abc\r\n");
-            // 修改時間太近時，看起來像沒有改過。
-            std::thread::sleep(std::time::Duration::from_millis(20));
             fs::write(&path, text).unwrap();
         };
         let now = || Properties::parse(&fs::read(&path).unwrap()).all();
-        let user = |changed: &[(&str, &str)]| {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            save(&servers, &folder, &config, &changes(changed), None).unwrap();
-        };
+        let user = |changed: &[(&str, &str)]| save(&servers, &folder, &config, &changes(changed), None).unwrap();
         game(0, "舊的", "0");
         let mut kept = Kept::start(&folder, &config);
         let mut look = || kept.look(&folder, &config, false).unwrap();
@@ -498,10 +498,56 @@ mod tests {
         look();
         assert_eq!([&now()["motd"], &now()["rcon.password"]], ["外掛改的", "換過的"]);
         // 只是看的話，一個位元組都不動。
-        std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(&path, b"motd=caf\xe9\n").unwrap();
         look();
         assert_eq!(fs::read(&path).unwrap(), b"motd=caf\xe9\n");
+    }
+
+    /// 遊戲寫的設定檔，和使用者存過的設定。
+    fn overwritten() -> (tempfile::TempDir, Folder, Config, Kept) {
+        let (dir, servers, folder, config) = setup();
+        by_game(&folder, &config, 0, "false");
+        let mut kept = Kept::start(&folder, &config);
+        save(&servers, &folder, &config, &changes(&[("motd", "新的")]), None).unwrap();
+        kept.look(&folder, &config, false).unwrap();
+        by_game(&folder, &config, 1, "true");
+        (dir, folder, config, kept)
+    }
+
+    fn by_game(folder: &Folder, config: &Config, time: u32, gate: &str) {
+        let text = format!("#Minecraft server properties\n#Sun Dec 27 0{time}:00:00 CST 2026\nmotd=舊的\nwhite-list={gate}\n");
+        fs::write(file(folder, config), text).unwrap();
+    }
+
+    /// Windows 的修改時間大約 16 毫秒才跳一次：剛看過、遊戲馬上又寫一次時，時間可能完全相同。
+    #[test]
+    fn two_changes_at_the_same_time_are_both_seen() {
+        let (_dir, folder, config, mut kept) = overwritten();
+        let path = file(&folder, &config);
+        // 第二次看的是自己剛放回去的。
+        kept.look(&folder, &config, false).unwrap();
+        kept.look(&folder, &config, false).unwrap();
+        let at = fs::metadata(&path).unwrap().modified().unwrap();
+        by_game(&folder, &config, 2, "false");
+        fs::File::options().write(true).open(&path).unwrap().set_modified(at).unwrap();
+        kept.look(&folder, &config, false).unwrap();
+        let now = Properties::parse(&fs::read(&path).unwrap()).all();
+        assert_eq!([&now["motd"], &now["white-list"]], ["新的", "false"]);
+    }
+
+    /// 放回去的時候寫不進去（例如防毒軟體占著），下次再試：遊戲剛改的那一項不能也變回舊的。
+    #[test]
+    fn a_failed_write_is_tried_again_without_losing_the_change() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_dir, folder, config, mut kept) = overwritten();
+        let path = file(&folder, &config);
+        let share_read_and_write = 3;
+        let held = fs::File::options().read(true).share_mode(share_read_and_write).open(&path).unwrap();
+        assert!(kept.look(&folder, &config, false).is_err());
+        drop(held);
+        kept.look(&folder, &config, false).unwrap();
+        let now = Properties::parse(&fs::read(&path).unwrap()).all();
+        assert_eq!([&now["motd"], &now["white-list"]], ["新的", "true"]);
     }
 
     /// 匯入之後還沒有啟動過的：記憶體和 Java 也在這一頁，要打得開，也要能先設好。

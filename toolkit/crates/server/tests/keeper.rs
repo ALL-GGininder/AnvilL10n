@@ -3393,6 +3393,31 @@ fn players_with_a_dot_can_be_managed() {
     assert_eq!(deaths().iter().map(|death| death.player.clone()).collect::<Vec<_>>(), [".Steve", ".Steve"]);
 }
 
+/// Windows 的修改時間大約 16 毫秒才跳一次：剛看過清單、馬上又封鎖一個人時，時間可能完全相同。
+#[test]
+fn two_bans_at_the_same_time_are_both_listed() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_millis(1_200));
+    let (file, part) = (server.files().join("banned-players.json"), server.files().join("new.json"));
+    let at = std::time::SystemTime::now() + Duration::from_secs(60);
+    for names in [&["Alex"][..], &["Alex", "Steve"]] {
+        let rows = names.iter().enumerate().map(|(at, name)| {
+            serde_json::json!({"uuid": format!("00000000-0000-0000-0000-00000000000{at}"), "name": name, "created": "1", "expires": "forever"})
+        });
+        fs::write(&part, serde_json::to_vec(&rows.collect::<Vec<_>>()).unwrap()).unwrap();
+        fs::File::options().write(true).open(&part).unwrap().set_modified(at).unwrap();
+        fs::rename(&part, &file).unwrap();
+        let begin = Instant::now();
+        while server.history_elsewhere().len() < names.len() {
+            assert!(begin.elapsed() < Duration::from_secs(10), "{names:?} {:?}", server.history_elsewhere());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
 /// 看到寫到一半或壞掉的清單時，不能記成每個人都被解除。
 #[test]
 fn an_unreadable_list_is_not_a_pardon() {

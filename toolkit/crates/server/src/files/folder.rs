@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anvilkit_component::Home;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -366,6 +366,12 @@ pub fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     });
     // 防毒軟體可能正在看剛寫好的檔案。
     written.and_then(|()| retry(|| fs::rename(&part, path))).inspect_err(|_| _ = fs::remove_file(&part))
+}
+
+/// 改過之後過了一陣子，時間相同才能當成沒有再改。Windows 記的時間大約 16 毫秒才跳一次，
+/// 剛看過、馬上又改一次的，時間可能完全相同。每秒看一次，所以每次改變都至少會看兩次。
+pub fn is_settled(changed: SystemTime) -> bool {
+    changed.elapsed().is_ok_and(|passed| passed > Duration::from_secs(2))
 }
 
 pub fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {

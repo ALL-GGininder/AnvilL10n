@@ -46,8 +46,9 @@ impl Keeper {
             players::match_bans(&mut self.timers, &lists.banned);
             self.lifting.retain(|ban, _| self.timers.contains_key(ban));
         }
-        // 別的程式正在使用而讀不到的，之後不會再改變，所以下一秒自己再看。
-        self.touched = (!lists.busy).then_some(touched);
+        // 別的程式正在使用而讀不到的，之後不會再改變，所以下一秒自己再看；剛改過的也再看一次。
+        let settled = touched.iter().flatten().all(|at| is_settled(*at));
+        self.touched = (!lists.busy && settled).then_some(touched);
         if lists != self.lists {
             self.lists = lists;
             self.revision += 1;
