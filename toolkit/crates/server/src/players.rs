@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::thread::sleep;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,8 +16,8 @@ use serde_json::Value;
 use crate::backup::retry;
 use crate::folder::{Config, Folder, read_json, write_file, write_json};
 use crate::journal::{self, now};
-use crate::properties::Properties;
 use crate::schedule::Local;
+use crate::settings;
 
 pub const FILES: [&str; 4] = ["whitelist.json", "ops.json", "banned-players.json", "banned-ips.json"];
 const REASON: usize = 200;
@@ -377,29 +379,44 @@ pub struct Lists {
     pub banned: Vec<Entry>,
     pub banned_ips: Vec<Entry>,
     pub broken: Vec<Broken>,
+    /// 有檔案被別的程式占著（例如防毒軟體），等一下就讀得到。
+    #[serde(skip)]
+    pub busy: bool,
 }
 
-/// 沒有這個檔案、還沒有內容是空的清單。整個讀不懂時是原因。
-fn rows(path: &Path) -> Result<Vec<Value>, String> {
+/// 沒有這個檔案、還沒有內容是空的清單。`InvalidData` 是整個讀不懂，其他的錯誤是現在讀不到。
+fn rows(path: &Path) -> io::Result<Vec<Value>> {
+    let broken = |reason: String| Err(io::Error::new(io::ErrorKind::InvalidData, reason));
     let text = match fs::read(path) {
-        Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(e.to_string()),
+        text => text?,
     };
     // 記事本可能在開頭加上 BOM，伺服器照樣讀得懂。
     let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&text);
     if text.is_empty() {
-        return Err("檔案是空的".into());
+        return broken("檔案是空的".into());
     }
     match serde_json::from_slice(text) {
         Ok(Value::Array(rows)) => Ok(rows),
-        Ok(_) => Err("內容不是清單".into()),
-        Err(e) => Err(format!("格式壞了（第 {} 行）", e.line())),
+        Ok(_) => broken("內容不是清單".into()),
+        Err(e) => broken(format!("格式壞了（第 {} 行）", e.line())),
     }
 }
 
 fn is_uuid(text: &str) -> bool {
     text.len() == 36 && text.char_indices().all(|(at, c)| if [8, 13, 18, 23].contains(&at) { c == '-' } else { c.is_ascii_hexdigit() })
+}
+
+/// 給畫面用：檔案剛好被占著時再試幾次，才不會說成讀不懂，還要使用者換成空的。
+pub fn read_patiently(folder: &Folder, config: &Config) -> Lists {
+    for wait in [100, 300, 1_000] {
+        let lists = read(folder, config);
+        if !lists.busy {
+            return lists;
+        }
+        sleep(Duration::from_millis(wait));
+    }
+    read(folder, config)
 }
 
 pub fn read(folder: &Folder, config: &Config) -> Lists {
@@ -408,8 +425,9 @@ pub fn read(folder: &Folder, config: &Config) -> Lists {
     for file in FILES {
         let rows = match rows(&files.join(file)) {
             Ok(rows) => rows,
-            Err(reason) => {
-                lists.broken.push(Broken { file: file.into(), index: None, who: String::new(), reason });
+            Err(e) => {
+                lists.busy |= e.kind() != io::ErrorKind::InvalidData;
+                lists.broken.push(Broken { file: file.into(), index: None, who: String::new(), reason: e.to_string() });
                 continue;
             }
         };
@@ -456,7 +474,7 @@ pub fn read(folder: &Folder, config: &Config) -> Lists {
 
 /// 改寫清單檔。看不懂時不動，免得把整份清單弄丟。其他項目和不認得的欄位都原樣保留。
 fn edit(path: &Path, action: impl FnOnce(&mut Vec<Value>)) -> io::Result<()> {
-    let mut rows = rows(path).map_err(|reason| io::Error::new(io::ErrorKind::InvalidData, reason))?;
+    let mut rows = rows(path)?;
     let before = rows.clone();
     action(&mut rows);
     if rows == before { Ok(()) } else { write_json(path, &rows) }
@@ -483,12 +501,7 @@ pub fn offline(folder: &Folder, config: &Config, act: &Act) -> io::Result<bool> 
         }
         Act::PardonIp { ip } => removed("banned-ips.json", "ip", ip).map(|()| true),
         Act::Level { .. } => apply_level(&files, act).map(|()| true),
-        Act::Gate { on } => {
-            let path = files.join("server.properties");
-            let mut properties = Properties::parse(&fs::read(&path)?);
-            properties.set("white-list", if *on { "true" } else { "false" });
-            write_file(&path, &properties.to_bytes()).map(|()| true)
-        }
+        Act::Gate { on } => settings::set(folder, config, "white-list", if *on { "true" } else { "false" }).map(|()| true),
         Act::Kick { .. } => return Err(io::Error::new(io::ErrorKind::InvalidInput, "伺服器沒有在執行。")),
         Act::Allow { .. } | Act::Op { .. } | Act::Ban { .. } | Act::BanIp { .. } => Ok(false),
     }?;

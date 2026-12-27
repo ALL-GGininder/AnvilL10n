@@ -424,6 +424,23 @@ fn strange_names_stay_inside_the_server() {
     setup.same("切換到奇怪的世界");
 }
 
+/// 執行中在設定頁打開白名單，要重新啟動才生效：這之前玩家頁還是要說任何人都進得來。
+#[test]
+fn the_players_page_shows_the_whitelist_in_use() {
+    let setup = Setup::new();
+    let shown = || serde_json::to_value(people::server_players("a".into(), setup.home()).unwrap()).unwrap()["whitelist"].clone();
+    let save = |value: &str| {
+        let changes = BTreeMap::from([("white-list".to_owned(), value.to_owned())]);
+        assert!(hosting::server_save_settings("a".into(), changes, None, setup.home()).is_ok());
+    };
+    anvilkit_server::settings::remember(&setup.folder, &setup.config).unwrap();
+    let running = setup.folder.lock().unwrap().unwrap();
+    save("true");
+    assert_eq!(shown(), false);
+    drop(running);
+    assert_eq!(shown(), true, "停止時看檔案");
+}
+
 #[test]
 fn strange_settings_and_paths_change_only_what_was_asked() {
     let setup = Setup::new();

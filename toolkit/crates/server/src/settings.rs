@@ -8,13 +8,14 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::sync::LazyLock;
+use std::time::SystemTime;
 
 use anvilkit_core::data::VERSIONS;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::console::Core;
-use crate::folder::{Config, Folder, Servers, write_file};
+use crate::folder::{Config, Folder, Servers, read_json, write_file, write_json};
 use crate::properties::Properties;
 
 /// 一個值最長多少字。
@@ -143,26 +144,119 @@ fn plain(properties: &Properties) -> BTreeMap<String, String> {
     properties.all().into_iter().filter(|(key, _)| !is_secret(key)).collect()
 }
 
+fn running_file(folder: &Folder) -> PathBuf {
+    folder.path().join("running.json")
+}
+
 /// 伺服器啟動時記下正在用的值，不含密碼。
 pub fn remember(folder: &Folder, config: &Config) -> io::Result<()> {
     let properties = Properties::parse(&fs::read(file(folder, config))?);
-    crate::folder::write_json(&folder.path().join("running.json"), &plain(&properties))
+    write_json(&running_file(folder), &plain(&properties))
 }
 
-/// `server.properties` 現在的內容，含密碼；只留在記憶體裡。
-pub fn all(folder: &Folder, config: &Config) -> BTreeMap<String, String> {
-    Properties::parse(&fs::read(file(folder, config)).unwrap_or_default()).all()
+/// 執行中的伺服器正在用的值，不含密碼；和檔案裡的不同時，重新啟動才會換。
+pub fn running(folder: &Folder) -> BTreeMap<String, String> {
+    read_json(&running_file(folder)).ok().flatten().unwrap_or_default()
 }
 
-/// 遊戲改白名單的開關時，會把啟動時讀到的整份設定寫回去。把執行中存的（`kept`）放回來。
-pub fn put_back(folder: &Folder, config: &Config, kept: &BTreeMap<String, String>) -> io::Result<()> {
+/// 改寫 `server.properties`，傳回檔案現在的內容；沒有改變時不寫。
+/// 視窗和保管程序是不同的程序，一次只讓一個改，才不會蓋掉對方剛改的。
+fn rewrite<E>(
+    folder: &Folder, config: &Config, failed: impl Fn(io::Error) -> E,
+    action: impl FnOnce(&[u8], &mut Properties) -> Result<(), E>,
+) -> Result<Vec<u8>, E> {
+    let _turn = folder.turn("settings.lock").map_err(&failed)?;
     let path = file(folder, config);
-    let before = Properties::parse(&fs::read(&path)?);
+    let bytes = fs::read(&path).map_err(&failed)?;
+    let before = Properties::parse(&bytes);
     let mut after = before.clone();
-    for (key, value) in kept.iter().filter(|(key, _)| *key != "white-list") {
-        after.set(key, value);
+    action(&bytes, &mut after)?;
+    if after == before {
+        return Ok(bytes);
     }
-    if after == before { Ok(()) } else { write_file(&path, &after.to_bytes()) }
+    let bytes = after.to_bytes();
+    write_file(&path, &bytes).map_err(failed)?;
+    Ok(bytes)
+}
+
+/// 只改一項。
+pub fn set(folder: &Folder, config: &Config, key: &str, value: &str) -> io::Result<()> {
+    rewrite(folder, config, |e| e, |_, properties| {
+        properties.set(key, value);
+        Ok(())
+    })
+    .map(drop)
+}
+
+/// 保管程序記著的設定，含密碼，只留在記憶體裡。
+///
+/// 遊戲改其中一項時（白名單的開關、`/setidletimeout`、外掛改的），會把它記憶體裡的整份寫回去，
+/// 執行中存好的設定就變回舊的。所以記下兩邊的，被蓋掉時放回去。
+#[derive(Debug, Default)]
+pub struct Kept {
+    /// 檔案最後的內容，和什麼時候改的。
+    seen: Vec<u8>,
+    at: Option<SystemTime>,
+    /// 遊戲正在用的。
+    game: BTreeMap<String, String>,
+}
+
+/// 遊戲每次寫檔都把時間寫在開頭的註解，別人存檔時不會改。
+fn written(bytes: &[u8]) -> Vec<&[u8]> {
+    bytes.split(|b| *b == b'\n').take_while(|line| line.starts_with(b"#")).collect()
+}
+
+impl Kept {
+    /// 要啟動了：遊戲會讀到現在的內容。
+    pub fn start(folder: &Folder, config: &Config) -> Self {
+        let seen = fs::read(file(folder, config)).unwrap_or_default();
+        Self { game: Properties::parse(&seen).all(), seen, at: None }
+    }
+
+    /// 檔案改過的話看一次，把遊戲蓋掉的放回去。`by_game` 是主控台說遊戲剛改了設定。
+    /// 錯誤是現在讀不到（別的程式正在使用），要再看一次。
+    pub fn look(&mut self, folder: &Folder, config: &Config, by_game: bool) -> io::Result<()> {
+        let at = fs::metadata(file(folder, config))?.modified()?;
+        if self.at == Some(at) {
+            return Ok(());
+        }
+        self.seen = rewrite(folder, config, |e| e, |bytes, properties| {
+            let time = written(bytes);
+            if bytes != self.seen && (by_game || (time.len() > 1 && time != written(&self.seen))) {
+                let now = properties.all();
+                for (key, value) in Properties::parse(&self.seen).all() {
+                    // 和它原本用的不同，就是它這次要改的。
+                    if now.get(&key) != Some(&value) && now.get(&key) == self.game.get(&key) {
+                        properties.set(&key, &value);
+                    }
+                }
+                self.game = now;
+                self.remember(folder);
+            }
+            Ok(())
+        })?;
+        self.at = Some(at);
+        Ok(())
+    }
+
+    /// 遊戲現在有沒有用白名單。
+    pub fn whitelist(&self) -> Option<bool> {
+        self.game.get("white-list").map(|value| value == "true")
+    }
+
+    /// 使用者打開（或關閉）了白名單。本來就是這樣時遊戲不會寫檔，所以檔案裡的也換成一樣的，
+    /// 否則下次啟動會變回去。
+    pub fn gate(&mut self, folder: &Folder, config: &Config, on: bool) -> io::Result<()> {
+        let value = if on { "true" } else { "false" };
+        self.game.insert("white-list".into(), value.into());
+        self.remember(folder);
+        set(folder, config, "white-list", value)
+    }
+
+    fn remember(&self, folder: &Folder) {
+        let game: BTreeMap<_, _> = self.game.iter().filter(|(key, _)| !is_secret(key)).collect();
+        let _ = write_json(&running_file(folder), &game);
+    }
 }
 
 pub fn view(folder: &Folder, config: &Config) -> io::Result<View> {
@@ -171,14 +265,13 @@ pub fn view(folder: &Folder, config: &Config) -> io::Result<View> {
     let groups = table(&config.version);
     let known = |key: &str| key == "level-name" || groups.iter().any(|group| group.fields.iter().any(|field| field.key == key));
     let all = properties.all();
-    let running = crate::folder::read_json(&folder.path().join("running.json")).ok().flatten().unwrap_or_default();
     Ok(View {
         secrets: all.iter().filter(|(key, value)| is_secret(key) && !value.is_empty()).map(|(key, _)| key.clone()).collect(),
         others: all.keys().filter(|key| !known(key)).cloned().collect(),
         values: plain(&properties),
         groups,
         stamp: stamp(&bytes),
-        running,
+        running: running(folder),
     })
 }
 
@@ -216,28 +309,24 @@ pub fn save(
     servers: &Servers, folder: &Folder, config: &Config, changes: &BTreeMap<String, String>, seen: Option<&str>,
 ) -> Result<(), Refused> {
     let failed = |e: io::Error| Refused::Failed { message: format!("沒有存檔（{e}）。") };
-    let path = file(folder, config);
-    let bytes = fs::read(&path).map_err(failed)?;
-    if seen.is_some_and(|seen| seen != stamp(&bytes)) {
-        return Err(Refused::Changed);
-    }
-    let mut properties = Properties::parse(&bytes);
-    let mut wrong = BTreeMap::new();
-    for (key, value) in changes {
-        // 切換世界有自己的做法，見 `worlds.rs`。
-        let reason = if key == "level-name" || key.trim().is_empty() { Err("不能在這裡改".into()) } else { check(find(key), value) };
-        if let Err(reason) = reason {
-            wrong.insert(key.clone(), reason);
+    rewrite(folder, config, failed, |bytes, properties| {
+        if seen.is_some_and(|seen| seen != stamp(bytes)) {
+            return Err(Refused::Changed);
         }
-        // 遊戲讀不懂前後有空白的數字，會改用預設值。
-        let number = find(key).is_some_and(|field| matches!(field.kind, Kind::Number));
-        properties.set(key, if number { value.trim() } else { value });
-    }
-    ports(servers, folder, &properties, changes, &mut wrong);
-    if !wrong.is_empty() {
-        return Err(Refused::Fields { fields: wrong });
-    }
-    write_file(&path, &properties.to_bytes()).map_err(failed)?;
+        let mut wrong = BTreeMap::new();
+        for (key, value) in changes {
+            // 切換世界有自己的做法，見 `worlds.rs`。
+            let reason = if key == "level-name" || key.trim().is_empty() { Err("不能在這裡改".into()) } else { check(find(key), value) };
+            if let Err(reason) = reason {
+                wrong.insert(key.clone(), reason);
+            }
+            // 遊戲讀不懂前後有空白的數字，會改用預設值。
+            let number = find(key).is_some_and(|field| matches!(field.kind, Kind::Number));
+            properties.set(key, if number { value.trim() } else { value });
+        }
+        ports(servers, folder, properties, changes, &mut wrong);
+        if wrong.is_empty() { Ok(()) } else { Err(Refused::Fields { fields: wrong }) }
+    })?;
     if let Some(difficulty) = changes.get("difficulty").filter(|_| config.core == Core::Paper) {
         let world = crate::keeper::world(folder, config);
         crate::players::set_pending_difficulty(folder, Some((world, difficulty.clone()))).map_err(failed)?;
@@ -346,6 +435,49 @@ mod tests {
         save(&servers, &folder, &config, &changes(&[("motd", "x")]), None).unwrap();
         let now = view(&folder, &config).unwrap();
         assert_eq!((now.values["motd"].as_str(), now.running["motd"].as_str()), ("x", "舊的"));
+    }
+
+    /// 遊戲把記憶體裡的整份寫回去時，只留下它這次改的那一項；看得出是誰寫的，不必等主控台的句子。
+    #[test]
+    fn what_the_game_overwrites_is_put_back() {
+        let (_dir, servers, folder, config) = setup();
+        let path = file(&folder, &config);
+        let game = |time: u32, motd: &str, idle: &str| {
+            let text = format!("#Minecraft server properties\r\n#Sun Dec 27 0{time}:00:00 CST 2026\r\nmotd={motd}\r\nplayer-idle-timeout={idle}\r\nrcon.password=秘密abc\r\n");
+            // 修改時間太近時，看起來像沒有改過。
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            fs::write(&path, text).unwrap();
+        };
+        let now = || Properties::parse(&fs::read(&path).unwrap()).all();
+        let user = |changed: &[(&str, &str)]| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            save(&servers, &folder, &config, &changes(changed), None).unwrap();
+        };
+        game(0, "舊的", "0");
+        let mut kept = Kept::start(&folder, &config);
+        let mut look = || kept.look(&folder, &config, false).unwrap();
+        // 啟動完會寫一次，內容相同。
+        game(1, "舊的", "0");
+        look();
+        user(&[("motd", "新的"), ("rcon.password", "換過的")]);
+        look();
+        game(2, "舊的", "30");
+        look();
+        assert_eq!([&now()["motd"], &now()["player-idle-timeout"], &now()["rcon.password"]], ["新的", "30", "換過的"]);
+        assert_eq!([&running(&folder)["motd"], &running(&folder)["player-idle-timeout"]], ["舊的", "30"]);
+        assert!(!fs::read_to_string(running_file(&folder)).unwrap().contains("秘密abc"));
+        // 使用者自己改回原來的，不是被蓋掉。
+        user(&[("motd", "舊的")]);
+        look();
+        assert_eq!(now()["motd"], "舊的");
+        game(3, "外掛改的", "30");
+        look();
+        assert_eq!([&now()["motd"], &now()["rcon.password"]], ["外掛改的", "換過的"]);
+        // 只是看的話，一個位元組都不動。
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(&path, b"motd=caf\xe9\n").unwrap();
+        look();
+        assert_eq!(fs::read(&path).unwrap(), b"motd=caf\xe9\n");
     }
 
     /// 第 5 條。

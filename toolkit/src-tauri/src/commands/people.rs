@@ -5,6 +5,7 @@ use anvilkit_server::journal;
 use anvilkit_server::link::{self, Presence};
 use anvilkit_server::players::{self, Act, Done, Overview};
 use anvilkit_server::properties::Properties;
+use anvilkit_server::settings;
 use tauri::State;
 
 use super::server::{Reply, configured, stopped};
@@ -12,11 +13,17 @@ use super::server::{Reply, configured, stopped};
 #[tauri::command(async)]
 pub fn server_players(id: String, home: State<'_, Home>) -> Reply<Overview> {
     let (folder, config) = configured(&home, &id)?;
-    let text = std::fs::read(folder.files(&config).join("server.properties")).unwrap_or_default();
+    // 執行中的伺服器不會重讀設定檔，要看它正在用的，才知道現在是不是任何人都進得來。
+    let values = if matches!(link::presence(&folder), Ok(Presence::Kept | Presence::Lost(_))) {
+        settings::running(&folder)
+    } else {
+        let text = std::fs::read(folder.files(&config).join("server.properties")).unwrap_or_default();
+        Properties::parse(&text).all()
+    };
     Ok(Overview {
-        lists: players::read(&folder, &config),
+        lists: players::read_patiently(&folder, &config),
         pending: players::pending(&folder),
-        whitelist: Properties::parse(&text).get("white-list") == Some("true"),
+        whitelist: values.get("white-list").is_some_and(|value| value == "true"),
     })
 }
 

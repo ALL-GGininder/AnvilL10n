@@ -295,6 +295,14 @@ const INTERRUPTED: &str = "伺服器在備份途中停止了";
 const TROUBLES: [&str; 3] =
     ["argument.player.unknown", "argument.entity.notfound.player", "argument.entity.notfound.entity"];
 
+/// 遊戲改了這幾項之後，會把整份設定寫回去。
+const REWRITES: [&str; 4] = [
+    "commands.whitelist.enabled",
+    "commands.whitelist.disabled",
+    "commands.setidletimeout.success",
+    "commands.setidletimeout.success.disabled",
+];
+
 /// 死亡訊息已經看到，還不知道在哪裡。
 struct Dying {
     death: Death,
@@ -397,9 +405,8 @@ struct Keeper {
     lifting: BTreeMap<String, u64>,
     /// 到期了卻解除不了、已經記過一次的。
     unlifted: BTreeSet<String>,
-    /// `server.properties` 最後的內容和改過的時間：遊戲改白名單的開關時會蓋掉執行中存的設定。
-    kept: BTreeMap<String, String>,
-    kept_at: Option<SystemTime>,
+    /// 執行中存的設定，遊戲可能會蓋掉。
+    kept: settings::Kept,
     waiting_acts: Vec<Act>,
     sentences: Sentences,
     /// 等著查座標的死亡，最早的在前。
@@ -592,8 +599,7 @@ impl Keeper {
             timers_saved: None,
             lifting: BTreeMap::new(),
             unlifted: BTreeSet::new(),
-            kept: BTreeMap::new(),
-            kept_at: None,
+            kept: settings::Kept::default(),
             waiting_acts: vec![],
             sentences: Sentences::new(&phrases),
             dying: VecDeque::new(),
@@ -681,6 +687,7 @@ impl Keeper {
 
     fn boot(&mut self) -> Result<(), String> {
         self.round += 1;
+        self.kept = settings::Kept::start(&self.folder, &self.config);
         self.waiting_acts = players::before_start(&self.folder, &self.config);
         let (java, input) = launch(&self.home, &self.folder, &self.config, self.round, &self.tell)?;
         (self.java, self.input) = (Some(java), input);
@@ -816,7 +823,7 @@ impl Keeper {
             && let Some(order) = self.orders.pop_front()
         {
             if matches!(order.goal, Goal::Player { act: Act::Gate { .. }, .. }) {
-                self.keep_settings();
+                self.keep_settings(false);
             }
             // 送不出去時，等一下就會當成沒有收到確認。
             let _ = self.say(&order.command);
@@ -920,9 +927,13 @@ impl Keeper {
             players::match_bans(&mut self.timers, &lists.banned);
             self.lifting.retain(|ban, _| self.timers.contains_key(ban));
         }
-        (self.lists, self.touched) = (lists, Some(touched));
-        self.revision += 1;
-        self.announce();
+        // 別的程式正在使用而讀不到的，之後不會再改變，所以下一秒自己再看。
+        self.touched = (!lists.busy).then_some(touched);
+        if lists != self.lists {
+            self.lists = lists;
+            self.revision += 1;
+            self.announce();
+        }
     }
 
     /// 把期限寫進檔案。讀不到或寫不進去時（例如防毒軟體正在看），由 [`Self::tick`] 再試。
@@ -940,19 +951,26 @@ impl Keeper {
         }
     }
 
-    /// 白名單的指令送出之後先不看，等 `put_back` 放回來。
+    /// 白名單的指令送出之後先不看，等它的回覆，見 [`Self::heard`]。
     fn watch_settings(&mut self) {
         let gate = |order: &Order| matches!(order.goal, Goal::Player { act: Act::Gate { .. }, .. });
         if !self.waiting.as_ref().is_some_and(|(order, _)| gate(order)) {
-            self.keep_settings();
+            self.keep_settings(false);
         }
     }
 
-    fn keep_settings(&mut self) {
-        let file = self.folder.files(&self.config).join("server.properties");
-        let at = fs::metadata(file).and_then(|file| file.modified()).ok();
-        if at != self.kept_at {
-            (self.kept, self.kept_at) = (settings::all(&self.folder, &self.config), at);
+    /// `by_game` 是主控台說遊戲剛改了設定。這一句可能是假的，所以做了什麼以檔案為準。
+    fn keep_settings(&mut self, by_game: bool) {
+        let before = self.kept.whitelist();
+        // 剛好讀不到時，下一秒再看。
+        let _ = self.kept.look(&self.folder, &self.config, by_game);
+        if let (Some(before), Some(now)) = (before, self.kept.whitelist())
+            && before != now
+        {
+            players::record(&self.folder, if now { Kind::GateOn } else { Kind::GateOff }, "", false, "");
+            // 玩家頁要換成現在的樣子。
+            self.revision += 1;
+            self.announce();
         }
     }
 
@@ -1355,9 +1373,9 @@ impl Keeper {
         if self.answered(text) {
             return;
         }
-        // 遊戲改白名單的開關時，蓋掉了執行中存的設定。
-        if self.announced("commands.whitelist.enabled", text) || self.announced("commands.whitelist.disabled", text) {
-            self.put_settings_back();
+        // 遊戲改這幾項時，蓋掉了執行中存的設定。
+        if REWRITES.iter().any(|key| self.announced(key, text)) {
+            self.keep_settings(true);
         }
         // 不是這裡送的：備份工具可能正在複製世界，這時不能多存。
         if self.slow {
@@ -1496,7 +1514,12 @@ impl Keeper {
                     matches!(reply, Reply::Bad("argument.entity.notfound.entity" | "argument.entity.notfound.player"));
                 self.located(player, found, gone);
             }
-            Goal::Player { act: Act::Gate { .. }, .. } if matches!(reply, Reply::Good) => self.put_settings_back(),
+            Goal::Player { act: Act::Gate { on }, .. } if matches!(reply, Reply::Good) => {
+                let _ = self.kept.look(&self.folder, &self.config, true);
+                let _ = self.kept.gate(&self.folder, &self.config, *on);
+                self.revision += 1;
+                self.announce();
+            }
             _ => {}
         }
     }
@@ -1523,12 +1546,6 @@ impl Keeper {
             || self.phrases.is("chat.type.admin", text).is_some_and(
                 |args| matches!(args[..], [who, said] if balanced(who) && self.phrases.is(key, said).is_some()),
             )
-    }
-
-    fn put_settings_back(&mut self) {
-        let _ = settings::put_back(&self.folder, &self.config, &self.kept);
-        self.kept_at = None;
-        self.keep_settings();
     }
 
     /// `list uuids` 的名稱沒有隊伍的前後綴。
@@ -2020,8 +2037,10 @@ impl Keeper {
         if text.chars().any(char::is_control) {
             return Err("指令裡不能有換行或控制字元。".into());
         }
-        if text.starts_with("whitelist ") {
-            self.keep_settings();
+        // 這兩個會讓遊戲改寫設定檔，先看使用者剛才存了什麼。
+        let bare = text.strip_prefix("minecraft:").unwrap_or(text);
+        if ["whitelist ", "setidletimeout "].iter().any(|start| bare.starts_with(start)) {
+            self.keep_settings(false);
         }
         if text == "stop" { self.stop() } else { self.say(text) }
     }

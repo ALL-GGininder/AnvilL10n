@@ -95,6 +95,13 @@ fn main() {
         let _ = fs::write("autosave.txt", "on");
     }
     let settings = fs::read_to_string("server.properties").ok();
+    // 真的伺服器：改其中一項時，把啟動時讀到的整份設定寫回去，只換這一項。
+    let store = |key: &str, value: &str| {
+        let mut all: Vec<String> = settings.iter().flat_map(|text| text.lines()).filter(|line| !line.starts_with(&format!("{key}="))).map(str::to_owned).collect();
+        all.push(format!("{key}={value}"));
+        fs::write("server.properties", all.join("\n") + "\n").unwrap();
+    };
+    let mut gate = settings.as_deref().is_some_and(|text| text.lines().any(|line| line == "white-list=true"));
     let mut deaf = has("deaf");
     let (mut autosave, mut mute, mut broken, mut saves) = (true, false, false, 0);
     let mut places: HashMap<String, String> = HashMap::new();
@@ -135,12 +142,18 @@ fn main() {
             }
             ["whitelist", "add", name] => fake.list("whitelist.json", "name", name, true, "commands.whitelist.add"),
             ["whitelist", "remove", name] => fake.list("whitelist.json", "name", name, false, "commands.whitelist.remove"),
+            // 已經是這樣時只說一聲，不會重寫設定檔。
+            ["whitelist", rest @ ("on" | "off")] if settings.is_some() && gate == (rest == "on") => {
+                fake.say(if gate { "commands.whitelist.alreadyOn" } else { "commands.whitelist.alreadyOff" }, &[]);
+            }
             ["whitelist", rest @ ("on" | "off")] if settings.is_some() => {
-                // 和原版一樣：把啟動時讀到的整份設定寫回去，只換這一項。
-                let mut all: Vec<String> = settings.iter().flat_map(|text| text.lines()).filter(|line| !line.starts_with("white-list=")).map(str::to_owned).collect();
-                all.push(format!("white-list={}", rest == "on"));
-                fs::write("server.properties", all.join("\n") + "\n").unwrap();
-                fake.say(if rest == "on" { "commands.whitelist.enabled" } else { "commands.whitelist.disabled" }, &[]);
+                gate = rest == "on";
+                store("white-list", if gate { "true" } else { "false" });
+                fake.say(if gate { "commands.whitelist.enabled" } else { "commands.whitelist.disabled" }, &[]);
+            }
+            ["setidletimeout", minutes] => {
+                store("player-idle-timeout", minutes);
+                fake.say("commands.setidletimeout.success", &[minutes]);
             }
             ["whitelist", rest] => fake.say(if rest == "on" { "commands.whitelist.enabled" } else { "commands.whitelist.disabled" }, &[]),
             ["op", name] => fake.list("ops.json", "name", name, true, "commands.op"),
