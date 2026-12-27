@@ -234,8 +234,13 @@ fn inside(servers: &Servers, place: &Path) -> Option<String> {
     Some(outer.config().map_or(outer.id, |config| config.name))
 }
 
-fn is_empty(folder: &Path) -> bool {
-    fs::read_dir(folder).is_ok_and(|mut all| all.next().is_none())
+/// 資料夾裡的第一個東西；空的就沒有。讀不到時也算有東西。
+fn first_inside(folder: &Path) -> Option<String> {
+    match fs::read_dir(folder).map(|mut all| all.next()) {
+        Ok(None) => None,
+        Ok(Some(Ok(entry))) => Some(entry.file_name().to_string_lossy().into_owned()),
+        _ => Some("讀不到的檔案".into()),
+    }
 }
 
 /// 建立好之後還不能啟動：要先由使用者同意 EULA。
@@ -262,10 +267,12 @@ pub fn create(
         sweep_chosen(&servers, files);
     }
     fs::create_dir_all(making.path()).map_err(failed("不能建立伺服器的資料夾"))?;
+    if let Some(name) = wish.files.as_ref().filter(|files| files.exists()).and_then(|files| first_inside(files)) {
+        return Err(CreateError::Name(format!(
+            "選的資料夾裡已經有東西，例如「{name}」（看不到的話是隱藏的檔案）。請選空的資料夾，或改用「匯入現有的伺服器」。"
+        )));
+    }
     let files = match &wish.files {
-        Some(files) if files.exists() && !is_empty(files) => {
-            return Err(CreateError::Name("選的資料夾裡已經有東西。請選空的資料夾，或改用「匯入現有的伺服器」。".into()));
-        }
         Some(chosen) => {
             // 先在裡面另外開一個資料夾做，做完才搬出來：這段時間使用者可能會放東西進去。
             if !chosen.exists() {

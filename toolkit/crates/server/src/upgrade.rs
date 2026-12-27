@@ -41,8 +41,9 @@ fn no(reason: impl Into<String>) -> CreateError {
 /// 比現在新的版本，新的在前。
 pub fn newer<'a>(list: &'a Versions, config: &Config) -> Vec<&'a str> {
     let at = |version: &str| VERSIONS.iter().position(|known| known.version == version);
-    let now = at(&config.version);
-    list.supported().into_iter().filter(|version| at(version) > now).collect()
+    // 新版的 AnvilKit 建立的，這一版不認得：每一個都比它舊。
+    let Some(now) = at(&config.version) else { return vec![] };
+    list.supported().into_iter().filter(|version| at(version) > Some(now)).collect()
 }
 
 /// 要換成什麼。
@@ -242,6 +243,7 @@ fn replace(
         core: Some(config.core),
         build: config.build,
         test_build: config.test_build,
+        java: config.java.clone(),
     });
     if to.version != config.version {
         // 指定的 Java 對新版可能太舊，改成自動選。
@@ -514,6 +516,7 @@ pub fn go_back(folder: &Folder, cancel: &Cancel, progress: &dyn Fn(u64, u64)) ->
     }
     let mut old = config.clone();
     old.version.clone_from(&previous.version);
+    old.java.clone_from(&previous.java);
     old.core = previous.core.unwrap_or(config.core);
     (old.build, old.test_build, old.previous) = (previous.build, previous.test_build, None);
     if !previous.jar.is_empty() {
@@ -640,6 +643,7 @@ mod tests {
                     core: Some(config.core),
                     build: config.build,
                     test_build: false,
+                    java: None,
                 }),
                 ..config.clone()
             };

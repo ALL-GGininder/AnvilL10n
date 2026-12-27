@@ -262,7 +262,7 @@ fn failures_leave_nothing_behind() {
     fs::create_dir_all(&used).unwrap();
     fs::write(used.join("重要.txt"), "x").unwrap();
     let wish = Wish { files: Some(used.clone()), ..wish("a", "1.21.11") };
-    assert!(matches!(make(&home, &wish), Err(CreateError::Name(_))));
+    assert!(matches!(make(&home, &wish), Err(CreateError::Name(reason)) if reason.contains("重要.txt")));
     assert_eq!(fs::read_to_string(used.join("重要.txt")).unwrap(), "x");
     // 再做一次就成功。
     let wish = Wish { files: Some(dir.path().join("自己選的 位置")), ..wish };
@@ -400,6 +400,10 @@ fn changing_the_version_can_be_undone() {
     fs::write(world.join("內容"), "舊版的世界").unwrap();
     let list = Versions::fetch().unwrap();
     assert_eq!(newer(&list, &config()), ["26.2", "26.1"]);
+    // 新版的 AnvilKit 建立的，這一版不認得：不能把舊的當成新的。
+    assert!(newer(&list, &Config { version: "99.1".into(), ..config() }).is_empty());
+    let java = PathBuf::from("D:/選的/java.exe");
+    folder.change(|config| config.java = Some(java.clone())).unwrap();
 
     let before = snapshot(&place);
     for bad in ["1.21.11", "1.21.10", "26.2", "9.9"] {
@@ -423,7 +427,7 @@ fn changing_the_version_can_be_undone() {
     // 新版把世界改壞了，換回去。
     fs::write(world.join("內容"), "新版改過").unwrap();
     go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap();
-    assert_eq!((config().version.as_str(), config().previous), ("1.21.11", None));
+    assert_eq!((config().version.as_str(), config().previous, config().java), ("1.21.11", None, Some(java)));
     assert_eq!(fs::read(place.join("server.jar")).unwrap(), old_jar);
     assert_eq!(fs::read_to_string(world.join("內容")).unwrap(), "舊版的世界");
     assert!(go_back(&folder, &Cancel::default(), &|_, _| {}).is_err());
