@@ -29,7 +29,9 @@ beforeAll(async () => {
   cargo("build", "-q", "-p", "anvilkit", "--features", "custom-protocol");
   cargo("build", "-q", "-p", "anvilkit-server", "--bin", "fake-server");
   const built = join(JSON.parse(cargo("metadata", "--format-version=1", "--no-deps")).target_directory, "debug");
-  base = mkdtempSync(join(tmpdir(), "anvilkit 伺服器-"));
+  // Java 用 Windows 的系統編碼找檔案。系統編碼沒有中文時，主程式不讓伺服器放在中文的資料夾，例如英文版 Windows。
+  const code = /ACP\s+REG_SZ\s+(\d+)/.exec(execFileSync("reg", ["query", "HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage", "/v", "ACP"], { encoding: "utf8" }))![1];
+  base = mkdtempSync(join(tmpdir(), ["950", "936", "65001"].includes(code) ? "anvilkit 伺服器-" : "anvilkit server-"));
   mkdirSync(join(base, "程式"));
   for (const name of ["anvilkit.exe", "WebView2Loader.dll"]) cpSync(join(built, name), join(base, "程式", name));
   exe = join(base, "程式", "anvilkit.exe");
