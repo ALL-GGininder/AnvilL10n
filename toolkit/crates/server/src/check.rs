@@ -32,6 +32,8 @@ pub const PLAYER_FILES: [&str; 4] = ["whitelist.json", "ops.json", "banned-playe
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "what", rename_all = "snake_case")]
 pub enum Problem {
+    /// 伺服器的資料夾不見了，例如隨身碟沒有接上。只會有這一個，其他的都要讀到檔案才知道。
+    Folder { path: String },
     Eula,
     /// 伺服器自己的檔案不見了或壞掉，可以重新下載。
     Jar { reason: String },
@@ -137,6 +139,9 @@ fn player_file(path: &Path) -> Result<(), String> {
 
 pub fn check(home: &Home, folder: &Folder, config: &Config) -> Vec<Problem> {
     let files = folder.files(config);
+    if !files.is_dir() {
+        return vec![Problem::Folder { path: files.display().to_string() }];
+    }
     let mut found = Vec::new();
     if !eula(&files) {
         found.push(Problem::Eula);

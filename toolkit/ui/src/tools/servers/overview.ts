@@ -37,6 +37,7 @@ export function overviewSection(context: Context): Section {
       if (await job(title, (progress) => run(id, progress))) kit.toast("下載好了");
       await draw();
     })];
+    if (problem.what === "folder") return [kit.button("再檢查一次", draw)];
     if (problem.what === "no_java") return get(`下載 Java ${problem.needs}`, "下載 Java", installServerJava);
     return problem.what === "jar" ? get("重新下載", "重新下載伺服器的檔案", downloadServerAgain) : [];
   };

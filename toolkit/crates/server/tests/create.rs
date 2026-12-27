@@ -535,6 +535,44 @@ fn upgrading_keeps_other_jars() {
     }
 }
 
+/// 整個 AnvilKit 資料夾和備份一起搬到別的位置（換電腦、磁碟代號改了）：照樣換得回去，同名的別的檔案不能用。
+#[test]
+fn going_back_finds_a_backup_that_was_moved() {
+    let (dir, _) = home();
+    let (old, new) = (dir.path().join("舊電腦"), dir.path().join("新電腦"));
+    let (folder, _) = upgraded(&Home::at(old.join("AnvilKit")));
+    let home = Home::at(old.join("AnvilKit"));
+    upgrade(&home, &folder, "26.1", None, &Cancel::default(), &|_| {}).unwrap();
+    fs::rename(&old, &new).unwrap();
+    let folder = Servers::new(&Home::at(new.join("AnvilKit"))).folder(&folder.id).unwrap();
+    let place = new.join("AnvilKit/備份");
+    folder.change(|config| config.backup.folder = Some(place.clone())).unwrap();
+    let zip = place.join(&folder.id).join(&backup::book(&folder).saved[0].file);
+    let good = fs::read(&zip).unwrap();
+    fs::write(&zip, "同名的別的檔案").unwrap();
+    let error = go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap_err().to_string();
+    assert!(error.contains("找不到換之前的備份") && error.contains(&place.display().to_string()), "{error}");
+    assert_eq!(folder.config().unwrap().version, "26.1");
+    fs::write(&zip, good).unwrap();
+    go_back(&folder, &Cancel::default(), &|_, _| {}).map_err(|e| e.to_string()).unwrap();
+    assert_eq!(folder.config().unwrap().version, "1.21.11");
+    assert_eq!(fs::read_to_string(files(&folder).join("world/內容")).unwrap(), "甲世界");
+}
+
+/// 匯入的伺服器在隨身碟上，沒有接上：說找不到哪個資料夾，不是說沒有同意 EULA。
+#[test]
+fn a_missing_drive_is_explained() {
+    let (dir, home) = home();
+    let place = dir.path().join("隨身碟");
+    fs::create_dir_all(&place).unwrap();
+    fs::write(place.join("server.jar"), common::jar("1.21.11", LANG)).unwrap();
+    let folder = adopt(&home, "甲", &place).unwrap();
+    fs::rename(&place, dir.path().join("拔掉了")).unwrap();
+    let found = check(&home, &folder, &folder.config().unwrap());
+    assert_eq!(found, [Problem::Folder { path: place.display().to_string() }]);
+    assert!(!place.exists(), "檢查不能自己建立一個");
+}
+
 /// 還沒有世界時換了版本，新版產生世界之後才失敗：換回去時不能留著舊版打不開的世界。
 #[test]
 fn going_back_does_not_leave_a_newer_world() {

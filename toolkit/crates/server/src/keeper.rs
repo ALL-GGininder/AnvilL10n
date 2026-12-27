@@ -463,7 +463,11 @@ fn patience() -> Duration {
 
 /// 能不能啟動，以及用哪一個 Java。
 pub(crate) fn needs(home: &Home, folder: &Folder, config: &Config) -> Result<PathBuf, String> {
-    if !eula(&folder.files(config)) {
+    let files = folder.files(config);
+    if !files.is_dir() {
+        return Err(format!("找不到伺服器的資料夾「{}」。", files.display()));
+    }
+    if !eula(&files) {
         return Err("還沒有同意 Minecraft 的 EULA。".into());
     }
     let about = jar::about(&folder.game_jar(config))

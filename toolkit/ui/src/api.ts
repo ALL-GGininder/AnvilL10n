@@ -454,6 +454,7 @@ export type ServerStep = { step: "list" | "core" | "settings" } | { step: "jar" 
 /** 沒有建立的原因。`name` 是填的內容要改。 */
 export type ServerRefusal = { kind: "cancelled" } | { kind: "name" | "failed"; message: string };
 export type ServerProblem =
+  | { what: "folder"; path: string }
   | { what: "eula" | "missing_java" | "world_used" }
   | { what: "jar" | "world_broken"; reason: string }
   | { what: "no_java"; needs: number }

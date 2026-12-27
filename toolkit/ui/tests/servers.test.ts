@@ -221,7 +221,7 @@ test("查不到版本時可以再試", async () => {
 
 test("啟動前的問題一次列完，每一種都有說明", async () => {
   const problems: ServerProblem[] = [
-    { what: "jar", reason: "x" }, { what: "no_java", needs: 21 }, { what: "old_java", found: 17, needs: 21 }, { what: "missing_java" },
+    { what: "folder", path: "E:\\伺服器" }, { what: "jar", reason: "x" }, { what: "no_java", needs: 21 }, { what: "old_java", found: 17, needs: 21 }, { what: "missing_java" },
     { what: "port", port: 25565 }, { what: "world_used" }, { what: "world_newer", world: "26.4.1", server: "1.21.11" }, { what: "world_broken", reason: "x" },
     { what: "player_file", file: "ops.json", reason: "x" }, { what: "disk", free: 2 ** 30 }, { what: "memory", asked_mb: 99999, total_mb: 16384 },
   ];
@@ -1221,6 +1221,17 @@ test("找不到 Java 時可以下載，下載好再檢查一次", async () => {
   world.answers.server_install_java = ({ id }) => { world.servers.get(id)!.problems = []; };
   await press("下載 Java 21");
   expect(called("server_install_java").at(-1)!.args.id).toBe("a");
+  expect(shown()).toContain("準備好了，可以啟動");
+});
+
+test("伺服器的資料夾不見了：說是哪一個，接上之後可以再檢查一次", async () => {
+  const fake = add("a", {}, [{ what: "folder", path: "E:\\伺服器" }]);
+  await open();
+  await enter("a");
+  expect(shown()).toContain("找不到伺服器的資料夾「E:\\伺服器」");
+  expect(shown()).not.toContain("EULA");
+  fake.problems = [];
+  await press("再檢查一次");
   expect(shown()).toContain("準備好了，可以啟動");
 });
 

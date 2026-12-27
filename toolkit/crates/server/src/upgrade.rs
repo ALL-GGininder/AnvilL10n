@@ -499,11 +499,10 @@ pub fn go_back(folder: &Folder, cancel: &Cancel, progress: &dyn Fn(u64, u64)) ->
     let mut marked = Replacing { from: Kind::of(&config), swap: None, back: true };
     if !restored {
         if let Some(saved) = &saved {
-            let zip = [&saved.local, &saved.cloud].into_iter().flatten().find(|path| path.is_file());
-            let zip = zip.ok_or_else(|| no("找不到換之前的備份。"))?;
+            let zip = zip_of(folder, &config, saved, cancel)?;
             // 還原到備份的那一個世界，現在用的可能已經換成別的。
             // 用現在的種類還原：換成 Paper 之後多出來的兩個資料夾也會一起收起來。
-            backup::restore(zip, &files, &saved.world, config.core, cancel, progress, &|_| Ok(()))
+            backup::restore(&zip, &files, &saved.world, config.core, cancel, progress, &|_| Ok(()))
                 .map_err(failed("沒有還原"))?;
         } else {
             put_away(folder, &files, &config, &previous).map_err(failed("沒有收起新版的世界"))?;
@@ -529,6 +528,26 @@ pub fn go_back(folder: &Folder, cancel: &Cancel, progress: &dyn Fn(u64, u64)) ->
         }
         failed("沒有換回去")(e)
     })
+}
+
+/// 備份的檔案現在在哪裡。整個搬到別台電腦，或磁碟代號改了之後，記下的位置已經不對，
+/// 檔案在目前設定的備份位置裡；要核對內容，同名的可能是別的。
+fn zip_of(folder: &Folder, config: &Config, saved: &backup::Saved, cancel: &Cancel) -> Result<PathBuf, CreateError> {
+    if let Some(path) = [&saved.local, &saved.cloud].into_iter().flatten().find(|path| path.is_file()) {
+        return Ok(path.clone());
+    }
+    let local = backup::local_folder(folder, &config.backup, &backup::fallback());
+    let cloud = config.backup.cloud_folder.as_ref().map(|cloud| cloud.join(&folder.id));
+    for path in [Some(local.clone()), cloud].into_iter().flatten().map(|place| place.join(&saved.file)) {
+        if path.is_file() && backup::sha256(&path, cancel).map_err(failed("讀不到換之前的備份"))? == saved.sha256 {
+            return Ok(path);
+        }
+    }
+    Err(no(format!(
+        "找不到換之前的備份「{}」。請把它放進「{}」再按一次；備份在別的位置時，可以先到「備份」頁改本機的位置。",
+        saved.file,
+        local.display()
+    )))
 }
 
 /// 換的時候還沒有世界，之後才產生：舊版打不開的改名留著，和還原時相同。
