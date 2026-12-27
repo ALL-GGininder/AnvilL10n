@@ -889,7 +889,7 @@ python -I design/S0/make_samples.py --check   再產生一次，並檢查上表�
 ## 附錄 C：相關檔案
 
 - 本機 repo：`repo/`，分支 `fix/first-priority`，commit `9875574`（基準 `f9b073b`，還沒推送）
-- 測試報告：`debug/2026-12-22/測試報告.md`
+- 測試報告：`docs/archive/2026-12-22-測試/測試報告.md`
 - 舊計畫：`docs/AnvilL10n-計畫書-v2.0.md`、`docs/AnvilL10n-更新計畫-v3.0.md`、`docs/AnvilL10n-更新計畫-v3.1.md`、`docs/AnvilL10n-更新計畫-v3.2.md`、`docs/AnvilL10n-更新計畫-v3.3.md`、`docs/AnvilL10n-更新計畫-v3.4.md`
 - 物品產生器計畫書 v1：由使用者另外保存的 Word 檔
 - 介面風格的初步樣張：`debug/2026-12-23/介面風格樣張.png`（含官方材質，只供內部參考，不公開）

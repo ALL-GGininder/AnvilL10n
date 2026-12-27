@@ -47,6 +47,13 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 
 ## 修改記錄
 
+### 2026-12-27｜DreamOver9183｜整理檔案結構（程式的行為沒有改變）
+
+- `crates/server/src/` 的 36 個檔案依用途分到 `running/`、`output/`、`download/`、`files/`、`manage/`，分工在 `src/lib.rs`。`crate::backup` 這種路徑照舊，不寫資料夾。
+- `keeper.rs` 拆成 `running/keeper/` 裡的 6 個檔案，方法只有搬動。**手上還有改 `keeper.rs` 的分支時，合併會有衝突，請先說一聲**；`p6-j1-release` 的 `P6-U7` 要加回來時也一樣。
+- `debug/2026-12-22/` 移到 `docs/archive/2026-12-22-測試/`。`.gitignore` 的 `/debug/` 規則留著，本機的那個資料夾可能還有含官方材質的圖片。
+- 沒做完：在 Linux 用 Windows 目標編譯過，還沒有在 Windows 跑測試。`tests/keeper.rs` 和 `servers.test.ts` 也很長，還沒有拆。
+
 ### 2026-12-27｜DreamOver9183｜P6 併進 `main`（主程式 4.0.0，還沒發佈）
 
 - `fix/p6-server` 快轉到 `main`，程式和上一則測過的相同，這次只改文件。
