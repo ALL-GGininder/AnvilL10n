@@ -61,12 +61,13 @@ static SITE: LazyLock<Site> = LazyLock::new(|| {
 
     let release = b"JAVA_VERSION=\"21.0.7\"\n";
     let exe = site.put("/java/java.exe", b"exe");
+    let modules = site.put("/java/modules", b"modules");
     let note = site.put("/java/release", release);
     let raw = |url: &str, bytes: &[u8]| {
         serde_json::json!({"type": "file", "downloads": {"raw": {"url": url, "sha1": sha1(bytes), "size": bytes.len()}}})
     };
     let kinds = [
-        ("good", serde_json::json!({"bin": {"type": "directory"}, "bin/java.exe": raw(&exe, b"exe"), "release": raw(&note, release)})),
+        ("good", serde_json::json!({"bin": {"type": "directory"}, "bin/java.exe": raw(&exe, b"exe"), "lib/modules": raw(&modules, b"modules"), "release": raw(&note, release)})),
         ("wrong", serde_json::json!({"bin/java.exe": raw(&exe, b"exf"), "release": raw(&note, release)})),
         ("outside", serde_json::json!({"../java.exe": raw(&exe, b"exe")})),
     ];
@@ -325,6 +326,14 @@ fn java_is_downloaded_and_checked() {
     let (done, total) = last.into_inner().unwrap();
     assert!(done == total && total > 0);
     assert!(!home.path().join("java/good.part").exists());
+    // 之後被刪掉一個檔案：再準備一次就好。以前沒下載完、現在已經沒有的檔案不能混進來。
+    let root = home.path().join("java/good");
+    fs::remove_file(root.join("lib/modules")).unwrap();
+    fs::create_dir_all(home.path().join("java/good.part/bin")).unwrap();
+    fs::write(home.path().join("java/good.part/bin/old.dll"), "舊版的").unwrap();
+    java::install(&home, &needs("good"), &Cancel::default(), &|_, _| {}).unwrap();
+    assert_eq!(fs::read(root.join("lib/modules")).unwrap(), b"modules");
+    assert!(!root.join("bin/old.dll").exists());
 }
 
 /// 第 5 條：好幾種問題同時發生時，一次列完。
