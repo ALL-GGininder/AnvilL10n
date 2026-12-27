@@ -441,6 +441,50 @@ fn the_players_page_shows_the_whitelist_in_use() {
     assert_eq!(shown(), true, "停止時看檔案");
 }
 
+/// 停止時記下的資料包和難度跟著世界走：切換之後不能套用到另一個世界，切換回來還在。
+#[test]
+fn waiting_changes_stay_with_their_world() {
+    let mut setup = Setup::new();
+    setup.config.core = anvilkit_server::console::Core::Paper;
+    setup.folder.save(&setup.config).unwrap();
+    let files = setup.folder.files(&setup.config);
+    fs::create_dir_all(files.join("cache")).unwrap();
+    let mut jar = zip::ZipWriter::new(File::create(files.join("cache/mojang_1.21.11.jar")).unwrap());
+    jar.start_file("version.json", zip::write::SimpleFileOptions::default()).unwrap();
+    jar.write_all(br#"{"pack_version":{"data":94,"resource":75}}"#).unwrap();
+    jar.finish().unwrap();
+    let id = || "a".to_owned();
+    let switch = |world: &str| realms::server_world_switch(id(), world.into(), setup.home()).unwrap();
+    let hard = |value: &str| {
+        let changes = BTreeMap::from([("difficulty".to_owned(), value.to_owned())]);
+        assert!(hosting::server_save_settings(id(), changes, None, setup.home()).is_ok());
+    };
+    let waiting = || {
+        let page = serde_json::to_value(packs::server_packs(id(), setup.home()).unwrap()).unwrap();
+        (page["pending"].clone(), players::pending_difficulty(&setup.folder).map(|(_, difficulty)| difficulty))
+    };
+    let disable = |name: &str| datapacks::Act::Disable { name: name.into() };
+    let of = |name: &str| serde_json::json!([{ "pack": "disable", "name": name }]);
+    // 以前記的沒有寫是哪個世界，當成目前的。
+    fs::write(setup.folder.path().join("pending.json"), r#"{"packs":[{"pack":"disable","name":"a.zip"}],"difficulty":["world","easy"]}"#).unwrap();
+    assert_eq!(waiting(), (of("a.zip"), Some("easy".into())));
+    packs::server_pack_later(id(), disable("a.zip"), setup.home()).unwrap();
+    hard("hard");
+    switch("world2");
+    assert_eq!(waiting(), (serde_json::json!([]), None));
+    packs::server_pack_later(id(), disable("b.zip"), setup.home()).unwrap();
+    hard("peaceful");
+    switch("world");
+    assert_eq!(waiting(), (of("a.zip"), Some("hard".into())));
+    packs::server_pack_forget(id(), disable("a.zip"), setup.home()).unwrap();
+    assert_eq!(waiting().0, serde_json::json!([]));
+    // 刪掉之後，同名的新世界不是原來的那一個。
+    worlds::delete(&setup.folder, &setup.config, "world2", &|place| fs::remove_dir_all(place)).unwrap();
+    worlds::create(&setup.folder, &setup.config, "world2", BTreeMap::new()).unwrap();
+    switch("world2");
+    assert_eq!(waiting(), (serde_json::json!([]), None));
+}
+
 #[test]
 fn strange_settings_and_paths_change_only_what_was_asked() {
     let setup = Setup::new();

@@ -1160,7 +1160,7 @@ impl Keeper {
             return;
         }
         if waited {
-            let _ = players::change_pending(&self.folder, |all| all.packs.retain(|other| *other != act));
+            let _ = players::change_pending_packs(&self.folder, |all| all.retain(|other| *other != act));
             if !problem.is_empty() {
                 note(&self.folder, What::ActFailed, &format!("資料包 {}：{problem}", act.name()));
             }

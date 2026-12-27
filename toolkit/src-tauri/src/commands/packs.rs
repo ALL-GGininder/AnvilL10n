@@ -56,10 +56,10 @@ pub fn server_pack_later(id: String, act: Act, home: State<'_, Home>) -> Reply<(
     let (folder, _) = configured(&home, &id)?;
     stopped(&folder)?;
     act.check()?;
-    players::change_pending(&folder, |all| {
+    players::change_pending_packs(&folder, |all| {
         // 同一個資料包只留最後決定的。
-        all.packs.retain(|other| other.name() != act.name());
-        all.packs.push(act);
+        all.retain(|other| other.name() != act.name());
+        all.push(act);
     })
     .map_err(|e| format!("沒有記下來（{e}）。"))
 }
@@ -68,7 +68,7 @@ pub fn server_pack_later(id: String, act: Act, home: State<'_, Home>) -> Reply<(
 #[tauri::command(async)]
 pub fn server_pack_forget(id: String, act: Act, home: State<'_, Home>) -> Reply<()> {
     let (folder, _) = configured(&home, &id)?;
-    players::change_pending(&folder, |all| all.packs.retain(|other| *other != act))
+    players::change_pending_packs(&folder, |all| all.retain(|other| *other != act))
         .map_err(|e| format!("沒有取消（{e}）。"))
 }
 
@@ -81,7 +81,7 @@ pub fn server_pack_remove(id: String, name: String, home: State<'_, Home>) -> Re
         _ if matches!(link::presence(&folder), Ok(Presence::Kept)) => format!("沒有移除，伺服器可能正在使用它（{e}）。請停止伺服器再試。"),
         _ => format!("沒有移除，檔案還在（{e}）。"),
     })?;
-    players::change_pending(&folder, |all| all.packs.retain(|act| act.name() != name)).map_err(|e| format!("沒有存檔（{e}）。"))
+    players::change_pending_packs(&folder, |all| all.retain(|act| act.name() != name)).map_err(|e| format!("沒有存檔（{e}）。"))
 }
 
 /// 下載資源包一次並檢查。只有使用者按「檢查」時才連到這個網址。

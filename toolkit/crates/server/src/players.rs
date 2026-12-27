@@ -16,8 +16,10 @@ use serde_json::Value;
 use crate::backup::retry;
 use crate::folder::{Config, Folder, read_json, write_file, write_json};
 use crate::journal::{self, now};
+use crate::keeper::world;
 use crate::schedule::Local;
-use crate::settings;
+use crate::worlds::same_world;
+use crate::{packs, settings};
 
 pub const FILES: [&str; 4] = ["whitelist.json", "ops.json", "banned-players.json", "banned-ips.json"];
 const REASON: usize = 200;
@@ -221,34 +223,57 @@ pub fn record(folder: &Folder, act: Kind, who: &str, here: bool, problem: &str) 
 pub struct Pending {
     #[serde(default)]
     pub acts: Vec<Act>,
-    /// 等著啟用、停用的資料包。
+    /// 等著啟用、停用的資料包。每個世界各自一份資料包，切換回去才做。
     #[serde(default)]
-    pub packs: Vec<crate::packs::Act>,
+    pub packs: Vec<PackLater>,
     /// Paper 才有：哪個世界要換成什麼難度。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub difficulty: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub difficulties: Vec<(String, String)>,
+    /// 以前只記得下一個世界；讀到時移到 `difficulties`。
+    #[serde(default, skip_serializing)]
+    difficulty: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackLater {
+    /// 哪個世界的；空的是以前記的，當成目前的世界。
+    #[serde(default)]
+    world: String,
+    #[serde(flatten)]
+    act: packs::Act,
+}
+
+impl PackLater {
+    fn is_for(&self, world: &str) -> bool {
+        self.world.is_empty() || same_world(&self.world, world)
+    }
 }
 
 fn pending_file(folder: &Folder) -> PathBuf {
     folder.path().join("pending.json")
 }
 
+fn read_pending(folder: &Folder) -> io::Result<Pending> {
+    let mut all: Pending = read_json(&pending_file(folder))?.unwrap_or_default();
+    all.difficulties.extend(all.difficulty.take());
+    Ok(all)
+}
+
 fn all_pending(folder: &Folder) -> Pending {
-    read_json(&pending_file(folder)).ok().flatten().unwrap_or_default()
+    read_pending(folder).unwrap_or_default()
 }
 
 /// 改其中一種，其他的留著。視窗和保管程序是不同的程序，一次只讓一個改，才不會蓋掉對方剛改的。
 pub fn change_pending(folder: &Folder, action: impl FnOnce(&mut Pending)) -> io::Result<()> {
     let _turn = folder.turn("pending.lock")?;
-    let path = pending_file(folder);
-    let mut all: Pending = match retry(|| read_json(&path)) {
-        Ok(all) => all.unwrap_or_default(),
+    let mut all = match retry(|| read_pending(folder)) {
+        Ok(all) => all,
         // 內容壞了就重新開始記；只是暫時讀不到時不能用空的蓋掉。
         Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => Pending::default(),
         Err(e) => return Err(e),
     };
     action(&mut all);
-    write_json(&path, &all)
+    write_json(&pending_file(folder), &all)
 }
 
 pub fn pending(folder: &Folder) -> Vec<Act> {
@@ -259,21 +284,60 @@ pub fn set_pending(folder: &Folder, acts: Vec<Act>) -> io::Result<()> {
     change_pending(folder, |all| all.acts = acts)
 }
 
-pub fn pending_packs(folder: &Folder) -> Vec<crate::packs::Act> {
-    all_pending(folder).packs
+/// 目前使用的世界。
+fn current(folder: &Folder) -> String {
+    folder.config().map(|config| world(folder, &config)).unwrap_or_default()
 }
 
-pub fn set_pending_packs(folder: &Folder, packs: Vec<crate::packs::Act>) -> io::Result<()> {
-    change_pending(folder, |all| all.packs = packs)
+/// 目前這個世界的資料包等著做的。
+pub fn pending_packs(folder: &Folder) -> Vec<packs::Act> {
+    let world = current(folder);
+    all_pending(folder).packs.into_iter().filter(|later| later.is_for(&world)).map(|later| later.act).collect()
+}
+
+/// 只改目前這個世界的，別的世界的留著。
+pub fn change_pending_packs(folder: &Folder, action: impl FnOnce(&mut Vec<packs::Act>)) -> io::Result<()> {
+    let world = current(folder);
+    change_pending(folder, |all| {
+        let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut all.packs).into_iter().partition(|later| later.is_for(&world));
+        let mut acts = mine.into_iter().map(|later| later.act).collect();
+        action(&mut acts);
+        all.packs = others;
+        all.packs.extend(acts.into_iter().map(|act| PackLater { world: world.clone(), act }));
+    })
+}
+
+pub fn set_pending_packs(folder: &Folder, packs: Vec<packs::Act>) -> io::Result<()> {
+    change_pending_packs(folder, |all| *all = packs)
 }
 
 /// Paper 把難度記在每個世界裡，已經有的世界不看 `server.properties`，所以改了之後要在下次啟動時送指令。
+/// 傳回目前這個世界的。
 pub fn pending_difficulty(folder: &Folder) -> Option<(String, String)> {
-    all_pending(folder).difficulty
+    let now = current(folder);
+    all_pending(folder).difficulties.into_iter().find(|(world, _)| same_world(world, &now))
 }
 
+/// `None` 是目前這個世界的已經送出了。
 pub fn set_pending_difficulty(folder: &Folder, difficulty: Option<(String, String)>) -> io::Result<()> {
-    change_pending(folder, |all| all.difficulty = difficulty)
+    let now = difficulty.as_ref().map_or_else(|| current(folder), |(world, _)| world.clone());
+    change_pending(folder, |all| {
+        all.difficulties.retain(|(world, _)| !same_world(world, &now));
+        all.difficulties.extend(difficulty);
+    })
+}
+
+/// 世界刪掉了：之後同名的世界不是這一個。
+pub fn forget_world(folder: &Folder, gone: &str) -> io::Result<()> {
+    let all = all_pending(folder);
+    let is_gone = |later: &PackLater| !later.world.is_empty() && later.is_for(gone);
+    if !all.packs.iter().any(is_gone) && !all.difficulties.iter().any(|(world, _)| same_world(world, gone)) {
+        return Ok(());
+    }
+    change_pending(folder, |all| {
+        all.packs.retain(|later| !is_gone(later));
+        all.difficulties.retain(|(world, _)| !same_world(world, gone));
+    })
 }
 
 /// 限時封鎖的期限：哪一筆封鎖（[`Entry::ban`]）→ 1970 年起的秒數。
