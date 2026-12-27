@@ -79,7 +79,7 @@ pub struct Group {
 }
 
 static TABLE: LazyLock<Vec<Group>> =
-    LazyLock::new(|| serde_json::from_str(include_str!("../data/properties.json")).unwrap_or_default());
+    LazyLock::new(|| serde_json::from_str(include_str!("../../data/properties.json")).unwrap_or_default());
 
 fn place(version: &str) -> Option<usize> {
     VERSIONS.iter().position(|known| known.version == version)
@@ -410,7 +410,7 @@ mod tests {
             all: BTreeMap<String, String>,
             versions: BTreeMap<String, BTreeMap<String, String>>,
         }
-        let official: Official = serde_json::from_str(include_str!("../tests/official-properties.json")).unwrap();
+        let official: Official = serde_json::from_str(include_str!("../../tests/official-properties.json")).unwrap();
         assert_eq!(official.versions.len(), VERSIONS.len());
         for known in &VERSIONS {
             let own = &official.versions[known.version];
