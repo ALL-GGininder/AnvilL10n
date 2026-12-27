@@ -63,7 +63,8 @@ fn main() {
     let has = |word: &str| mode.split_whitespace().any(|mode| mode == word);
     let fake = Fake { lang, paper: has("paper"), offline: has("offline") };
     // 證明 Java 真的被執行過，以及用了哪些參數。
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // 和真的 Java 相同，`_JAVA_OPTIONS` 排在後面，比指令列優先。
+    let args: Vec<String> = std::env::args().skip(1).chain(std::env::var("_JAVA_OPTIONS")).collect();
     let _ = fs::write("ran.txt", args.join("\n"));
 
     if args.iter().any(|arg| arg == "--initSettings") {

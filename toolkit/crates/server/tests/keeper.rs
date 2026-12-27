@@ -618,6 +618,19 @@ fn java_never_runs_without_the_eula() {
     }
 }
 
+/// 照網路上的教學設過 `_JAVA_OPTIONS` 的人，在「設定」選的記憶體也要有作用。
+#[test]
+fn the_chosen_memory_is_used() {
+    let mut server = Server::new("");
+    server.keeper = Some(server.command().env("_JAVA_OPTIONS", "-Xmx512m").spawn().unwrap());
+    let mut window = server.open();
+    window.state(State::Running);
+    let args = fs::read_to_string(server.files().join("ran.txt")).unwrap();
+    assert!(args.contains("-Xmx2048M") && !args.contains("-Xmx512m"), "{args}");
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+}
+
 /// P6-U1 第 7 條的一部分：自己當掉和啟動失敗分得開，也不會自動重開。
 #[test]
 fn crashes_are_recorded() {
