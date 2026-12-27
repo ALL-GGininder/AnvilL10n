@@ -45,6 +45,8 @@ const WIDTH: usize = 8 << 10;
 const READ: usize = 32 << 10;
 /// 取消之後最多再等這麼久。壓縮和上傳只在兩次讀寫之間看有沒有取消，磁碟沒有回應時會一直看不到。
 const WIND_UP: Duration = Duration::from_secs(2);
+/// 比這個長的（位元組）只可能是指令的回覆，不用當成系統訊息看：句子很多，每一句都比對會很慢。
+const LONG: usize = 2_000;
 /// 啟用或停用資料包會重新載入全部的資料，所以久一點。
 const RELOAD: Duration = Duration::from_secs(120);
 /// 等指令的回覆多久；`save-all flush` 要把整個世界寫進磁碟，所以久一點。
@@ -1441,6 +1443,9 @@ impl Keeper {
         if self.probed.is_some() {
             self.online(text);
         }
+        if text.len() > LONG {
+            return;
+        }
         // 啟動完了，現在才真的開始關閉。
         if self.early && (text.starts_with("Done (") || text == CLOSING || self.announced("commands.stop.stopping", text)) {
             (self.early, self.stuck, self.closing) = (false, false, Some(Instant::now()));
@@ -1615,10 +1620,7 @@ impl Keeper {
 
     /// 主控台說了這一句，或是玩家在遊戲裡做的：「[名稱: 這一句]」。
     fn announced(&self, key: &str, text: &str) -> bool {
-        self.phrases.is(key, text).is_some()
-            || self.phrases.is("chat.type.admin", text).is_some_and(
-                |args| matches!(args[..], [who, said] if balanced(who) && self.phrases.is(key, said).is_some()),
-            )
+        self.phrases.is(key, text).is_some() || self.phrases.framed("chat.type.admin", key, text, balanced)
     }
 
     fn put_settings_back(&mut self) {

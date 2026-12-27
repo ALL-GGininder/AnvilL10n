@@ -141,6 +141,17 @@ impl Phrases {
         self.0.get(key)?.read(text)
     }
 
+    /// 這一句是不是「[名稱: 做了什麼]」（`frame`，兩個參數），而且做的是 `key`、名稱符合 `who`。
+    /// 不用一般的比對：內容可以很長，又有很多「: 」和「]」，每一種組合都試的話會卡住很久。
+    pub fn framed(&self, frame: &str, key: &str, text: &str, who: impl Fn(&str) -> bool) -> bool {
+        let (Some(frame), Some(phrase)) = (self.0.get(frame), self.0.get(key)) else { return false };
+        let [Part::Text(head), Part::Arg(0), Part::Text(middle), Part::Arg(1), Part::Text(tail)] = frame.parts.as_slice() else {
+            return false;
+        };
+        let Some(inner) = text.strip_prefix(head.as_str()).and_then(|text| text.strip_suffix(tail.as_str())) else { return false };
+        inner.match_indices(middle.as_str()).any(|(at, _)| at > 0 && phrase.read(&inner[at + middle.len()..]).is_some() && who(&inner[..at]))
+    }
+
     /// 沒有參數的句子原文。
     pub fn text(&self, key: &str) -> Option<&str> {
         match self.0.get(key)?.parts.as_slice() {
@@ -199,6 +210,23 @@ mod tests {
     fn a_name_can_contain_the_next_words() {
         assert_eq!(read("%s hit %s!", "a hit b hit c!"), Some(vec!["a", "b hit c"]));
         assert_eq!(read("[%s] ok", "[a] ok] ok"), Some(vec!["a] ok"]));
+    }
+
+    #[test]
+    fn what_an_operator_did_is_recognised() {
+        let lang = br#"{"frame":"[%s: %s]","stop":"Stopping","idle":"Now %s minutes","odd":"%s"}"#;
+        let phrases = Phrases::read(lang, |_| true).unwrap();
+        let is = |key: &str, text: &str| phrases.framed("frame", key, text, |who| !who.contains('<'));
+        assert!(is("stop", "[Alex: Stopping]") && is("stop", "[a: b: Stopping]") && is("idle", "[Alex: Now 5 minutes]"));
+        for other in ["Stopping", "[Alex: Stopping", "Alex: Stopping]", "[Alex: Stopping]]", "[Alex: Stopping] x", "[<Alex>: Stopping]", "[: Stopping]", "[]", "["] {
+            assert!(!is("stop", other), "{other}");
+        }
+        assert!(!phrases.framed("odd", "stop", "[Alex: Stopping]", |_| true) && !phrases.framed("none", "stop", "[Alex: Stopping]", |_| true));
+        // 指令方塊最長可以寫 32,500 個字。
+        let long = format!("[a{}{}", ": a".repeat(8_000), "]".repeat(8_000));
+        let begin = std::time::Instant::now();
+        assert!(!is("stop", &long));
+        assert!(begin.elapsed().as_millis() < 500, "{:?}", begin.elapsed());
     }
 
     #[test]

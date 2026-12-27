@@ -2522,6 +2522,22 @@ fn wide_lines_do_not_cut_the_window_off() {
     window.line("收到：after");
 }
 
+/// 地圖的指令方塊用 `say` 印得出很長、又有很多「: 」和「]」的一行。不能一直比對，否則連停止都沒有反應。
+#[test]
+fn a_long_announcement_does_not_block_the_keeper() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let line = format!("[Server] {}{}x", "a: ".repeat(2_000), "]".repeat(4_000));
+    let lines = vec![line.as_str(); 20].join("|[12:00:00] [Server thread/INFO]: ");
+    window.link.send(&Ask::Command { id: 900, text: format!("fake split {lines}") }).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let begin = Instant::now();
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    assert!(begin.elapsed() < Duration::from_secs(3), "{:?} 之後才有反應", begin.elapsed());
+}
+
 /// 物品名稱裡有換行時，玩家可以讓主控台多出一整行假的系統訊息。
 #[test]
 fn a_forged_stop_does_not_block_the_real_one() {
