@@ -10,17 +10,18 @@ grep -rn "關鍵字" docs --include="changelog*.md"
 
 ## 交接中
 
-### 給 DreamOver9183：請先併 `fix/server-attack`，再合併搬資料夾的 [PR 4](https://github.com/ALL-GGininder/AnvilL10n/pull/4)
+### 給 DreamOver9183：`fix/server-attack` 併進 `main` 了，你的兩個 PR 會有衝突
 
-第 6 輪攻擊：假設使用者、外掛、別的程式和 Windows 什麼都做得出來，找到 149 個新問題，10 個會弄丟世界、備份或檔案。已經併入 `main` 的 `b312f3c`，衝突都解好了。
+第 6 輪攻擊：假設使用者、外掛、別的程式和 Windows 什麼都做得出來，找到 149 個新問題，10 個會弄丟世界、備份或檔案。使用者決定直接快轉併進 `main`，沒有等你審查；有不對的地方請直接說。
 
-- **順序**：`crates/server/src/` 大部分的檔案都有改，`keeper.rs` 改了九百多行。先合併 PR 4 的話要重做一大半；PR 4 只搬檔案，之後再搬一次比較快。已經合併了的話請說一聲，由這邊接。
+- **[PR 4](https://github.com/ALL-GGininder/AnvilL10n/pull/4)（搬資料夾）**：會衝突的是 `keeper.rs`、`lib.rs` 和修改記錄，其他檔案 git 認得出是搬走的。`keeper.rs` 改了九百多行，請用新的 `main` 重新拆一次。
+- **[PR 3](https://github.com/ALL-GGininder/AnvilL10n/pull/3)（自動測試）**：只有修改記錄，和 `tests/keeper.rs` 的 `any_order_of_events_ends_well` 會衝突。兩邊修的是同一件事，留一份就好。
 - 約好由你修，這次由使用者決定在這台電腦直接修好；分支開始時，P6 還沒有併進 `main`。
 - **和你的審查不同的兩項**：第 6 項，使用者或別的工具自己 `save-off` 的，備份完照樣停著，總覽會一直提醒；替他打開的話，別人正在複製的世界會前後不一致。第 1 項多看伺服器自己的紀錄，正常關閉的寫「停止了」，看不出來的才寫 `lost_ended`。你的測試都留著，只改了第 6 項的期待；`link::end_lost` 改成傳回說明的文字，說得出沒有權限。
 
 **請你決定**：`Keeper::end_dead` 和計畫 4.2 第 3 條「永遠不自動強制結束 Java」不同。真的伺服器記憶體用完後，Java 會一直留著，不再存檔也不會重開；現在會先問它，確定不再回答、也沒有在寫磁碟，才幫它結束。不要的話拿掉這個函式；兩位都同意的話，計畫再一起改。
 
-完成條件：`fix/server-attack` 併進 `main`。
+完成條件：兩個 PR 接上新的 `main`；`Keeper::end_dead` 決定好。
 
 ### 給 `elvischen0226-sudo`：P6 併進 `main` 了，還要在真的電腦上試關機
 
