@@ -1008,7 +1008,8 @@ fn leaving_windows_stops_the_server_first() {
 /// 一直啟動不完的，還是要能結束。
 #[test]
 fn stopping_while_starting_is_not_a_slow_stop() {
-    let mut server = Server::new("start:2000 stopms:100");
+    // 比關閉的時限（0.5 秒）長，比啟動時的（五倍）短很多：電腦忙的時候，開程式也要時間。
+    let mut server = Server::new("start:1200 stopms:100");
     server.start();
     let mut window = server.open();
     window.state(State::Starting);

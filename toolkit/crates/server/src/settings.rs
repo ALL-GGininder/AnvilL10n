@@ -136,6 +136,15 @@ fn file(folder: &Folder, config: &Config) -> PathBuf {
     folder.files(config).join("server.properties")
 }
 
+/// 設定檔的內容。伺服器的資料夾在、只是還沒有這個檔案時是空的（匯入之後還沒有啟動過）；
+/// 遊戲啟動時會補上其他的。資料夾不在是錯誤，否則存檔會在錯的位置建立一個。
+pub(crate) fn load(folder: &Folder, config: &Config) -> io::Result<Vec<u8>> {
+    match fs::read(file(folder, config)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound && folder.files(config).is_dir() => Ok(vec![]),
+        read => read,
+    }
+}
+
 fn stamp(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
@@ -167,7 +176,7 @@ fn rewrite<E>(
 ) -> Result<Vec<u8>, E> {
     let _turn = folder.turn("settings.lock").map_err(&failed)?;
     let path = file(folder, config);
-    let bytes = fs::read(&path).map_err(&failed)?;
+    let bytes = load(folder, config).map_err(&failed)?;
     let before = Properties::parse(&bytes);
     let mut after = before.clone();
     action(&bytes, &mut after)?;
@@ -260,7 +269,7 @@ impl Kept {
 }
 
 pub fn view(folder: &Folder, config: &Config) -> io::Result<View> {
-    let bytes = fs::read(file(folder, config))?;
+    let bytes = load(folder, config)?;
     let properties = Properties::parse(&bytes);
     let groups = table(&config.version);
     let known = |key: &str| key == "level-name" || groups.iter().any(|group| group.fields.iter().any(|field| field.key == key));
@@ -489,6 +498,22 @@ mod tests {
         fs::write(&path, b"motd=caf\xe9\n").unwrap();
         look();
         assert_eq!(fs::read(&path).unwrap(), b"motd=caf\xe9\n");
+    }
+
+    /// 匯入之後還沒有啟動過的：記憶體和 Java 也在這一頁，要打得開，也要能先設好。
+    #[test]
+    fn a_server_without_settings_can_be_set_up_first() {
+        let (_dir, servers, folder, config) = setup();
+        fs::remove_file(file(&folder, &config)).unwrap();
+        let seen = view(&folder, &config).unwrap();
+        assert!(seen.values.is_empty());
+        save(&servers, &folder, &config, &changes(&[("motd", "先設好")]), Some(&seen.stamp)).unwrap();
+        assert_eq!(view(&folder, &config).unwrap().values["motd"], "先設好");
+        // 整個資料夾不在（例如隨身碟沒有接上）時不能自己建立一個。
+        fs::remove_dir_all(folder.files(&config)).unwrap();
+        assert!(view(&folder, &config).is_err());
+        assert!(save(&servers, &folder, &config, &changes(&[("motd", "x")]), None).is_err());
+        assert!(!folder.files(&config).exists());
     }
 
     /// 第 5 條。

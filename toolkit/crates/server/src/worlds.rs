@@ -351,7 +351,7 @@ pub fn switch(
         step(Stage::Icon)?;
         // 最後才改設定檔：改名是一次完成的，它決定到底切過去了沒有。
         let path = properties_file(folder, config);
-        let mut properties = Properties::parse(&fs::read(&path)?);
+        let mut properties = Properties::parse(&crate::settings::load(folder, config)?);
         for (key, value) in read_own(folder, to).settings {
             properties.set(&key, &value);
         }
@@ -387,7 +387,7 @@ fn read_own(folder: &Folder, world: &str) -> Own {
 
 /// 把目前的設定和圖示記到這個世界名下。
 fn keep_own(folder: &Folder, config: &Config, world: &str) -> io::Result<()> {
-    let properties = Properties::parse(&fs::read(properties_file(folder, config))?);
+    let properties = Properties::parse(&crate::settings::load(folder, config)?);
     let settings = world_keys()
         .filter(|key| !is_secret(key))
         .filter_map(|key| properties.get(key).map(|value| (key.to_owned(), value.to_owned())))

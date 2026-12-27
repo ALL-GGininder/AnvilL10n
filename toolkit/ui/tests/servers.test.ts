@@ -2525,9 +2525,9 @@ test("有背景程序但是一直連不上：說明原因和怎麼停止，不�
   add("a", { condition: "kept", status: null });
   world.answers.server_open = () => Promise.reject("連不上伺服器（存取被拒）。");
   await open();
-  expect(shown()).toContain("沒有回應");
+  expect(shown()).toContain("忙碌中");
   await enter("a");
-  expect(shown(), "只有一次連不上時，還不用說").toContain("正在連上伺服器");
+  expect(shown(), "只有一次連不上時，還不用說").toContain("正在備份、還原，或準備啟動");
   await vi.advanceTimersByTimeAsync(5000);
   expect(shown()).toContain("連不上它的背景程序：連不上伺服器（存取被拒）。");
   expect(shown()).toContain("在遊戲裡輸入 /stop");
