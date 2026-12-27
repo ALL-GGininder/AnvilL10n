@@ -120,6 +120,14 @@ export function settingsSection(context: Context): Section {
       const known = choices.some((choice) => choice.value === value);
       return kit.field(name, kit.dropdown([...(known ? [] : [{ value, label: value }]), ...choices], value, (next) => set(key, next)));
     }
+    // 說明可以有兩行；其他的欄位有換行時，單行的輸入框會把它弄丟。
+    if (kind === "text" && (key === "motd" || /[\r\n]/.test(value))) {
+      // 網路上教人打 \n 和 \u00A7，那是檔案裡的寫法，換成真的換行和 §。
+      const real = (text: string) => (key === "motd" ? text.replace(/\\n/g, "\n").replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))) : text);
+      const area = kit.textArea(value, (next) => set(key, real(next)), { font: "system", rows: 2 });
+      invalid.set(key, area.setInvalid);
+      return kit.field(name, area);
+    }
     const secret = kind === "secret";
     const input = kit.textField(secret ? changes.get(key) ?? "" : value, (next) => {
       if (secret && next === "") { changes.delete(key); update(); } else if (secret) { changes.set(key, next); update(); } else set(key, next);
@@ -167,10 +175,11 @@ export function settingsSection(context: Context): Section {
   const body = kit.scrollArea("伺服器設定");
   const draw = () => {
     // 存檔途中可能還在打字，重畫之後要停在同一欄。
-    const inputs = () => [...body.querySelectorAll<HTMLInputElement>("input, button")];
+    const inputs = () => [...body.querySelectorAll<HTMLInputElement>("input, textarea, button")];
+    const typed = (node?: HTMLInputElement | null) => node?.type === "text" || node?.type === "textarea";
     const typing = document.activeElement as HTMLInputElement | null;
     const at = typing ? inputs().indexOf(typing) : -1;
-    const caret = at >= 0 && typing!.type === "text" ? typing!.selectionStart : null;
+    const caret = at >= 0 && typed(typing) ? typing!.selectionStart : null;
     invalid.clear();
     const wanted = (field: ServerField) => `${field.name}${field.key}${field.note ?? ""}`.toLowerCase().includes(words);
     const { memory_mb: memory, java, awake, restart } = machine ?? machineOf(view);
@@ -206,7 +215,7 @@ export function settingsSection(context: Context): Section {
       ] : []));
     const again = inputs()[at];
     again?.focus();
-    if (caret !== null && again?.type === "text") again.setSelectionRange(caret, caret);
+    if (caret !== null && typed(again)) again.setSelectionRange(caret, caret);
     update();
   };
 
