@@ -1769,7 +1769,8 @@ impl Keeper {
             return Ok(());
         }
         if !self.stop_after {
-            self.say("stop")?;
+            // 送不進去（外掛關掉了 Java 的輸入）也算關閉中，等太久時才能強制結束。
+            let _ = self.say("stop");
             self.asked = true;
         }
         self.stopping();

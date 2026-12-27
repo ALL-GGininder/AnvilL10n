@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, Write};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::exit;
 use std::thread::sleep;
 use std::time::Duration;
@@ -19,9 +20,14 @@ struct Fake {
 
 impl Fake {
     fn log(&self, text: &str) {
-        let head = if self.paper { "[12:00:00 INFO]" } else { "[12:00:00] [Server thread/INFO]" };
-        println!("{head}: {text}");
-        let _ = std::io::stdout().flush();
+        self.line("INFO", text);
+    }
+
+    /// 保管程序不見之後寫不出去，也要能照樣關閉，所以不用 `println!`。
+    fn line(&self, level: &str, text: &str) {
+        let head = if self.paper { format!("[12:00:00 {level}]") } else { format!("[12:00:00] [Server thread/{level}]") };
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{head}: {text}").and_then(|()| out.flush());
     }
 
     fn say(&self, key: &str, args: &[&str]) {
@@ -87,8 +93,20 @@ fn main() {
     if has("slow") {
         sleep(Duration::from_millis(600));
     }
+    let number = |key: &str| mode.split_whitespace().find_map(|word| word.strip_prefix(key)?.parse::<u64>().ok());
+    // `start:` 後面是啟動要幾毫秒。
+    sleep(Duration::from_millis(number("start:").unwrap_or(0)));
     if !has("never") {
         fake.log("Done (1.234s)! For help, type \"help\"");
+    }
+    // 外掛用完 `System.in` 就關掉它：之後什麼指令都收不到。
+    if has("closein") {
+        // SAFETY: 只關自己的標準輸入，之後不再讀它。
+        drop(unsafe { OwnedHandle::from_raw_handle(std::io::stdin().as_raw_handle()) });
+        fs::write("closed.txt", "").unwrap();
+        loop {
+            sleep(Duration::from_secs(1));
+        }
     }
     // 重開之後，自動存檔又是開著的。
     if fs::exists("autosave.txt").unwrap_or(false) {

@@ -487,6 +487,31 @@ fn a_stuck_server_is_ended_only_after_confirmation() {
     assert_eq!(server.events().last(), Some(&What::Killed));
 }
 
+/// 外掛關掉了 Java 的輸入，`stop` 送不進去：一樣算關閉中，等太久時能強制結束。
+#[test]
+fn a_server_that_closed_its_input_can_still_be_ended() {
+    let mut server = Server::new("closein");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let deadline = Instant::now() + SOON;
+    while !server.files().join("closed.txt").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // 第一個送失敗之後，保管程序就知道送不進去了。
+    std::thread::sleep(Duration::from_millis(200));
+    let _ = window.command("hello");
+    std::thread::sleep(Duration::from_millis(500));
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    window.state(State::Stopping);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    window.until(|_, message| matches!(message, Tell::State(status) if status.stuck));
+    window.ask(|id| Ask::Kill { id, sure: true }).unwrap();
+    server.wait();
+    assert_eq!(server.events().last(), Some(&What::Killed));
+}
+
 /// 第 7 條。
 #[test]
 fn another_protocol_can_only_look_and_stop() {
