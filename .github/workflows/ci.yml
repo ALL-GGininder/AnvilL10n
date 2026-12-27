@@ -147,7 +147,7 @@ jobs:
           rustc -vV
       - name: 測試
         working-directory: toolkit
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
 
   ui:
     name: 介面與畫面比對
