@@ -338,6 +338,35 @@ fn thirty_worlds_are_listed_quickly() {
     assert!(begin.elapsed().as_secs_f32() < 2.0, "{:?}", begin.elapsed());
 }
 
+/// `server.properties` 正被別的程式占著：不能猜使用中的是 `world`，否則正在用的世界會被刪掉，備份和換版本也會做錯。
+#[test]
+fn unreadable_settings_stop_everything() {
+    use anvilkit_server::upgrade::switch_core;
+    use std::os::windows::fs::OpenOptionsExt;
+    let setup = Setup::new();
+    setup.world("生存二", 4_671);
+    setup.world("第三個", 4_671);
+    setup.switch("生存二");
+    let bin = |path: &Path| fs::remove_dir_all(path);
+    let file = setup.files().join("server.properties");
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+    let home = Home::at(setup.dir.path().join("home"));
+    for error in [
+        delete(&setup.folder, &setup.config, "生存二", &bin).unwrap_err().to_string(),
+        delete(&setup.folder, &setup.config, "第三個", &bin).unwrap_err().to_string(),
+        switch(&setup.folder, &setup.config, "第三個", GO).unwrap_err().to_string(),
+        switch_core(&home, &setup.folder, Core::Fabric, None, &Cancel::default(), &|_| {}).unwrap_err().to_string(),
+    ] {
+        assert!(error.contains("server.properties"), "{error}");
+    }
+    drop(held);
+    assert_eq!(setup.names(), ["生存二", "world", "第三個"]);
+    delete(&setup.folder, &setup.config, "第三個", &bin).unwrap();
+    // 還沒有設定檔時，遊戲用的是 `world`。
+    fs::remove_file(file).unwrap();
+    assert_eq!(in_use(&setup.folder, &setup.config).unwrap(), "world");
+}
+
 /// 只差大小寫的是同一個世界：只列一次，使用中的不能刪除，也不必切換。
 #[test]
 fn the_world_in_use_is_found_in_any_case() {

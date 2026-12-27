@@ -348,6 +348,8 @@ struct Keeper {
     home: Home,
     folder: Folder,
     config: Config,
+    /// 這次執行用的世界。
+    world: String,
     core: Core,
     tell: SyncSender<Event>,
     orders: VecDeque<Order>,
@@ -532,6 +534,8 @@ impl Keeper {
             .map_err(|e| format!("不能建立和視窗溝通的管道（{e}）。"))?;
         // 還原或換版本做到一半的先整理好，才會讀到對的語言檔。
         worlds::sweep(&folder, &config).map_err(|e| format!("{e}。"))?;
+        // 不知道是哪一個世界就不啟動：啟動之前可能要先備份它。
+        let world = worlds::in_use(&folder, &config).map_err(|e| format!("{e}。"))?;
         let phrases = phrases(&folder, &folder.game_jar(&config));
 
         // 有上限：伺服器輸出太快時讓它等一下，不會一直占用記憶體。
@@ -557,6 +561,7 @@ impl Keeper {
         let mut keeper = Self {
             home: home.clone(),
             folder,
+            world,
             core: config.core,
             tell: own,
             orders: VecDeque::new(),
@@ -646,11 +651,11 @@ impl Keeper {
         if config.backup.every != Every::Off {
             worlds.extend(backup::left_behind(folder, config));
         }
-        let now = world(folder, config);
-        if (due(folder, config, self.failed_at) || worlds::will_upgrade(folder, config, &now))
-            && folder.files(config).join(&now).join("level.dat").exists()
+        let now = &self.world;
+        if (due(folder, config, self.failed_at) || worlds::will_upgrade(folder, config, now))
+            && folder.files(config).join(now).join("level.dat").exists()
         {
-            worlds.push_back(now);
+            worlds.push_back(now.clone());
         }
         worlds
     }
@@ -658,7 +663,7 @@ impl Keeper {
     /// 補做下一個世界；都做完了傳回 `false`。
     fn make_up(&mut self) -> bool {
         let Some(world) = self.missed.pop_front() else { return false };
-        let other = world != self::world(&self.folder, &self.config);
+        let other = world != self.world;
         self.saving = Some(Saving { other, ..Saving::new(false) });
         self.pack(world);
         true
@@ -678,6 +683,7 @@ impl Keeper {
     }
 
     fn boot(&mut self) -> Result<(), String> {
+        self.world = worlds::in_use(&self.folder, &self.config).map_err(|e| format!("{e}。"))?;
         self.round += 1;
         self.waiting_acts = players::before_start(&self.folder, &self.config);
         let (java, input) = launch(&self.home, &self.folder, &self.config, self.round, &self.tell)?;

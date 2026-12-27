@@ -15,6 +15,7 @@ use anvilkit_server::keeper;
 use anvilkit_server::mojang::Versions;
 use anvilkit_server::settings::{self, Refused, View};
 use anvilkit_server::upgrade::{self, Progress};
+use anvilkit_server::worlds;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Manager, State};
@@ -237,7 +238,7 @@ pub fn refused(what: &'static str) -> impl Fn(std::io::Error) -> Refusal {
 pub async fn server_backup(app: AppHandle, id: String, progress: Channel<Doing>) -> Result<String, Refusal> {
     work(app, move |app, cancel| {
         let (folder, config) = at_rest(app, &id)?;
-        let world = keeper::world(&folder, &config);
+        let world = worlds::in_use(&folder, &config).map_err(refused("沒有備份"))?;
         let report = |done, total| _ = progress.send(Doing::Backup { done, total });
         let saved = backup::offline(&folder, &config, &world, true, false, cancel, &report);
         Ok(saved.map_err(refused("沒有備份"))?.file)
@@ -257,7 +258,7 @@ pub async fn server_restore(app: AppHandle, id: String, file: String, progress: 
         let saved = book.saved.iter().find(|saved| saved.file == file);
         let zip = saved.and_then(|saved| [&saved.local, &saved.cloud].into_iter().flatten().find(|path| path.is_file()));
         let zip = zip.ok_or_else(|| Refusal::Failed("找不到這一份備份的檔案。".into()))?;
-        let world = keeper::world(&folder, &config);
+        let world = worlds::in_use(&folder, &config).map_err(refused("沒有還原"))?;
         let report = |done, total| _ = progress.send(Doing::Restore { done, total });
         backup::restore(zip, &folder.files(&config), &world, config.core, cancel, &report, &|_| Ok(()))
             .map_err(refused("沒有還原，原來的世界還在"))?;

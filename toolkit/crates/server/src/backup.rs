@@ -26,7 +26,7 @@ use crate::console::Core;
 use crate::fetch::Cancel;
 use crate::folder::{BackupPlan, Config, Folder, Place, part, read_json, write_json};
 use crate::journal::now;
-use crate::keeper::{What, note, world as in_use};
+use crate::keeper::{What, note};
 use crate::schedule::Local;
 use crate::unpack::{self, Entry};
 use crate::worlds::{self, same_world};
@@ -562,7 +562,8 @@ pub fn plan_changed(folder: &Folder, from: &BackupPlan, to: &BackupPlan, bring: 
 
 /// 切換走之前有改變、還沒備份的世界。
 pub fn left_behind(folder: &Folder, config: &Config) -> Vec<String> {
-    let (now, files) = (in_use(folder, config), folder.files(config));
+    let Ok(now) = worlds::in_use(folder, config) else { return vec![] };
+    let files = folder.files(config);
     let mut worlds = book(folder).waiting;
     worlds.retain(|world| !same_world(world, &now) && files.join(world).join("level.dat").is_file());
     worlds
@@ -618,7 +619,8 @@ pub fn save(
         local: Some(to), cloud: None, google: None, hold, stay: false,
         seed: level.seed, ticks: level.ticks, line: 0,
     };
-    let current = same_world(&saved.world, &in_use(folder, config));
+    // 讀不到時照呼叫的一方說的：它要先確定是哪一個世界才會叫我們做。
+    let current = worlds::in_use(folder, config).map_or(true, |now| same_world(&saved.world, &now));
     let recorded = change(folder, |book| {
         let before = book.saved.iter().rev().find(|before| same_world(&before.world, &saved.world));
         saved.line = before.map_or(0, |before| before.line + u32::from(!continues(before, &saved)));

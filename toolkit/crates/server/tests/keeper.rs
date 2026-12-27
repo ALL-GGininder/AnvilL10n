@@ -600,6 +600,21 @@ fn chat_cannot_pretend_to_be_the_server() {
     }
 }
 
+/// 讀不到設定檔時不知道是哪一個世界，可能漏掉升級之前的備份，所以不啟動。
+#[test]
+fn unreadable_settings_are_not_started() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let server = Server::new("");
+    let file = server.files().join("server.properties");
+    fs::write(&file, "level-name=world\n").unwrap();
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+    let reason = server.press_start();
+    assert!(reason.contains("server.properties"), "{reason}");
+    assert!(!ran(&server.files()));
+    drop(held);
+    assert_eq!(server.press_start(), "");
+}
+
 /// P6-U1 第 2 條：沒有同意 EULA 就不會執行 Java。
 #[test]
 fn java_never_runs_without_the_eula() {

@@ -117,7 +117,7 @@ fn replace(
     if !files.join(&old).is_file() {
         return Err(no(format!("找不到伺服器現在的檔案「{old}」。")));
     }
-    let world = crate::keeper::world(folder, config);
+    let world = worlds::in_use(folder, config).map_err(failed("沒有換"))?;
     // 這種世界不能還原，換了就回不來。
     if files.join(&world).join("level.dat").exists() && !backup::is_inside(&world) {
         return Err(no(format!(
@@ -471,7 +471,7 @@ pub fn go_back(folder: &Folder, cancel: &Cancel, progress: &dyn Fn(u64, u64)) ->
 
 /// 換的時候還沒有世界，之後才產生：舊版打不開的改名留著，和還原時相同。
 fn put_away(folder: &Folder, files: &Path, config: &Config, previous: &Previous) -> io::Result<()> {
-    let world = crate::keeper::world(folder, config);
+    let world = worlds::in_use(folder, config)?;
     let Some(level) = level::read(&files.join(&world)).ok() else { return Ok(()) };
     let core = previous.core.unwrap_or(config.core);
     let game = match core {

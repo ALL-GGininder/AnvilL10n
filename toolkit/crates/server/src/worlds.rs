@@ -55,6 +55,19 @@ pub fn same_world(one: &str, two: &str) -> bool {
     plain(one) == plain(two)
 }
 
+/// 使用中的世界。設定檔讀不到時是錯誤，不能猜是 `world`：接下來可能要刪掉它、備份它，或把它換掉。
+/// 只是要顯示時用 `keeper::world`。
+pub fn in_use(folder: &Folder, config: &Config) -> io::Result<String> {
+    let path = properties_file(folder, config);
+    let text = backup::retry(|| match fs::read(&path) {
+        // 還沒有設定檔時，遊戲會用 `world`。
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+        read => read,
+    });
+    let text = text.map_err(|e| io::Error::other(format!("讀不到 server.properties，不知道使用中的是哪一個世界：{e}")))?;
+    Ok(Properties::parse(&text).get("level-name").filter(|name| !name.is_empty()).unwrap_or("world").into())
+}
+
 fn own_file(folder: &Folder, world: &str) -> PathBuf {
     folder.path().join("worlds").join(format!("{world}.json"))
 }
@@ -254,7 +267,7 @@ pub fn switch(
 ) -> io::Result<()> {
     backup::tidy(folder, config)?;
     recover(folder, config)?;
-    let from = current(folder, config);
+    let from = in_use(folder, config)?;
     if same_world(&from, to) {
         return Ok(());
     }
@@ -295,7 +308,7 @@ pub fn switch(
 /// 上次切到一半：看設定檔停在哪一個世界，把圖示和「有沒有改變」換成那一個的。
 pub fn recover(folder: &Folder, config: &Config) -> io::Result<()> {
     let Some(marked) = read_json::<Switching>(&switching_file(folder)).ok().flatten() else { return Ok(()) };
-    let now = current(folder, config);
+    let now = in_use(folder, config)?;
     let switched = same_world(&now, &marked.to);
     if (switched || same_world(&now, &marked.from)) && own_file(folder, &now).is_file() {
         put_icon(folder, config, &now)?;
@@ -353,7 +366,7 @@ pub fn create(folder: &Folder, config: &Config, name: &str, settings: BTreeMap<S
 
 /// 使用中的世界不見了：備份過，現在卻沒有。這時啟動的話，遊戲會產生全新的世界。
 pub fn missing(folder: &Folder, config: &Config) -> Option<String> {
-    let world = current(folder, config);
+    let world = in_use(folder, config).ok()?;
     let since = read_own(folder, &world).since;
     let known = |saved: &backup::Saved| same_world(&saved.world, &world) && saved.time >= since;
     let lost = !level::there(&folder.files(config).join(&world)) && backup::book(folder).saved.iter().any(known);
@@ -560,7 +573,7 @@ impl Drop for HalfWay {
 pub fn delete(folder: &Folder, config: &Config, world: &str, recycle: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     let files = folder.files(config);
     backup::tidy(folder, config)?;
-    if same_world(&current(folder, config), world) {
+    if same_world(&in_use(folder, config)?, world) {
         return Err(refused("這個世界正在使用。請先切換到別的世界。"));
     }
     let world = &find(folder, config, world)?;
