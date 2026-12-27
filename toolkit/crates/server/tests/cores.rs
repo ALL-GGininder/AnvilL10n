@@ -13,6 +13,7 @@ use std::sync::{LazyLock, Mutex};
 use anvilkit_component::Home;
 use anvilkit_server::addons::{self, Addon};
 use anvilkit_server::backup::{self, BACKUPS_ENV};
+use anvilkit_server::check::{Problem, check};
 use anvilkit_server::console::Core;
 use anvilkit_server::cores::{self, FABRIC_ENV};
 use anvilkit_server::create::{CreateError, Wish, accept_eula, adopt, create};
@@ -21,7 +22,7 @@ use anvilkit_server::folder::{BackupPlan, Config, Folder, Servers};
 use anvilkit_server::java::JAVA_ENV;
 use anvilkit_server::mojang::MOJANG_ENV;
 use anvilkit_server::paper::{self, AGENT, PAPER_ENV};
-use anvilkit_server::upgrade::{go_back, settled, switch_core, update_paper, upgrade};
+use anvilkit_server::upgrade::{go_back, repair, settled, switch_core, update_paper, upgrade};
 use sha1::{Digest, Sha1};
 use site::Site;
 
@@ -322,6 +323,98 @@ fn a_fabric_server_is_imported_untouched() {
         let config = folder.config().unwrap();
         assert_eq!((config.core, config.jar.as_deref().unwrap_or("server.jar")), (Core::Fabric, jar));
         assert!(arguments(&folder).unwrap().contains(&format!("-Dfabric.gameJarPath={jar}")));
+    }
+}
+
+/// 防毒或清理軟體刪掉伺服器自己的一個檔案：檢查要看得到，重新下載就好；別的檔案都不動。
+#[test]
+fn lost_server_files_are_downloaded_again() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let gone = |path: PathBuf| if path.is_dir() { fs::remove_dir_all(path) } else { fs::remove_file(path) }.unwrap();
+    type Damage<'a> = &'a dyn Fn(&Path, &Path);
+    let asm = "fabric-libraries/org/ow2/asm/asm/9.10.1/asm-9.10.1.jar";
+    let ways: [(&str, Core, Damage<'_>); 8] = [
+        ("找不到「server.jar」", Core::Vanilla, &|_, files| gone(files.join("server.jar"))),
+        ("「server.jar」的內容壞了", Core::Vanilla, &|_, files| fs::write(files.join("server.jar"), "").unwrap()),
+        ("找不到「mojang_1.21.11.jar」", Core::Paper, &|_, files| gone(files.join("cache"))),
+        ("找不到「server.jar」", Core::Paper, &|_, files| gone(files.join("server.jar"))),
+        ("找不到「server.jar」", Core::Fabric, &|_, files| gone(files.join("server.jar"))),
+        ("「asm-9.10.1.jar」不見了", Core::Fabric, &|own, _| gone(own.join(asm))),
+        ("「asm-9.10.1.jar」不見了或內容不同", Core::Fabric, &|own, _| fs::write(own.join(asm), "").unwrap()),
+        ("Fabric 還沒有裝好", Core::Fabric, &|own, _| gone(own.join("fabric.json"))),
+    ];
+    for (reason, core, damage) in ways {
+        let folder = setup.make(core).unwrap();
+        let config = folder.config().unwrap();
+        let files = folder.files(&config);
+        put_world(&folder);
+        for (path, text) in [("mods/a.jar", "模組"), ("plugins/a.jar", "外掛"), ("ops.json", "[]")] {
+            fs::create_dir_all(files.join(path).parent().unwrap()).unwrap();
+            fs::write(files.join(path), text).unwrap();
+        }
+        let kept = |path: &PathBuf| path.extension().is_none_or(|kind| kind != "lock");
+        let all = || files_of(folder.path()).into_iter().filter(kept).map(|path| (fs::read(&path).unwrap(), path)).collect::<Vec<_>>();
+        let reasons = || -> Vec<String> {
+            let jar = |problem| if let Problem::Jar { reason } = problem { Some(reason) } else { None };
+            check(&setup.home, &folder, &config).into_iter().filter_map(jar).collect()
+        };
+        let before = all();
+        assert_eq!(reasons(), Vec::<String>::new());
+        damage(folder.path(), &files);
+        assert!(reasons().first().is_some_and(|found| found.contains(reason)), "{reason}：{:?}", reasons());
+        // 取消時什麼都不留。
+        let (damaged, cancel) = (all(), Cancel::default());
+        cancel.now();
+        assert!(matches!(repair(&folder, &cancel, &|_| {}), Err(CreateError::Cancelled)), "{reason}");
+        assert!(all() == damaged, "{reason}");
+        repair(&folder, &Cancel::default(), &|_| {}).unwrap_or_else(|e| panic!("{reason}：{e}"));
+        assert!(all() == before && reasons().is_empty() && arguments(&folder).is_ok(), "{reason}：{:?}", reasons());
+    }
+}
+
+/// 重新下載時，Loader 照原來的版本；使用者自己換上的 jar 不能蓋掉。
+#[test]
+fn downloading_again_changes_nothing_else() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let setup = Setup::new();
+    let folder = setup.make(Core::Fabric).unwrap();
+    let list = SITE.files.lock().unwrap()["/meta/1.21.11"].clone();
+    SITE.put("/meta/1.21.11", br#"[{"loader": {"version": "0.21.0", "stable": true}}]"#);
+    fs::remove_dir_all(folder.path().join("fabric-libraries")).unwrap();
+    let repaired = repair(&folder, &Cancel::default(), &|_| {}).map_err(|e| e.to_string());
+    SITE.put("/meta/1.21.11", &list);
+    repaired.unwrap();
+    assert_eq!(cores::installed_loader(&folder).as_deref(), Some("0.20.1"));
+    assert!(arguments(&folder).is_ok());
+    // 照網路上的教學，把別種伺服器的啟動檔改名放進來。
+    let own = folder.files(&folder.config().unwrap()).join("server.jar");
+    fs::write(&own, common::zip(&[("使用者自己的", b"x")])).unwrap();
+    let mine = fs::read(&own).unwrap();
+    let error = repair(&folder, &Cancel::default(), &|_| {}).unwrap_err().to_string();
+    assert!(error.contains("移到別的地方"), "{error}");
+    assert_eq!(fs::read(&own).unwrap(), mine);
+    // 執行中不能換檔案。
+    let _running = folder.lock().unwrap();
+    assert!(repair(&folder, &Cancel::default(), &|_| {}).unwrap_err().to_string().contains("先停止"));
+}
+
+/// 換版本之後，留著的舊 jar 被清掉了：要能再下載一次換回去，不能兩邊都開不起來。
+#[test]
+fn going_back_downloads_a_lost_jar() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    for core in [Core::Vanilla, Core::Fabric, Core::Paper] {
+        let setup = Setup::new();
+        let folder = setup.make(core).unwrap();
+        put_world(&folder);
+        let (config, files) = (folder.config().unwrap(), folder.files(&folder.config().unwrap()));
+        let jar = fs::read(files.join("server.jar")).unwrap();
+        let build = (core == Core::Paper).then(|| paper::builds("26.1").unwrap().test.unwrap());
+        upgrade(&setup.home, &folder, "26.1", build, &Cancel::default(), &|_| {}).unwrap();
+        fs::remove_file(files.join(folder.config().unwrap().previous.unwrap().jar)).unwrap();
+        go_back(&folder, &Cancel::default(), &|_, _| {}).unwrap_or_else(|e| panic!("{core:?}：{e}"));
+        assert_eq!((folder.config().unwrap(), fs::read(files.join("server.jar")).unwrap()), (config, jar), "{core:?}");
+        assert!(arguments(&folder).is_ok(), "{core:?}");
     }
 }
 

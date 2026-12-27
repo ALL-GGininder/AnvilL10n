@@ -1,5 +1,5 @@
 // 總覽：狀態、啟動前的問題、EULA、怎麼加入、最近的事件。
-import { type ServerProblem, acceptEula, checkServer, endLostServer, installServerJava, removeServer, renameServer, serverEvents, serverPlace, showEula, showInFolder } from "../../api";
+import { type ServerProblem, acceptEula, checkServer, downloadServerAgain, endLostServer, installServerJava, removeServer, renameServer, serverEvents, serverPlace, showEula, showInFolder } from "../../api";
 import * as kit from "../../kit";
 import { isAway } from "../shared/away";
 import { backupWarnings, confirm, failed, job, redraw } from "./desk";
@@ -31,15 +31,22 @@ export function overviewSection(context: Context): Section {
         void draw();
       })));
 
+  /** 可以從官方拿回來的，問題下面直接放按鈕。 */
+  const remedy = (problem: ServerProblem): HTMLElement[] => {
+    const get = (label: string, title: string, run: typeof installServerJava) => [kit.button(label, async () => {
+      if (await job(title, (progress) => run(id, progress))) kit.toast("下載好了");
+      await draw();
+    })];
+    if (problem.what === "no_java") return get(`下載 Java ${problem.needs}`, "下載 Java", installServerJava);
+    return problem.what === "jar" ? get("重新下載", "重新下載伺服器的檔案", downloadServerAgain) : [];
+  };
+
   /** 停止時：問題，或可以啟動了。 */
   const idle = (problems: ServerProblem[]): HTMLElement[] => {
     const others = problems.filter((problem) => problem.what !== "eula");
     return [
       ...(others.length < problems.length ? [eula()] : []),
-      ...others.flatMap((problem) => [kit.message("error", problemText(problem)), ...(problem.what === "no_java" ? [kit.button(`下載 Java ${problem.needs}`, async () => {
-        if (await job("下載 Java", (progress) => installServerJava(id, progress))) kit.toast("下載好了");
-        await draw();
-      })] : [])]),
+      ...others.flatMap((problem) => [kit.message("error", problemText(problem)), ...remedy(problem)]),
       ...(problems.length ? [] : [kit.message("done", "準備好了，可以啟動。")]),
     ];
   };

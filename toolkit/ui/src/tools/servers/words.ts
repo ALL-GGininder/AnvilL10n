@@ -22,7 +22,7 @@ const gigabytes = (bytes: number) => (bytes / 2 ** 30).toFixed(1);
 export function problemText(problem: ServerProblem): string {
   switch (problem.what) {
     case "eula": return "還沒有同意 Minecraft 的 EULA。";
-    case "jar": return `伺服器的檔案不能用（${problem.reason}）。`;
+    case "jar": return `伺服器自己的檔案不能用：${problem.reason}。可能被防毒或清理軟體刪掉了。按「重新下載」會從官方拿同一個版本；世界、設定和模組都不會動。`;
     case "no_java": return `找不到 Java ${problem.needs}。可以從 Mojang 下載，或在「設定」選自己安裝的 java.exe。`;
     case "old_java": return `指定的 Java 是第 ${problem.found} 版，這個伺服器需要第 ${problem.needs} 版以上。`;
     case "missing_java": return "指定的 Java 已經不在那個位置。";

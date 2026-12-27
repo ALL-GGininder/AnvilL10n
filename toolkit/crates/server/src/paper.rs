@@ -99,6 +99,12 @@ pub fn builds_until(game: &str, cancel: &Cancel) -> Result<Builds, FetchError> {
     Ok(Builds { stable, test })
 }
 
+/// 官方的第 `number` 版，重新下載用。
+pub fn exact(game: &str, number: u32, cancel: &Cancel) -> Result<Build, FetchError> {
+    let found = every_build(game, cancel)?.into_iter().find(|build| build.number == number);
+    found.ok_or_else(|| FetchError::Absent(format!("PaperMC 已經沒有 {game} 的第 {number} 版")))
+}
+
 /// 這個檔案是官方的哪一次建置；不是官方的就是 `None`。
 pub fn identify(game: &str, jar: &Path) -> Result<Option<Build>, FetchError> {
     let Ok(sum) = crate::backup::sha256(jar, &Cancel::default()) else { return Ok(None) };
@@ -158,7 +164,12 @@ pub fn install(
     let server = Versions::fetch_until(cancel)?.server(game)?;
     let total = server.jar.size + build.remote.size;
     crate::fetch::fetch(&server.jar, &game_jar(files, game), cancel, &|done| progress(done, total))?;
-    fetch_as(AGENT, &build.remote, to, cancel, &|done| progress(server.jar.size + done, total))
+    download(build, to, cancel, &|done| progress(server.jar.size + done, total))
+}
+
+/// 只下載 Paper 自己的 jar。
+pub fn download(build: &Build, to: &Path, cancel: &Cancel, progress: &dyn Fn(u64)) -> Result<(), FetchError> {
+    fetch_as(AGENT, &build.remote, to, cancel, progress)
 }
 
 /// Paper 會把匿名統計送到 bStats，預設是開的。使用者選關閉時，在第一次啟動之前就寫好設定。

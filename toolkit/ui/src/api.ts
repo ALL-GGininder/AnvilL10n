@@ -509,6 +509,8 @@ export const showEula = () => invoke<void>("server_show_eula");
 export const checkServer = (id: string) => invoke<ServerProblem[]>("server_check", { id });
 /** 下載伺服器需要的 Java。可以用 `cancelServer` 取消；失敗時丟出 `ServerRefusal`。 */
 export const installServerJava = (id: string, progress: Channel<ServerDoing>) => invoke<void>("server_install_java", { id, progress });
+/** 伺服器自己的檔案不見或壞掉時，照現在的版本重新下載；和 `installServerJava` 一樣可以取消。 */
+export const downloadServerAgain = (id: string, progress: Channel<ServerDoing>) => invoke<void>("server_download_again", { id, progress });
 export const startServer = (id: string) => invoke<void>("server_start", { id });
 export const openServer = (id: string, run: string, after: number, out: Channel<ServerHeard>) => invoke<number>("server_open", { id, run, after, out });
 export const askServer = (link: number, ask: ServerAsk) => invoke<void>("server_ask", { link, ask });

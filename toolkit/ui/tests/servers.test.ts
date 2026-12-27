@@ -1224,6 +1224,21 @@ test("找不到 Java 時可以下載，下載好再檢查一次", async () => {
   expect(shown()).toContain("準備好了，可以啟動");
 });
 
+test("伺服器自己的檔案不見了：可以重新下載，好了就能啟動", async () => {
+  add("a", {}, [{ what: "jar", reason: "找不到「server.jar」" }]);
+  await open();
+  await enter("a");
+  expect(shown()).toContain("找不到「server.jar」");
+  world.answers.server_download_again = () => Promise.reject({ kind: "failed", message: "沒有網路。" });
+  await press("重新下載");
+  expect(shown()).toContain("沒有網路");
+  document.querySelector("dialog")!.close();
+  world.answers.server_download_again = ({ id }) => { world.servers.get(id)!.problems = []; };
+  await press("重新下載");
+  expect(called("server_download_again").at(-1)!.args.id).toBe("a");
+  expect(shown()).toContain("準備好了，可以啟動");
+});
+
 test("建立途中從地圖頁再開一次：留在進度畫面，做完再用那張地圖", async () => {
   const slow = later<string>();
   world.answers.server_create = () => slow.promise;

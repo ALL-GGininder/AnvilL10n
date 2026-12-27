@@ -13,6 +13,7 @@ use crate::backup::retry;
 use crate::console::Core;
 use crate::fetch::{Cancel, FetchError, Remote, Sum, fetch, matches, text};
 use crate::folder::{Config, Folder, SERVER_JAR, read_json, write_json};
+use crate::jar::{self, About};
 
 const META: &str = "https://meta.fabricmc.net/v2/versions/loader";
 const MAVEN: &str = "https://maven.fabricmc.net/";
@@ -43,6 +44,15 @@ struct Library {
     /// 用 `/` 分隔，在 `fabric-libraries` 裡的位置。
     path: String,
     sha256: String,
+}
+
+impl Library {
+    /// 清單沒有可靠的大小，所以用網站說的，由雜湊把關。已經有一樣的就不下載。
+    fn fetch(&self, place: &Path, cancel: &Cancel) -> Result<(), FetchError> {
+        let url = address(&format!("{MAVEN}{}", self.path));
+        let remote = Remote { url, size: LIBRARY, sum: Sum::Sha256(self.sha256.clone()) };
+        fetch(&remote, &place.join(&self.path), cancel, &|_| {})
+    }
 }
 
 /// `fabric.json`：啟動時要用的東西。
@@ -174,19 +184,47 @@ fn download_fabric(folder: &Folder, game: &str, cancel: &Cancel, list: &Path) ->
         if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(odd(what, "雜湊"));
         }
-        let to = place.join(&path);
-        // 清單沒有可靠的大小，所以用網站說的，由雜湊把關。
-        fetch(&Remote { url, size: LIBRARY, sum: Sum::Sha256(sha256.clone()) }, &to, cancel, &|_| {})?;
-        libraries.push(Library { path, sha256 });
+        let library = Library { path, sha256 };
+        library.fetch(&place, cancel)?;
+        libraries.push(library);
     }
     let fabric = Fabric { loader: loader.clone(), game: game.into(), main: profile.main_class, jvm, libraries };
     write_json(list, &fabric).map_err(FetchError::Disk)?;
     Ok(loader)
 }
 
+/// 補上不見或壞掉的函式庫。照原來的清單，所以 Loader 的版本不變；清單不見了才重新安裝。
+pub fn repair_fabric(folder: &Folder, game: &str, cancel: &Cancel) -> Result<(), FetchError> {
+    let list = read_json::<Fabric>(&fabric_file(folder)).ok().flatten().filter(|fabric| fabric.game == game);
+    let Some(fabric) = list else { return install_fabric(folder, game, cancel).map(drop) };
+    fabric.libraries.iter().try_for_each(|library| library.fetch(&folder.path().join(FOLDER), cancel))
+}
+
 /// 目前裝的 Loader 版本。
 pub fn installed_loader(folder: &Folder) -> Option<String> {
     read_json::<Fabric>(&fabric_file(folder)).ok().flatten().map(|fabric| fabric.loader)
+}
+
+/// 伺服器自己的檔案：遊戲是哪一版，以及第一個不能用的和原因（給使用者看的）。
+/// 不能用的可以重新下載，見 [`crate::upgrade::repair`]。
+pub fn look(folder: &Folder, config: &Config) -> (Option<About>, Option<String>) {
+    let bad = |path: PathBuf, e: io::Error| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match e.kind() {
+            io::ErrorKind::NotFound => format!("找不到「{name}」"),
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => format!("「{name}」的內容壞了"),
+            _ => format!("讀不到「{name}」：{e}"),
+        }
+    };
+    let (game, own) = (folder.game_jar(config), folder.jar(config));
+    let about = jar::about(&game).map_err(|e| bad(game, e));
+    let rest = match config.core {
+        Core::Vanilla => Ok(()),
+        Core::Fabric => arguments(folder, config).map(drop).map_err(|e| e.to_string()),
+        Core::Paper => jar::opens(&own).map_err(|e| bad(own, e)),
+    };
+    let reason = about.as_ref().err().cloned().or(rest.err());
+    (about.ok(), reason)
 }
 
 /// Java 後面的參數，從 JVM 的到 `--nogui`。啟動前確認要用的檔案都在，而且內容正確。

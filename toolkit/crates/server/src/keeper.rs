@@ -466,7 +466,8 @@ pub(crate) fn needs(home: &Home, folder: &Folder, config: &Config) -> Result<Pat
     if !eula(&folder.files(config)) {
         return Err("還沒有同意 Minecraft 的 EULA。".into());
     }
-    let about = jar::about(&folder.game_jar(config)).map_err(|e| format!("不能使用伺服器的 jar（{e}）。"))?;
+    let about = jar::about(&folder.game_jar(config))
+        .map_err(|e| format!("不能使用伺服器的 jar（{e}）。請到「總覽」按「重新下載」。"))?;
     java::ready(home, &about.java, config.java.as_deref())
 }
 
@@ -481,7 +482,7 @@ fn launch(
         // Windows 預設用系統的編碼，中文會變成亂碼。
         .args(["-Dfile.encoding=UTF-8", "-Dstdin.encoding=UTF-8", "-Dstdout.encoding=UTF-8"])
         .arg("-Dstderr.encoding=UTF-8")
-        .args(cores::arguments(folder, config).map_err(|e| format!("不能啟動：{e}。請到「設定」重新安裝。"))?)
+        .args(cores::arguments(folder, config).map_err(|e| format!("不能啟動：{e}。請到「總覽」按「重新下載」。"))?)
         .current_dir(&files)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

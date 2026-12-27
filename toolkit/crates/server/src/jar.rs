@@ -18,6 +18,12 @@ pub struct About {
     pub java: Needs,
 }
 
+/// 是不是完整的 jar。Paper 的 jar 裡沒有我們要讀的東西，只能這樣看有沒有壞掉。
+pub fn opens(jar: &Path) -> io::Result<()> {
+    ZipArchive::new(File::open(jar)?)?;
+    Ok(())
+}
+
 pub fn about(jar: &Path) -> io::Result<About> {
     #[derive(Deserialize)]
     struct Raw {

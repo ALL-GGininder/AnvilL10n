@@ -49,6 +49,8 @@ pub enum FetchError {
     Cancelled,
     /// 連不上、斷線，或伺服器沒有這個檔案。
     Network { what: String, reason: String },
+    /// 官方本來就沒有，再試也不會有。內容是整句說明，不含句號。
+    Absent(String),
     /// 內容和官方給的不同。
     Mismatch { what: String },
     /// 寫不進這台電腦，例如磁碟滿了。
@@ -60,6 +62,7 @@ impl fmt::Display for FetchError {
         match self {
             Self::Cancelled => write!(f, "已經取消。"),
             Self::Network { what, reason } => write!(f, "沒有下載到 {what}：{reason}。請確認網路，再試一次。"),
+            Self::Absent(reason) => write!(f, "{reason}。"),
             Self::Mismatch { what } => {
                 write!(f, "下載到的 {what} 和官方的不同，已經刪除。請再試一次；一直這樣時，可能是網路中間有東西改過內容。")
             }

@@ -22,7 +22,7 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 use crate::folder::{Config, Folder};
 use crate::keeper::eula;
 use crate::properties::Properties;
-use crate::{jar, java, level, upgrade};
+use crate::{cores, java, level, upgrade};
 
 /// 剩下不到這麼多就不啟動。
 const ROOM: u64 = 2 << 30;
@@ -33,7 +33,7 @@ pub const PLAYER_FILES: [&str; 4] = ["whitelist.json", "ops.json", "banned-playe
 #[serde(tag = "what", rename_all = "snake_case")]
 pub enum Problem {
     Eula,
-    /// `server.jar` 不見了或壞掉。
+    /// 伺服器自己的檔案不見了或壞掉，可以重新下載。
     Jar { reason: String },
     NoJava { needs: u32 },
     OldJava { found: u32, needs: u32 },
@@ -141,21 +141,15 @@ pub fn check(home: &Home, folder: &Folder, config: &Config) -> Vec<Problem> {
     if !eula(&files) {
         found.push(Problem::Eula);
     }
-    let mut about = jar::about(&folder.game_jar(config));
+    let (mut about, mut broken) = cores::look(folder, config);
     // 換版本時在兩次改名之間斷電，jar 就不在原來的名稱。不先整理的話，永遠不能按「啟動」。
-    if about.is_err()
+    if broken.is_some()
         && let Ok(Some(_lock)) = folder.lock()
         && upgrade::recover(folder).is_ok()
     {
-        about = jar::about(&folder.game_jar(config));
+        (about, broken) = cores::look(folder, config);
     }
-    let about = match about {
-        Ok(about) => Some(about),
-        Err(e) => {
-            found.push(Problem::Jar { reason: e.to_string() });
-            None
-        }
-    };
+    found.extend(broken.map(|reason| Problem::Jar { reason }));
     if let Some(about) = &about {
         let needs = about.java.major_version;
         match java::find(home, &about.java, config.java.as_deref()) {

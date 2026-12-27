@@ -93,6 +93,58 @@ pub fn update_paper(
     replace(home, folder, &config, &Target { version: config.version.clone(), core: Core::Paper, build: Some(build) }, cancel, progress)
 }
 
+/// 照現在的版本重新下載伺服器自己的檔案：防毒或清理軟體可能刪掉了其中一個，少一個就不能啟動。
+///
+/// 只補不見或壞掉的，都從官方下載並核對。**世界、設定和模組都不動**，所以不必先備份。
+pub fn repair(folder: &Folder, cancel: &Cancel, progress: Report<'_>) -> Result<(), CreateError> {
+    let (_lock, config) = begin(folder)?;
+    if !folder.files(&config).is_dir() {
+        return Err(no("找不到伺服器的資料夾。"));
+    }
+    let own = folder.jar(&config);
+    // 打得開、只是認不出來的，可能是使用者自己換上的別種伺服器，不能蓋掉。
+    if config.core != Core::Paper && jar::about(&own).is_err() && jar::opens(&own).is_ok() {
+        return Err(no(format!(
+            "「{}」不是官方的伺服器，可能是你自己放的，所以沒有動它。請把它移到別的地方，再按一次。",
+            paper::jar_name(&config)
+        )));
+    }
+    let of = Source { core: config.core, version: &config.version, build: config.build };
+    of.fill(&folder.files(&config), &own, cancel, progress)?;
+    if config.core == Core::Fabric {
+        progress(Progress::Step(Step::Core));
+        cores::repair_fabric(folder, &config.version, cancel)?;
+    }
+    Ok(())
+}
+
+/// 一個伺服器的 jar 從官方的哪裡來。
+struct Source<'a> {
+    core: Core,
+    version: &'a str,
+    build: Option<u32>,
+}
+
+impl Source<'_> {
+    /// 補上不見或壞掉的：`own` 是伺服器自己的 jar；Paper 另外要一份原版的。
+    fn fill(&self, files: &Path, own: &Path, cancel: &Cancel, progress: Report<'_>) -> Result<(), CreateError> {
+        let jar = |done, total| progress(Progress::Step(Step::Jar { done, total }));
+        let game = if self.core == Core::Paper { paper::game_jar(files, self.version) } else { own.into() };
+        if jar::about(&game).is_err() {
+            progress(Progress::Step(Step::List));
+            let server = Versions::fetch_until(cancel)?.server(self.version)?;
+            fetch(&server.jar, &game, cancel, &|done| jar(done, server.jar.size))?;
+        }
+        if self.core == Core::Paper && jar::opens(own).is_err() {
+            progress(Progress::Step(Step::List));
+            let build = self.build.ok_or_else(|| no("不知道原來是第幾版 Paper。"))?;
+            let build = paper::exact(self.version, build, cancel)?;
+            paper::download(&build, own, cancel, &|done| jar(done, build.remote.size))?;
+        }
+        Ok(())
+    }
+}
+
 /// 開始換：獨占 `run.lock` 一直到做完，別的視窗才不能啟動伺服器。上次換到一半的先整理好。
 fn begin(folder: &Folder) -> Result<(File, Config), CreateError> {
     let lock = hold(folder)?;
@@ -115,7 +167,7 @@ fn replace(
     let files = folder.files(config);
     let old = paper::jar_name(config);
     if !files.join(&old).is_file() {
-        return Err(no(format!("找不到伺服器現在的檔案「{old}」。")));
+        return Err(no(format!("找不到伺服器現在的檔案「{old}」。請先到「總覽」按「重新下載」。")));
     }
     let world = crate::keeper::world(folder, config);
     // 這種世界不能還原，換了就回不來。
@@ -425,7 +477,12 @@ pub fn go_back(folder: &Folder, cancel: &Cancel, progress: &dyn Fn(u64, u64)) ->
     };
     let files = folder.files(&config);
     if !previous.jar.is_empty() && !files.join(&previous.jar).is_file() {
-        return Err(no("舊的檔案不見了。請用備份建立一個新的伺服器。"));
+        // 再下載一次，否則新的啟動不了、舊的也回不去。
+        let of = Source { core: previous.core.unwrap_or(config.core), version: &previous.version, build: previous.build };
+        of.fill(&files, &files.join(&previous.jar), cancel, &|_| {}).map_err(|e| match e {
+            CreateError::Cancelled => e,
+            e => no(format!("舊的檔案不見了，要重新下載。{e}")),
+        })?;
     }
     let saved = match &previous.backup {
         Some(file) => {
