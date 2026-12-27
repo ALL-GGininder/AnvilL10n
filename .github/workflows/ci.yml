@@ -59,12 +59,11 @@ jobs:
         run: |
           # 已經有就不抓：--depth=1 會把完整的歷史截斷，後面就不能和目標分支比較
           git cat-file -e "$GITHUB_SHA^{commit}" 2> /dev/null || git fetch --quiet --depth=1 origin "$GITHUB_SHA"
-          mkdir -p "$RUNNER_TEMP/flow"
-          git archive "$GITHUB_SHA" tools/release_check.py | tar -x -C "$RUNNER_TEMP/flow"
+          git show "$GITHUB_SHA:tools/release_check.py" > "$RUNNER_TEMP/release_check.py"
       - name: 主程式各處的版本相同
-        run: python "$RUNNER_TEMP/flow/tools/release_check.py" --root . versions
+        run: python "$RUNNER_TEMP/release_check.py" --root . versions
       - name: 元件的內容改變時，版本有跟著升
-        run: python "$RUNNER_TEMP/flow/tools/release_check.py" --root . bumped
+        run: python "$RUNNER_TEMP/release_check.py" --root . bumped
       - name: 只改文件的 PR 不用建置主程式
         id: changes
         env:
@@ -202,7 +201,7 @@ jobs:
         # npm run release 用的是 .venv 的 Python，只需要標準函式庫
         run: |
           python -m venv .venv
-          python "$RUNNER_TEMP/flow/tools/release_check.py" --root . fetch
+          python "$RUNNER_TEMP/release_check.py" --root . fetch
       - name: 建置、檢查並壓縮
         working-directory: toolkit
         run: npm run release
