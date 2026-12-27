@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -188,29 +188,97 @@ pub fn run(home: &Home, id: &str, tray: bool) -> Result<(), String> {
     let folder = Servers::new(home).folder(id).ok_or("沒有這個伺服器。")?;
     let config = folder.config().map_err(|e| e.to_string())?;
     let _lock = claim(&folder)?;
-    // 視窗平常會先看過；直接啟動時也要記下來，因為等一下就會蓋掉。
-    left_over(&folder);
-    let result = Keeper::start(home, folder.clone(), config, tray).and_then(Keeper::work);
+    // 視窗平常會先看過；直接啟動時也要看：上次怎麼結束的要記下來，還在執行的不能再開一個。
+    let result = match left_over(&folder) {
+        Ok(None) => Keeper::start(home, folder.clone(), config, tray).and_then(Keeper::work),
+        Ok(Some(_)) => Err("上次的伺服器還在執行，只是背景程序不見了。請先在遊戲裡輸入 /stop，或在總覽按「強制結束」。".into()),
+        Err(e) => Err(format!("不能確認上次的伺服器停了沒有（{e}）。請稍後再試。")),
+    };
     if let Err(reason) = &result {
         note(&folder, What::Refused, reason);
     }
     result
 }
 
+/// 和 [`Running`] 是同一個檔案。
+#[derive(Serialize, Deserialize)]
+struct Left {
+    java: Identity,
+    /// 看過它失去控制：保管程序先不見，Java 還活著，所以不是關機或停電。
+    #[serde(default)]
+    lost: bool,
+}
+
 /// 沒有保管程序時，上次的 Java 還在的話是哪一個。要先獨占這個伺服器的資料夾。
-pub(crate) fn left_over(folder: &Folder) -> Option<Identity> {
-    // 讀不懂的 `run.json` 認不出是哪個程序，不能亂結束別的程式。
-    match read_json::<Running>(&folder.run_file()) {
-        Ok(Some(running)) if running.java.alive() => return Some(running.java),
-        Ok(None) => {}
-        // 正常結束時保管程序會拿掉它，還在就是兩個都突然不見了。刪不掉時不記，否則每看一次就多一筆。
-        left => {
-            if fs::remove_file(folder.run_file()).is_ok() && left.is_ok() {
-                note(folder, What::CutShort, "");
+pub(crate) fn left_over(folder: &Folder) -> io::Result<Option<Identity>> {
+    let path = folder.run_file();
+    let mut tries = 0;
+    let left = loop {
+        match read_json::<Left>(&path) {
+            // 讀不懂的認不出是哪個程序，不能亂結束別的程式。
+            Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {
+                let _ = fs::remove_file(&path);
+                return Ok(None);
             }
+            // 防毒或備份軟體剛好開著它。不能當成沒有，Java 可能還在執行。
+            Err(_) if tries < 50 => {
+                tries += 1;
+                sleep(Duration::from_millis(10));
+            }
+            Err(e) => return Err(e),
+            Ok(None) => return Ok(None),
+            Ok(Some(left)) => break left,
+        }
+    };
+    if left.java.alive() {
+        if !left.lost {
+            let _ = write_json(&path, &Left { lost: true, ..left });
+        }
+        return Ok(Some(left.java));
+    }
+    // 正常結束時保管程序會拿掉它，還在就是兩個都突然不見了。刪不掉時不記，否則每看一次就多一筆。
+    if fs::remove_file(&path).is_ok() && !end_is_told(folder) {
+        match left.lost {
+            true if stopped_alone(folder) => note(folder, What::Stopped, "背景程序不見之後，在遊戲裡停止的"),
+            true => note(folder, What::CutShort, "背景程序不見之後，伺服器也突然結束了"),
+            false => note(folder, What::CutShort, ""),
         }
     }
-    None
+    Ok(None)
+}
+
+/// 上一次怎麼結束的已經記過了，只是那時別的程式開著 `run.json`，沒有刪掉。
+fn end_is_told(folder: &Folder) -> bool {
+    use What::{Crashed, CutShort, Failed, Killed, Started, Stopped};
+    let events = journal::read::<Happened>(&folder.events());
+    let last = events.iter().rfind(|event| matches!(event.what, Started | Stopped | CutShort | Failed | Crashed | Killed));
+    last.is_some_and(|event| event.what != Started)
+}
+
+/// 從伺服器自己的紀錄看，它是不是正常關閉的：最後說了要關閉，而且沒有當掉。
+fn stopped_alone(folder: &Folder) -> bool {
+    const TAIL: u64 = 64 << 10;
+    let Ok(config) = folder.config() else { return false };
+    let read = || {
+        let mut log = fs::File::open(folder.files(&config).join("logs/latest.log"))?;
+        let size = log.metadata()?.len();
+        log.seek(SeekFrom::Start(size.saturating_sub(TAIL)))?;
+        let mut text = vec![];
+        log.read_to_end(&mut text)?;
+        Ok::<_, io::Error>(text)
+    };
+    let text = read().unwrap_or_default();
+    let text = String::from_utf8_lossy(&text);
+    let said = |sentence: &str| text.lines().any(|line| line.ends_with(&format!("]: {sentence}")));
+    said(CLOSING) && !said(trouble::DYING) && !said(UNSAVED)
+}
+
+/// 結束不了 Java 的原因。
+pub(crate) fn cannot_end(error: io::Error) -> String {
+    if error.kind() == io::ErrorKind::PermissionDenied {
+        return "沒有結束：這個伺服器是用系統管理員身分開的。請用系統管理員身分開啟 AnvilKit 再試。".into();
+    }
+    format!("沒有結束（{error}）。")
 }
 
 /// 視窗查看狀態時會碰到這個檔案一下，所以試幾次才算真的有另一個。
@@ -2296,8 +2364,9 @@ impl Keeper {
         let Some(java) = self.java.filter(|_| sure && self.stuck) else {
             return Err("先等伺服器自己關閉。".into());
         };
-        self.killed = true;
-        java.end().map(|_| ()).map_err(|e| format!("沒有結束（{e}）。"))
+        // 結束不了的話，之後自己停好時不能說是強制結束的。
+        self.killed = java.end().map_err(cannot_end)?;
+        Ok(())
     }
 }
 

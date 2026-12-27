@@ -92,6 +92,7 @@ export function overviewSection(context: Context): Section {
       if (status?.state === "running") timed = () => kit.message("done", `可以加入了，已經執行 ${howLong(Date.now() / 1000 - status.since)}。`);
       body = [
         ...(timed ? [timed()] : []),
+        ...(status ? [] : [kit.message("info", "正在備份、還原，或準備啟動，做完就會更新。備份的磁碟很久沒有回應時也會這樣。")]),
         ...(status?.state === "waiting" ? [
           kit.row(kit.button("現在重開", () => live.ask((ask) => ({ do: "restart", id: ask })).catch((error) => failed("沒有重開", error)), { tone: "primary" }),
             kit.button("不要重開", () => live.ask((ask) => ({ do: "stop", id: ask })).catch((error) => failed("沒有取消", error)))),
@@ -120,7 +121,7 @@ export function overviewSection(context: Context): Section {
     const broken = condition === "stopped" && (latest?.what === "failed" || latest?.what === "crashed");
     if (condition === "stopped" && latest?.what === "cut_short") {
       body.unshift(kit.message("warning", latest.detail && !latest.detail.startsWith("Windows")
-        ? `上次關閉的途中，伺服器還沒存完就結束了（${latest.detail}）。最後的改變可能沒有存到；世界有問題的話，可以從備份還原。`
+        ? `上次沒有正常停止（${latest.detail}）。最後的改變可能沒有存到；世界有問題的話，可以從備份還原。`
         : "上次沒有正常停止，例如 Windows 關機或停電。最後的改變可能沒有存到。關機或登出之前，請先停止伺服器。"));
     }
     if (broken) {

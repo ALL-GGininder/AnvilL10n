@@ -1,5 +1,6 @@
 //! 視窗這一邊：啟動保管程序、連上它，以及判斷沒有保管程序時的狀態。
 
+use std::fs;
 use std::io::{self, BufReader, Write};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, sync_channel};
@@ -10,8 +11,8 @@ use anvilkit_component::Home;
 
 use crate::folder::Folder;
 use crate::journal;
-use crate::keeper::{Happened, What, left_over, needs};
-use crate::message::{Ask, PROTOCOL, Status, Tell, encode};
+use crate::keeper::{Happened, What, cannot_end, left_over, needs, note};
+use crate::message::{Ask, PROTOCOL, State, Status, Tell, encode};
 use crate::pipe::{self, Stream, read_line};
 use crate::process::{Identity, detach};
 
@@ -27,7 +28,23 @@ pub enum Presence {
 
 pub fn presence(folder: &Folder) -> io::Result<Presence> {
     let Some(_lock) = folder.lock()? else { return Ok(Presence::Kept) };
-    Ok(left_over(folder).map_or(Presence::Stopped, Presence::Lost))
+    Ok(left_over(folder)?.map_or(Presence::Stopped, Presence::Lost))
+}
+
+/// 結束失去控制的 Java，並記下是使用者自己結束的，之後才不會說成關機或停電。
+pub fn end_lost(folder: &Folder) -> Result<(), String> {
+    let none = || String::from("這個伺服器沒有失去控制。");
+    let _lock = folder.lock().map_err(|e| e.to_string())?.ok_or_else(none)?;
+    let java = left_over(folder).map_err(|e| format!("不能確認是哪一個程序（{e}）。"))?.ok_or_else(none)?;
+    java.end().map_err(cannot_end)?;
+    // Windows 要一點時間才真的結束它。
+    let begin = Instant::now();
+    while java.alive() && begin.elapsed() < Duration::from_secs(3) {
+        sleep(Duration::from_millis(20));
+    }
+    note(folder, What::Killed, "");
+    let _ = fs::remove_file(folder.run_file());
+    Ok(())
 }
 
 /// 用 `exe` 啟動保管程序，等到它回答狀態或說不能啟動。`args` 後面會接編號。
@@ -41,10 +58,15 @@ pub fn start(home: &Home, folder: &Folder, exe: &Path, args: &[&str], limit: Dur
     let args = [args, &[&folder.id]].concat();
     let child = detach(exe, &args).map_err(|e| format!("不能啟動背景程序（{e}）。"))?;
     let begin = Instant::now();
+    let mut stopping = false;
     loop {
         // 每次只等一下：保管程序可能連上之後才發現不能啟動。
-        if glance(folder, Duration::from_millis(500)).is_some() {
-            return Ok(());
+        if let Some(status) = glance(folder, Duration::from_millis(500)) {
+            // 可能連上了正要結束的舊程序，這時自己開的那一個很快就會離開。
+            stopping = status.state == State::Stopping;
+            if !stopping || begin.elapsed() > Duration::from_secs(2) {
+                return Ok(());
+            }
         }
         if let Ok(Some(code)) = child.code() {
             let events = journal::read::<Happened>(&folder.events());
@@ -54,11 +76,13 @@ pub fn start(home: &Home, folder: &Folder, exe: &Path, args: &[&str], limit: Dur
                 Some(event) => Err(event.detail.clone()),
                 // 啟動了，但伺服器馬上就結束；原因在事件和主控台。
                 None if code == 0 => Ok(()),
+                None if stopping => Err("伺服器正在關閉。請等它停好，再按一次「啟動」。".into()),
                 None => Err("這個伺服器已經在執行，或不能使用它的資料夾。".into()),
             };
         }
+        // 程序還在，只是還沒準備好（例如備份的磁碟很久沒有回應）。說失敗的話，之後它又會自己開起來。
         if begin.elapsed() > limit {
-            return Err("背景程序太久沒有回應。".into());
+            return Ok(());
         }
         sleep(Duration::from_millis(30));
     }

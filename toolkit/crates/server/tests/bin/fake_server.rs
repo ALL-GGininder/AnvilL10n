@@ -83,6 +83,26 @@ fn main() {
         return;
     }
 
+    // 只是轉接的 `java.exe`：真的在同名的子程序裡執行。
+    if has("stub") && !args.iter().any(|arg| arg == "inner") {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap()).args(&args).arg("inner").spawn().unwrap();
+        fs::write("inner.json", serde_json::to_vec(&anvilkit_server::process::Identity::of(&child).unwrap()).unwrap()).unwrap();
+        exit(child.wait().unwrap().code().unwrap_or(1));
+    }
+    // 沒有主控台也停得掉：出現 `exit.txt` 就像有人在遊戲裡打了 `/stop`。伺服器自己的紀錄在 `logs/latest.log`。
+    if has("log") {
+        fs::create_dir_all("logs").unwrap();
+        fs::write("logs/latest.log", "[12:00:00] [Server thread/INFO]: Starting minecraft server\n").unwrap();
+        std::thread::spawn(|| {
+            while !fs::exists("exit.txt").unwrap_or(false) {
+                sleep(Duration::from_millis(20));
+            }
+            let mut log = fs::OpenOptions::new().append(true).open("logs/latest.log").unwrap();
+            log.write_all(b"[12:00:01] [Server thread/INFO]: Stopping server\n[12:00:01] [Server thread/INFO]: Saving worlds\n").unwrap();
+            exit(0);
+        });
+    }
+
     fake.log("Starting minecraft server");
     println!("沒有時間開頭的行");
     // `fail:` 後面接主控台的句子，空白用底線、換行用 `|` 代替。`stay` 是失敗了卻不結束；`say:` 是說了照樣啟動。

@@ -371,6 +371,15 @@ test("記憶體、位址和資料包的問題，說明的做法都對", async ()
   expect(await see({ what: "crashed", trouble: "heap" })).toContain("把記憶體調高");
 });
 
+test("停止時正在備份的伺服器，不說成啟動中", async () => {
+  add("a", { condition: "kept", status: null });
+  await open();
+  expect(shown()).toContain("忙碌中");
+  await enter("a");
+  expect(shown()).toContain("正在備份、還原，或準備啟動");
+  expect(shown()).not.toContain("啟動中");
+});
+
 test("自動存檔被 save-off 關著時，一直提醒", async () => {
   add("a", { condition: "kept", status: RUNNING });
   await open();
@@ -763,7 +772,7 @@ test("總覽：關閉途中當掉，不說成關機或停電", async () => {
   add("a").events = [{ time: 2, what: "cut_short", detail: "結束代碼 5" }, { time: 1, what: "ready" }];
   await open();
   await enter("a");
-  expect(shown()).toContain("還沒存完就結束了（結束代碼 5）");
+  expect(shown()).toContain("上次沒有正常停止（結束代碼 5）");
   expect(shown()).not.toContain("Windows 關機或停電");
 });
 

@@ -8,7 +8,8 @@ const STATES: Record<ServerState, string> = { starting: "啟動中", running: "�
 /** 一個伺服器現在的狀態，以及用什麼語氣顯示。 */
 export function stateOf(card: ServerCard): { label: string; tone: Tone } {
   switch (card.condition) {
-    case "kept": return { label: STATES[card.status?.state ?? "starting"], tone: card.status?.state === "running" ? "done" : "warning" };
+    // 問不到狀態時，是停止時的備份、還原正在用它，或背景程序還沒準備好。
+    case "kept": return { label: card.status ? STATES[card.status.state] : "忙碌中", tone: card.status?.state === "running" ? "done" : "warning" };
     case "lost": return { label: "失去控制", tone: "error" };
     case "outside": return { label: "在外面開啟", tone: "warning" };
     case "unusable": return { label: "不能使用", tone: "error" };

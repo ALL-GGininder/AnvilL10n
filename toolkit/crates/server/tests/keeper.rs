@@ -16,7 +16,7 @@ use anvilkit_server::folder::{Config, Folder, Servers, read_json};
 use anvilkit_server::journal;
 use anvilkit_server::java::JAVA_ENV;
 use anvilkit_server::keeper::{self, Happened, OFTEN_ENV, PATIENCE_ENV, RESTART_ENV, Running, Took, What};
-use anvilkit_server::link::{Link, Presence, presence};
+use anvilkit_server::link::{Link, Presence, end_lost, presence};
 use anvilkit_server::message::{Ask, State, Status, Tell, encode};
 use anvilkit_server::pipe::{self, Stream};
 use anvilkit_server::players::{self, Act, Done, Kind};
@@ -470,6 +470,150 @@ fn a_lost_server_is_recognised() {
     fs::write(server.folder.run_file(), "壞掉").unwrap();
     assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
     assert_eq!(server.events().len(), 3);
+}
+
+impl Server {
+    /// 保管程序不見了，Java 還在。
+    fn lose(&mut self) -> Identity {
+        self.start();
+        self.open().state(State::Running);
+        let java = self.java();
+        let keeper = self.keeper.as_mut().unwrap();
+        keeper.kill().unwrap();
+        keeper.wait().unwrap();
+        java
+    }
+
+    fn wait_end(&self, java: Identity) {
+        let deadline = Instant::now() + SOON;
+        while java.alive() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn last(&self) -> Happened {
+        journal::read::<Happened>(&self.folder.events()).pop().unwrap()
+    }
+}
+
+/// 失去控制時又直接啟動：不能再開一個 Java、弄丟原本那個的紀錄，也不能備份正在寫的世界。
+#[test]
+fn a_lost_server_is_not_started_twice() {
+    let mut server = Server::new("");
+    server.world(1);
+    let java = server.lose();
+    server.overdue();
+    let reason = server.press_start();
+    assert!(reason.contains("還在執行"), "{reason}");
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Lost(java));
+    assert_eq!((server.count(What::Started), server.zips().len()), (1, 0));
+    assert!(backup::book(&server.folder).dirty);
+}
+
+/// 正在關閉時從另一個視窗按「啟動」：不能說啟動了，它幾秒後就會停下來。
+#[test]
+fn starting_while_stopping_does_not_claim_success() {
+    let mut server = Server::new("stopms:3000");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    let reason = server.press_start();
+    assert!(reason.contains("正在關閉"), "{reason:?}");
+    server.wait();
+    assert_eq!(server.count(What::Started), 1);
+}
+
+/// 清理上次的半成品時，備份的磁碟很久沒有回應：背景程序還在，不能說啟動失敗，之後卻自己開起來。
+#[test]
+fn a_slow_backup_drive_is_not_a_failed_start() {
+    let server = Server::new("");
+    let place = server.dir.path().join("備份").join(&server.folder.id);
+    fs::create_dir_all(&place).unwrap();
+    let half = place.join("world-20261227-0400.zip.part");
+    fs::write(&half, "一半").unwrap();
+    let stuck = Stuck::on(&half);
+    let mut command = server.command();
+    command.env("ANVILKIT_TEST_START_MS", "1500");
+    assert_eq!(server.press(command), "");
+    drop(stuck);
+    server.event(What::Ready);
+}
+
+/// 失去控制之後怎麼結束的要說對：照說明在遊戲裡停止、由使用者強制結束，或真的突然不見。
+#[test]
+fn the_end_of_a_lost_server_is_told_right() {
+    let mut server = Server::new("log");
+    let java = server.lose();
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Lost(java));
+    fs::write(server.files().join("exit.txt"), "").unwrap();
+    server.wait_end(java);
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert_eq!(server.last().what, What::Stopped, "{:?}", server.last());
+
+    let mut server = Server::new("log");
+    let java = server.lose();
+    end_lost(&server.folder).unwrap();
+    assert!(!java.alive() && end_lost(&server.folder).is_err());
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert_eq!((server.last().what, server.count(What::CutShort)), (What::Killed, 0));
+
+    let mut server = Server::new("log");
+    let java = server.lose();
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Lost(java));
+    java.end().unwrap();
+    server.wait_end(java);
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert_eq!(server.last().what, What::CutShort);
+}
+
+/// 防毒或備份軟體剛好開著 `run.json`：正常停止的不能又說沒有正常停止，還在執行的不能忘掉。
+#[test]
+fn a_busy_run_file_is_not_a_power_cut() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let open = |server: &Server, share| fs::File::options().read(true).share_mode(share).open(server.folder.run_file()).unwrap();
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let busy = open(&server, 1);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    drop(busy);
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert_eq!(server.events(), [What::Started, What::Ready, What::Stopped]);
+
+    let java = server.lose();
+    let busy = open(&server, 0);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(busy);
+        });
+        assert_eq!(presence(&server.folder).unwrap(), Presence::Lost(java));
+    });
+    let _busy = open(&server, 0);
+    assert!(presence(&server.folder).is_err(), "讀不到時不能說停止了");
+    assert!(server.folder.run_file().exists());
+}
+
+/// 指定的 `java.exe` 只是轉接時，強制結束也要結束真的那一個，否則它還占著世界。
+#[test]
+fn ending_reaches_the_real_java_behind_a_launcher() {
+    let mut server = Server::new("stub deaf");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    let inner: Identity = read_json(&server.files().join("inner.json")).unwrap().unwrap();
+    assert!(inner.alive() && inner != server.java());
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    window.until(|_, message| matches!(message, Tell::State(status) if status.stuck));
+    window.ask(|id| Ask::Kill { id, sure: true }).unwrap();
+    server.wait();
+    let left = inner.alive();
+    let _ = inner.end();
+    assert!(!left, "真的 Java 還在執行");
 }
 
 /// 第 6 條。測試時把 60 秒縮短成 0.5 秒。

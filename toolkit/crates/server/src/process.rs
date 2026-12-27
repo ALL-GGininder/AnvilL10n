@@ -10,7 +10,10 @@ use std::ptr::null;
 
 use anvilkit_component::CREATE_NO_WINDOW;
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Foundation::{FILETIME, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{FILETIME, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::Threading::{
     CREATE_BREAKAWAY_FROM_JOB, CreateProcessW, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess,
     PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, STARTUPINFOW,
@@ -71,15 +74,78 @@ impl Identity {
         self.open(0).is_some()
     }
 
-    /// 強制結束。已經不在，或編號換成別的程式時什麼都不做，傳回 `false`。
+    /// 強制結束，連同它用來執行的同名程式。已經不在，或編號換成別的程式時什麼都不做，傳回 `false`。
     pub fn end(self) -> io::Result<bool> {
-        let Some(process) = self.open(PROCESS_TERMINATE) else { return Ok(false) };
+        let Some(process) = self.open(PROCESS_TERMINATE) else {
+            // 還在執行卻開不起來，是權限不夠，不能當成已經不在了。
+            return if self.alive() { Err(io::Error::from_raw_os_error(ACCESS_DENIED)) } else { Ok(false) };
+        };
+        // 先找好：它結束之後就認不出是誰開的。
+        let inner = self.inner();
         // SAFETY: handle 還開著。
         if unsafe { TerminateProcess(process.as_raw_handle(), 1) } == 0 {
             return Err(io::Error::last_os_error());
         }
+        for process in inner.into_iter().filter_map(|one| one.open(PROCESS_TERMINATE)) {
+            // SAFETY: 同上。
+            unsafe { TerminateProcess(process.as_raw_handle(), 1) };
+        }
         Ok(true)
     }
+
+    /// 它開的同名子程序。Oracle 的 `javapath`、Scoop 和 Chocolatey 的 `java.exe` 只是轉接，真的 Java 在子程序裡。
+    /// 名稱不同的（外掛開的別的程式）不算。
+    fn inner(self) -> Vec<Self> {
+        let all = processes();
+        let Some((_, _, name)) = all.iter().find(|(id, ..)| *id == self.id) else { return vec![] };
+        let mut found = vec![self];
+        let mut at = 0;
+        while let Some(parent) = found.get(at).copied() {
+            at += 1;
+            for (id, by, other) in &all {
+                if *by != parent.id || other != name || found.iter().any(|one| one.id == *id) {
+                    continue;
+                }
+                // 編號會重複使用，所以比它早開始的不是它開的。
+                // SAFETY: 只傳數字；handle 由 `OwnedHandle` 關閉。
+                let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, *id) };
+                if process.is_null() {
+                    continue;
+                }
+                // SAFETY: 剛開啟的有效 handle，只有這裡擁有。
+                let process = unsafe { OwnedHandle::from_raw_handle(process) };
+                if let Ok(started) = started(process.as_raw_handle())
+                    && started >= parent.started
+                {
+                    found.push(Self { id: *id, started });
+                }
+            }
+        }
+        found.split_off(1)
+    }
+}
+
+/// 全部的程序：編號、是誰開的、小寫的檔名。讀不到時是空的。
+fn processes() -> Vec<(u32, u32, String)> {
+    let mut all = vec![];
+    // SAFETY: 全部是 0 的結構是有效的初值，大小已經填好；快照由 `OwnedHandle` 關閉。
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return all;
+        }
+        let snapshot = OwnedHandle::from_raw_handle(snapshot);
+        let mut one: PROCESSENTRY32W = zeroed();
+        one.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(snapshot.as_raw_handle(), &mut one);
+        while more != 0 {
+            let end = one.szExeFile.iter().position(|c| *c == 0).unwrap_or(one.szExeFile.len());
+            let name = String::from_utf16_lossy(&one.szExeFile[..end]).to_lowercase();
+            all.push((one.th32ProcessID, one.th32ParentProcessID, name));
+            more = Process32NextW(snapshot.as_raw_handle(), &mut one);
+        }
+    }
+    all
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -178,6 +244,29 @@ mod tests {
         assert_eq!(code, 3);
         assert!(detach(&cmd, &["a b"]).is_err() && detach(&cmd, &["a\"b"]).is_err() && detach(&cmd, &[""]).is_err());
         assert!(detach(Path::new("C:/沒有 這個.exe"), &[]).is_err());
+    }
+
+    /// 例如用系統管理員身分開過：看得到，但是結束不了。這時要說出來，不能當成已經不在了。
+    #[test]
+    fn a_process_that_cannot_be_ended_is_an_error() {
+        use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetKernelObjectSecurity};
+        let mut child = sleeper();
+        let who = Identity::of(&child).unwrap();
+        // 只給查詢和等待，不給結束。
+        let text = wide("D:P(A;;0x101000;;;WD)\0");
+        // SAFETY: 字串以 0 結尾；handle 是自己的子程序，還開著。這一小塊記憶體不還，測試結束就沒了。
+        unsafe {
+            let mut made = std::ptr::null_mut();
+            assert_ne!(ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), SDDL_REVISION_1, &mut made, std::ptr::null_mut()), 0);
+            assert_ne!(SetKernelObjectSecurity(child.as_raw_handle(), DACL_SECURITY_INFORMATION, made), 0);
+        }
+        let ended = who.end();
+        assert!(who.alive());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(ended.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert!(!who.end().unwrap());
     }
 
     #[test]
