@@ -173,10 +173,49 @@ fn each_server_asks_for_the_eula() {
     assert_eq!(read(&first).get("motd"), Some("週末生存"));
     assert_ne!(read(&first).get("server-port"), read(&second).get("server-port"));
 
-    // 沒有 `eula.txt` 時不自己做一個。
+    // 沒有 `eula.txt` 時不自己做一個，使用者按了才做。
     fs::remove_file(files(&second).join("eula.txt")).unwrap();
-    assert!(accept_eula(&second).is_err());
+    assert!(check(&home, &second, &second.config().unwrap()).contains(&Problem::Eula));
     assert!(!files(&second).join("eula.txt").exists());
+    accept_eula(&second).unwrap();
+    assert_eq!(eula(&second), "eula=true\n");
+}
+
+/// 遊戲讀不讀得懂要和檢查說的一樣；還沒有同意的，按了同意之後遊戲也要讀得懂。
+/// 最後一欄是真的遊戲（Java 的 `Properties` 加上 `Boolean.parseBoolean`）讀起來的結果。
+#[test]
+fn every_way_to_write_the_eula() {
+    let (dir, home) = home();
+    let place = dir.path().join("還沒啟動過的");
+    fs::create_dir_all(&place).unwrap();
+    fs::write(place.join("server.jar"), common::jar("1.21.11", LANG)).unwrap();
+    let folder = adopt(&home, "甲", &place).unwrap();
+    let needs = || check(&home, &folder, &folder.config().unwrap()).contains(&Problem::Eula);
+    assert!(needs() && !place.join("eula.txt").exists(), "匯入和檢查都不能自己做一個");
+    let utf16: Vec<u8> = "\u{feff}eula=true\r\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    for (what, text, game) in [
+        ("平常的", &b"#x\neula=true\n"[..], true),
+        ("大寫、用冒號", b"eula: TRUE\n", true),
+        ("後面的算數", b"eula=true\neula=false\n", false),
+        ("在 cmd 執行 echo eula=true > eula.txt，後面多一個空白", b"eula=true \r\n", false),
+        ("在 PowerShell 執行同一句，存成 UTF-16", &utf16, false),
+        ("記事本存成有 BOM 的", b"\xef\xbb\xbfeula=true\r\n", false),
+        ("空的", b"", false),
+        ("只有註解，最後沒有換行", b"#eula=true", false),
+        ("註解不是 UTF-8", b"#\xbb\xa1\xa9\xfa\neula=false\nx=1\n", false),
+    ] {
+        fs::write(place.join("eula.txt"), text).unwrap();
+        assert_eq!(!needs(), game, "{what}");
+        accept_eula(&folder).unwrap_or_else(|e| panic!("{what}：{e}"));
+        assert!(!needs(), "{what}：按了同意還是不行");
+        // 其他內容一個位元組都不改。
+        let now = fs::read(place.join("eula.txt")).unwrap();
+        let rest = |text: &[u8]| text.split(|byte| *byte == b'\n').filter(|line| !line.starts_with(b"eula")).collect::<Vec<_>>().concat();
+        assert!(rest(&now).starts_with(&rest(text)), "{what}：{now:?}");
+    }
+    // 資料夾不在時不另外建立一個。
+    fs::rename(&place, dir.path().join("拔掉了")).unwrap();
+    assert!(accept_eula(&folder).is_err() && !place.exists());
 }
 
 /// 第 3 條：說明原因，不留下半個伺服器，而且可以再做一次。

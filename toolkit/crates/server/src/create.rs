@@ -558,30 +558,53 @@ pub fn settings(java: &Path, files: &Path, jar: &str, cancel: &Cancel) -> Result
     Ok(())
 }
 
-/// 使用者按了「我已閱讀並同意」。只改 `eula=` 那一行，其他內容不動。
+/// `eula.txt` 的內容算不算同意，讀法和遊戲相同：後面多一個空白、用 UTF-16 存的都不算，用 `:` 的算。
+pub fn agreed(text: &[u8]) -> bool {
+    // 遊戲不會略過開頭的 BOM，`Properties` 會；前面多一個換行，它就不在開頭了。
+    let all = Properties::parse(&[b"\n", text].concat());
+    all.get("eula").is_some_and(|value| value.eq_ignore_ascii_case("true"))
+}
+
+/// 使用者按了「我已閱讀並同意」。只改 `eula` 那一行，其他內容不動；沒有這一行，或還沒有這個檔案
+/// （匯入的伺服器沒有啟動過）時才加上去。
 ///
 /// 只能由畫面上的按鈕呼叫。AI 助理不能代按；測試只能對假伺服器使用。
 pub fn accept_eula(folder: &Folder) -> io::Result<()> {
     let config = folder.config().map_err(io::Error::other)?;
-    let path = folder.files(&config).join("eula.txt");
-    let text = fs::read_to_string(&path)?;
-    let mut found = false;
-    let lines: String = text
-        .split_inclusive('\n')
-        .map(|line| {
-            let body = line.trim_end_matches(['\r', '\n']);
-            if body.split_once('=').is_some_and(|(key, _)| key.trim() == "eula") {
-                found = true;
-                format!("eula=true{}", &line[body.len()..])
-            } else {
-                line.into()
-            }
-        })
-        .collect();
-    if !found {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "eula.txt 裡沒有 eula 這一行"));
+    let files = folder.files(&config);
+    if !files.is_dir() {
+        // 例如隨身碟沒有接上。不能在那個位置另外建立一個資料夾。
+        return Err(io::Error::new(io::ErrorKind::NotFound, "找不到伺服器的資料夾"));
     }
-    write_file(&path, lines.as_bytes())
+    let path = files.join("eula.txt");
+    let text = match fs::read(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
+        read => read?,
+    };
+    let mut next = Vec::with_capacity(text.len() + 16);
+    for line in text.split_inclusive(|byte| *byte == b'\n') {
+        let own = line.trim_ascii_start().strip_prefix(b"eula").and_then(|rest| rest.first());
+        if own.is_some_and(|byte| b"=: \t".contains(byte)) {
+            let end = line.iter().rposition(|byte| !b"\r\n".contains(byte)).map_or(0, |at| at + 1);
+            next.extend(b"eula=true");
+            next.extend(&line[end..]);
+        } else {
+            next.extend(line);
+        }
+    }
+    if !agreed(&next) {
+        let end: &[u8] = if text.windows(2).any(|two| two == b"\r\n") { b"\r\n" } else { b"\n" };
+        if !next.is_empty() && !next.ends_with(b"\n") {
+            next.extend(end);
+        }
+        // 有好幾行時，遊戲用最後的。
+        next.extend(b"eula=true");
+        next.extend(end);
+    }
+    if !agreed(&next) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "看不懂 eula.txt 的內容，請刪掉它再按一次"));
+    }
+    write_file(&path, &next)
 }
 
 #[cfg(test)]

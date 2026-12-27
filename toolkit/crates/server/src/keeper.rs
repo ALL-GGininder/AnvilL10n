@@ -33,7 +33,7 @@ use crate::process::{Identity, detach, leave_first};
 use crate::properties::Properties;
 use crate::tray::{Choice, Tray};
 use crate::trouble::{self, Trouble};
-use crate::{cores, deliver, jar, java, lang, packs, schedule, settings, upgrade, worlds};
+use crate::{cores, create, deliver, jar, java, lang, packs, schedule, settings, upgrade, worlds};
 
 /// 主控台留多少；更早的看伺服器自己的 `logs/`。
 const LINES: usize = 2_000;
@@ -153,10 +153,7 @@ fn write(folder: &Folder, what: What, detail: &str, trouble: Option<Trouble>, mo
 
 /// 使用者有沒有同意 EULA。只看，不寫。
 pub fn eula(files: &std::path::Path) -> bool {
-    let text = fs::read_to_string(files.join("eula.txt")).unwrap_or_default();
-    text.lines().filter_map(|line| line.split_once('=')).any(|(key, value)| {
-        key.trim() == "eula" && value.trim().eq_ignore_ascii_case("true")
-    })
+    create::agreed(&fs::read(files.join("eula.txt")).unwrap_or_default())
 }
 
 /// 執行到伺服器停止為止。錯誤是給人看的原因，也會寫進事件。`tray` 是要不要放工作列的圖示。
