@@ -309,10 +309,14 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
 
     test("顯示卡重設後，3D 會自己恢復", async () => {
       await screen.until(`document.querySelector(".kit-at-main canvas") !== null`);
-      for (let i = 0; i < 2; i++) {
-        await screen.page.eval(`document.querySelector(".kit-at-main canvas").getContext("webgl2").getExtension("WEBGL_lose_context").loseContext()`);
-        await screen.until(`document.querySelector(".kit-at-main canvas") === null`);
-        await screen.until(`Number(document.querySelector(".kit-at-main canvas")?.dataset.frames) > 0`);
+      // 不會動的時候重設，舊的一份也不能留下來；下面量轉速時才會是一倍。
+      for (const value of ["no-preference", "reduce"] as const) {
+        await motion(value);
+        for (let i = 0; i < 2; i++) {
+          await screen.page.eval(`document.querySelector(".kit-at-main canvas").getContext("webgl2").getExtension("WEBGL_lose_context").loseContext()`);
+          await screen.until(`document.querySelector(".kit-at-main canvas") === null`);
+          await screen.until(`Number(document.querySelector(".kit-at-main canvas")?.dataset.frames) > 0`);
+        }
       }
     });
 
