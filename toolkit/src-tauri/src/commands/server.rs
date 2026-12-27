@@ -348,12 +348,11 @@ pub fn server_leave(link: u32, desk: State<'_, Desk>) {
 /// 結束失去控制的 Java。`sure` 是使用者確認過了。
 #[tauri::command(async)]
 pub fn server_end_lost(id: String, sure: bool, home: State<'_, Home>) -> Reply<()> {
-    match link::presence(&folder(&home, &id)?) {
-        Ok(Presence::Lost(java)) if sure => {
-            java.end().map(drop).map_err(|e| format!("沒有結束（{e}）。"))
-        }
-        _ => Err("這個伺服器沒有失去控制。".into()),
+    let folder = folder(&home, &id)?;
+    if sure && link::end_lost(&folder).map_err(|e| format!("沒有結束（{e}）。"))? {
+        return Ok(());
     }
+    Err("這個伺服器沒有失去控制。".into())
 }
 
 #[derive(Serialize)]

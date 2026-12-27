@@ -10,7 +10,7 @@ use anvilkit_component::Home;
 
 use crate::folder::Folder;
 use crate::journal;
-use crate::keeper::{Happened, What, left_over, needs};
+use crate::keeper::{self, Happened, What, left_over, needs};
 use crate::message::{Ask, PROTOCOL, Status, Tell, encode};
 use crate::pipe::{self, Stream, read_line};
 use crate::process::{Identity, detach};
@@ -28,6 +28,12 @@ pub enum Presence {
 pub fn presence(folder: &Folder) -> io::Result<Presence> {
     let Some(_lock) = folder.lock()? else { return Ok(Presence::Kept) };
     Ok(left_over(folder).map_or(Presence::Stopped, Presence::Lost))
+}
+
+/// 強制結束失去控制的 Java。`false` 是沒有失去控制，什麼都沒做。
+pub fn end_lost(folder: &Folder) -> io::Result<bool> {
+    let Some(_lock) = folder.lock()? else { return Ok(false) };
+    keeper::end_lost(folder)
 }
 
 /// 用 `exe` 啟動保管程序，等到它回答狀態或說不能啟動。`args` 後面會接編號。

@@ -16,7 +16,7 @@ use anvilkit_server::folder::{Config, Folder, Servers, read_json};
 use anvilkit_server::journal;
 use anvilkit_server::java::JAVA_ENV;
 use anvilkit_server::keeper::{self, Happened, OFTEN_ENV, PATIENCE_ENV, RESTART_ENV, Running, Took, What};
-use anvilkit_server::link::{Link, Presence, presence};
+use anvilkit_server::link::{Link, Presence, end_lost, presence};
 use anvilkit_server::message::{Ask, State, Status, Tell, encode};
 use anvilkit_server::pipe::{self, Stream};
 use anvilkit_server::players::{self, Act, Done, Kind};
@@ -456,7 +456,7 @@ fn a_lost_server_is_recognised() {
 
     // 編號換成別的程式時，不能當成是它，也不能結束它。
     let other = Identity { started: java.started + 1, ..java };
-    anvilkit_server::folder::write_json(&server.folder.run_file(), &Running { java: other }).unwrap();
+    anvilkit_server::folder::write_json(&server.folder.run_file(), &Running { java: other, lost: false }).unwrap();
     assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
     assert!(java.alive());
     assert!(java.end().unwrap());
@@ -467,6 +467,60 @@ fn a_lost_server_is_recognised() {
     fs::write(server.folder.run_file(), "壞掉").unwrap();
     assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
     assert_eq!(server.events().len(), 3);
+}
+
+/// 保管程序不見之後，照畫面說的請玩家輸入 `/stop`：不能說成沒有正常停止。
+#[test]
+fn a_lost_server_that_stops_by_itself_is_not_cut_short() {
+    let (mut server, java) = lost();
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Lost(java));
+    fs::write(server.files().join("quit.txt"), "").unwrap();
+    let begin = Instant::now();
+    while java.alive() {
+        assert!(begin.elapsed() < SOON);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for _ in 0..2 {
+        assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+        assert_eq!(server.events(), [What::Started, What::Ready, What::LostEnded]);
+    }
+    // 下一次照常。
+    fs::remove_file(server.files().join("quit.txt")).unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    assert!(!end_lost(&server.folder).unwrap(), "有保管程序的不能這樣結束");
+    window.command("stop").unwrap();
+    server.wait();
+    assert_eq!(server.events().last(), Some(&What::Stopped));
+    assert!(!end_lost(&server.folder).unwrap());
+}
+
+/// 使用者自己強制結束的，不能說成關機或停電。
+#[test]
+fn ending_a_lost_server_is_recorded_as_killed() {
+    let (server, java) = lost();
+    assert!(end_lost(&server.folder).unwrap());
+    let begin = Instant::now();
+    while java.alive() {
+        assert!(begin.elapsed() < SOON);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert_eq!(server.events(), [What::Started, What::Ready, What::Killed]);
+}
+
+/// 已經記下怎麼結束的，`run.json` 剛好沒有刪掉時不能再多記一筆，蓋掉真正的原因。
+#[test]
+fn a_recorded_end_is_not_told_twice() {
+    let mut server = Server::new("fail:它壞掉了");
+    server.start();
+    server.wait();
+    let gone = Identity { id: 0, started: 1 };
+    anvilkit_server::folder::write_json(&server.folder.run_file(), &Running { java: gone, lost: false }).unwrap();
+    assert_eq!(presence(&server.folder).unwrap(), Presence::Stopped);
+    assert!(!server.folder.run_file().exists());
+    assert_eq!(server.events(), [What::Started, What::Failed]);
 }
 
 /// 第 6 條。測試時把 60 秒縮短成 0.5 秒。
@@ -739,6 +793,53 @@ fn took(server: &Server) -> Option<u64> {
     read_json::<Took>(&server.folder.stop_file()).unwrap().map(|took| took.ms)
 }
 
+/// 啟動途中就要它停止：等它啟動完的時間不是在存檔，不能當成關閉很慢。
+#[test]
+fn stopping_while_starting_does_not_look_slow() {
+    let mut server = Server::new("loading");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Starting);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    assert_eq!(server.events(), [What::Started, What::Stopped]);
+    assert!(took(&server).unwrap() < 3_000, "{:?}", took(&server));
+}
+
+/// 啟動完之後才開始存檔，這時關機要說正在存檔，否則使用者以為可以強制關機。
+#[test]
+fn windows_is_told_about_saving_after_a_late_start() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_QUERYENDSESSION;
+    let mut server = Server::new("loading deaf");
+    // 測試同時執行，名稱不能相同。
+    let mut config = server.folder.config().unwrap();
+    config.name = format!("很慢的伺服器 {}", server.folder.id);
+    server.folder.save(&config).unwrap();
+    server.keeper = Some(server.command().arg("tray").spawn().unwrap());
+    let mut window = server.open();
+    window.state(State::Starting);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    window.line("Done (");
+    assert_eq!(send(&server, WM_QUERYENDSESSION, 0, SOON), Some(0));
+    assert_eq!(block_reason(&config.name), "Minecraft 伺服器正在存檔");
+}
+
+/// 關閉很久、最後被強制結束的，也要記得它很慢。
+#[test]
+fn a_slow_server_that_was_ended_is_remembered() {
+    let mut server = Server::new("deaf");
+    fs::write(server.folder.stop_file(), r#"{"ms":100}"#).unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    std::thread::sleep(Duration::from_millis(3_100));
+    window.ask(|id| Ask::Kill { id, sure: true }).unwrap();
+    server.wait();
+    assert_eq!(server.events().last(), Some(&What::Killed));
+    assert!(took(&server).unwrap() >= 3_000);
+}
+
 /// Windows 不等存完就結束了 Java：不能寫成一般的「停止了」。
 #[test]
 fn a_server_cut_short_by_windows_is_told() {
@@ -759,9 +860,7 @@ fn a_server_cut_short_by_windows_is_told() {
 /// 關機時 Windows 列出來的名稱和說明：要看得出是哪一個伺服器、在等什麼。
 #[test]
 fn windows_shows_the_name_and_the_reason() {
-    use windows_sys::Win32::System::Shutdown::ShutdownBlockReasonQuery;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, WM_QUERYENDSESSION};
-    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_QUERYENDSESSION;
     for (mode, state, reason) in [
         ("deaf", State::Running, "Minecraft 伺服器正在存檔"),
         ("never deaf", State::Starting, "Minecraft 伺服器還在啟動，啟動完才能關閉"),
@@ -774,17 +873,37 @@ fn windows_shows_the_name_and_the_reason() {
         server.keeper = Some(server.command().arg("tray").spawn().unwrap());
         server.open().state(state);
         assert_eq!(send(&server, WM_QUERYENDSESSION, 0, SOON), Some(0));
-        let (class, title, mut text, mut size) = (wide(tray::CLASS), wide(&config.name), [0u16; 256], 256);
-        // SAFETY: 字串以 0 結尾；最多寫入 `size` 個字。
-        let found = unsafe {
-            let window = FindWindowW(class.as_ptr(), title.as_ptr());
-            assert!(!window.is_null(), "標題不是伺服器的名稱");
-            ShutdownBlockReasonQuery(window, text.as_mut_ptr(), &mut size)
-        };
-        assert_ne!(found, 0);
-        let end = text.iter().position(|c| *c == 0).unwrap();
-        assert_eq!(String::from_utf16_lossy(&text[..end]), reason);
+        assert_eq!(block_reason(&config.name), reason);
     }
+}
+
+/// Windows 關機的畫面會列出的說明。這時視窗的標題是伺服器的名稱。
+fn block_reason(name: &str) -> String {
+    use windows_sys::Win32::System::Shutdown::ShutdownBlockReasonQuery;
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (class, title, mut text, mut size) = (wide(tray::CLASS), wide(name), [0u16; 256], 256);
+    // SAFETY: 字串以 0 結尾；最多寫入 `size` 個字。
+    let found = unsafe {
+        let window = FindWindowW(class.as_ptr(), title.as_ptr());
+        assert!(!window.is_null(), "標題不是伺服器的名稱");
+        ShutdownBlockReasonQuery(window, text.as_mut_ptr(), &mut size)
+    };
+    assert_ne!(found, 0);
+    let end = text.iter().position(|c| *c == 0).unwrap();
+    String::from_utf16_lossy(&text[..end])
+}
+
+/// 保管程序當掉、Java 還在的伺服器。
+fn lost() -> (Server, Identity) {
+    let mut server = Server::new("");
+    server.start();
+    server.open().state(State::Running);
+    let java = server.java();
+    let keeper = server.keeper.as_mut().unwrap();
+    keeper.kill().unwrap();
+    keeper.wait().unwrap();
+    (server, java)
 }
 
 /// 兩個都被 Windows 結束，之後沒有先打開視窗就直接啟動：也要記下來。
@@ -849,6 +968,16 @@ fn a_slow_server_is_saved_often() {
     assert_eq!(saves(&server), held);
     window.command("save-on").unwrap();
     more(&server, held);
+
+    // 停下之後 AnvilKit 自己備份過：備份完會恢復自動存檔，所以也要繼續多存。
+    server.world(1);
+    window.command("save-off").unwrap();
+    window.line("先不要存");
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    window.idle();
+    assert_eq!(server.events().last(), Some(&What::BackedUp));
+    let backed = saves(&server);
+    more(&server, backed);
 
     // 最後一個人離開之後再存一次就停。
     window.command("fake leave Alex").unwrap();
