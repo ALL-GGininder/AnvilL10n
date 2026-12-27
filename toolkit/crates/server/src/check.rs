@@ -23,7 +23,7 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 use crate::folder::{Config, Folder};
 use crate::keeper::eula;
 use crate::properties::Properties;
-use crate::{jar, java, level, upgrade};
+use crate::{jar, java, level, upgrade, worlds};
 
 /// 剩下不到這麼多就不啟動。
 const ROOM: u64 = 2 << 30;
@@ -44,6 +44,8 @@ pub enum Problem {
     WorldUsed,
     WorldNewer { world: String, server: String },
     WorldBroken { reason: String },
+    /// 備份過的世界不見了；現在啟動會產生全新的。
+    WorldMissing { world: String },
     PlayerFile { file: String, reason: String },
     /// `free` 是剩下的位元組。
     Disk { free: u64 },
@@ -216,6 +218,9 @@ pub fn check(home: &Home, folder: &Folder, config: &Config) -> Vec<Problem> {
             }
             Err(e) => found.push(Problem::WorldBroken { reason: e.to_string() }),
         }
+    }
+    if let Some(world) = worlds::missing(folder, config) {
+        found.push(Problem::WorldMissing { world });
     }
     for file in PLAYER_FILES {
         if let Err(reason) = player_file(&files.join(file)) {

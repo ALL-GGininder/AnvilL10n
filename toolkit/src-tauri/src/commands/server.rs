@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use anvilkit_component::Home;
 use anvilkit_component::library::recycle;
+use anvilkit_server::backup;
 use anvilkit_server::check::{self, Problem};
 use anvilkit_server::console::Core;
 use anvilkit_server::create::{self, CreateError, Step, Wish};
@@ -409,6 +410,9 @@ pub fn server_rename(id: String, name: String, home: State<'_, Home>) -> Reply<(
 pub fn server_remove(id: String, home: State<'_, Home>) -> Reply<()> {
     let folder = folder(&home, &id)?;
     stopped(&folder)?;
+    if backup::any_inside(&folder, &[folder.path().into()]) {
+        return Err("備份放在這個伺服器的資料夾裡，移除會一起不見。請先把備份的檔案移到別的地方。".into());
+    }
     recycle(folder.path()).map_err(|e| format!("沒有移除，檔案還在（{e}）。"))
 }
 

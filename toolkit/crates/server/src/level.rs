@@ -41,9 +41,12 @@ pub fn read_any(world: &Path) -> io::Result<Level> {
     read(world).or_else(|e| read_file(&world.join("level.dat_old"), world).map_err(|_| e))
 }
 
+/// 遊戲會看的兩個檔案：第一個讀不懂時用第二個。
+pub const FILES: [&str; 2] = ["level.dat", "level.dat_old"];
+
 /// 這裡有沒有世界。停電可能剛好停在遊戲換 `level.dat` 的時候，只剩 `level.dat_old`；遊戲照樣打得開。
 pub fn there(world: &Path) -> bool {
-    ["level.dat", "level.dat_old"].iter().any(|name| world.join(name).is_file())
+    FILES.iter().any(|name| world.join(name).is_file())
 }
 
 fn read_file(path: &Path, world: &Path) -> io::Result<Level> {

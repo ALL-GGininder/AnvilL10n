@@ -772,6 +772,66 @@ fn chat_cannot_pretend_to_be_the_server() {
     }
 }
 
+/// 讀不到設定檔時不知道是哪一個世界，可能漏掉升級之前的備份，所以不啟動。
+#[test]
+fn unreadable_settings_are_not_started() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let server = Server::new("");
+    let file = server.files().join("server.properties");
+    fs::write(&file, "level-name=world\n").unwrap();
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+    let reason = server.press_start();
+    assert!(reason.contains("server.properties"), "{reason}");
+    assert!(!ran(&server.files()));
+    drop(held);
+    assert_eq!(server.press_start(), "");
+}
+
+/// 執行中把 `level-name` 改成下次要用的世界：備份的是正在跑的那一個。
+#[test]
+fn a_running_server_backs_up_its_own_world() {
+    let mut server = Server::new("");
+    server.world(1);
+    copy_world(&server, "下一個");
+    fs::write(server.files().join("world/正在玩"), "x").unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    fs::write(server.files().join("server.properties"), "level-name=下一個\n").unwrap();
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    assert!(server.event(What::BackedUp).starts_with("world-"));
+    assert_eq!(backup::book(&server.folder).saved[0].world, "world");
+}
+
+fn copy_world(server: &Server, name: &str) {
+    let to = server.files().join(name);
+    fs::create_dir_all(&to).unwrap();
+    fs::copy(server.files().join("world/level.dat"), to.join("level.dat")).unwrap();
+}
+
+/// 有檔案被占著，自動備份沒有做成：說出是哪一個，過一下就再試，不用等到下一次排定的時間。
+#[test]
+fn a_busy_file_is_tried_again_soon() {
+    let mut server = Server::new("");
+    server.world(1);
+    let file = server.files().join("world/region/lod.sqlite");
+    fs::write(&file, vec![0; 32 << 10]).unwrap();
+    let busy = fs::File::open(&file).unwrap();
+    busy.lock().unwrap();
+    server.configure(|config| config.backup.every = anvilkit_server::folder::Every::Day);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake join Alex").unwrap();
+    window.players(&["Alex"]);
+    // 剛才那次備份是兩天前。
+    backup::change(&server.folder, |book| book.last = journal::now() - 2 * 86_400).unwrap();
+    let reason = server.event(What::BackupFailed);
+    assert!(reason.contains("world/region/lod.sqlite"), "{reason}");
+    drop(busy);
+    server.event(What::BackedUp);
+}
+
 /// P6-U1 第 2 條：沒有同意 EULA 就不會執行 Java。
 #[test]
 fn java_never_runs_without_the_eula() {
@@ -1876,6 +1936,27 @@ fn a_stable_server_starts_counting_again() {
         window.state(State::Running);
     }
     assert_eq!(server.count(What::GaveUp), 0);
+}
+
+/// 等著重開的時候世界不見了：沒有人在看，不能讓遊戲產生全新的世界。自己按「啟動」的照樣可以。
+#[test]
+fn a_restart_does_not_replace_a_missing_world() {
+    let mut server = Server::new("");
+    server.world(1);
+    server.configure(|config| config.restart = true);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.ask(|id| Ask::Backup { id }).unwrap();
+    server.event(What::BackedUp);
+    window.idle();
+    fs::rename(server.files().join("world"), server.files().join("搬走了")).unwrap();
+    crash(&window);
+    server.wait();
+    assert_eq!(server.count(What::Started), 1);
+    assert!(server.event(What::GaveUp).contains("「world」"));
+    server.start();
+    server.open().state(State::Running);
 }
 
 /// 第 4、8 條：自己停止的不重開；等待時可以不要重開，或現在就重開。預設不重開。

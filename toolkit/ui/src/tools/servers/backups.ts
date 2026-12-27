@@ -138,7 +138,7 @@ export function backupsSection(context: Context): Section {
       ...(["day", "week", "month"].includes(every) ? [kit.field("時間", at)] : []),
       ...(every === "off" ? [] : [kit.text("上次備份之後沒有人進來過就跳過。伺服器沒開時錯過的，下次啟動前補做。", "muted", { wrap: true })]),
       number("每個世界留幾份自動備份", current.keep, 1, 1000, "keep"),
-      kit.text("超過時直接刪掉最舊的，不經過資源回收筒。手動備份不會自動刪除。", "muted", { wrap: true }));
+      kit.text("超過時直接刪掉最舊的，不經過資源回收筒。手動備份不會自動刪除；世界換成另一個時，原來的最後一份也會另外留著。", "muted", { wrap: true }));
   };
 
   const drawList = () => {
@@ -147,7 +147,7 @@ export function backupsSection(context: Context): Section {
       const where = copy.here && copy.there ? "兩邊" : copy.here ? "本機" : copy.there ? "雲端" : "檔案不見了";
       const path = copy.here ? copy.local : copy.there ? copy.cloud : null;
       return kit.row(
-        kit.text(`${timeText(copy.time)}　${copy.world}　${copy.version}　${size(copy.size)}　${copy.manual ? "手動" : "自動"}　在${where}`, path ? "normal" : "error", { wrap: true }), kit.spacer(),
+        kit.text(`${timeText(copy.time)}　${copy.world}　${copy.version}　${size(copy.size)}　${copy.manual ? "手動" : "自動"}　在${where}${copy.skipped ? `　沒有放進去：${copy.skipped.join("、")}` : ""}`, path ? "normal" : "error", { wrap: true }), kit.spacer(),
         ...(path ? [kit.button("顯示", () => showInFolder(path).catch((error) => failed("沒有開啟", error)))] : []),
         kit.button("還原", () => confirm("還原這一份備份？", [
           `目前的世界「${world}」會換成 ${timeText(copy.time)} 的樣子。`,

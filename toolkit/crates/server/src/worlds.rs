@@ -16,12 +16,13 @@ use crate::check::{free, world_used};
 use crate::console::Core;
 use crate::fetch::Cancel;
 use crate::folder::{Config, Folder, read_json, write_file, write_json};
+use crate::journal::now;
 use crate::keeper::world as current;
 use crate::level::{self, Level};
 use crate::properties::Properties;
 use crate::settings::{is_secret, world_keys};
 use crate::unpack::{self, plain_name};
-use crate::{jar, upgrade};
+use crate::{jar, paths, upgrade};
 
 const ROOM: u64 = 512 << 20;
 
@@ -40,6 +41,9 @@ struct Own {
     /// 還沒產生的新世界，圖示沿用目前的。
     #[serde(default)]
     fresh: bool,
+    /// 什麼時候按「建立新的世界」做的；更早的備份是以前同名的另一個世界。
+    #[serde(default)]
+    since: u64,
 }
 
 /// 是不是同一個世界。Windows 的資料夾不分大小寫，`/` 和 `\\` 也相同。
@@ -49,6 +53,19 @@ pub fn same_world(one: &str, two: &str) -> bool {
         parts.map(str::to_lowercase).collect::<Vec<_>>()
     };
     plain(one) == plain(two)
+}
+
+/// 使用中的世界。設定檔讀不到時是錯誤，不能猜是 `world`：接下來可能要刪掉它、備份它，或把它換掉。
+/// 只是要顯示時用 `keeper::world`。
+pub fn in_use(folder: &Folder, config: &Config) -> io::Result<String> {
+    let path = properties_file(folder, config);
+    let text = backup::retry(|| match fs::read(&path) {
+        // 還沒有設定檔時，遊戲會用 `world`。
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
+        read => read,
+    });
+    let text = text.map_err(|e| io::Error::other(format!("讀不到 server.properties，不知道使用中的是哪一個世界：{e}")))?;
+    Ok(Properties::parse(&text).get("level-name").filter(|name| !name.is_empty()).unwrap_or("world").into())
 }
 
 fn own_file(folder: &Folder, world: &str) -> PathBuf {
@@ -99,20 +116,22 @@ fn recorded(folder: &Folder) -> Vec<String> {
 }
 
 /// 全部世界的名稱，和磁碟上的寫法相同。
-fn names(folder: &Folder, config: &Config) -> Vec<String> {
+pub fn names(folder: &Folder, config: &Config) -> Vec<String> {
     let files = folder.files(config);
     let mut names: Vec<String> = fs::read_dir(&files)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| entry.path().join("level.dat").is_file())
+        .filter(|entry| level::there(&entry.path()))
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
-    // 舊版 Paper 的另外兩個資料夾和主世界是同一個世界。
-    let all = names.clone();
-    names.retain(|name| {
-        !SIDES.iter().any(|end| name.strip_suffix(end).is_some_and(|main| all.iter().any(|other| other == main)))
-    });
+    // 舊版 Paper 的另外兩個資料夾和主世界是同一個世界。別的種類要分開列，才切換得過去。
+    if config.core == Core::Paper {
+        let all = names.clone();
+        names.retain(|name| {
+            !SIDES.iter().any(|end| name.strip_suffix(end).is_some_and(|main| all.iter().any(|other| other == main)))
+        });
+    }
     for name in recorded(folder).into_iter().chain([current(folder, config)]) {
         if !names.iter().any(|other| same_world(other, &name)) {
             names.push(name);
@@ -135,8 +154,8 @@ pub fn list(folder: &Folder, config: &Config) -> Vec<World> {
         .into_iter()
         .map(|name| {
             let place = files.join(&name);
-            let fresh = !place.join("level.dat").is_file();
-            let read = (!fresh).then(|| level::read(&place));
+            let fresh = !level::there(&place);
+            let read = (!fresh).then(|| level::read_any(&place));
             let (level, problem) = match read {
                 Some(Ok(level)) => (Some(level), None),
                 Some(Err(e)) => (None, Some(e.to_string())),
@@ -156,7 +175,7 @@ pub fn size(folder: &Folder, config: &Config, world: &str, cancel: &Cancel) -> i
 
 fn measure(files: &Path, config: &Config, world: &str, cancel: &Cancel) -> io::Result<u64> {
     let mut total = 0;
-    let mut waiting = folders(files, config.core, world);
+    let mut waiting: Vec<PathBuf> = folders(files, config.core, world).iter().map(|folder| paths::exact(folder)).collect();
     while let Some(folder) = waiting.pop() {
         if cancel.is() {
             return Err(io::ErrorKind::ConnectionAborted.into());
@@ -250,7 +269,7 @@ pub fn switch(
 ) -> io::Result<()> {
     backup::tidy(folder, config)?;
     recover(folder, config)?;
-    let from = current(folder, config);
+    let from = in_use(folder, config)?;
     if same_world(&from, to) {
         return Ok(());
     }
@@ -262,6 +281,7 @@ pub fn switch(
     // 先記下現在的樣子，才寫記號：看到記號時，紀錄一定是這一次的，不會放回以前的圖示。
     keep_own(folder, config, &from)?;
     backup::change(folder, |book| {
+        book.follow(&from);
         // 這個世界還有沒備份的改變，切換走之後也要記得。
         if book.dirty && !book.waiting.iter().any(|world| same_world(world, &from)) {
             book.waiting.push(from.clone());
@@ -291,13 +311,16 @@ pub fn switch(
 /// 上次切到一半：看設定檔停在哪一個世界，把圖示和「有沒有改變」換成那一個的。
 pub fn recover(folder: &Folder, config: &Config) -> io::Result<()> {
     let Some(marked) = read_json::<Switching>(&switching_file(folder)).ok().flatten() else { return Ok(()) };
-    let now = current(folder, config);
+    let now = in_use(folder, config)?;
     let switched = same_world(&now, &marked.to);
     if (switched || same_world(&now, &marked.from)) && own_file(folder, &now).is_file() {
         put_icon(folder, config, &now)?;
     }
     if switched {
-        backup::change(folder, |book| book.dirty = book.waiting.iter().any(|world| same_world(world, &now)))?;
+        backup::change(folder, |book| {
+            (book.dirty, book.changed) = (false, None);
+            book.follow(&now);
+        })?;
     }
     fs::remove_file(switching_file(folder))
 }
@@ -318,7 +341,7 @@ fn keep_own(folder: &Folder, config: &Config, world: &str) -> io::Result<()> {
     if has {
         write_file(&own_icon(folder, world), &fs::read(&icon)?)?;
     }
-    write_json(&own_file(folder, world), &Own { settings, icon: has, fresh: false })
+    write_json(&own_file(folder, world), &Own { settings, icon: has, fresh: false, since: read_own(folder, world).since })
 }
 
 fn put_icon(folder: &Folder, config: &Config, world: &str) -> io::Result<()> {
@@ -344,7 +367,16 @@ pub fn create(folder: &Folder, config: &Config, name: &str, settings: BTreeMap<S
     if settings.values().any(|value| value.chars().any(|c| c.is_control() && c != '\t')) {
         return Err(refused("設定裡不能有換行。"));
     }
-    write_json(&own_file(folder, name), &Own { settings, icon: false, fresh: true })
+    write_json(&own_file(folder, name), &Own { settings, icon: false, fresh: true, since: now() })
+}
+
+/// 使用中的世界不見了：備份過，現在卻沒有。這時啟動的話，遊戲會產生全新的世界。
+pub fn missing(folder: &Folder, config: &Config) -> Option<String> {
+    let world = in_use(folder, config).ok()?;
+    let since = read_own(folder, &world).since;
+    let known = |saved: &backup::Saved| same_world(&saved.world, &world) && saved.time >= since;
+    let lost = !level::there(&folder.files(config).join(&world)) && backup::book(folder).saved.iter().any(known);
+    lost.then_some(world)
 }
 
 /// 從資料夾或 zip 加入世界。**複製**，原來的不動。
@@ -354,7 +386,7 @@ pub fn import(
     let files = folder.files(config);
     backup::tidy(folder, config)?;
     check_name(folder, config, name)?;
-    let half = HalfWay(files.join(format!(".anvilkit-restore-import-{}", crate::journal::now())));
+    let half = HalfWay(files.join(format!(".anvilkit-restore-import-{}", now())));
     let unpacked = half.0.join("world");
     // 舊版 Paper 的另外兩個資料夾，有就一起加入。
     let mut sides: Vec<&str> = Vec::new();
@@ -375,9 +407,10 @@ pub fn import(
             return Err(io::ErrorKind::StorageFull.into());
         }
         let mut done = 0;
-        copy(&from, &unpacked, cancel, &mut done, total, progress)?;
+        copy(&paths::exact(&from), &paths::exact(&unpacked), cancel, &mut done, total, progress)?;
         for end in &sides {
-            copy(&beside(end), &half.0.join(format!("world{end}")), cancel, &mut done, total, progress)?;
+            let (from, to) = (beside(end), half.0.join(format!("world{end}")));
+            copy(&paths::exact(&from), &paths::exact(&to), cancel, &mut done, total, progress)?;
         }
         if measure(&half.0, config, "world", cancel)? != done {
             return Err(io::Error::other("複製的途中有檔案不見了"));
@@ -401,7 +434,7 @@ pub fn import(
         }
         sides = found;
     }
-    let level = level::read(&unpacked)?;
+    let level = level::read_any(&unpacked)?;
     let server = jar::about(&folder.game_jar(config))?;
     if level.data_version.is_some_and(|version| version > server.world) {
         let version = level.version.unwrap_or_else(|| "比較新的版本".into());
@@ -426,19 +459,21 @@ pub fn import(
         }
         placed.push(to);
     }
-    write_json(&own_file(folder, name), &Own { settings, icon: false, fresh: true })
+    write_json(&own_file(folder, name), &Own { settings, icon: false, fresh: true, since: 0 })
 }
 
 /// 下次啟動會把這個世界升級，而且還沒有升級之前的備份。換版本時只備份了當時使用中的世界。
-/// 剛加入的不算：加入時是複製，原來的還在。
+/// 剛加入、還沒玩過的不算：加入時是複製，原來的還在。
 pub fn will_upgrade(folder: &Folder, config: &Config, world: &str) -> bool {
     let place = folder.files(config).join(world);
-    let old = || level::read(&place).ok()?.data_version;
+    let time = |path: PathBuf| fs::metadata(path).and_then(|file| file.modified()).ok();
+    let added = time(own_file(folder, world)).filter(|_| read_own(folder, world).fresh);
+    let changed = level::FILES.iter().find_map(|name| time(place.join(name)));
+    let old = || level::read_any(&place).ok()?.data_version;
     let new = || jar::about(&folder.game_jar(config)).ok();
-    if read_own(folder, world).fresh || !old().zip(new()).is_some_and(|(old, new)| old < new.world) {
+    if added >= changed.max(Some(UNIX_EPOCH)) || !old().zip(new()).is_some_and(|(old, new)| old < new.world) {
         return false;
     }
-    let changed = fs::metadata(place.join("level.dat")).and_then(|file| file.modified()).ok();
     let changed = changed.and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(u64::MAX, |at| at.as_secs());
     let there = |saved: &backup::Saved| {
         saved.google.is_some() || [&saved.local, &saved.cloud].into_iter().flatten().any(|path| path.is_file())
@@ -547,17 +582,26 @@ impl Drop for HalfWay {
 pub fn delete(folder: &Folder, config: &Config, world: &str, recycle: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     let files = folder.files(config);
     backup::tidy(folder, config)?;
-    if same_world(&current(folder, config), world) {
+    let active = in_use(folder, config)?;
+    if same_world(&active, world) {
         return Err(refused("這個世界正在使用。請先切換到別的世界。"));
     }
     let world = &find(folder, config, world)?;
     let places: Vec<PathBuf> = folders(&files, config.core, world).into_iter().filter(|place| place.exists()).collect();
+    // 名稱不同也可能是同一個：Paper 的「B_nether」算在「B」裡，`level-name` 也可能是連結的名稱。
+    let used = folders(&files, config.core, &active);
+    if places.iter().any(|place| used.iter().any(|used| paths::same(place, used))) {
+        return Err(refused(format!("這裡面有正在使用的世界「{active}」。請先切換到別的世界。")));
+    }
+    if backup::any_inside(folder, &places) {
+        return Err(refused("備份放在這個世界的資料夾裡，刪掉會一起不見。請先到「備份」頁換一個位置，再把備份的檔案移出來。"));
+    }
     match &places[..] {
         [] => {}
         [only] => recycle(only)?,
         // Paper 的三個資料夾要一起成功：先收進同一個資料夾，再整個移到資源回收筒。
         several => {
-            let bundle = files.join(format!("{world}-刪除-{}", crate::journal::now()));
+            let bundle = files.join(format!("{world}-刪除-{}", now()));
             fs::create_dir(&bundle)?;
             let inside = |place: &PathBuf| bundle.join(place.file_name().unwrap_or_default());
             let done = several.iter().try_for_each(|place| fs::rename(place, inside(place))).and_then(|()| recycle(&bundle));
@@ -585,5 +629,8 @@ pub fn sweep(folder: &Folder, config: &Config) -> io::Result<()> {
     backup::sweep(folder, config, &backup::fallback())?;
     upgrade::recover(folder).map_err(|e| io::Error::new(e.kind(), format!("上次換到一半的檔案整理不好（{e}）")))?;
     let _ = recover(folder, config);
+    if let Ok(now) = in_use(folder, config) {
+        let _ = backup::change(folder, |book| book.follow(&now));
+    }
     Ok(())
 }

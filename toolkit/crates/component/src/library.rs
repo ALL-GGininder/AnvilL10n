@@ -5,16 +5,16 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumePathNameW, MoveFileExW};
 use windows_sys::Win32::System::SystemInformation::GetSystemTime;
 use windows_sys::Win32::UI::Shell::{
     FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW,
-    SHFileOperationW,
+    SHFileOperationW, SHQUERYRBINFO, SHQueryRecycleBinW,
 };
 
 use crate::Home;
@@ -316,8 +316,41 @@ fn move_new(from: &Path, to: &Path) -> io::Result<()> {
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
-/// 移到資源回收筒。不能回收的位置（例如網路磁碟）由 Windows 先問使用者，不會直接刪掉。
+/// 真正的位置：看穿 `subst` 的代號和上層的連結。自己是連結時不看穿，才不會刪到它指到的地方。
+/// 資源回收筒的函式不收 `\\?\`，所以換成一般的寫法；網路上的位置是 `None`。
+fn direct(path: &Path) -> io::Result<Option<PathBuf>> {
+    let (parent, name) = path.parent().zip(path.file_name()).ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = fs::canonicalize(parent)?;
+    let mut parts = parent.components();
+    let Some(Component::Prefix(prefix)) = parts.next() else { return Ok(None) };
+    let (Prefix::VerbatimDisk(letter) | Prefix::Disk(letter)) = prefix.kind() else { return Ok(None) };
+    let mut real = PathBuf::from(format!("{}:", char::from(letter)));
+    real.extend(parts);
+    Ok(Some(real.join(name)))
+}
+
+/// 這個磁碟有沒有資源回收筒。網路磁碟機和隨身碟沒有。
+fn has_bin(path: &Path) -> bool {
+    /// 固定的磁碟（`DRIVE_FIXED`）。
+    const FIXED: u32 = 3;
+    let (path, mut root) = (wide(path), [0; 300]);
+    // SAFETY: 全部是 0 的結構是有效的初值；字串以 0 結尾，最多只寫入 `root` 的長度。
+    unsafe {
+        let mut bin: SHQUERYRBINFO = std::mem::zeroed();
+        bin.cbSize = size_of::<SHQUERYRBINFO>() as u32;
+        GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), root.len() as u32) != 0
+            && GetDriveTypeW(root.as_ptr()) == FIXED
+            && SHQueryRecycleBinW(root.as_ptr(), &mut bin) == 0
+    }
+}
+
+/// 移到資源回收筒。沒有資源回收筒的位置不刪：Windows 在那裡會直接永久刪除，而且不一定會先問。
+/// 太大放不下時，Windows 會先問使用者。
 pub fn recycle(path: &Path) -> io::Result<()> {
+    fs::symlink_metadata(path)?;
+    let Some(path) = &direct(path)?.filter(|path| has_bin(path)) else {
+        return Err(io::Error::other("這個位置沒有資源回收筒，刪掉就救不回來。真的不要的話，請自己到檔案總管刪除"));
+    };
     let mut from = wide(path);
     from.push(0);
     let flags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING;
@@ -332,6 +365,8 @@ pub fn recycle(path: &Path) -> io::Result<()> {
     match (code, aborted) {
         (0, 0) if !path.exists() => Ok(()),
         (0, _) => Err(io::Error::other("已經取消")),
+        // 裡面有檔案開著時，實際收到的是這幾個。
+        (0x05 | 0x20 | 0x78 | 0x7c, _) => Err(io::Error::other("裡面有檔案正被別的程式使用，或沒有權限")),
         (code, _) => Err(io::Error::other(format!("Windows 回報錯誤 {code:#x}"))),
     }
 }
@@ -383,6 +418,36 @@ mod tests {
             fs::read_dir(library.folder(kind)).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         names
+    }
+
+    /// 網路磁碟沒有資源回收筒，Windows 會不問就永久刪除：要先擋下來。
+    #[test]
+    fn nothing_is_deleted_where_there_is_no_bin() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("世界");
+        fs::create_dir(&path).unwrap();
+        assert!(has_bin(&direct(&path).unwrap().unwrap()));
+        assert!(recycle(&dir.path().join("沒有")).is_err());
+        let way = PathBuf::from(path.to_string_lossy().replace('/', "\\").replacen("C:", r"\\localhost\C$", 1));
+        if !way.is_dir() {
+            eprintln!("這台電腦不能用網路路徑連到自己，沒有測到");
+            return;
+        }
+        let error = recycle(&way).unwrap_err().to_string();
+        assert!(error.contains("沒有資源回收筒") && path.is_dir(), "{error}");
+    }
+
+    /// 上層的連結要看穿，才找得到真正的磁碟；自己是連結時只刪連結。
+    #[test]
+    fn only_the_folders_above_are_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+        fs::create_dir(&real).unwrap();
+        let plain = |path: &Path| path.to_string_lossy().replace('/', "\\");
+        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J", &plain(&link), &plain(&real)]).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert_eq!(direct(&link.join("a")).unwrap(), direct(&real.join("a")).unwrap());
+        assert_ne!(direct(&link).unwrap(), direct(&real).unwrap());
     }
 
     #[test]

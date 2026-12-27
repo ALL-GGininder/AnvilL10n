@@ -233,6 +233,23 @@ test("啟動前的問題一次列完，每一種都有說明", async () => {
   expect(called("server_start")).toHaveLength(0);
 });
 
+test("世界不見了：先問過才讓遊戲產生全新的", async () => {
+  const fake = add("a", {}, [{ what: "world_missing", world: "生存" }, { what: "port", port: 25565 }]);
+  await open();
+  await enter("a");
+  expect(shown()).toContain("找不到世界「生存」");
+  // 還有別的問題時，要先處理。
+  await press("啟動");
+  expect(button("產生新的世界")).toBeUndefined();
+  fake.problems = [{ what: "world_missing", world: "生存" }];
+  await press("啟動");
+  await press("取消");
+  expect(called("server_start")).toHaveLength(0);
+  await press("啟動");
+  await press("產生新的世界");
+  expect(called("server_start")).toHaveLength(1);
+});
+
 test("執行中：位址、線上玩家、主控台與指令", async () => {
   add("a", { condition: "kept", status: RUNNING });
   await open();

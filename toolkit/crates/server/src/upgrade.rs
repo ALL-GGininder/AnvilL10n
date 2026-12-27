@@ -117,9 +117,9 @@ fn replace(
     if !files.join(&old).is_file() {
         return Err(no(format!("找不到伺服器現在的檔案「{old}」。")));
     }
-    let world = crate::keeper::world(folder, config);
+    let world = worlds::in_use(folder, config).map_err(failed("沒有換"))?;
     // 這種世界不能還原，換了就回不來。
-    if files.join(&world).join("level.dat").exists() && !backup::is_inside(&world) {
+    if level::there(&files.join(&world)) && !backup::is_inside(&world) {
         return Err(no(format!(
             "世界「{world}」放在伺服器的資料夾外面，換了之後不能換回去，所以沒有換。請先把它移進伺服器的資料夾，並改 server.properties 的 level-name。"
         )));
@@ -147,7 +147,7 @@ fn replace(
     let text = lang::read(&game).map_err(failed("讀不到遊戲的語言檔"))?;
 
     // 還沒產生世界時沒有東西要備份。
-    let saved = if files.join(&world).join("level.dat").exists() {
+    let saved = if level::there(&files.join(&world)) {
         let progress = |done, total| progress(Progress::Backup(done, total));
         let saved = backup::offline_locked(folder, config, &world, true, true, cancel, &progress);
         Some(saved.map_err(failed("備份沒有成功，所以沒有換"))?.file)
@@ -437,11 +437,9 @@ pub fn go_back(folder: &Folder, cancel: &Cancel, progress: &dyn Fn(u64, u64)) ->
     let mut marked = Replacing { from: Kind::of(&config), swap: None, back: true };
     if !restored {
         if let Some(saved) = &saved {
-            let zip = [&saved.local, &saved.cloud].into_iter().flatten().find(|path| path.is_file());
-            let zip = zip.ok_or_else(|| no("找不到換之前的備份。"))?;
             // 還原到備份的那一個世界，現在用的可能已經換成別的。
             // 用現在的種類還原：換成 Paper 之後多出來的兩個資料夾也會一起收起來。
-            backup::restore(zip, &files, &saved.world, config.core, cancel, progress, &|_| Ok(()))
+            backup::restore_saved(folder, &config, &saved.file, &saved.world, cancel, progress)
                 .map_err(failed("沒有還原"))?;
         } else {
             put_away(folder, &files, &config, &previous).map_err(failed("沒有收起新版的世界"))?;
@@ -471,8 +469,8 @@ pub fn go_back(folder: &Folder, cancel: &Cancel, progress: &dyn Fn(u64, u64)) ->
 
 /// 換的時候還沒有世界，之後才產生：舊版打不開的改名留著，和還原時相同。
 fn put_away(folder: &Folder, files: &Path, config: &Config, previous: &Previous) -> io::Result<()> {
-    let world = crate::keeper::world(folder, config);
-    let Some(level) = level::read(&files.join(&world)).ok() else { return Ok(()) };
+    let world = worlds::in_use(folder, config)?;
+    let Some(level) = level::read_any(&files.join(&world)).ok() else { return Ok(()) };
     let core = previous.core.unwrap_or(config.core);
     let game = match core {
         Core::Paper => paper::game_jar(files, &previous.version),

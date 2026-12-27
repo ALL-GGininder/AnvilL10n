@@ -338,6 +338,64 @@ fn thirty_worlds_are_listed_quickly() {
     assert!(begin.elapsed().as_secs_f32() < 2.0, "{:?}", begin.elapsed());
 }
 
+/// `server.properties` 正被別的程式占著：不能猜使用中的是 `world`，否則正在用的世界會被刪掉，備份和換版本也會做錯。
+#[test]
+fn unreadable_settings_stop_everything() {
+    use anvilkit_server::upgrade::switch_core;
+    use std::os::windows::fs::OpenOptionsExt;
+    let setup = Setup::new();
+    setup.world("生存二", 4_671);
+    setup.world("第三個", 4_671);
+    setup.switch("生存二");
+    let bin = |path: &Path| fs::remove_dir_all(path);
+    let file = setup.files().join("server.properties");
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+    let home = Home::at(setup.dir.path().join("home"));
+    for error in [
+        delete(&setup.folder, &setup.config, "生存二", &bin).unwrap_err().to_string(),
+        delete(&setup.folder, &setup.config, "第三個", &bin).unwrap_err().to_string(),
+        switch(&setup.folder, &setup.config, "第三個", GO).unwrap_err().to_string(),
+        switch_core(&home, &setup.folder, Core::Fabric, None, &Cancel::default(), &|_| {}).unwrap_err().to_string(),
+    ] {
+        assert!(error.contains("server.properties"), "{error}");
+    }
+    drop(held);
+    assert_eq!(setup.names(), ["生存二", "world", "第三個"]);
+    delete(&setup.folder, &setup.config, "第三個", &bin).unwrap();
+    // 還沒有設定檔時，遊戲用的是 `world`。
+    fs::remove_file(file).unwrap();
+    assert_eq!(in_use(&setup.folder, &setup.config).unwrap(), "world");
+}
+
+/// 正在使用的世界換了一個名稱出現時也不能刪：Paper 的「B_nether」算在「B」裡；用連結切換世界的人，
+/// `level-name` 是連結的名稱。
+#[test]
+fn the_world_in_use_is_kept_under_any_name() {
+    let mut setup = Setup::new();
+    let bin = |path: &Path| if path.is_symlink() { fs::remove_dir(path) } else { fs::remove_dir_all(path) };
+    for name in ["B", "B_nether"] {
+        setup.world(name, 4_671);
+    }
+    // 只有 Paper 把它們當成同一個世界，別的種類要分開列，才切換得過去。
+    assert_eq!(setup.names(), ["world", "B", "B_nether"]);
+    setup.set("level-name", "B_nether");
+    setup.config.core = Core::Paper;
+    let error = delete(&setup.folder, &setup.config, "B", &bin).unwrap_err().to_string();
+    assert!(error.contains("「B_nether」"), "{error}");
+    assert!(setup.files().join("B_nether/level.dat").is_file() && setup.files().join("B/level.dat").is_file());
+
+    let plain = |name: &str| setup.files().join(name).to_string_lossy().replace('/', "\\");
+    let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J", &plain("current"), &plain("world")]).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+    setup.set("level-name", "current");
+    assert!(delete(&setup.folder, &setup.config, "world", &bin).is_err());
+    assert!(setup.files().join("current/level.dat").is_file());
+    // 換走之後就可以刪。
+    setup.set("level-name", "world");
+    delete(&setup.folder, &setup.config, "B", &bin).unwrap();
+    assert!(!setup.files().join("B_nether").exists());
+}
+
 /// 只差大小寫的是同一個世界：只列一次，使用中的不能刪除，也不必切換。
 #[test]
 fn the_world_in_use_is_found_in_any_case() {
@@ -429,6 +487,93 @@ fn unsaved_changes_follow_their_world() {
     assert!(left().is_empty());
     setup.switch("world");
     assert!(!dirty());
+}
+
+/// 使用者自己改 `level-name` 換世界，沒有從世界頁切換：以前那一個玩過的部分還是要補備份。
+#[test]
+fn a_world_changed_by_hand_is_not_forgotten() {
+    let setup = Setup::new();
+    setup.world("乙", 4_671);
+    let start = || {
+        sweep(&setup.folder, &setup.config).unwrap();
+        (book(&setup.folder).dirty, left_behind(&setup.folder, &setup.config))
+    };
+    let back_up = |world: &str| {
+        save(&setup.folder, &setup.config, world, false, false, &setup.dir.path().join("備份"), &Cancel::default(), &|_, _| {}).unwrap();
+    };
+    change(&setup.folder, |book| book.touch("world")).unwrap();
+    assert_eq!(start(), (true, vec![]));
+    setup.set("level-name", "乙");
+    assert_eq!(start(), (false, vec!["world".into()]));
+    // 新的這一個也玩過之後，兩個都記得。
+    change(&setup.folder, |book| book.touch("乙")).unwrap();
+    assert_eq!(start(), (true, vec!["world".into()]));
+    setup.set("level-name", "world");
+    assert_eq!(start(), (true, vec!["乙".into()]));
+    // 執行中才改 `level-name` 時，備份的是正在跑的那一個，不能把別的當成備份過。
+    back_up("乙");
+    assert_eq!(start(), (true, vec![]));
+    setup.set("level-name", "乙");
+    back_up("world");
+    assert_eq!(start(), (false, vec![]));
+    // 以前的紀錄沒有寫是哪一個，當成使用中的。
+    change(&setup.folder, |book| (book.dirty, book.changed) = (true, None)).unwrap();
+    assert_eq!(start(), (true, vec![]));
+    setup.switch("world");
+    assert_eq!(start(), (false, vec!["乙".into()]));
+}
+
+/// 加入的世界玩過之後，原來的那一份就不同了：伺服器換了版本再用它，啟動之前要先備份。
+#[test]
+fn an_added_world_that_was_played_is_backed_up_before_an_upgrade() {
+    let setup = Setup::new();
+    let from = setup.dir.path().join("家");
+    fs::create_dir_all(&from).unwrap();
+    fs::write(from.join("level.dat"), common::level(4_671)).unwrap();
+    setup.import(&from, "家").unwrap();
+    let about = br#"{"id":"26.4.1","world_version":5141,"java_component":"x","java_version":25}"#;
+    fs::write(setup.files().join("server.jar"), common::zip(&[("version.json", about)])).unwrap();
+    assert!(!will_upgrade(&setup.folder, &setup.config, "家"), "剛加入的，原來的還在");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    setup.world("家", 4_671);
+    assert!(will_upgrade(&setup.folder, &setup.config, "家"));
+}
+
+/// 備份過的世界不見了：啟動前要說，不然遊戲會產生全新的。還沒產生過的新世界不算。
+#[test]
+fn a_missing_world_is_told_before_the_start() {
+    use anvilkit_server::check::{Problem, check};
+    let setup = Setup::new();
+    let place = setup.dir.path().join("備份");
+    let back_up = |world: &str| {
+        save(&setup.folder, &setup.config, world, false, false, &place, &Cancel::default(), &|_, _| {}).unwrap();
+    };
+    let lost = || missing(&setup.folder, &setup.config);
+    let world = setup.files().join("world");
+    fs::remove_dir_all(&world).unwrap();
+    assert_eq!(lost(), None, "從來沒有備份過的，可能本來就還沒產生");
+    setup.world("world", 4_671);
+    back_up("world");
+    assert_eq!(lost(), None);
+    fs::rename(world.join("level.dat"), world.join("level.dat_old")).unwrap();
+    assert_eq!(lost(), None, "遊戲照樣打得開");
+    fs::remove_dir_all(&world).unwrap();
+    assert_eq!(lost().as_deref(), Some("world"));
+    let home = Home::at(setup.dir.path().join("home"));
+    assert!(check(&home, &setup.folder, &setup.config).contains(&Problem::WorldMissing { world: "world".into() }));
+
+    // 刪掉之後另外建立同名的：以前的備份不是它的。
+    setup.world("乙", 4_671);
+    back_up("乙");
+    delete(&setup.folder, &setup.config, "乙", &|path| fs::remove_dir_all(path)).unwrap();
+    change(&setup.folder, |book| book.saved.iter_mut().for_each(|saved| saved.time -= 60)).unwrap();
+    setup.create("乙", &[]).unwrap();
+    setup.set("level-name", "乙");
+    assert_eq!(lost(), None, "下次啟動才會產生");
+    setup.world("乙", 4_671);
+    back_up("乙");
+    fs::remove_dir_all(setup.files().join("乙")).unwrap();
+    assert_eq!(lost().as_deref(), Some("乙"));
 }
 
 /// 「甲_nether」在 Paper 是「甲」的地獄，不能另外當成一個世界。現在是別的種類也一樣：之後可以換成 Paper。

@@ -6,13 +6,13 @@ import { addonWord, addonsSection } from "./addons";
 import { backupsSection } from "./backups";
 import { consoleSection } from "./console";
 import { deathsSection } from "./deaths";
-import { failed } from "./desk";
+import { confirm, failed } from "./desk";
 import { type Live, live as connect } from "./live";
 import { overviewSection } from "./overview";
 import { packsSection } from "./packs";
 import { playersSection } from "./players";
 import { settingsSection } from "./settings";
-import { CORES, stateOf } from "./words";
+import { CORES, problemText, stateOf } from "./words";
 import { worldsSection } from "./worlds";
 
 /** 多久看一次有沒有在別的地方啟動或停止（毫秒）。 */
@@ -76,13 +76,17 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
   const stop = kit.button("停止", () => line.ask((id) => ({ do: "stop", id })).catch((error) => failed(`「${card.name}」沒有停止`, error)));
   let busy = false;
 
-  const begin = async () => {
+  /** `sure`：知道世界不見了，要讓遊戲產生全新的。 */
+  const begin = async (sure = false) => {
     busy = true;
     update();
     try {
-      const problems = await checkServer(card.id);
-      if (problems.length && left) kit.toast(`「${card.name}」還不能啟動`);
-      else if (problems.length) {
+      const problems = (await checkServer(card.id)).filter(({ what }) => !sure || what !== "world_missing");
+      const [first] = problems;
+      if (first && left) kit.toast(`「${card.name}」還不能啟動`);
+      else if (first?.what === "world_missing" && problems.length === 1) {
+        confirm("產生全新的世界？", [problemText(first)], "產生新的世界", () => begin(true));
+      } else if (first) {
         select("overview");
         kit.toast("還不能啟動", "請看總覽列出的問題");
       } else {

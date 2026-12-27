@@ -15,6 +15,7 @@ use anvilkit_server::keeper;
 use anvilkit_server::mojang::Versions;
 use anvilkit_server::settings::{self, Refused, View};
 use anvilkit_server::upgrade::{self, Progress};
+use anvilkit_server::worlds;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Manager, State};
@@ -144,6 +145,7 @@ struct Copy {
 pub fn server_backups(id: String, home: State<'_, Home>) -> Reply<Backups> {
     let (folder, config) = configured(&home, &id)?;
     let place = backup::local_folder(&folder, &config.backup, &backup::fallback());
+    backup::find_moved(&folder, &config.backup, &backup::fallback());
     let mut saved: Vec<Copy> = backup::book(&folder)
         .saved
         .into_iter()
@@ -175,6 +177,9 @@ pub fn server_backup_plan(id: String, plan: BackupPlan, bring: bool, home: State
     }
     if plan.keep == 0 || plan.number > 1_000 {
         return Err("份數和間隔要大於 0。".into());
+    }
+    if let Some(reason) = backup::misplaced(&folder, &config, &plan, &backup::fallback()) {
+        return Err(reason);
     }
     if plan.to == Place::CloudFolder && backup::overlaps(&folder, &plan, &backup::fallback()) {
         return Err("同步資料夾和本機的備份位置是同一個地方，這樣只會有一份。請換一個資料夾。".into());
@@ -234,7 +239,7 @@ pub fn refused(what: &'static str) -> impl Fn(std::io::Error) -> Refusal {
 pub async fn server_backup(app: AppHandle, id: String, progress: Channel<Doing>) -> Result<String, Refusal> {
     work(app, move |app, cancel| {
         let (folder, config) = at_rest(app, &id)?;
-        let world = keeper::world(&folder, &config);
+        let world = worlds::in_use(&folder, &config).map_err(refused("沒有備份"))?;
         let report = |done, total| _ = progress.send(Doing::Backup { done, total });
         let saved = backup::offline(&folder, &config, &world, true, false, cancel, &report);
         Ok(saved.map_err(refused("沒有備份"))?.file)
@@ -250,16 +255,12 @@ pub async fn server_restore(app: AppHandle, id: String, file: String, progress: 
         let _lock = folder.lock().ok().flatten().ok_or_else(|| Refusal::Failed("請先停止伺服器。".into()))?;
         // 換回去做到一半時會記著「世界已經還原好」；世界要換成別的了，那個紀錄不能再用。
         upgrade::recover(&folder).map_err(refused("上次換到一半的檔案整理不好"))?;
-        let book = backup::book(&folder);
-        let saved = book.saved.iter().find(|saved| saved.file == file);
-        let zip = saved.and_then(|saved| [&saved.local, &saved.cloud].into_iter().flatten().find(|path| path.is_file()));
-        let zip = zip.ok_or_else(|| Refusal::Failed("找不到這一份備份的檔案。".into()))?;
-        let world = keeper::world(&folder, &config);
+        let world = worlds::in_use(&folder, &config).map_err(refused("沒有還原"))?;
         let report = |done, total| _ = progress.send(Doing::Restore { done, total });
-        backup::restore(zip, &folder.files(&config), &world, config.core, cancel, &report, &|_| Ok(()))
+        backup::restore_saved(&folder, &config, &file, &world, cancel, &report)
             .map_err(refused("沒有還原，原來的世界還在"))?;
         // 換回舊的世界也算改變，下次照樣要備份。
-        let _ = backup::change(&folder, |book| book.dirty = true);
+        let _ = backup::change(&folder, |book| book.touch(&world));
         Ok(())
     })
     .await

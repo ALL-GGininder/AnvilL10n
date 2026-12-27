@@ -424,6 +424,8 @@ struct Saving {
     result: Option<Result<String, String>>,
     /// 伺服器關閉或當掉才取消的，不是使用者取消的。
     interrupted: bool,
+    /// 有檔案正被別的程式占著，等一下可能就好了。
+    busy: bool,
 }
 
 impl Saving {
@@ -443,6 +445,7 @@ impl Saving {
             other: false,
             result: None,
             interrupted: false,
+            busy: false,
         }
     }
 
@@ -475,6 +478,8 @@ struct Keeper {
     home: Home,
     folder: Folder,
     config: Config,
+    /// 這次執行用的世界。
+    world: String,
     core: Core,
     tell: SyncSender<Event>,
     orders: VecDeque<Order>,
@@ -503,6 +508,9 @@ struct Keeper {
     unwritten: bool,
     /// 上次自動備份失敗的時間。紀錄寫不進去時也要等下一次排定的時間。
     failed_at: u64,
+    /// 有檔案被占著而沒有備份成功：什麼時候再試，以及已經試過幾次。
+    soon: Option<Instant>,
+    busy: u32,
     /// 名單在備份之前核對過了。
     counted: bool,
     /// 有人進來或離開，但是看不出是誰，要用 `list` 核對。
@@ -675,6 +683,8 @@ impl Keeper {
             .map_err(|e| format!("不能建立和視窗溝通的管道（{e}）。"))?;
         // 還原或換版本做到一半的先整理好，才會讀到對的語言檔。
         worlds::sweep(&folder, &config).map_err(|e| format!("{e}。"))?;
+        // 不知道是哪一個世界就不啟動：啟動之前可能要先備份它。
+        let world = worlds::in_use(&folder, &config).map_err(|e| format!("{e}。"))?;
         let phrases = phrases(&folder, &folder.game_jar(&config));
 
         // 有上限：伺服器輸出太快時讓它等一下，不會一直占用記憶體。
@@ -700,6 +710,7 @@ impl Keeper {
         let mut keeper = Self {
             home: home.clone(),
             folder,
+            world,
             core: config.core,
             tell: own,
             orders: VecDeque::new(),
@@ -719,6 +730,8 @@ impl Keeper {
             dirty: false,
             unwritten: false,
             failed_at: 0,
+            soon: None,
+            busy: 0,
             counted: false,
             recount: false,
             expected: vec![],
@@ -797,11 +810,11 @@ impl Keeper {
         if config.backup.every != Every::Off {
             worlds.extend(backup::left_behind(folder, config));
         }
-        let now = world(folder, config);
-        if (due(folder, config, self.failed_at) || worlds::will_upgrade(folder, config, &now))
-            && folder.files(config).join(&now).join("level.dat").exists()
+        let now = &self.world;
+        if (due(folder, config, self.failed_at) || worlds::will_upgrade(folder, config, now))
+            && crate::level::there(&folder.files(config).join(now))
         {
-            worlds.push_back(now);
+            worlds.push_back(now.clone());
         }
         worlds
     }
@@ -809,7 +822,7 @@ impl Keeper {
     /// 補做下一個世界；都做完了傳回 `false`。
     fn make_up(&mut self) -> bool {
         let Some(world) = self.missed.pop_front() else { return false };
-        let other = world != self::world(&self.folder, &self.config);
+        let other = world != self.world;
         self.saving = Some(Saving { other, ..Saving::new(false) });
         self.pack(world);
         true
@@ -821,10 +834,15 @@ impl Keeper {
         // 等待的時候可能改過設定。
         self.config = self.folder.config().map_err(|e| e.to_string())?;
         worlds::sweep(&self.folder, &self.config).map_err(|e| format!("{e}。"))?;
+        // 沒有人在看的時候，不能讓遊戲產生全新的世界。
+        if let Some(world) = worlds::missing(&self.folder, &self.config) {
+            return Err(format!("找不到世界「{world}」，現在重開會產生全新的世界"));
+        }
         self.boot()
     }
 
     fn boot(&mut self) -> Result<(), String> {
+        self.world = worlds::in_use(&self.folder, &self.config).map_err(|e| format!("{e}。"))?;
         self.round += 1;
         self.before = self.number;
         self.waiting_acts = players::before_start(&self.folder, &self.config);
@@ -1030,7 +1048,7 @@ impl Keeper {
                 if sent.clone().count() < EAGER || sent.next_back().is_some_and(|(_, at)| at.elapsed() >= PAUSE) {
                     self.order_save_on();
                 }
-            } else if due(&self.folder, &self.config, self.failed_at)
+            } else if (due(&self.folder, &self.config, self.failed_at) || self.soon.take_if(|at| *at <= Instant::now()).is_some())
                 && let Err(reason) = self.back_up(false)
             {
                 // 等下一次排定的時間，不要每秒都試。
@@ -1071,7 +1089,7 @@ impl Keeper {
 
     /// 記下有人進來過，之後才會自動備份。寫不進去時由 [`Self::tick`] 再試。
     fn remember_change(&mut self) {
-        self.unwritten = backup::change(&self.folder, |book| book.dirty = true).is_err();
+        self.unwritten = backup::change(&self.folder, |book| book.touch(&self.world)).is_err();
     }
 
     /// 自動備份沒有做成：等下一次排定的時間。
@@ -1968,7 +1986,7 @@ impl Keeper {
                 let Some(saving) = self.saving.as_mut().filter(|saving| saving.packing && saving.number == number) else {
                     // 不等了之後才做好的：取消時已經全部讀完，所以檔案是好的，也已經在清單裡。
                     if let Ok(saved) = result {
-                        note(&self.folder, What::BackedUp, &saved.file);
+                        note(&self.folder, What::BackedUp, &saved.told());
                         self.settle();
                     }
                     return;
@@ -1977,8 +1995,9 @@ impl Keeper {
                 if saving.disturbed && result.as_ref().is_err_and(backup::is_cancelled) {
                     return self.save_again();
                 }
+                saving.busy = result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::ResourceBusy);
                 saving.result = Some(match result {
-                    Ok(saved) => Ok(saved.file),
+                    Ok(saved) => Ok(saved.told()),
                     Err(e) if backup::is_cancelled(&e) && saving.interrupted => Err(INTERRUPTED.into()),
                     Err(e) if backup::is_cancelled(&e) => Err("取消了".into()),
                     Err(e) if e.kind() == io::ErrorKind::StorageFull => Err("放備份的磁碟空間不夠".into()),
@@ -2249,7 +2268,8 @@ impl Keeper {
                 goal: Goal::SaveAll,
             }),
             (Goal::SaveAll, Reply::Good) if saving.disturbed => self.save_again(),
-            (Goal::SaveAll, Reply::Good) if !stopped => self.pack(world(&self.folder, &self.config)),
+            // 執行中改了 `level-name` 也一樣：正在跑的還是啟動時的那一個。
+            (Goal::SaveAll, Reply::Good) if !stopped => self.pack(self.world.clone()),
             (Goal::SaveOff | Goal::SaveAll, reply) => {
                 saving.result = Some(Err(match reply {
                     _ if saving.interrupted => INTERRUPTED.into(),
@@ -2294,6 +2314,7 @@ impl Keeper {
         let Some(saving) = self.saving.take() else { return };
         match saving.result {
             Some(Ok(file)) => {
+                (self.soon, self.busy) = (None, 0);
                 note(&self.folder, What::BackedUp, &file);
                 self.settle();
             }
@@ -2301,6 +2322,10 @@ impl Keeper {
                 // 自動備份失敗時，等下一次排定的時間，不要一直重試。因為停止或當掉才沒做成的，下次啟動再補做。
                 if !saving.manual && !saving.other && !saving.interrupted {
                     self.postpone();
+                    // 只是有檔案被占著的話，過幾分鐘再試，不要等到隔天。試了三次還不行才等下一次。
+                    let again = saving.busy && self.busy < 3;
+                    self.busy = if again { self.busy + 1 } else { 0 };
+                    self.soon = again.then(|| Instant::now() + often() * 5);
                 }
                 note(&self.folder, What::BackupFailed, &reason);
             }

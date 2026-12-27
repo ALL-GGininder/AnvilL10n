@@ -464,6 +464,7 @@ export type ServerProblem =
   | { what: "old_java"; found: number; needs: number }
   | { what: "port"; port: number }
   | { what: "world_newer"; world: string; server: string }
+  | { what: "world_missing"; world: string }
   | { what: "player_file"; file: string; reason: string }
   | { what: "disk"; free: number }
   | { what: "memory"; asked_mb: number; total_mb: number };
@@ -579,6 +580,8 @@ export interface ServerBackup {
   local: string | null; cloud: string | null;
   /** 檔案真的還在本機、在雲端。 */
   here: boolean; there: boolean;
+  /** 沒有放進去的檔案和原因。 */
+  skipped?: string[];
 }
 export interface ServerBackups { plan: BackupPlan; folder: string; synced: boolean; world: string; saved: ServerBackup[]; core: ServerCore; build: number | null; previous: { version: string; core: ServerCore; build: number | null } | null }
 export type ServerDoing = ServerStep | { step: "backup" | "restore" | "import"; done: number; total: number };

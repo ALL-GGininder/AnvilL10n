@@ -124,6 +124,155 @@ fn everything_comes_back() {
     assert_eq!(setup.count().0, 2);
 }
 
+/// 磁碟上做得出來的檔名都要能備份：`aux` 是資料包常用的函式名稱，很深的資料夾和結尾的點也一樣。
+/// 加入這種世界也不能少檔案。
+#[test]
+fn any_real_file_name_comes_back() {
+    use anvilkit_server::{paths::exact, worlds};
+    let setup = Setup::new();
+    let deep = "很深的/".repeat(70) + "a";
+    let names = ["datapacks/工具/data/a/function/aux.mcfunction", "con.nbt", "NUL", "com1", "結尾是點.", "點./空白 /b", &deep];
+    let read = |world: &str| -> Vec<Option<String>> {
+        let world = exact(&setup.files().join(world));
+        names.iter().map(|name| fs::read_to_string(world.join(name.replace('/', "\\"))).ok()).collect()
+    };
+    let all: Vec<Option<String>> = names.iter().map(|name| Some((*name).to_owned())).collect();
+    for name in names {
+        let path = exact(&setup.files().join("world")).join(name.replace('/', "\\"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, name).unwrap();
+    }
+    assert_eq!(read("world"), all);
+    let zip = setup.save(true).local.unwrap();
+    fs::remove_dir_all(setup.files().join("world")).unwrap();
+    setup.restore(&zip, GO).unwrap();
+    assert_eq!(read("world"), all);
+    fs::write(setup.files().join("server.jar"), common::jar("1.21.11", "{}")).unwrap();
+    worlds::import(&setup.folder, &setup.config, &setup.files().join("world"), "加入的", &Cancel::default(), NOTHING).unwrap();
+    assert_eq!(read("加入的"), all);
+}
+
+/// 停電可能剛好停在遊戲換 `level.dat` 的時候：只剩 `level.dat_old`，或新的只寫了一半。遊戲打得開，所以也要能備份和還原。
+#[test]
+fn a_world_with_only_the_older_level_file_is_a_world() {
+    use anvilkit_server::worlds;
+    for broken in [false, true] {
+        let setup = Setup::new();
+        let world = setup.files().join("world");
+        fs::rename(world.join("level.dat"), world.join("level.dat_old")).unwrap();
+        if broken {
+            fs::write(world.join("level.dat"), [0; 200]).unwrap();
+        }
+        let before = snapshot(&world);
+        let zip = setup.save(true).local.unwrap();
+        setup.write("world", "第二版");
+        setup.restore(&zip, GO).unwrap();
+        assert_eq!(snapshot(&world), before);
+        let listed = &worlds::list(&setup.folder, &setup.config)[0];
+        assert!(!listed.fresh && listed.level.as_ref().unwrap().data_version == Some(4_671));
+        // 兩個都不行才算壞掉，說的是第一個的原因。
+        fs::write(world.join("level.dat"), [0; 200]).unwrap();
+        fs::write(world.join("level.dat_old"), "").unwrap();
+        let error = save(&setup.folder, &setup.config, "world", true, false, &setup.fallback(), &Cancel::default(), NOTHING);
+        assert_eq!(error.unwrap_err().to_string(), "開頭不是 NBT");
+    }
+}
+
+/// 改地形的資料包會把幾萬筆生態域寫進 `level.dat`：正在用的世界不能因為大就不能啟動、不能備份。
+#[test]
+fn a_very_long_level_file_is_fine() {
+    use anvilkit_server::check::{Problem, check};
+    let setup = Setup::new();
+    let name = |text: &str| [&(text.len() as u16).to_be_bytes()[..], text.as_bytes()].concat();
+    let one = [&[8][..], &name("biome"), &name("minecraft:plains"), &[6], &name("offset"), &[0; 8], &[0]].concat();
+    let list = [&[9][..], &name("biomes"), &[10], &400_000i32.to_be_bytes(), &one.repeat(400_000)].concat();
+    let level = common::level(4_671);
+    // 放在世界版本的前面。
+    fs::write(setup.files().join("world/level.dat"), [&level[..10], &list, &level[10..]].concat()).unwrap();
+    let home = Home::at(setup.dir.path().join("home"));
+    assert!(!check(&home, &setup.folder, &setup.config).iter().any(|problem| matches!(problem, Problem::WorldBroken { .. })));
+    let zip = setup.save(true).local.unwrap();
+    setup.restore(&zip, GO).unwrap();
+    assert_eq!(anvilkit_server::level::read(&setup.files().join("world")).unwrap().data_version, Some(4_671));
+}
+
+/// 有檔案讀不到：說出是哪一個，不能少了檔案還說備份好了。只是暫時占著的就等一下。
+#[test]
+fn an_unreadable_file_is_named_and_never_left_out() {
+    let setup = Setup::new();
+    let world = setup.files().join("world");
+    let hold = |name: &str| fs::OpenOptions::new().read(true).share_mode(0).open(world.join(name)).unwrap();
+    let try_save = || save(&setup.folder, &setup.config, "world", true, false, &setup.fallback(), &Cancel::default(), NOTHING);
+    fs::write(world.join("region/lod.sqlite"), "資料庫").unwrap();
+    fs::write(world.join("region/lod.sqlite-shm"), "索引").unwrap();
+    fs::write(world.join("region/x-shm"), "旁邊沒有資料庫").unwrap();
+    fs::write(world.join("lock"), "").unwrap();
+    // 整個檔案被占著，或只鎖住一段。
+    let locked = fs::OpenOptions::new().read(true).write(true).open(world.join("region/lod.sqlite")).unwrap();
+    for (name, held) in [("region/r.0.0.mca", Some(hold("region/r.0.0.mca"))), ("region/x-shm", Some(hold("region/x-shm"))), ("region/lod.sqlite", None)] {
+        if held.is_none() {
+            locked.lock().unwrap();
+        }
+        let error = try_save().unwrap_err();
+        assert!(error.to_string().contains(&format!("「world/{name}」")), "{error}");
+        assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
+        assert!(book(&setup.folder).saved.is_empty() && setup.count().0 == 0);
+    }
+    drop(locked);
+
+    let brief = hold("region/r.0.0.mca");
+    let saved = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(brief);
+        });
+        try_save().unwrap()
+    });
+    assert_eq!((saved.told(), saved.skipped.len()), (saved.file.clone(), 0));
+
+    // 資料庫的索引會自己重建，可以少；空的檔案讀不讀得到都一樣。
+    let held = [hold("region/lod.sqlite-shm"), hold("lock")];
+    let saved = try_save().unwrap();
+    assert!(saved.told().contains("world/region/lod.sqlite-shm") && saved.skipped.len() == 1, "{}", saved.told());
+    drop(held);
+    fs::remove_file(world.join("region/lod.sqlite-shm")).unwrap();
+    let before = snapshot(&world);
+    setup.restore(saved.local.as_ref().unwrap(), GO).unwrap();
+    assert_eq!(snapshot(&world), before);
+}
+
+/// 備份的途中刪掉的檔案（例如模組的暫存檔）要說出來。一次少很多或整個資料夾不見，是有人在搬動世界，不能算備份好了。
+#[test]
+fn files_removed_during_a_backup_are_told() {
+    for (count, folder) in [(3, false), (30, false), (3, true)] {
+        let setup = Setup::new();
+        let place = setup.files().join("world/暫存");
+        fs::create_dir_all(&place).unwrap();
+        for at in 0..count {
+            fs::write(place.join(format!("{at}.tmp")), "x").unwrap();
+        }
+        let removed = Cell::new(false);
+        let remove = |_: u64, _: u64| {
+            if removed.replace(true) {
+                return;
+            }
+            fs::remove_dir_all(&place).unwrap();
+            if !folder {
+                fs::create_dir(&place).unwrap();
+            }
+        };
+        let result = save(&setup.folder, &setup.config, "world", true, false, &setup.fallback(), &Cancel::default(), &remove);
+        if count == 3 && !folder {
+            let saved = result.unwrap();
+            assert_eq!(saved.skipped.len(), 3);
+            assert!(saved.told().contains("world/暫存/0.tmp"), "{}", saved.told());
+        } else {
+            assert!(result.unwrap_err().to_string().contains("world/暫存/"), "{count} {folder}");
+            assert_eq!(setup.count().0, 0);
+        }
+    }
+}
+
 /// 第 5 條：每一步失敗，原來的世界都在，也沒有留下半成品。原版和三個資料夾的 Paper 各一次。
 #[test]
 fn a_failed_restore_changes_nothing() {
@@ -375,6 +524,35 @@ fn cloud_copies_stay_after_going_local() {
     assert_eq!(book(&setup.folder).saved.len(), 4, "雲端的還在清單裡");
 }
 
+/// 世界不見之後，遊戲產生的新世界也叫 `world`：它的自動備份不能把原來的全部擠掉。
+/// 使用者指定了種子時，新的世界種子也相同，要看玩了多久。以前的一樣有上限，每天重置的世界才不會塞滿磁碟。
+#[test]
+fn a_new_world_keeps_the_last_backup_of_the_old_one() {
+    for cloudy in [false, true] {
+        let mut setup = Setup::new();
+        setup.config.backup.keep = 2;
+        if cloudy {
+            setup.cloudy();
+        }
+        let save = |seed, ticks| {
+            fs::write(setup.files().join("world/level.dat"), common::played_level(seed, ticks)).unwrap();
+            let saved = setup.save(false);
+            setup.settle();
+            saved.sha256
+        };
+        let there = |sum: &String| {
+            let saved = book(&setup.folder).saved.into_iter().find(|saved| saved.sha256 == *sum);
+            saved.is_some_and(|saved| (if cloudy { saved.cloud } else { saved.local }).is_some_and(|path| path.is_file()))
+        };
+        let worlds: Vec<Vec<String>> =
+            [(1, 100), (2, 100), (2, 1)].map(|(seed, ticks)| (1..=3).map(|turn| save(seed, ticks * turn)).collect()).into();
+        let left: Vec<Vec<bool>> = worlds.iter().map(|sums| sums.iter().map(there).collect()).collect();
+        assert_eq!(left, [[false, false, true], [false, false, true], [false, true, true]], "雲端 {cloudy}");
+        save(3, 1);
+        assert_eq!([&worlds[0][2], &worlds[1][2], &worlds[2][2]].map(there), [false, true, true], "雲端 {cloudy}");
+    }
+}
+
 /// 讀不懂的紀錄改名留著，不能被空的蓋掉。暫時讀不到時不改。
 #[test]
 fn unreadable_records_are_not_replaced() {
@@ -451,6 +629,34 @@ fn two_servers_can_share_a_folder() {
     assert_eq!(fs::read_dir(place.join("a")).unwrap().count(), 2, "沒有留下 .part");
 }
 
+/// 使用者複製伺服器的資料夾來試模組，備份的紀錄也跟著複製。複製出來的只能刪自己做的，本機和雲端都一樣。
+#[test]
+fn a_copied_server_keeps_the_backups_of_the_original() {
+    for cloudy in [false, true] {
+        let mut setup = Setup::new();
+        setup.config.backup.keep = 2;
+        if cloudy {
+            setup.cloudy();
+        }
+        for _ in 0..2 {
+            setup.save(false);
+            setup.settle();
+        }
+        let originals: Vec<PathBuf> =
+            book(&setup.folder).saved.into_iter().flat_map(|saved| [saved.local, saved.cloud]).flatten().collect();
+        let copy = Servers::new(&Home::at(setup.dir.path().join("home"))).folder("b").unwrap();
+        copy_tree(setup.folder.path(), copy.path());
+        for _ in 0..3 {
+            save(&copy, &setup.config, "world", false, false, &setup.fallback(), &Cancel::default(), NOTHING).unwrap();
+            send(&copy, &setup.config.backup, &Cancel::default());
+            prune(&copy, &setup.config.backup).unwrap();
+        }
+        assert!(originals.iter().all(|path| path.is_file()), "雲端 {cloudy}：原本那個的備份被刪了");
+        assert_eq!(book(&copy).saved.len(), 2, "複製出來的照樣算自己的份數");
+        assert_eq!(fs::read_dir(setup.fallback().join("b")).unwrap().count(), if cloudy { 1 } else { 2 });
+    }
+}
+
 /// 還原到一半斷電，或程式被結束：下次啟動前先整理好。不管停在哪一步，都是完整的一邊，不會少了世界。
 #[test]
 fn a_restore_that_was_cut_off_is_settled_later() {
@@ -501,17 +707,50 @@ fn a_restore_that_was_cut_off_is_settled_later() {
 
 /// 停在還原的一半的樣子，還沒有整理。
 fn cut_off(setup: &Setup) {
-    let zip = setup.save(true).local.unwrap();
+    cut_off_at(setup, &setup.save(true).local.unwrap(), Stage::MovedAway(0));
+}
+
+fn cut_off_at(setup: &Setup, zip: &Path, at: Stage) {
     let image = setup.dir.path().join("斷電");
     let step = |stage| {
-        if stage == Stage::MovedAway(0) {
+        if stage == at {
             copy_tree(&setup.files(), &image);
         }
         Ok(())
     };
-    setup.restore(&zip, &step).unwrap();
+    setup.restore(zip, &step).unwrap();
     fs::remove_dir_all(setup.files()).unwrap();
     fs::rename(&image, setup.files()).unwrap();
+}
+
+/// Paper 只換好主世界就當掉，之後使用者用自己的 start.bat 玩了一陣子。放回原來的世界時，玩過的那一份
+/// 不能跟著解到一半的資料夾刪掉；沒有人玩過的和備份相同，不必留。
+#[test]
+fn a_world_played_after_a_cut_off_restore_is_kept() {
+    for played in [false, true] {
+        let mut setup = Setup::new();
+        setup.config.core = Core::Paper;
+        setup.write("world_nether", "第一版");
+        let zip = setup.save(true).local.unwrap();
+        setup.write("world", "第二版");
+        setup.write("world_nether", "第二版");
+        let before = snapshot(&setup.files());
+        cut_off_at(&setup, &zip, Stage::MovedIn(0));
+        if played {
+            fs::write(setup.files().join("world/region/r.0.0.mca"), "玩了一個星期").unwrap();
+        }
+        sweep(&setup.folder, &setup.config, &setup.fallback()).unwrap();
+        let mut after = snapshot(&setup.files());
+        let kept = after.keys().find(|name| name.to_string_lossy().starts_with("world-還原到一半-")).cloned();
+        assert_eq!(kept.is_some(), played);
+        if let Some(kept) = kept {
+            assert_eq!(after[&kept.join("region/r.0.0.mca")].as_deref(), Some("玩了一個星期".as_bytes()));
+            after.retain(|name, _| !name.starts_with(&kept));
+            let told = fs::read_to_string(setup.folder.events()).unwrap();
+            assert!(told.contains(kept.to_str().unwrap()), "{told}");
+        }
+        assert!(after == before, "其他的都放回原來的樣子");
+    }
 }
 
 /// 放不回去時是錯誤，而且什麼都不刪；原因排除之後就能繼續。
@@ -592,6 +831,80 @@ fn other_unfinished_files_are_kept() {
     assert!(others.iter().all(|other| other.is_file()));
 }
 
+/// 整個備份資料夾搬到新的硬碟，設定也改過去：以前的備份還在清單裡，能還原，也照樣算份數。
+#[test]
+fn moved_backups_are_found_again() {
+    for cloudy in [false, true] {
+        let mut setup = Setup::new();
+        setup.config.backup.keep = 2;
+        let (old, new) = (setup.dir.path().join("舊硬碟"), setup.dir.path().join("新硬碟"));
+        fs::create_dir_all(&old).unwrap();
+        let point = |setup: &mut Setup, to: &Path| {
+            if cloudy {
+                (setup.config.backup.to, setup.config.backup.cloud_folder) = (Place::CloudFolder, Some(to.into()));
+            } else {
+                setup.config.backup.folder = Some(to.into());
+            }
+        };
+        point(&mut setup, &old);
+        for _ in 0..2 {
+            setup.save(false);
+            setup.settle();
+        }
+        let other = old.join("a").join("world-20200101-0000.zip");
+        fs::write(&other, "別的").unwrap();
+        change(&setup.folder, |book| {
+            let mut gone = book.saved[0].clone();
+            (gone.file, gone.local, gone.cloud) = ("world-20200101-0000.zip".into(), Some(other.clone()), None);
+            book.saved.insert(0, gone);
+        })
+        .unwrap();
+        fs::rename(&old, &new).unwrap();
+        point(&mut setup, &new);
+        let place = |saved: &Saved| if cloudy { saved.cloud.clone() } else { saved.local.clone() };
+        find_moved(&setup.folder, &setup.config.backup, &setup.fallback());
+        let saved = book(&setup.folder).saved;
+        assert!(!saved[0].local.as_ref().unwrap().is_file(), "同名但大小不同的不是它");
+        assert!(saved[1..].iter().all(|saved| place(saved).unwrap().is_file()), "雲端 {cloudy}：{saved:#?}");
+        setup.write("world", "第二版");
+        restore_saved(&setup.folder, &setup.config, &saved[1].file, "world", &Cancel::default(), NOTHING).unwrap();
+        assert_eq!(fs::read_to_string(setup.files().join("world/中文 😀.json")).unwrap(), "第一版");
+        setup.save(false);
+        setup.settle();
+        assert_eq!(fs::read_dir(new.join("a")).unwrap().count(), 3, "舊的照樣會刪，別的檔案不動");
+    }
+}
+
+/// 本機的那一份壞了：用雲端的。都壞了才失敗，說出各是什麼原因，原來的世界不變。
+#[test]
+fn a_damaged_copy_is_replaced_by_the_other_one() {
+    let mut setup = Setup::new();
+    setup.cloudy();
+    let saved = setup.save(true);
+    setup.settle();
+    let cloud = book(&setup.folder).saved[0].cloud.clone().unwrap();
+    let spoil = |path: &Path| {
+        let mut bytes = fs::read(path).unwrap();
+        let middle = bytes.len() / 3;
+        bytes[middle] ^= 0xff;
+        fs::write(path, bytes).unwrap();
+    };
+    setup.write("world", "第二版");
+    let again = |world: &str| restore_saved(&setup.folder, &setup.config, &saved.file, world, &Cancel::default(), NOTHING);
+    spoil(saved.local.as_ref().unwrap());
+    again("world").unwrap();
+    assert_eq!(fs::read_to_string(setup.files().join("world/中文 😀.json")).unwrap(), "第一版");
+    spoil(&cloud);
+    let before = snapshot(&setup.files());
+    let error = again("world").unwrap_err().to_string();
+    assert!(error.contains("本機的那一份：檔案壞了") && error.contains("雲端的那一份：檔案壞了"), "{error}");
+    fs::remove_file(saved.local.as_ref().unwrap()).unwrap();
+    fs::remove_file(&cloud).unwrap();
+    assert!(again("world").unwrap_err().to_string().contains("找不到這一份備份的檔案"));
+    assert!(again("../外面").is_err());
+    assert_eq!(snapshot(&setup.files()), before);
+}
+
 /// 選「留在本機」的舊備份：改回本機之後照樣算份數；下次改成雲端選「一起放上去」時就放上去。
 #[test]
 fn copies_kept_back_can_be_brought_along_later() {
@@ -616,6 +929,23 @@ fn copies_kept_back_can_be_brought_along_later() {
     setup.config.backup = cloudy;
     assert_eq!(setup.settle(), (0, None));
     assert_eq!(setup.count(), (1, 2));
+}
+
+/// 執行中改成雲端、舊的選「不要，留在本機」：重新啟動之前還照原來的設定做，也不能刪掉說好要留的。
+#[test]
+fn copies_kept_back_survive_the_old_plan() {
+    let mut setup = Setup::new();
+    setup.config.backup.keep = 1;
+    let old = setup.config.backup.clone();
+    let kept: Vec<PathBuf> = (0..2).map(|_| setup.save(false).local.unwrap()).collect();
+    setup.cloudy();
+    plan_changed(&setup.folder, &old, &setup.config.backup, false).unwrap();
+    for _ in 0..2 {
+        setup.save(false);
+        prune(&setup.folder, &old).unwrap();
+    }
+    assert!(kept.iter().all(|path| path.is_file()), "說好不會自動刪除的被刪了");
+    assert_eq!(setup.count().0, 3, "後來做的照份數留");
 }
 
 /// 有改變的世界各記各的：備份了另一個，不能把這一個當成也備份過。
@@ -738,6 +1068,81 @@ fn the_same_file_is_not_an_extra_copy() {
     setup.save(false);
     setup.settle();
     assert_eq!(setup.count().0, 4);
+}
+
+/// 同步資料夾是本機備份的網路路徑：設定時就要看得出來；以前已經這樣設定的，手動備份一份都不能少。
+#[test]
+fn a_network_path_to_the_local_backups_is_the_same_place() {
+    let mut setup = Setup::new();
+    let root = setup.dir.path().join("備份資料夾");
+    fs::create_dir_all(&root).unwrap();
+    let way = PathBuf::from(root.to_string_lossy().replace('/', "\\").replacen("C:", r"\\localhost\C$", 1));
+    if !way.is_dir() {
+        eprintln!("這台電腦不能用網路路徑連到自己，沒有測到");
+        return;
+    }
+    setup.config.backup.folder = Some(root);
+    setup.config.backup.to = Place::CloudFolder;
+    setup.config.backup.cloud_folder = Some(way);
+    for exists in [false, true] {
+        assert!(overlaps(&setup.folder, &setup.config.backup, &setup.fallback()), "資料夾建立了：{exists}");
+        let made: Vec<Saved> = (0..3).map(|_| setup.save(true)).inspect(|_| _ = setup.settle()).collect();
+        assert!(made.iter().all(|saved| saved.local.as_ref().unwrap().is_file()), "手動備份被刪掉了");
+    }
+}
+
+/// 備份不能放在世界裡面：每一份都會把以前的再包一次，大小一直加倍；刪掉或移除時也會一起不見。
+#[test]
+fn backups_cannot_be_kept_inside_a_world() {
+    use anvilkit_server::worlds;
+    let mut setup = Setup::new();
+    setup.write("舊世界", "舊");
+    let refused = |setup: &Setup| misplaced(&setup.folder, &setup.config, &setup.config.backup, &setup.fallback());
+    let world = setup.files().join("world");
+    assert_eq!(refused(&setup), None);
+    for (place, word) in [(world.clone(), "「world」"), (world.join("region/還沒有"), "「world」"), (setup.files().join("舊世界"), "「舊世界」"), (setup.files().join("備份"), "移除伺服器")] {
+        setup.config.backup.folder = Some(place.clone());
+        assert!(refused(&setup).is_some_and(|reason| reason.contains(word)), "{}", place.display());
+        // 同步資料夾也一樣；沒有選雲端時不看它。
+        (setup.config.backup.folder, setup.config.backup.cloud_folder) = (None, Some(place));
+        assert_eq!(refused(&setup), None);
+        setup.config.backup.to = Place::CloudFolder;
+        assert!(refused(&setup).is_some_and(|reason| reason.contains(word)));
+        setup.config.backup = BackupPlan::default();
+    }
+    // 匯入的伺服器常常把備份放在世界旁邊，那沒有關係。
+    let imported = setup.dir.path().join("匯入的");
+    copy_tree(&setup.files(), &imported);
+    setup.config.folder = Some(imported.clone());
+    setup.config.backup.folder = Some(imported.join("backups"));
+    assert_eq!(refused(&setup), None);
+    (setup.config.folder, setup.config.backup.folder) = (None, None);
+
+    // 以前已經這樣設定的：說明原因，不要一直做還原不了的備份。
+    let before = snapshot(&world);
+    for cloudy in [false, true] {
+        if cloudy {
+            (setup.config.backup.to, setup.config.backup.cloud_folder) = (Place::CloudFolder, Some(world.clone()));
+        } else {
+            setup.config.backup.folder = Some(world.clone());
+        }
+        let error = save(&setup.folder, &setup.config, "world", true, false, &setup.fallback(), &Cancel::default(), NOTHING);
+        assert!(error.unwrap_err().to_string().contains("備份的位置"));
+        assert_eq!(snapshot(&world), before);
+        setup.config.backup = BackupPlan::default();
+    }
+    // 備份已經放在別的世界裡面：不能跟著那個世界一起刪掉。
+    setup.config.backup.folder = Some(setup.files().join("舊世界"));
+    let saved = setup.save(true).local.unwrap();
+    let delete = || worlds::delete(&setup.folder, &setup.config, "舊世界", &|path| fs::remove_dir_all(path));
+    assert!(delete().unwrap_err().to_string().contains("備份"));
+    assert!(any_inside(&setup.folder, &[setup.folder.path().into()]));
+    // 就放在要換掉的世界裡面，也還原得了。
+    let inside = world.join("a.zip");
+    fs::rename(&saved, &inside).unwrap();
+    setup.restore(&inside, GO).unwrap();
+    assert_eq!(snapshot(&world), before);
+    delete().unwrap();
 }
 
 /// 這種設定不收：不管怎麼寫，也不管資料夾建立了沒有。
