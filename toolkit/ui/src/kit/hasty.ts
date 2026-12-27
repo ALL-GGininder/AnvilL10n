@@ -8,21 +8,22 @@ const [AGAIN_MS, NEAR] = [500, 12];
 
 /** 最近一下。`on` 和 `since` 是這一串的第一下按在什麼上面、什麼時候。 */
 let last: { on: Element | null; since: number; at: number; x: number; y: number } | null = null;
-/** 最近一下是接著連按的；按到的和第一下的不是同一個。 */
-let [again, swapped] = [false, false];
+/** 最近一下和前一下在同一個位置；是接著連按的；按到的和第一下的不是同一個。 */
+let [still, again, swapped] = [false, false, false];
 const areas = new WeakSet<EventTarget>();
 const shown = new WeakMap<EventTarget, number>();
 
 /** 在 `area` 裡連按時，中途換上來的都不算，停手半秒之後才收。 */
 export const steady = (area: HTMLElement): void => void areas.add(area);
 
-/** `node` 剛換上來、剛打開，或按下去的意思變了：半秒之內的點擊，和從之前一直連按的，都不算。 */
+/** `node` 剛換上來、剛打開，或按下去的意思變了：半秒之內在同一個位置的點擊，和從之前一直連按的，都不算。移到別的位置才按的照常。 */
 export const fresh = (node: HTMLElement): void => void shown.set(node, performance.now());
 
 addEventListener("pointerdown", ({ target, timeStamp: at, clientX: x, clientY: y }) => {
   // 停用的按鈕也算，等的時候按的就是它。
   const on = (target as Partial<Element> | null)?.closest?.("button, input, textarea, label, [role=option]") ?? null;
-  const before = last !== null && at - last.at < AGAIN_MS && Math.hypot(x - last.x, y - last.y) < NEAR ? last : null;
+  still = last !== null && Math.hypot(x - last.x, y - last.y) < NEAR;
+  const before = still && at - last!.at < AGAIN_MS ? last : null;
   [again, swapped] = [before !== null, before !== null && before.on !== on];
   last = { on: before ? before.on : on, since: before ? before.since : at, at, x, y };
 }, true);
@@ -32,7 +33,7 @@ addEventListener("click", (event) => {
   if (event.detail === 0) return;
   const hasty = event.composedPath().some((node) => {
     const since = shown.get(node) ?? -Infinity;
-    return (swapped && areas.has(node)) || event.timeStamp - since < AGAIN_MS || (again && since > last!.since);
+    return (swapped && areas.has(node)) || (still && event.timeStamp - since < AGAIN_MS) || (again && since > last!.since);
   });
   if (!hasty) return;
   event.preventDefault();

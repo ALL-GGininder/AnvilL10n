@@ -406,6 +406,9 @@ test("連按：彈窗剛打開時不收滑鼠，停手之後才收；鍵盤照�
   // 按 Enter 或由程式按的，`detail` 是 0。
   open().click();
   expect(yes).toHaveBeenCalledTimes(2);
+  // 已經移到別的位置才按，不用等。
+  tap(open(), 100);
+  expect(yes).toHaveBeenCalledTimes(3);
 });
 
 test("連按：同一個位置換上來的按鈕不算，別的位置和沒有換過的照常", async () => {
