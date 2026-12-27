@@ -195,6 +195,15 @@ jobs:
           $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           New-Item -Path $key -Force | Out-Null
           Set-ItemProperty -Path $key -Name 'anvilkit.exe' -Type String -Value '--remote-debugging-port=0 --disable-backgrounding-occluded-windows --force-color-profile=srgb'
+          # 這台電腦剛開機，還沒有開過 WebView2。第一次開啟主程式通常 7 秒，也遇過超過測試規定的 20 秒，
+          # 推定是第一次讀檔案很慢，所以先讀過一遍。測試的時限不變
+          $took = Measure-Command {
+            Get-ChildItem -Recurse -File -Path "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" | ForEach-Object {
+              $file = [IO.File]::OpenRead($_.FullName)
+              try { $file.CopyTo([IO.Stream]::Null) } finally { $file.Dispose() }
+            }
+          }
+          Write-Host ("讀完 WebView2 的檔案：{0:n1} 秒" -f $took.TotalSeconds)
       - name: 物品、村民與生怪磚、地圖、模組、伺服器
         working-directory: toolkit
         run: npm run test:app -- items entities map mods servers

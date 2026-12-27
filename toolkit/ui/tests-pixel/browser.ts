@@ -237,6 +237,14 @@ export async function openApp(exe: string, env: Record<string, string> = {}, fol
   const args = "--remote-debugging-port=0 --disable-backgrounding-occluded-windows --force-color-profile=srgb";
   const child = spawn(exe, [], { stdio: "ignore", env: { ...process.env, ANVILKIT_HOME: folder, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: args, ...env } });
   // 連不上時也要關掉，不留下沒人管的視窗。
-  const page = await Page.connect(join(folder, "webview/EBWebView/DevToolsActivePort")).catch((error) => { child.kill(); throw error; });
+  const portFile = join(folder, "webview/EBWebView/DevToolsActivePort");
+  const page = await Page.connect(portFile).catch((error: Error) => {
+    // 說明走到哪一步，才分得出是主程式沒開好、WebView2 沒開好，還是連不上。
+    const step = child.exitCode !== null ? `主程式已經結束（${child.exitCode}）`
+      : !existsSync(join(folder, "webview")) ? "主程式還沒有開始建立視窗"
+      : !existsSync(portFile) ? "WebView2 還沒有打開偵錯連線" : "有連接埠，但是連不上頁面";
+    child.kill();
+    throw new Error(`${error.message}：${step}`);
+  });
   return { page, pid: child.pid!, close: () => closeApp(child, page), stop: () => stop(closeApp(child, page), folder) };
 }
