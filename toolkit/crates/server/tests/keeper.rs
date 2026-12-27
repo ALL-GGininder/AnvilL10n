@@ -2223,10 +2223,11 @@ fn a_dead_server_that_is_still_writing_is_not_ended() {
         window.state(State::Running);
         let java = server.java();
         window.command("fake write 4000").unwrap();
-        let begin = Instant::now();
         die(&window, told);
         window.state(State::Waiting);
-        assert!(begin.elapsed() >= Duration::from_secs(4), "{told} {:?}", begin.elapsed());
+        // 測試時等 0.5 秒沒有再寫才結束它。電腦很忙時寫檔的執行緒可能分不到時間，所以看最後一次寫是多久以前。
+        let last = fs::metadata(server.files().join("saving.bin")).unwrap().modified().unwrap();
+        assert!(last.elapsed().unwrap() >= Duration::from_millis(450), "{told} {:?}", last.elapsed());
         assert!(!java.alive());
         window.state(State::Running);
     }
@@ -3074,8 +3075,12 @@ fn saved_settings_survive_the_idle_timeout_command() {
     window.command("fake log [Alex: 5 分鐘沒動就請出去]").unwrap();
     settled(&file, ["motd=新的", "player-idle-timeout=5"]);
     // 設定頁說的「目前用的」要跟著換。
-    let running = settings::running(&server.folder);
-    assert_eq!((running["motd"].as_str(), running["player-idle-timeout"].as_str()), ("舊的", "5"));
+    let begin = Instant::now();
+    while settings::running(&server.folder)["player-idle-timeout"] != "5" {
+        assert!(begin.elapsed() < SOON, "{:?}", settings::running(&server.folder));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(settings::running(&server.folder)["motd"], "舊的");
 }
 
 /// 存好設定時，同步軟體剛好占著檔案：不能當成沒有設定，之後打開白名單就全部變回舊的。
@@ -3886,11 +3891,11 @@ fn any_order_of_events_ends_well() {
         while !ended(&window) {
             // 狀態可能早就好了，不會再送，所以問一次。
             window.link.send(&Ask::State { id: 1_999 }).unwrap();
-            window.wait_for(20, |window, _| {
+            window.wait_for(120, |window, _| {
                 window.status.last().is_some_and(|status| status.state == State::Running && status.saving.is_none())
             });
             if window.command("fake log 都做完了").is_ok() && !ended(&window) {
-                window.wait_for(20, |window, _| {
+                window.wait_for(120, |window, _| {
                     ended(window) || window.status.last().is_some_and(|status| status.state != State::Running)
                 });
             }

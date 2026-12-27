@@ -135,6 +135,8 @@ fn main() {
     if has("slow") {
         sleep(Duration::from_millis(600));
     }
+    // 真的伺服器一開始就讀設定，之後存檔的下次啟動才會用。
+    let settings = fs::read_to_string("server.properties").ok();
     let number = |key: &str| mode.split_whitespace().find_map(|word| word.strip_prefix(key)?.parse::<u64>().ok());
     // `start:` 後面是啟動要幾毫秒。
     sleep(Duration::from_millis(number("start:").unwrap_or(0)));
@@ -158,7 +160,6 @@ fn main() {
     if fs::exists("autosave.txt").unwrap_or(false) {
         let _ = fs::write("autosave.txt", "on");
     }
-    let settings = fs::read_to_string("server.properties").ok();
     // 真的伺服器：改其中一項時，把啟動時讀到的整份設定寫回去，只換這一項。每次寫檔，開頭都有時間。
     let store = |key: &str, value: &str| {
         let mut all = vec!["#Minecraft server properties".to_owned(), format!("#{:?}", std::time::SystemTime::now())];
