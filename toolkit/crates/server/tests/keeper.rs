@@ -2370,6 +2370,32 @@ fn players_with_a_dot_count() {
     assert!(backup::book(&server.folder).dirty, "不會自動備份");
 }
 
+/// 手機版的玩家也能封鎖、送東西，死亡時查得到在哪裡；在隊伍裡也不會認成沒有「.」的那一位。
+#[test]
+fn players_with_a_dot_can_be_managed() {
+    use anvilkit_server::deaths::{self, Death};
+    let mut server = Server::new("paper online:Steve,.Steve");
+    server.start();
+    let mut window = server.open();
+    window.players(&["Steve", ".Steve"]);
+    act(&mut window, Act::Op { name: name(".Steve") }).unwrap();
+    act(&mut window, Act::Ban { name: name(".Steve"), reason: String::new(), until: None }).unwrap();
+    assert_eq!((names(&server.lists().ops), names(&server.lists().banned)), (vec![name(".Steve")], vec![name(".Steve")]));
+    let give = |id| Ask::Deliver { id, command: "/give @p minecraft:stone".into(), version: "1.21.11".into(), to: Some(name(".Steve")) };
+    window.ask(give).unwrap();
+    assert_eq!(fs::read_to_string(server.files().join("delivered.txt")).unwrap(), "give .Steve minecraft:stone");
+    window.command("fake place .Steve {pos: [I; 1, 64, -3], dimension: \"minecraft:overworld\"}").unwrap();
+    window.command("fake log .Steve 摔扁了").unwrap();
+    window.command("fake log [紅] .Steve 摔扁了").unwrap();
+    let deaths = || journal::read::<Death>(&deaths::file(&server.folder));
+    let deadline = Instant::now() + SOON;
+    while deaths().iter().filter(|death| death.place.is_some()).count() == 0 {
+        assert!(Instant::now() < deadline, "{:?}", deaths());
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    assert_eq!(deaths().iter().map(|death| death.player.clone()).collect::<Vec<_>>(), [".Steve", ".Steve"]);
+}
+
 /// 看到寫到一半或壞掉的清單時，不能記成每個人都被解除。
 #[test]
 fn an_unreadable_list_is_not_a_pardon() {

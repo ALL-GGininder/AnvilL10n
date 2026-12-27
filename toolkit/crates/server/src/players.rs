@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::backup::retry;
+use crate::check::world_used;
 use crate::folder::{Config, Folder, read_json, write_file, write_json};
 use crate::journal::{self, now};
 use crate::keeper::world;
@@ -45,9 +46,10 @@ pub enum Act {
     Level { name: String, level: u8, bypass: bool },
 }
 
-/// 遊戲的名稱是 3～16 個英數字與底線。其他的可能變成選擇器或別的指令。
+/// 遊戲的名稱是 3～16 個英數字與底線，手機版的玩家前面多一個「.」。其他的可能變成選擇器或別的指令。
 pub fn is_name(name: &str) -> bool {
-    (3..=16).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    let plain = name.strip_prefix('.').unwrap_or(name);
+    (3..=16).contains(&name.len()) && plain.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 fn is_ipv4(text: &str) -> bool {
@@ -77,6 +79,9 @@ impl Act {
             }
             Self::Gate { .. } => (None, ""),
             Self::PardonIp { ip } => {
+                if ip.parse::<std::net::Ipv6Addr>().is_ok() {
+                    return Err("這是 IPv6 位址，遊戲的指令不支援。請先停止伺服器，再按「解除」。".into());
+                }
                 if !is_ipv4(ip) {
                     return Err("請填 IPv4 位址。".into());
                 }
@@ -84,7 +89,7 @@ impl Act {
             }
         };
         if name.is_some_and(|name| !is_name(name)) {
-            return Err("玩家名稱是 3 到 16 個英文字母、數字或底線。".into());
+            return Err("玩家名稱是 3 到 16 個英文字母、數字或底線，手機版的玩家前面多一個「.」。".into());
         }
         if reason.chars().count() > REASON || reason.chars().any(char::is_control) {
             return Err(format!("原因最多 {REASON} 個字，不能有換行。"));
@@ -539,23 +544,51 @@ pub fn read(folder: &Folder, config: &Config) -> Lists {
     lists
 }
 
-/// 改寫清單檔。看不懂時不動，免得把整份清單弄丟。其他項目和不認得的欄位都原樣保留。
-fn edit(path: &Path, action: impl FnOnce(&mut Vec<Value>)) -> io::Result<()> {
+/// 改寫清單檔，一次只讓一個改。看不懂時不動，免得把整份清單弄丟。其他項目和不認得的欄位都原樣保留。
+fn edit(folder: &Folder, path: &Path, action: impl FnOnce(&mut Vec<Value>)) -> io::Result<()> {
+    let _turn = folder.turn("lists.lock")?;
     let mut rows = rows(path)?;
     let before = rows.clone();
     action(&mut rows);
     if rows == before { Ok(()) } else { write_json(path, &rows) }
 }
 
-fn is(row: &Value, key: &str, name: &str) -> bool {
-    row.get(key).and_then(Value::as_str).is_some_and(|text| text.eq_ignore_ascii_case(name))
+/// 清單裡叫這個名稱的。離線模式的伺服器裡，只差大小寫的是別人，所以有完全相同的就只算那些。
+fn named<'a>(rows: &[Value], key: &'a str, name: &'a str) -> impl Fn(&Value) -> bool + use<'a> {
+    let exact = rows.iter().any(|row| row.get(key).and_then(Value::as_str) == Some(name));
+    move |row| {
+        let text = row.get(key).and_then(Value::as_str);
+        text.is_some_and(|text| if exact { text == name } else { text.eq_ignore_ascii_case(name) })
+    }
+}
+
+/// 不是由 AnvilKit 啟動的伺服器正在使用這些檔案。它只在啟動時讀一次，現在改了沒有用，
+/// 之後還會被它記得的整份蓋掉。
+fn outside(folder: &Folder, config: &Config) -> io::Result<()> {
+    if world_used(&folder.files(config).join(world(folder, config))) {
+        return Err(refused("伺服器正在 AnvilKit 外面執行，在這裡改沒有用。請在它的主控台做，或先停止它。"));
+    }
+    Ok(())
+}
+
+fn refused(reason: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, reason)
 }
 
 /// 伺服器停止時做。移除直接改檔案，其他的記下來等啟動。傳回 `true` 是已經做好。
 pub fn offline(folder: &Folder, config: &Config, act: &Act) -> io::Result<bool> {
-    act.check().map_err(|reason| io::Error::new(io::ErrorKind::InvalidInput, reason))?;
+    // 移除時只拿名稱去比對，不會放進指令，所以清單裡有的都可以移除。
+    if !matches!(act, Act::Disallow { .. } | Act::Deop { .. } | Act::Pardon { .. } | Act::PardonIp { .. }) {
+        act.check().map_err(|reason| refused(&reason))?;
+    }
+    outside(folder, config)?;
     let files = folder.files(config);
-    let removed = |file: &str, key: &str, name: &str| edit(&files.join(file), |rows| rows.retain(|row| !is(row, key, name)));
+    let removed = |file: &str, key: &str, name: &str| {
+        edit(folder, &files.join(file), |rows| {
+            let gone = named(rows, key, name);
+            rows.retain(|row| !gone(row));
+        })
+    };
     let done = match act {
         Act::Disallow { name } => removed("whitelist.json", "name", name).map(|()| true),
         Act::Deop { name } => removed("ops.json", "name", name).map(|()| true),
@@ -567,14 +600,19 @@ pub fn offline(folder: &Folder, config: &Config, act: &Act) -> io::Result<bool> 
             removed("banned-players.json", "name", name).map(|()| true)
         }
         Act::PardonIp { ip } => removed("banned-ips.json", "ip", ip).map(|()| true),
-        Act::Level { .. } => apply_level(&files, act).map(|()| true),
+        Act::Level { .. } => apply_level(folder, config, act).map(|()| true),
         Act::Gate { on } => settings::set(folder, config, "white-list", if *on { "true" } else { "false" }).map(|()| true),
-        Act::Kick { .. } => return Err(io::Error::new(io::ErrorKind::InvalidInput, "伺服器沒有在執行。")),
+        Act::Kick { .. } => return Err(refused("伺服器沒有在執行。")),
+        // 剛啟動時不會有人在線上，查不到名稱的位址，記下來也永遠做不到。
+        Act::BanIp { target, .. } if !is_ipv4(target) => {
+            return Err(refused("伺服器停止時只能填 IPv4 位址。要用玩家的名稱，請等他在線上時再封鎖。"));
+        }
         Act::Allow { .. } | Act::Op { .. } | Act::Ban { .. } | Act::BanIp { .. } => Ok(false),
     }?;
     change_pending(folder, |all| {
-        // 前後相反的不必都送：後面的算數。
-        all.acts.retain(|other| !undoes(act, other));
+        // 前後相反的不必都送：後面的算數。和 `named` 一樣，先找大小寫相同的。
+        let exact = all.acts.iter().any(|other| undoes(act, other, |a, b| a == b));
+        all.acts.retain(|other| !undoes(act, other, if exact { |a, b| a == b } else { str::eq_ignore_ascii_case }));
         if !done && !all.acts.contains(act) {
             all.acts.push(act.clone());
         }
@@ -586,8 +624,7 @@ pub fn offline(folder: &Folder, config: &Config, act: &Act) -> io::Result<bool> 
 }
 
 /// `new` 做了之後，還沒送出的 `old` 就沒有意義了。
-fn undoes(new: &Act, old: &Act) -> bool {
-    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+fn undoes(new: &Act, old: &Act, same: fn(&str, &str) -> bool) -> bool {
     match (new, old) {
         (Act::Disallow { name: a }, Act::Allow { name: b })
         | (Act::Deop { name: a }, Act::Op { name: b } | Act::Level { name: b, .. })
@@ -598,11 +635,12 @@ fn undoes(new: &Act, old: &Act) -> bool {
 }
 
 /// 改 OP 的等級。只能在伺服器停止時做；它執行時不會重讀這個檔案。
-pub fn apply_level(files: &Path, act: &Act) -> io::Result<()> {
+fn apply_level(folder: &Folder, config: &Config, act: &Act) -> io::Result<()> {
     let Act::Level { name, level, bypass } = act else { return Ok(()) };
     let mut found = false;
-    edit(&files.join("ops.json"), |rows| {
-        for row in rows.iter_mut().filter(|row| is(row, "name", name)) {
+    edit(folder, &folder.files(config).join("ops.json"), |rows| {
+        let wanted = named(rows, "name", name);
+        for row in rows.iter_mut().filter(|row| wanted(row)) {
             if let Value::Object(row) = row {
                 row.insert("level".into(), Value::from(*level));
                 row.insert("bypassesPlayerLimit".into(), Value::from(*bypass));
@@ -617,11 +655,10 @@ pub fn apply_level(files: &Path, act: &Act) -> io::Result<()> {
 pub fn before_start(folder: &Folder, config: &Config) -> Vec<Act> {
     let (levels, mut others): (Vec<Act>, Vec<Act>) =
         pending(folder).into_iter().partition(|act| matches!(act, Act::Level { .. }));
-    let files = folder.files(config);
     let mut finished = Vec::new();
     for act in &levels {
         // 剛新增、還沒送出的 OP 要等它真的是 OP 之後，下次啟動再改。
-        let result = apply_level(&files, act);
+        let result = apply_level(folder, config, act);
         let reason = result.as_ref().err().map(ToString::to_string).unwrap_or_default();
         if result.is_err() && others.iter().any(|other| matches!(other, Act::Op { name } if name.eq_ignore_ascii_case(act.who()))) {
             others.push(act.clone());
@@ -675,7 +712,7 @@ pub fn write_expiry(folder: &Folder, config: &Config) -> io::Result<()> {
         return Ok(());
     }
     let entry = |row: &Value| Entry::new(row, row.get("name").and_then(Value::as_str).unwrap_or_default());
-    edit(&folder.files(config).join("banned-players.json"), |rows| {
+    edit(folder, &folder.files(config).join("banned-players.json"), |rows| {
         match_bans(&mut timers, &rows.iter().map(entry).collect::<Vec<_>>());
         rows.retain_mut(|row| {
             match (timers.get(&entry(row).ban()).copied(), row) {
@@ -698,6 +735,7 @@ pub fn repair(folder: &Folder, config: &Config, file: &str, remove: Option<&[usi
     if !FILES.contains(&file) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
+    outside(folder, config)?;
     let path = folder.files(config).join(file);
     let copy = (1..1_000)
         .map(|number| path.with_file_name(format!("{file}.原檔-{number}")))
@@ -706,7 +744,7 @@ pub fn repair(folder: &Folder, config: &Config, file: &str, remove: Option<&[usi
     fs::copy(&path, &copy)?;
     match remove {
         None => write_file(&path, b"[]\n")?,
-        Some(remove) => edit(&path, |rows| {
+        Some(remove) => edit(folder, &path, |rows| {
             let mut index = 0;
             rows.retain(|_| {
                 index += 1;
@@ -827,7 +865,7 @@ mod tests {
     /// P6-U4 第 3 條：奇怪的名稱不會變成別的指令。
     #[test]
     fn only_real_names_become_commands() {
-        let mut bad: Vec<String> = ["", "ab", "a b", "@a", "@p", "-abc", "abc\nstop", "abc\r", "中文名字", "a,b,c", "a.b.c", "a:b:c", "\"abc\"", "abcdefghijklmnopq"].map(String::from).into();
+        let mut bad: Vec<String> = [".", "..", ".a", "...", "..abc", ".a.b", "abc.", ".@a", ".a b", ".abc\nstop", ".\"abc\"", ".中文", ".abcdefghijklmnop", "", "ab", "a b", "@a", "@p", "-abc", "abc\nstop", "abc\r", "中文名字", "a,b,c", "a.b.c", "a:b:c", "\"abc\"", "abcdefghijklmnopq"].map(String::from).into();
         let mut seed = 3u32;
         for _ in 0..5_000 {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
@@ -844,6 +882,10 @@ mod tests {
         let ban = |reason: &str| Act::Ban { name: "Alex_1".into(), reason: reason.into(), until: None };
         assert_eq!(ban("  太吵 ").command().unwrap().0, "ban Alex_1 太吵");
         assert!(ban("a\nstop").check().is_err() && ban(&"長".repeat(201)).check().is_err());
+        for good in ["abc", "ABC_123", ".Steve", ".ab", ".abcdefghijklmno"] {
+            let kick = Act::Kick { name: good.into(), reason: String::new() };
+            assert_eq!((kick.check(), kick.command().unwrap().0), (Ok(()), format!("kick {good}")));
+        }
         let ip = |target: &str| Act::BanIp { target: target.into(), reason: String::new() }.check();
         assert!(ip("1.2.3.4").is_ok() && ip("Alex").is_ok());
         assert!(ip("::1").unwrap_err().contains("IPv6"));
@@ -932,6 +974,86 @@ mod tests {
         let first = before_start(&folder, &config);
         assert_eq!(first, [Act::Ban { name: name("Rude"), reason: name("吵"), until: Some(5) }, Act::Allow { name: name("New") }, Act::Op { name: name("New") }]);
         assert_eq!(pending(&folder), first, "送出成功之前都留著");
+    }
+
+    /// 離線模式的伺服器裡，只差大小寫的是別人。
+    #[test]
+    fn only_the_chosen_person_is_changed() {
+        let (_dir, folder, config) = setup();
+        let rows = format!(r#"[{{"uuid":"{ID}1","name":"Steve","level":4}},{{"uuid":"{ID}2","name":"steve","level":4}}]"#);
+        let name = || "steve".to_owned();
+        for (file, act) in [("whitelist.json", Act::Disallow { name: name() }), ("ops.json", Act::Deop { name: name() }), ("banned-players.json", Act::Pardon { name: name() })] {
+            put(&folder, &config, file, &rows);
+            assert!(offline(&folder, &config, &act).unwrap());
+            let left: Value = serde_json::from_slice(&fs::read(folder.files(&config).join(file)).unwrap()).unwrap();
+            assert_eq!(left, serde_json::json!([{"uuid": format!("{ID}1"), "name": "Steve", "level": 4}]), "{file}");
+        }
+        put(&folder, &config, "ops.json", &rows);
+        offline(&folder, &config, &Act::Level { name: name(), level: 1, bypass: false }).unwrap();
+        assert_eq!(read(&folder, &config).ops.iter().map(|entry| entry.level).collect::<Vec<_>>(), [Some(4), Some(1)]);
+        // 還沒送出的也一樣。
+        for name in ["Alex", "alex"] {
+            offline(&folder, &config, &Act::Allow { name: name.into() }).unwrap();
+        }
+        offline(&folder, &config, &Act::Disallow { name: "alex".into() }).unwrap();
+        assert_eq!(pending(&folder), [Act::Allow { name: "Alex".into() }]);
+    }
+
+    /// 清單裡有的，停止時都要移除得掉：手機版的玩家、IPv6，以及別的工具寫的奇怪名稱。
+    #[test]
+    fn everything_in_the_lists_can_be_removed() {
+        let (_dir, folder, config) = setup();
+        for name in [".Steve", "名字 有 空白", "@a"] {
+            put(&folder, &config, "ops.json", &format!(r#"[{{"uuid":"{ID}1","name":"{name}"}}]"#));
+            assert!(offline(&folder, &config, &Act::Deop { name: name.into() }).unwrap());
+            assert!(read(&folder, &config).ops.is_empty(), "{name}");
+        }
+        let ip = "fe80:0:0:0:1c2d:3e4f:5a6b:7c8d";
+        let act = Act::PardonIp { ip: ip.into() };
+        put(&folder, &config, "banned-ips.json", &format!(r#"[{{"ip":"{ip}"}},{{"ip":"1.2.3.4"}}]"#));
+        assert!(act.check().unwrap_err().contains("停止伺服器"), "執行中的指令打不了冒號");
+        assert!(offline(&folder, &config, &act).unwrap());
+        assert_eq!(names(&read(&folder, &config).banned_ips), ["1.2.3.4"]);
+        // 停止時用名稱封鎖 IP 永遠做不到，不能說記下來了。
+        let by = |target: &str| offline(&folder, &config, &Act::BanIp { target: target.into(), reason: String::new() });
+        assert!(by("Alex").unwrap_err().to_string().contains("在線上"));
+        assert!(!by("10.0.0.5").unwrap());
+    }
+
+    /// 兩個視窗，或很快地按兩列：兩個都要真的做到。
+    #[test]
+    fn changes_made_at_the_same_time_are_both_done() {
+        let (_dir, folder, config) = setup();
+        for _ in 0..15 {
+            put(&folder, &config, "ops.json", &format!(r#"[{{"uuid":"{ID}1","name":"Alex"}},{{"uuid":"{ID}2","name":"Steve"}},{{"uuid":"{ID}3","name":"Zed"}}]"#));
+            std::thread::scope(|scope| {
+                for name in ["Alex", "Zed"] {
+                    let act = Act::Deop { name: name.into() };
+                    let (folder, config) = (&folder, &config);
+                    scope.spawn(move || offline(folder, config, &act).unwrap());
+                }
+            });
+            assert_eq!(names(&read(&folder, &config).ops), ["Steve"]);
+        }
+    }
+
+    /// 用自己的 start.bat 開著時，改檔案沒有用，不能說做好了。
+    #[test]
+    fn a_server_opened_elsewhere_is_left_alone() {
+        let (_dir, folder, config) = setup();
+        let text = format!(r#"[{{"uuid":"{ID}1","name":"Alex"}},5]"#);
+        put(&folder, &config, "ops.json", &text);
+        fs::create_dir_all(folder.files(&config).join("world")).unwrap();
+        let lock = fs::File::create(folder.files(&config).join("world/session.lock")).unwrap();
+        lock.lock().unwrap();
+        for act in [Act::Deop { name: "Alex".into() }, Act::Op { name: "Steve".into() }, Act::Gate { on: true }] {
+            assert!(offline(&folder, &config, &act).unwrap_err().to_string().contains("外面執行"), "{act:?}");
+        }
+        assert!(repair(&folder, &config, "ops.json", Some(&[1])).is_err());
+        assert_eq!(fs::read_to_string(folder.files(&config).join("ops.json")).unwrap(), text);
+        assert!(pending(&folder).is_empty());
+        lock.unlock().unwrap();
+        assert!(offline(&folder, &config, &Act::Deop { name: "Alex".into() }).unwrap());
     }
 
     /// 第 5 條的一部分：停止之後，期限寫進遊戲看得懂的欄位。

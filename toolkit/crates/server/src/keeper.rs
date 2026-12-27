@@ -2151,12 +2151,13 @@ fn tip(name: &str, state: State) -> String {
     format!("Minecraft 伺服器「{name}」：{state}")
 }
 
-/// 可以放進指令的玩家名稱。
+/// 可以放進指令的玩家名稱。手機版的玩家用 `.` 開頭。
 fn is_plain(name: &str) -> bool {
-    (1..=16).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    let plain = name.strip_prefix('.').unwrap_or(name);
+    !plain.is_empty() && name.len() <= 16 && plain.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// 可以顯示的玩家名稱。手機版的玩家用 `.` 開頭，所以比 [`is_plain`] 寬；不能放進指令。
+/// 可以顯示的玩家名稱，比 [`is_plain`] 寬；不能放進指令。
 fn is_shown(name: &str) -> bool {
     (1..=32).contains(&name.chars().count())
         && !name.chars().any(|c| c.is_whitespace() || c.is_control() || "<>[]".contains(c))

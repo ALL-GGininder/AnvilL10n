@@ -228,7 +228,7 @@ fn main() {
                     fake.log("Some other problem at position 5");
                     fake.log("...give Alex<--[這裡]");
                 } else if line.starts_with("give") {
-                    fake.say("commands.give.success.single", &["1", "x", "Alex"]);
+                    fake.say("commands.give.success.single", &["1", "x", if words[1] == "@a" { "Alex" } else { words[1] }]);
                 } else {
                     fake.say(if line.contains(" summon ") { "commands.summon.success" } else { "commands.setblock.success" }, &["x", "y", "z"]);
                 }
