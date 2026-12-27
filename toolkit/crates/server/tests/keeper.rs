@@ -2549,6 +2549,82 @@ fn a_ban_right_after_a_pardon_is_not_lifted() {
     assert!(server.lists().banned.is_empty());
 }
 
+fn ban(name: &str, seconds: Option<u64>) -> Act {
+    Act::Ban { name: name.into(), reason: String::new(), until: seconds.map(|seconds| journal::now() + seconds) }
+}
+
+/// 離線模式：`Steve` 是永久封鎖，到期時要放的是 `steve`。
+#[test]
+fn the_right_person_is_released() {
+    let mut server = Server::new("offline");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    act(&mut window, ban("Steve", None)).unwrap();
+    act(&mut window, ban("steve", Some(2))).unwrap();
+    server.recorded(|done| done.act == Kind::Pardon);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(names(&server.lists().banned), ["Steve"]);
+}
+
+/// 到期時那個名稱已經是別人的，指令放不了；停止時照 UUID 放出來，不能變成永久封鎖。
+#[test]
+fn a_renamed_person_is_released_when_the_server_stops() {
+    let mut server = Server::new("");
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    act(&mut window, ban("Soon", Some(1))).unwrap();
+    window.command("fake renamed Soon").unwrap();
+    window.line("沒有趕走過");
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(names(&server.lists().banned), ["Soon"]);
+    window.ask(|id| Ask::Stop { id }).unwrap();
+    server.wait();
+    assert!(server.lists().banned.is_empty(), "{:?}", server.lists().banned);
+}
+
+/// 用別的方法開過，在那裡解除又改成永久封鎖：以前的期限不能把他放出來。
+#[test]
+fn a_ban_made_again_elsewhere_is_not_lifted() {
+    let mut server = Server::new("");
+    let config = server.folder.config().unwrap();
+    let made = |day: u8| {
+        let row = format!(r#"[{{"uuid":"00000000-0000-0000-0000-000000000001","name":"Rude","created":"2026-12-{day} 09:00:00 +0800","expires":"forever"}}]"#);
+        fs::write(server.files().join("banned-players.json"), row).unwrap();
+    };
+    made(26);
+    players::set_timers(&server.folder, &[("rude".to_owned(), journal::now() + 4)].into()).unwrap();
+    players::write_expiry(&server.folder, &config).unwrap();
+    made(27);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(names(&server.lists().banned), ["Rude"], "永久封鎖被解除了");
+}
+
+/// 啟動時防毒軟體剛好占著 `bans.json`：以前的期限不能忘掉，新的也要記下來。
+#[test]
+fn time_limits_survive_a_busy_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut server = Server::new("");
+    let row = r#"[{"uuid":"00000000-0000-0000-0000-000000000001","name":"Early","created":"1","expires":"forever"}]"#;
+    fs::write(server.files().join("banned-players.json"), row).unwrap();
+    let until = journal::now() + 3_600;
+    players::set_timers(&server.folder, &[("early".to_owned(), until)].into()).unwrap();
+    let busy = fs::File::options().read(true).share_mode(0).open(server.folder.path().join("bans.json")).unwrap();
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    act(&mut window, Act::Ban { name: name("Other"), reason: String::new(), until: Some(until) }).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    drop(busy);
+    std::thread::sleep(Duration::from_millis(2_500));
+    let limits: Vec<_> = server.lists().banned.into_iter().map(|entry| (entry.name, entry.until)).collect();
+    assert_eq!(limits, [(name("Early"), Some(until)), (name("Other"), Some(until))]);
+}
+
 /// 一直沒有恢復自動存檔時，別的指令不能排在一長串重送的後面。
 #[test]
 fn repeated_save_on_does_not_hold_up_other_orders() {

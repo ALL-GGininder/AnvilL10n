@@ -274,13 +274,42 @@ pub fn set_pending_difficulty(folder: &Folder, difficulty: Option<(String, Strin
     change_pending(folder, |all| all.difficulty = difficulty)
 }
 
-/// 限時封鎖的期限：名稱（小寫）→ 1970 年起的秒數。
-pub fn timers(folder: &Folder) -> BTreeMap<String, u64> {
-    read_json(&folder.path().join("bans.json")).ok().flatten().unwrap_or_default()
+/// 限時封鎖的期限：哪一筆封鎖（[`Entry::ban`]）→ 1970 年起的秒數。
+/// 剛封鎖、還沒在清單裡找到的，和以前的版本記的，只有名稱；由 [`match_bans`] 換掉。
+pub type Timers = BTreeMap<String, u64>;
+
+/// 沒有記過、內容壞了都是空的。錯誤是現在讀不到，這時不能用空的蓋掉。
+pub fn read_timers(folder: &Folder) -> io::Result<Timers> {
+    match read_json(&folder.path().join("bans.json")) {
+        Err(e) if !matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => Err(e),
+        timers => Ok(timers.ok().flatten().unwrap_or_default()),
+    }
 }
 
-pub fn set_timers(folder: &Folder, timers: &BTreeMap<String, u64>) -> io::Result<()> {
+pub fn timers(folder: &Folder) -> Timers {
+    read_timers(folder).unwrap_or_default()
+}
+
+pub fn set_timers(folder: &Folder, timers: &Timers) -> io::Result<()> {
     write_json(&folder.path().join("bans.json"), timers)
+}
+
+/// 名稱換成清單裡的那一筆，並拿掉已經不在清單裡的：解除之後又重新封鎖的，是另一筆。
+/// 同名的有好幾筆時，用最晚封鎖的；分不出來的用大小寫相同的。
+pub fn match_bans(timers: &mut Timers, banned: &[Entry]) {
+    if timers.is_empty() {
+        return;
+    }
+    let known: HashSet<String> = banned.iter().map(Entry::ban).collect();
+    let find = |who: &str| {
+        let same = banned.iter().filter(|entry| entry.name.eq_ignore_ascii_case(who));
+        let when = |entry: &Entry| entry.created.as_deref().and_then(seconds);
+        same.max_by_key(|entry| (when(entry), &entry.created, entry.name == who)).map(Entry::ban)
+    };
+    *timers = std::mem::take(timers)
+        .into_iter()
+        .filter_map(|(who, until)| Some((if known.contains(&who) { who } else { find(&who)? }, until)))
+        .collect();
 }
 
 /// 清單檔裡壞掉的一筆。
@@ -297,6 +326,8 @@ pub struct Broken {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Entry {
     pub name: String,
+    #[serde(skip)]
+    pub uuid: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -309,6 +340,34 @@ pub struct Entry {
     /// 什麼時候封鎖的，照檔案裡的寫法。只用來看有沒有重新封鎖過。
     #[serde(skip)]
     pub created: Option<String>,
+    /// 檔案裡寫的期限：時間到了，遊戲自己就會放。
+    #[serde(skip)]
+    pub expires: Option<u64>,
+}
+
+impl Entry {
+    fn new(row: &Value, name: &str) -> Self {
+        let text = |key: &str| row.get(key).and_then(Value::as_str);
+        let expires = text("expires").and_then(seconds);
+        Self {
+            name: name.into(),
+            uuid: text("uuid").unwrap_or_default().to_lowercase(),
+            level: row.get("level").and_then(Value::as_u64),
+            bypass: row.get("bypassesPlayerLimit").and_then(Value::as_bool),
+            reason: text("reason").map(str::to_owned),
+            until: expires,
+            created: text("created").map(str::to_owned),
+            expires,
+        }
+    }
+
+    /// 是哪一筆封鎖。只看名稱會認錯人：離線模式的伺服器裡，大小寫不同就是別人；名稱也可能換過主人。
+    /// 解除之後又重新封鎖的時間不同。電腦換了時區，遊戲寫的字會不同，所以比的是時間。
+    pub fn ban(&self) -> String {
+        let created = self.created.as_deref().unwrap_or_default();
+        let created = seconds(created).map_or(created.to_owned(), |at| at.to_string());
+        format!("{} {created}", self.uuid)
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -346,7 +405,6 @@ fn is_uuid(text: &str) -> bool {
 pub fn read(folder: &Folder, config: &Config) -> Lists {
     let files = folder.files(config);
     let mut lists = Lists::default();
-    let timers = timers(folder);
     for file in FILES {
         let rows = match rows(&files.join(file)) {
             Ok(rows) => rows,
@@ -372,27 +430,25 @@ pub fn read(folder: &Folder, config: &Config) -> Lists {
             } else {
                 None
             };
-            let name = name.unwrap_or_default().to_owned();
+            let name = name.unwrap_or_default();
             if let Some(reason) = problem {
-                lists.broken.push(Broken { file: file.into(), index: Some(index), who: name, reason: reason.into() });
+                lists.broken.push(Broken { file: file.into(), index: Some(index), who: name.into(), reason: reason.into() });
                 continue;
             }
-            let until = timers.get(&name.to_lowercase()).copied().filter(|_| file == "banned-players.json");
-            let until = until.or_else(|| text("expires").and_then(seconds));
-            let entry = Entry {
-                level: row.get("level").and_then(Value::as_u64),
-                bypass: row.get("bypassesPlayerLimit").and_then(Value::as_bool),
-                reason: text("reason").map(str::to_owned),
-                until,
-                created: text("created").map(str::to_owned),
-                name,
-            };
+            let entry = Entry::new(row, name);
             match file {
                 "whitelist.json" => lists.allowed.push(entry),
                 "ops.json" => lists.ops.push(entry),
                 "banned-players.json" => lists.banned.push(entry),
                 _ => lists.banned_ips.push(entry),
             }
+        }
+    }
+    let mut timers = timers(folder);
+    match_bans(&mut timers, &lists.banned);
+    if !timers.is_empty() {
+        for entry in &mut lists.banned {
+            entry.until = timers.get(&entry.ban()).copied().or(entry.until);
         }
     }
     lists
@@ -534,14 +590,15 @@ fn stamp(seconds: u64) -> String {
 
 /// 伺服器停止之後，把期限寫進封鎖檔：不用 AnvilKit 啟動時，到期也會解除。已經過期的直接拿掉。
 pub fn write_expiry(folder: &Folder, config: &Config) -> io::Result<()> {
-    let (mut timers, now) = (timers(folder), now());
+    let (mut timers, now) = (retry(|| read_timers(folder))?, now());
     if timers.is_empty() {
         return Ok(());
     }
+    let entry = |row: &Value| Entry::new(row, row.get("name").and_then(Value::as_str).unwrap_or_default());
     edit(&folder.files(config).join("banned-players.json"), |rows| {
+        match_bans(&mut timers, &rows.iter().map(entry).collect::<Vec<_>>());
         rows.retain_mut(|row| {
-            let until = row.get("name").and_then(Value::as_str).and_then(|name| timers.get(&name.to_lowercase()).copied());
-            match (until, row) {
+            match (timers.get(&entry(row).ban()).copied(), row) {
                 (Some(until), _) if until <= now => false,
                 (Some(until), Value::Object(row)) => {
                     row.insert("expires".into(), Value::from(stamp(until)));
@@ -791,6 +848,37 @@ mod tests {
         assert_eq!(seconds(&stamp(later)), Some(later));
         assert_eq!(seconds("2026-12-25 20:00:00 +0800"), seconds("2026-12-25 12:00:00 +0000"));
         assert_eq!((seconds("forever"), seconds(""), seconds("a b c")), (None, None, None));
+    }
+
+    /// 大小寫不同（離線模式）和名稱換過主人的都是別人，永久封鎖不能跟著到期。
+    #[test]
+    fn a_time_limit_belongs_to_one_ban() {
+        let (_dir, folder, config) = setup();
+        let row = |id: u8, name: &str, created: &str| format!(r#"{{"uuid":"{ID}{id}","name":"{name}","created":"2026-12-27 0{created}:00:00 +0800","expires":"forever"}}"#);
+        let write = |rows: &[String]| put(&folder, &config, "banned-players.json", &format!("[{}]", rows.join(",")));
+        let end = |who: &str, until: u64| {
+            set_timers(&folder, &[(who.to_owned(), until)].into()).unwrap();
+            write_expiry(&folder, &config).unwrap();
+            let lists = read(&folder, &config);
+            lists.banned.iter().map(|entry| (entry.name.clone(), entry.until)).collect::<Vec<_>>()
+        };
+        let (over, later) = (now() - 5, now() + 3_600);
+        let name = |name: &str| (name.to_owned(), None);
+        // 以前的版本只記小寫的名稱：最晚封鎖的那一筆才是限時的。
+        for rows in [[row(1, "Steve", "1"), row(2, "steve", "2")], [row(2, "steve", "2"), row(1, "Steve", "1")]] {
+            write(&rows);
+            assert_eq!(end("steve", over), [name("Steve")]);
+        }
+        write(&[row(1, "Steve", "1"), row(2, "Steve", "2")]);
+        assert_eq!(end("steve", later), [name("Steve"), ("Steve".into(), Some(later))]);
+        // 之後都認得是哪一筆：在別的地方解除、又重新封鎖的不算。
+        let saved = timers(&folder);
+        write(&[row(1, "Steve", "1"), row(2, "Steve", "3")]);
+        assert_eq!(read(&folder, &config).banned.iter().filter(|entry| entry.until.is_some()).count(), 0);
+        // 電腦換了時區，遊戲寫的字不同，還是同一筆。
+        write(&[row(1, "Steve", "1"), row(2, "Steve", "2").replace("2026-12-27 02:00:00 +0800", "2026-12-26 19:00:00 +0100")]);
+        assert_eq!(read(&folder, &config).banned[1].until, Some(later));
+        assert_eq!(timers(&folder), saved);
     }
 
     /// 第 9 條。

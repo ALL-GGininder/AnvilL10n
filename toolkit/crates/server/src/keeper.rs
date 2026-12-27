@@ -27,7 +27,7 @@ use crate::journal::{self, now};
 use crate::message::{Ask, PROTOCOL, Shown, State, Status, Tell, encode};
 use crate::phrases::Phrases;
 use crate::pipe::{self, Listener, Stream, read_line};
-use crate::players::{self, Act, Kind, Lists};
+use crate::players::{self, Act, Kind, Lists, Timers};
 use crate::power::{self, Power};
 use crate::process::{Identity, detach, leave_first};
 use crate::properties::Properties;
@@ -390,7 +390,11 @@ struct Keeper {
     revision: u64,
     /// 剛剛由這裡做的，看到檔案改變時才知道不是在遊戲裡做的。
     mine: Vec<(Kind, String, Instant)>,
-    timers: BTreeMap<String, u64>,
+    /// 限時封鎖的期限，和檔案裡的；`None` 是還沒讀到，這時不能寫，否則會蓋掉以前的。
+    timers: Timers,
+    timers_saved: Option<Timers>,
+    /// 到期的封鎖送過解除，下一次什麼時候再試。
+    lifting: BTreeMap<String, u64>,
     /// 到期了卻解除不了、已經記過一次的。
     unlifted: BTreeSet<String>,
     /// `server.properties` 最後的內容和改過的時間：遊戲改白名單的開關時會蓋掉執行中存的設定。
@@ -584,7 +588,9 @@ impl Keeper {
             known: [false; 4],
             revision: 0,
             mine: vec![],
-            timers: BTreeMap::new(),
+            timers: Timers::new(),
+            timers_saved: None,
+            lifting: BTreeMap::new(),
             unlifted: BTreeSet::new(),
             kept: BTreeMap::new(),
             kept_at: None,
@@ -820,6 +826,7 @@ impl Keeper {
             return;
         }
         self.looked = Instant::now();
+        self.keep_timers();
         self.watch_lists();
         self.watch_settings();
         self.expire();
@@ -898,7 +905,6 @@ impl Keeper {
         let mut lists = players::read(&self.folder, &self.config);
         lists.carry_over(&mut self.lists, &mut self.known);
         self.mine.retain(|(.., at)| at.elapsed() < Duration::from_secs(10));
-        let before = self.timers.clone();
         for (act, who) in players::changes(&self.lists, &lists) {
             // 用名稱封鎖位址時，檔案裡只有位址，所以有一邊沒有名稱就只比種類。
             let same = |(kind, name, _): &(Kind, String, Instant)| {
@@ -908,19 +914,30 @@ impl Keeper {
                 Some(at) => _ = self.mine.remove(at),
                 None => players::record(&self.folder, act, &who, false, ""),
             }
-            // 已經解除了，期限不能留給以後的封鎖。解除之後又在這裡重新封鎖的，期限是新的。
-            let ours = |(kind, name, _): &(Kind, String, Instant)| *kind == Kind::Ban && name.eq_ignore_ascii_case(&who);
-            let again = lists.banned.iter().any(|entry| entry.name == who) && self.mine.iter().any(ours);
-            if act == Kind::Pardon && !again {
-                self.timers.remove(&who.to_lowercase());
-            }
         }
-        if self.timers != before {
-            let _ = players::set_timers(&self.folder, &self.timers);
+        // 已經解除了，期限不能留給以後的封鎖。整個讀不懂時不能當成都解除了。
+        if !lists.broken.iter().any(|broken| broken.file == "banned-players.json" && broken.index.is_none()) {
+            players::match_bans(&mut self.timers, &lists.banned);
+            self.lifting.retain(|ban, _| self.timers.contains_key(ban));
         }
         (self.lists, self.touched) = (lists, Some(touched));
         self.revision += 1;
         self.announce();
+    }
+
+    /// 把期限寫進檔案。讀不到或寫不進去時（例如防毒軟體正在看），由 [`Self::tick`] 再試。
+    fn keep_timers(&mut self) {
+        if self.timers_saved.is_none() {
+            let Ok(old) = players::read_timers(&self.folder) else { return };
+            for (ban, until) in &old {
+                self.timers.entry(ban.clone()).or_insert(*until);
+            }
+            // 還要和清單核對。
+            (self.timers_saved, self.touched) = (Some(old), None);
+        }
+        if self.timers_saved.as_ref() != Some(&self.timers) && players::set_timers(&self.folder, &self.timers).is_ok() {
+            self.timers_saved = Some(self.timers.clone());
+        }
     }
 
     /// 白名單的指令送出之後先不看，等 `put_back` 放回來。
@@ -1007,14 +1024,35 @@ impl Keeper {
             return;
         }
         let now = now();
-        let over: Vec<String> = self.timers.iter().filter(|(_, until)| **until <= now).map(|(name, _)| name.clone()).collect();
-        for name in over {
+        let over = |ban: &String, until: u64| until <= now && self.lifting.get(ban).is_none_or(|next| *next <= now);
+        let over: Vec<String> = self.timers.iter().filter(|(ban, until)| over(ban, **until)).map(|(ban, _)| ban.clone()).collect();
+        for ban in over {
+            // 清單現在讀不到的話，等讀到了再放。
+            let Some(entry) = self.lists.banned.iter().find(|entry| entry.ban() == ban) else { continue };
+            let name = entry.name.clone();
+            // 期限上次停止時就寫進檔案的，遊戲自己會放。清單裡還有同名的人時，指令可能放錯人，所以不送。
+            let twins = self.lists.banned.iter().filter(|other| other.name.eq_ignore_ascii_case(&name)).count() > 1;
+            if twins && entry.expires.is_some_and(|at| at <= now) {
+                self.timers.remove(&ban);
+                continue;
+            }
             // 沒有收到確認時，等一下再試。
-            self.timers.insert(name.clone(), now + 30);
-            // 期限記的是小寫；離線模式的伺服器分大小寫，要用清單裡的寫法。
-            let listed = self.lists.banned.iter().find(|entry| entry.name.to_lowercase() == name);
-            let name = listed.map_or(name, |entry| entry.name.clone());
+            self.lifting.insert(ban, now + 30);
             self.act(Act::Pardon { name }, None, false);
+        }
+    }
+
+    /// 到期了，伺服器卻說沒有封鎖：遊戲自己放了，或那個名稱現在是另一個人。
+    /// 後者留著，停止時照 UUID 從檔案拿掉；每次問主控台都會多一行，所以隔久一點再試。
+    fn already_lifted(&mut self, name: &str) {
+        let now = now();
+        for entry in self.lists.banned.iter().filter(|entry| entry.name == name) {
+            let ban = entry.ban();
+            if entry.expires.is_some_and(|at| at <= now) {
+                self.timers.remove(&ban);
+            } else if let Some(next) = self.lifting.get_mut(&ban) {
+                *next = now + 3_600;
+            }
         }
     }
 
@@ -1147,17 +1185,16 @@ impl Keeper {
                 self.mine.push((act.kind(), act.who().into(), Instant::now()));
             }
             self.unlifted.remove(&act.who().to_lowercase());
-            let before = self.timers.clone();
-            match &act {
-                Act::Ban { name, until: Some(until), .. } => _ = self.timers.insert(name.to_lowercase(), *until),
-                Act::Ban { name, .. } | Act::Pardon { name } => _ = self.timers.remove(&name.to_lowercase()),
-                _ => {}
-            }
-            if self.timers != before {
-                let _ = players::set_timers(&self.folder, &self.timers);
-                // 期限不在遊戲的檔案裡，所以要自己通知視窗。
+            if let Act::Ban { name, until, .. } = &act {
+                // 重讀清單時才知道是哪一筆，先記名稱。期限不在遊戲的檔案裡，所以要自己通知視窗。
+                self.timers.retain(|who, _| !who.eq_ignore_ascii_case(name));
+                self.timers.extend(until.map(|until| (name.clone(), until)));
                 self.touched = None;
             }
+            if lifted {
+                self.already_lifted(act.who());
+            }
+            self.keep_timers();
         }
         // 限時封鎖到期時已經有人解除了：沒有要做的事，也不是失敗。
         if lifted && asked.is_none() && !waited {
@@ -1218,8 +1255,11 @@ impl Keeper {
         for dying in std::mem::take(&mut self.dying) {
             self.bury(dying.death);
         }
-        // 期限寫進遊戲的檔案，之後不用 AnvilKit 啟動也會到期。
+        // 期限寫進遊戲的檔案，之後不用 AnvilKit 啟動也會到期。重開之後再從檔案讀。
+        self.keep_timers();
         let _ = players::write_expiry(&self.folder, &self.config);
+        (self.timers, self.timers_saved) = (Timers::new(), None);
+        self.lifting.clear();
         // 還沒開始壓縮的就不做了；已經做好的照常記下來，放上雲端。
         if let Some(saving) = &mut self.saving {
             saving.interrupted = true;
@@ -1338,7 +1378,7 @@ impl Keeper {
             self.ready = Some(Instant::now());
             // 接回來的、或在啟動途中就進來的人，用清單核對一次。
             self.look_at_players();
-            self.timers = players::timers(&self.folder);
+            self.keep_timers();
             // 先讀一次清單，之後的改變才分得出是誰做的。
             self.watch_lists();
             for act in std::mem::take(&mut self.waiting_acts) {

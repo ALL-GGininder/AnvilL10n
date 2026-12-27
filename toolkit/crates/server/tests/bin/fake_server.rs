@@ -98,6 +98,7 @@ fn main() {
     let mut deaf = has("deaf");
     let (mut autosave, mut mute, mut broken, mut saves) = (true, false, false, 0);
     let mut places: HashMap<String, String> = HashMap::new();
+    let mut renamed = String::new();
     let mut enabled = vec!["vanilla".to_owned(), "file/a.zip".to_owned()];
     // 和真的伺服器一樣：沒有列過清單，就不認得剛放進去的資料包。
     let (mut known, mut looked) = (enabled.clone(), false);
@@ -145,6 +146,9 @@ fn main() {
             ["op", name] => fake.list("ops.json", "name", name, true, "commands.op"),
             ["deop", name] => fake.list("ops.json", "name", name, false, "commands.deop"),
             ["ban", name] | ["ban", name, _] => fake.list("banned-players.json", "name", name, true, "commands.ban"),
+            // 這個名稱現在是別人的，伺服器找到的是沒有封鎖的那一位。
+            ["pardon", name] if renamed == name => fake.say("commands.pardon.failed", &[]),
+            ["fake", "renamed", name] => renamed = name.into(),
             ["pardon", name] => fake.list("banned-players.json", "name", name, false, "commands.pardon"),
             ["ban-ip", ip] | ["ban-ip", ip, _] => fake.list("banned-ips.json", "ip", ip, true, "commands.banip"),
             ["pardon-ip", ip] => fake.list("banned-ips.json", "ip", ip, false, "commands.pardonip"),
