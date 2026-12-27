@@ -367,6 +367,35 @@ fn unreadable_settings_stop_everything() {
     assert_eq!(in_use(&setup.folder, &setup.config).unwrap(), "world");
 }
 
+/// 正在使用的世界換了一個名稱出現時也不能刪：Paper 的「B_nether」算在「B」裡；用連結切換世界的人，
+/// `level-name` 是連結的名稱。
+#[test]
+fn the_world_in_use_is_kept_under_any_name() {
+    let mut setup = Setup::new();
+    let bin = |path: &Path| if path.is_symlink() { fs::remove_dir(path) } else { fs::remove_dir_all(path) };
+    for name in ["B", "B_nether"] {
+        setup.world(name, 4_671);
+    }
+    // 只有 Paper 把它們當成同一個世界，別的種類要分開列，才切換得過去。
+    assert_eq!(setup.names(), ["world", "B", "B_nether"]);
+    setup.set("level-name", "B_nether");
+    setup.config.core = Core::Paper;
+    let error = delete(&setup.folder, &setup.config, "B", &bin).unwrap_err().to_string();
+    assert!(error.contains("「B_nether」"), "{error}");
+    assert!(setup.files().join("B_nether/level.dat").is_file() && setup.files().join("B/level.dat").is_file());
+
+    let plain = |name: &str| setup.files().join(name).to_string_lossy().replace('/', "\\");
+    let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J", &plain("current"), &plain("world")]).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+    setup.set("level-name", "current");
+    assert!(delete(&setup.folder, &setup.config, "world", &bin).is_err());
+    assert!(setup.files().join("current/level.dat").is_file());
+    // 換走之後就可以刪。
+    setup.set("level-name", "world");
+    delete(&setup.folder, &setup.config, "B", &bin).unwrap();
+    assert!(!setup.files().join("B_nether").exists());
+}
+
 /// 只差大小寫的是同一個世界：只列一次，使用中的不能刪除，也不必切換。
 #[test]
 fn the_world_in_use_is_found_in_any_case() {

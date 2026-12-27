@@ -22,7 +22,7 @@ use crate::level::{self, Level};
 use crate::properties::Properties;
 use crate::settings::{is_secret, world_keys};
 use crate::unpack::{self, plain_name};
-use crate::{jar, upgrade};
+use crate::{jar, paths, upgrade};
 
 const ROOM: u64 = 512 << 20;
 
@@ -125,11 +125,13 @@ pub fn names(folder: &Folder, config: &Config) -> Vec<String> {
         .filter(|entry| entry.path().join("level.dat").is_file())
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
-    // 舊版 Paper 的另外兩個資料夾和主世界是同一個世界。
-    let all = names.clone();
-    names.retain(|name| {
-        !SIDES.iter().any(|end| name.strip_suffix(end).is_some_and(|main| all.iter().any(|other| other == main)))
-    });
+    // 舊版 Paper 的另外兩個資料夾和主世界是同一個世界。別的種類要分開列，才切換得過去。
+    if config.core == Core::Paper {
+        let all = names.clone();
+        names.retain(|name| {
+            !SIDES.iter().any(|end| name.strip_suffix(end).is_some_and(|main| all.iter().any(|other| other == main)))
+        });
+    }
     for name in recorded(folder).into_iter().chain([current(folder, config)]) {
         if !names.iter().any(|other| same_world(other, &name)) {
             names.push(name);
@@ -573,11 +575,17 @@ impl Drop for HalfWay {
 pub fn delete(folder: &Folder, config: &Config, world: &str, recycle: &dyn Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     let files = folder.files(config);
     backup::tidy(folder, config)?;
-    if same_world(&in_use(folder, config)?, world) {
+    let active = in_use(folder, config)?;
+    if same_world(&active, world) {
         return Err(refused("這個世界正在使用。請先切換到別的世界。"));
     }
     let world = &find(folder, config, world)?;
     let places: Vec<PathBuf> = folders(&files, config.core, world).into_iter().filter(|place| place.exists()).collect();
+    // 名稱不同也可能是同一個：Paper 的「B_nether」算在「B」裡，`level-name` 也可能是連結的名稱。
+    let used = folders(&files, config.core, &active);
+    if places.iter().any(|place| used.iter().any(|used| paths::same(place, used))) {
+        return Err(refused(format!("這裡面有正在使用的世界「{active}」。請先切換到別的世界。")));
+    }
     if backup::any_inside(folder, &places) {
         return Err(refused("備份放在這個世界的資料夾裡，刪掉會一起不見。請先到「備份」頁換一個位置，再把備份的檔案移出來。"));
     }
