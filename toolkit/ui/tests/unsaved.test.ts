@@ -1,7 +1,7 @@
 // 關閉視窗之前先存好打到一半的字。
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { guardWindow, keep } from "../src/tools/shared/unsaved";
+import { guardWindow, keep, working } from "../src/tools/shared/unsaved";
 
 let answers: boolean[];
 const ask = async () => {
@@ -111,4 +111,24 @@ test("F5 和 Ctrl+R 不會重新載入畫面", () => {
   const press = (init: KeyboardEventInit) => !document.body.dispatchEvent(new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }));
   expect([press({ key: "F5" }), press({ key: "r", code: "KeyR", ctrlKey: true }), press({ key: "r", code: "KeyR" }), press({ key: "c", code: "KeyC", ctrlKey: true })])
     .toEqual([true, true, false, false]);
+});
+
+test("右鍵選單裡有「重新整理」，所以不打開；打字的地方要能貼上，照樣打開", () => {
+  const right = (node: Element) => {
+    document.body.append(node);
+    const event = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    node.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  const terminal = Object.assign(document.createElement("div"), { className: "xterm" });
+  expect([right(document.createElement("button")), right(document.createElement("input")), right(document.createElement("textarea")), right(terminal)]).toEqual([true, false, false, false]);
+});
+
+test("工作做到一半時重新載入，也要先問", () => {
+  const leave = () => { const event = new Event("beforeunload", { cancelable: true }); dispatchEvent(event); return event.defaultPrevented; };
+  expect(leave()).toBe(false);
+  const end = working("還原", () => {});
+  expect(leave()).toBe(true);
+  end();
+  expect(leave()).toBe(false);
 });

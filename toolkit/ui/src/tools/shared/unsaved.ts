@@ -127,5 +127,9 @@ export function guardWindow(): void {
   addEventListener("keydown", (event) => {
     if (event.key === "F5" || (event.ctrlKey && event.code === "KeyR")) event.preventDefault();
   }, true);
-  addEventListener("beforeunload", (event) => { if (unsaved()) event.preventDefault(); });
+  // 右鍵選單裡也有「重新整理」。打字的地方沒有那一項，要留著才能用滑鼠貼上；終端機也是。
+  addEventListener("contextmenu", (event) => {
+    if (!(event.target as Partial<Element> | null)?.closest?.("input, textarea, .xterm")) event.preventDefault();
+  });
+  addEventListener("beforeunload", (event) => { if (unsaved() || works.size) event.preventDefault(); });
 }
