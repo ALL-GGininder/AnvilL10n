@@ -4,17 +4,63 @@ import {
 } from "../../api";
 import * as kit from "../../kit";
 import { changeNodes, fullName } from "./cores";
-import { backUpRunning, backupWarnings, confirm, failed, job, redraw, size } from "./desk";
+import { arrange, backUpRunning, backupWarnings, confirm, failed, job, redraw, size } from "./desk";
 import type { Context, Section } from "./server";
 import { reasonOf, timeText } from "./words";
 
 const DAYS = ["日", "一", "二", "三", "四", "五", "六"];
+
+interface Typed {
+  node: HTMLElement;
+  /** 重讀到的內容；不會蓋掉正在打的，和填錯還沒改好的。`null` 是用不到這一欄。 */
+  show(value: string | null): void;
+  /** 換頁再回來：填錯的不留。 */
+  drop(): void;
+}
+/** 打字的一欄。離開或按 Enter 才存；填錯時說明原因。 */
+function typed(
+  label: string, control: HTMLElement & Pick<kit.TextControl<HTMLInputElement>, "input" | "setInvalid">,
+  { fits, wrong, set, store }: { fits(text: string): boolean; wrong: string; set(text: string): void; store(text: string): void },
+): Typed {
+  const { input } = control;
+  const problem = kit.text("", "error", { wrap: true });
+  const say = (bad: boolean) => {
+    problem.hidden = !bad;
+    kit.setText(problem, bad ? wrong : "");
+    control.setInvalid(bad ? wrong : null);
+  };
+  say(false);
+  /** 存好的，或已經送出去存的。和它不同就是正在打。 */
+  let known = input.value;
+  input.addEventListener("input", () => { if (!problem.hidden) say(false); });
+  input.addEventListener("change", () => {
+    say(!fits(input.value));
+    if (!problem.hidden || input.value === known) return;
+    known = input.value;
+    store(known);
+  });
+  return {
+    node: kit.stack(kit.field(label, control), problem),
+    show(value) {
+      const typing = value !== null && input.value !== known && (document.activeElement === input || !problem.hidden);
+      known = value ?? input.value;
+      if (typing) return;
+      if (value !== null) set(value);
+      say(false);
+    },
+    drop() {
+      if (problem.hidden || document.activeElement === input) return;
+      set(known);
+      say(false);
+    },
+  };
+}
+
 export function backupsSection(context: Context): Section {
   const { id, live } = context;
   const now = kit.stack();
   const plan = kit.stack();
   const list = kit.stack();
-  const node = kit.scrollArea("備份", now, plan, kit.heading("備份清單"), list);
   let view: ServerBackups | null = null;
 
   const running = () => context.card().condition !== "stopped";
@@ -61,8 +107,22 @@ export function backupsSection(context: Context): Section {
   let storing = 0;
   let queue = Promise.resolve();
   let stored: BackupPlan;
-  /** 改了就存。從本機改成雲端時，先問舊的要不要一起放上去。 */
+  /** 改了就存。會刪掉現有的備份時先問。 */
   const change = (next: Partial<BackupPlan>) => {
+    const count = next.keep ?? view!.plan.keep;
+    const over = count < view!.plan.keep ? tooMany(count) : 0;
+    if (!over) return save(next);
+    confirm(`只留 ${count} 份？`, [`現在的自動備份有 ${over} 份超過，下次自動備份時會從最舊的開始刪掉，不經過資源回收筒。`], `改成 ${count} 份`, () => save(next), () => drawPlan());
+  };
+  /** 每個世界只留 `keep` 份的話，會刪掉幾份。 */
+  const tooMany = (keep: number) => {
+    const { plan, saved } = view!;
+    const counts = new Map<string, number>();
+    saved.filter(({ manual, here, there }) => !manual && (plan.to === "local" ? here : there)).forEach(({ world }) => counts.set(world, (counts.get(world) ?? 0) + 1));
+    return [...counts.values()].reduce((sum, count) => sum + Math.max(0, count - keep), 0);
+  };
+  /** 從本機改成雲端時，先問舊的要不要一起放上去。 */
+  const save = (next: Partial<BackupPlan>) => {
     const store = (bring: boolean) => {
       storing++;
       queue = queue.then(async () => {
@@ -70,7 +130,7 @@ export function backupsSection(context: Context): Section {
         try {
           await saveBackupPlan(id, plan, bring);
           stored = plan;
-          if (running()) kit.toast("已經存檔", "重新啟動伺服器後生效");
+          kit.toast("已經存檔", running() ? "重新啟動伺服器後生效" : "");
         } catch (error) { failed("沒有存檔", error); }
         if (--storing === 0) await load();
       });
@@ -94,51 +154,57 @@ export function backupsSection(context: Context): Section {
     else drawPlan();
   };
 
+  // 這些一直用同一個，只改內容：換掉的話，打到一半的字會被瀏覽器當成打完了存起來，打開的選單也會自己關掉。
+  const number = (label: string, from: number, to: number, store: (value: number) => void) => {
+    const control = kit.numberField(undefined, () => {}, { min: from, max: to });
+    return typed(label, control, {
+      fits: (text) => /^\s*\d+\s*$/.test(text) && Number(text) >= from && Number(text) <= to, wrong: `要是 ${from} 到 ${to} 的整數。`,
+      set: (text) => control.setNumber(Number(text)), store: (text) => store(Number(text)),
+    });
+  };
+  const place = kit.dropdown([{ value: "local", label: "本機" }, { value: "cloud_folder", label: "雲端硬碟（同步資料夾）" }], "local",
+    (to) => (to === "local" || view!.plan.cloud_folder ? change({ to }) : void pickCloud()));
+  const about = kit.stack();
+  const otherCloud = kit.button("換同步資料夾", () => pickCloud());
+  const every = kit.dropdown([{ value: "off", label: "關閉" }, { value: "hours", label: "每幾小時" }, { value: "day", label: "每天" }, { value: "week", label: "每週" }, { value: "month", label: "每月" }], "day",
+    (next) => change({ every: next, number: next === "hours" ? 6 : next === "week" ? 0 : 1 }));
+  const hours = number("隔幾小時", 1, 1000, (value) => change({ number: value }));
+  const weekday = kit.dropdown(DAYS.map((day, index) => ({ value: String(index), label: `星期${day}` })), "0", (next) => change({ number: Number(next) }));
+  const date = number("幾號（沒有這一天的月份改在最後一天）", 1, 31, (value) => change({ number: value }));
+  const clock = kit.textField("", () => {}, { placeholder: "04:00" });
+  const at = typed("時間", clock, { fits: (text) => /^([01]\d|2[0-3]):[0-5]\d$/.test(text), wrong: "請填 00:00 到 23:59，例如 04:00。", set: clock.setValue, store: (text) => change({ at: text }) });
+  const skips = kit.text("上次備份之後沒有人進來過就跳過。伺服器沒開時錯過的，下次啟動前補做。", "muted", { wrap: true });
+  const keep = number("每個世界留幾份自動備份", 1, 1000, (value) => change({ keep: value }));
+  const pickLocal = kit.button("換本機的備份位置", async () => {
+    const next = await pickPath({ kind: "folder", title: "選擇放備份的資料夾" }).catch(() => null);
+    if (next !== null) change({ folder: next });
+  });
+  const [where, when] = [kit.heading("備份存到哪裡"), kit.heading("自動備份")];
+  const limit = kit.text("超過時直接刪掉最舊的，不經過資源回收筒。手動備份不會自動刪除。", "muted", { wrap: true });
   const drawPlan = () => {
     const { plan: current, folder, synced } = view!;
-    const set = change;
-    const every = current.every;
-    const number = (label: string, value: number, from: number, to: number, key: "number" | "keep") => {
-      const node = kit.numberField(value, () => {}, { min: from, max: to });
-      node.input.addEventListener("change", () => {
-        const next = Number(node.input.value);
-        if (Number.isInteger(next) && next >= from && next <= to) set({ [key]: next });
-        else node.setInvalid(`要是 ${from} 到 ${to} 的整數`);
-      });
-      return kit.field(label, node);
-    };
-    const at = kit.textField(current.at, () => {}, { placeholder: "04:00" });
-    at.input.addEventListener("change", () => {
-      if (/^([01]\d|2[0-3]):[0-5]\d$/.test(at.input.value)) set({ at: at.input.value });
-      else at.setInvalid("請填 00:00 到 23:59");
-    });
-    plan.replaceChildren(
-      kit.heading("備份存到哪裡"),
-      kit.dropdown([{ value: "local", label: "本機" }, { value: "cloud_folder", label: "雲端硬碟（同步資料夾）" }], current.to === "local" ? "local" : "cloud_folder",
-        (to) => (to === "local" ? set({ to }) : current.cloud_folder ? set({ to }) : void pickCloud())),
-      ...(current.to === "local" ? [
-        kit.text(`放在 ${folder}`, "soft", { wrap: true }),
-        ...(synced ? [kit.message("warning", "這個資料夾看起來會同步到雲端。只想留在這台電腦的話，請換一個位置。")] : []),
-      ] : [
-        kit.text(`先存在這台電腦，再放進 ${current.cloud_folder}。確認內容相同之後，每個世界在本機只留最新的一份。`, "soft", { wrap: true }),
-        kit.message("info", "請用 Google 雲端硬碟電腦版、OneDrive 等軟體的資料夾。AnvilKit 只能確認已經放進資料夾，不知道那個軟體上傳完了沒有。"),
-        kit.message("warning", "雲端的帳號出問題，或檔案被刪掉時，就只剩本機最新的那一份。"),
-        kit.button("換同步資料夾", pickCloud),
-      ]),
-      kit.button("換本機的備份位置", async () => {
-        const next = await pickPath({ kind: "folder", title: "選擇放備份的資料夾" }).catch(() => null);
-        if (next !== null) set({ folder: next });
-      }),
-      kit.heading("自動備份"),
-      kit.dropdown([{ value: "off", label: "關閉" }, { value: "hours", label: "每幾小時" }, { value: "day", label: "每天" }, { value: "week", label: "每週" }, { value: "month", label: "每月" }], every,
-        (next) => set({ every: next, number: next === "hours" ? 6 : next === "week" ? 0 : 1 })),
-      ...(every === "hours" ? [number("隔幾小時", current.number, 1, 1000, "number")] : []),
-      ...(every === "week" ? [kit.dropdown(DAYS.map((day, index) => ({ value: String(index), label: `星期${day}` })), String(current.number % 7), (next) => set({ number: Number(next) }))] : []),
-      ...(every === "month" ? [number("幾號（沒有這一天的月份改在最後一天）", current.number, 1, 31, "number")] : []),
-      ...(["day", "week", "month"].includes(every) ? [kit.field("時間", at)] : []),
-      ...(every === "off" ? [] : [kit.text("上次備份之後沒有人進來過就跳過。伺服器沒開時錯過的，下次啟動前補做。", "muted", { wrap: true })]),
-      number("每個世界留幾份自動備份", current.keep, 1, 1000, "keep"),
-      kit.text("超過時直接刪掉最舊的，不經過資源回收筒。手動備份不會自動刪除。", "muted", { wrap: true }));
+    const cloudy = current.to !== "local";
+    const [hourly, weekly, monthly] = ["hours", "week", "month"].map((value) => current.every === value);
+    const timed = weekly || monthly || current.every === "day";
+    place.setValue(cloudy ? "cloud_folder" : "local");
+    redraw(about, cloudy ? [
+      kit.text(`先存在這台電腦，再放進 ${current.cloud_folder}。確認內容相同之後，每個世界在本機只留最新的一份。`, "soft", { wrap: true }),
+      kit.message("info", "請用 Google 雲端硬碟電腦版、OneDrive 等軟體的資料夾。AnvilKit 只能確認已經放進資料夾，不知道那個軟體上傳完了沒有。"),
+      kit.message("warning", "雲端的帳號出問題，或檔案被刪掉時，就只剩本機最新的那一份。"),
+    ] : [
+      kit.text(`放在 ${folder}`, "soft", { wrap: true }),
+      ...(synced ? [kit.message("warning", "這個資料夾看起來會同步到雲端。只想留在這台電腦的話，請換一個位置。")] : []),
+    ]);
+    every.setValue(current.every);
+    hours.show(hourly ? String(current.number) : null);
+    weekday.setValue(String(current.number % 7));
+    date.show(monthly ? String(current.number) : null);
+    at.show(timed ? current.at : null);
+    keep.show(String(current.keep));
+    arrange(plan, [
+      where, place, about, ...(cloudy ? [otherCloud] : []), pickLocal,
+      when, every, ...(hourly ? [hours.node] : []), ...(weekly ? [weekday] : []), ...(monthly ? [date.node] : []), ...(timed ? [at.node] : []), ...(current.every === "off" ? [] : [skips]), keep.node, limit,
+    ]);
   };
 
   const drawList = () => {
@@ -185,5 +251,5 @@ export function backupsSection(context: Context): Section {
     saving = busy;
   });
   context.onChange(() => void load());
-  return { node, shown: () => void load() };
+  return { node: kit.scrollArea("備份", now, plan, kit.heading("備份清單"), list), shown: () => { [hours, date, at, keep].forEach((one) => one.drop()); void load(); } };
 }

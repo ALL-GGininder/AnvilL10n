@@ -143,6 +143,26 @@ test("數字欄：上下鍵與按鈕停在範圍內，打字可以超出，不�
   expect(seen.at(-1)).toBe(0.3);
 });
 
+test("數字欄：上下鍵改的，離開或按 Enter 時和打字一樣送出 change", () => {
+  const seen: string[] = [];
+  const { input } = show(numberField(10, () => {}, { min: 1, max: 1000 }));
+  input.addEventListener("change", () => seen.push(input.value));
+  input.focus();
+  press(input, "ArrowUp");
+  press(input, "ArrowUp");
+  expect(seen).toEqual([]);
+  // 換到別的視窗時也有 blur，但是還在這一欄。
+  input.dispatchEvent(new FocusEvent("blur"));
+  expect(seen).toEqual([]);
+  input.blur();
+  expect(seen).toEqual(["12"]);
+  input.focus();
+  press(input, "ArrowDown");
+  press(input, "Enter");
+  input.blur();
+  expect(seen).toEqual(["12", "11"]);
+});
+
 test("滑桿：直接打數字改值，可以超出範圍；清空照原版；Esc 放棄", () => {
   const seen: (number | undefined)[] = [];
   const node = show(slider("攻擊傷害", undefined, (value) => seen.push(value), { min: 0, max: 20, fallback: 6 }));

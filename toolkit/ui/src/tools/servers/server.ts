@@ -166,7 +166,8 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
       else node.removeAttribute("aria-current");
     });
     const section = made.get(id)!;
-    main.replaceChildren(section.node);
+    // 同一頁只重讀：拿掉再放回去的話，正在打的字會不見，或被瀏覽器當成打完了存起來。
+    if (section.node.parentElement !== main) main.replaceChildren(section.node);
     section.shown?.();
   };
 

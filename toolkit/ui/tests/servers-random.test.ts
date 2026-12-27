@@ -400,6 +400,8 @@ async function play(seed: number): Promise<void> {
         else if (input) {
           fill(input, pick(["20", "30", "2048", "Notch", "名稱", "05:00", "https://example.test/b.zip", ""]));
           if (chance(0.5)) input.dispatchEvent(new Event("change"));
+          // 填錯的原因會留到改好或換頁為止。
+          if (input.getAttribute("aria-invalid") === "true") stumbled = true;
           if (chance(0.3)) input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
         }
       } else if (what < 0.92) { const id = pick([...fakes.keys(), "a"]); story.push(`${id} 改變`); live(id); }

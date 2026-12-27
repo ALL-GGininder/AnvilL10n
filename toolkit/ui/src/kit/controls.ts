@@ -186,11 +186,19 @@ export function numberField(
     box.setValue(showNumber(tidy(Math.max(min, Math.min(max, start + by)))));
     input.dispatchEvent(new Event("input", { bubbles: true }));
   };
+  // 上下鍵改的不算使用者打的字，瀏覽器離開時不會送出 `change`，所以自己補上，聽的人才存得到。
+  let stepped = false;
+  const commit = () => { if (stepped) input.dispatchEvent(new Event("change", { bubbles: true })); };
+  input.addEventListener("change", () => { stepped = false; });
+  // 換到別的視窗也會有 `blur`，這時還在這一欄。
+  input.addEventListener("blur", () => { if (document.activeElement !== input) commit(); });
   input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") return commit();
     const by = { ArrowUp: step, ArrowDown: -step }[event.key];
     if (by === undefined || input.readOnly) return;
     event.preventDefault();
     change(by);
+    stepped = true;
   });
   let node: HTMLDivElement = box;
   if (options.buttons) {

@@ -11,13 +11,15 @@ export function failed(title: string, error: unknown): void {
   const box = kit.dialog({ title, body: [kit.message("error", reasonOf(error))], actions: [kit.button("知道了", () => box.close())] });
 }
 
-/** 會影響別人或回不去的動作，先說清楚再問。`lines` 要列出會影響什麼。 */
-export function confirm(title: string, lines: string[], action: string, onYes: () => unknown): void {
+/** 會影響別人或回不去的動作，先說清楚再問。`lines` 要列出會影響什麼。取消或按 Esc 時呼叫 `onNo`。 */
+export function confirm(title: string, lines: string[], action: string, onYes: () => unknown, onNo: () => unknown = () => {}): void {
+  let yes = false;
   const box = kit.dialog({
     title, icon: kit.icon("warning-ink"),
     body: lines.map((line) => kit.text(line, "normal", { wrap: true })),
     // 預設停在「取消」，按 Enter 不會做下去。
-    actions: [kit.button("取消", () => box.close()), kit.button(action, () => { box.close(); onYes(); })],
+    actions: [kit.button("取消", () => box.close()), kit.button(action, () => { yes = true; box.close(); onYes(); })],
+    onClose: () => { if (!yes) onNo(); },
   });
 }
 
@@ -29,6 +31,12 @@ export function redraw(parent: HTMLElement, next: HTMLElement[]): void {
     else if (!old[at].isEqualNode(node)) old[at].replaceWith(node);
   });
   old.slice(next.length).forEach((node) => node.remove());
+}
+
+/** 裡面改成只有這幾個。已經在裡面的不動：拿出來再放回去會失去焦點，打到一半的字也會被瀏覽器當成打完了。 */
+export function arrange(parent: HTMLElement, next: HTMLElement[]): void {
+  [...parent.children].forEach((node) => { if (!next.includes(node as HTMLElement)) node.remove(); });
+  next.forEach((node, at) => { if (parent.children[at] !== node) parent.insertBefore(node, parent.children[at] ?? null); });
 }
 
 /** 備份之後要一直看得到的警告。總覽和備份頁都有。 */

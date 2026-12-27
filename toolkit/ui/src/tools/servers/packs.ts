@@ -151,7 +151,7 @@ export function packsSection(context: Context): Section {
   // ---------- 資源包 ----------
   /** 正在檢查網址。 */
   let checking = false;
-  /** 填了還沒有使用的網址；這時重讀會把它和檢查的結果清掉。 */
+  /** 填了還沒有使用的網址，或正在打詢問的文字；這時重讀會把打好的和檢查的結果清掉。 */
   let editing = () => false;
   const drawResource = async () => {
     editing = () => false;
@@ -161,7 +161,7 @@ export function packsSection(context: Context): Section {
     const now = values["resource-pack"] ?? "";
     let url = now;
     let checked: CheckedPack | null = null;
-    editing = () => checking || url !== now;
+    editing = () => checking || url !== now || document.activeElement === words.input;
     const result = kit.stack();
     const use = kit.button("使用這個資源包", async () => {
       try {

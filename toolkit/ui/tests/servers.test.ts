@@ -2110,3 +2110,64 @@ test("建立：世界的名稱太長時，不會把表情符號切成一半", as
   await press("建立");
   expect(called("server_create")[0].args.wish.name).toBe(`${"a".repeat(59)}😀`);
 });
+
+const copies = () => document.getElementById([...document.querySelectorAll("label")].find((node) => node.textContent === "每個世界留幾份自動備份")!.htmlFor) as HTMLInputElement;
+test("備份：打到一半時伺服器的狀態變了，正在打的字和焦點都還在，也不會存起來", async () => {
+  await kept("備份");
+  const node = copies();
+  node.focus();
+  await type(node, "1");
+  await status({ saving: 50 });
+  await status({});
+  world.servers.get("a")!.card.condition = "stopped";
+  await told("gone");
+  expect([copies() === node, node.value, document.activeElement === node]).toEqual([true, "1", true]);
+  expect(called("server_backup_plan")).toHaveLength(0);
+  await type(node, "15");
+  node.dispatchEvent(new Event("change"));
+  await settle();
+  expect(world.plan.keep).toBe(15);
+});
+
+test("備份：用上下鍵改份數，離開那一欄就存；停止中的伺服器也說存好了", async () => {
+  await page("備份");
+  const node = copies();
+  node.focus();
+  for (let i = 0; i < 2; i++) node.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp" }));
+  node.blur();
+  await settle();
+  expect([node.value, world.plan.keep]).toEqual(["12", 12]);
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("已經存檔");
+});
+
+test("備份：份數改小、會刪掉現有的備份時先問；不要的話換回原來的", async () => {
+  world.saved = Array.from({ length: 6 }, (_, at) => copy({ file: `${at}.zip`, world: at < 4 ? "world" : "另一個" }));
+  await page("備份");
+  const change = async (value: string) => { await type(copies(), value); copies().dispatchEvent(new Event("change")); await settle(); };
+  await change("4");
+  expect(world.plan.keep, "沒有超過的不用問").toBe(4);
+  await change("1");
+  expect(shown()).toContain("有 4 份超過");
+  await press("取消");
+  expect([copies().value, world.plan.keep]).toEqual(["4", 4]);
+  await change("1");
+  await press("改成 1 份");
+  expect([copies().value, world.plan.keep]).toEqual(["1", 1]);
+});
+
+test("備份：填錯時說得出原因，改好就不見", async () => {
+  await page("備份");
+  const at = field("04:00");
+  for (const [node, bad, good, why] of [[at, "4:00", "05:00", "00:00 到 23:59"], [copies(), "0", "5", "1 到 1000 的整數"]] as const) {
+    await type(node, bad);
+    node.dispatchEvent(new Event("change"));
+    await settle();
+    expect(shown()).toContain(why);
+    expect(called("server_backup_plan").every(({ args }) => args.plan.at !== bad && args.plan.keep !== 0)).toBe(true);
+    await type(node, good);
+    node.dispatchEvent(new Event("change"));
+    await settle();
+    expect(shown()).not.toContain(why);
+  }
+  expect(world.plan).toMatchObject({ at: "05:00", keep: 5 });
+});
