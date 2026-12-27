@@ -136,7 +136,7 @@ pub fn inspect(path: &Path, server: Format) -> Pack {
             return Ok((about, range, terrain));
         }
         let broken = |e: io::Error| if jar::opens(path).is_err() { format!("{e}，請重新下載") } else { e.to_string() };
-        let (mut zip, entries) = unpack::open(path).map_err(broken)?;
+        let (mut zip, entries) = unpack::open_only(path).map_err(broken)?;
         let unreadable = |e: io::Error| match e.get_ref() {
             Some(inner) if inner.is::<ZipError>() => "讀不到 pack.mcmeta，可能有密碼，或用了特別的壓縮方式。請解開之後用 Windows 內建的壓縮重做".to_owned(),
             _ => e.to_string(),

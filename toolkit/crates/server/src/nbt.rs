@@ -40,6 +40,27 @@ impl Tag {
     }
 }
 
+/// Java 寫的文字：表情符號這類的字拆成兩個，各用 3 個位元組，0 寫成 `C0 80`；其他的和 UTF-8 相同。
+fn java_text(bytes: &[u8]) -> String {
+    if let Ok(text) = str::from_utf8(bytes) {
+        return text.into();
+    }
+    let mut units = Vec::with_capacity(bytes.len());
+    let mut rest = bytes;
+    while let Some(first) = rest.first() {
+        let more = |at: usize| rest.get(at).filter(|byte| **byte & 0xC0 == 0x80).map(|byte| u16::from(byte & 0x3F));
+        let (unit, length) = match (*first, more(1), more(2)) {
+            (0..=0x7F, ..) => (u16::from(*first), 1),
+            (0xC0..=0xDF, Some(a), _) => (u16::from(first & 0x1F) << 6 | a, 2),
+            (0xE0..=0xEF, Some(a), Some(b)) => (u16::from(first & 0x0F) << 12 | a << 6 | b, 3),
+            _ => (0xFFFD, 1),
+        };
+        units.push(unit);
+        rest = &rest[length..];
+    }
+    String::from_utf16_lossy(&units)
+}
+
 fn broken(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
 }
@@ -91,7 +112,7 @@ impl<'a> Reader<'a> {
     /// Java 的「改過的 UTF-8」：特殊字元不能直接當成 UTF-8，這裡只用來顯示，所以換成替代字元就好。
     fn text(&mut self) -> io::Result<String> {
         let length = u16::from_be_bytes(self.fixed()?);
-        Ok(String::from_utf8_lossy(self.take(length.into())?).into_owned())
+        Ok(java_text(self.take(length.into())?))
     }
 
     fn length(&mut self) -> io::Result<usize> {
@@ -243,6 +264,18 @@ mod tests {
             assert_eq!(tag.text(&["Data", "名稱"]), Some("甲"));
             assert_eq!(tag.number(&["Data", "名稱"]), None);
             assert_eq!(tag.get(&["Data", "none", "x"]), None);
+        }
+    }
+
+    /// 名稱有表情符號的資料包：Java 的寫法不是標準的 UTF-8。
+    #[test]
+    fn java_writes_some_letters_differently() {
+        // 用 JDK 的 `DataOutputStream.writeUTF` 寫「包😀」得到的位元組。
+        assert_eq!(java_text(b"\xE5\x8C\x85\xED\xA0\xBD\xED\xB8\x80"), "包😀");
+        assert_eq!(java_text("包😀 é\0".as_bytes()), "包😀 é\0");
+        assert_eq!(java_text(b"a\xC0\x80\xC3\xA9\xED\xA0\xBD\xED\xB8\x80"), "a\0é😀");
+        for bad in [&b"\xFF"[..], b"\xED\xA0", b"\xC0", b"a\x80\xE5", b"\xED\xA0\xBDx"] {
+            assert!(java_text(bad).contains('\u{FFFD}'), "{bad:?}");
         }
     }
 

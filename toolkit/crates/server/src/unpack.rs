@@ -93,9 +93,19 @@ pub struct Entry {
 
 /// 開啟並檢查全部的檔名和大小，還沒有解開任何東西。
 pub fn open(path: &Path) -> io::Result<(ZipArchive<File>, Vec<Entry>)> {
+    sized(path, false)
+}
+
+/// 只讀、不會解開的 zip（資料包）：大小照樣要合理，但是檔名不會變成磁碟上的檔案，所以
+/// `aux.mcfunction` 這種函式名稱沒有關係。會跑到外面的還是不行。
+pub fn open_only(path: &Path) -> io::Result<(ZipArchive<File>, Vec<Entry>)> {
+    sized(path, true)
+}
+
+fn sized(path: &Path, own: bool) -> io::Result<(ZipArchive<File>, Vec<Entry>)> {
     let file = File::open(path)?;
     let packed = file.metadata()?.len();
-    let (zip, entries) = list(file, false)?;
+    let (zip, entries) = list(file, own)?;
     let total = entries.iter().fold(0u64, |total, entry| total.saturating_add(entry.size));
     if total > packed.saturating_mul(RATIO).saturating_add(EXTRA) {
         return Err(refused("解開之後大得不合理，不能使用".into()));

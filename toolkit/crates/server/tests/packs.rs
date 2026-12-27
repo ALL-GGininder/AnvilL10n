@@ -271,6 +271,8 @@ fn added_packs_are_seen_only_when_complete() {
         }
     });
     assert!(setup.place().join("資料夾/z/799.txt").is_file());
+    // 函式常常叫 `aux`，在 zip 裡沒有關係。
+    setup.add("保留名稱.zip", &[("pack.mcmeta", good.as_bytes()), ("data/x/function/aux.mcfunction", b"say 1")]).unwrap();
     let broken = setup.dir.path().join("壞的.zip");
     fs::write(&broken, [b"Rar!".as_slice(), &[7; 500]].concat()).unwrap();
     let reason = add(&setup.folder, &setup.config, &broken, &Cancel::default()).unwrap_err().to_string();
