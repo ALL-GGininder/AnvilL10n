@@ -100,7 +100,8 @@ export function output(shell: Shell, clear: HTMLElement, ready: () => Promise<vo
   const copy = kit.button("複製指令", () => void copyCommand(), { tone: "primary" });
   const send = kit.button("送到伺服器", async () => {
     await ready();
-    if (command.input.value) sendDialog(command.input.value, shell.version);
+    // 要逐一問每個伺服器，開好之前再按不理會。
+    if (command.input.value) await sendDialog(command.input.value, shell.version);
   });
   const write = (text: string) => {
     command.setValue(text);

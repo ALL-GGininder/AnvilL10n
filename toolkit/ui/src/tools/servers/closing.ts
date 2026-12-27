@@ -32,11 +32,17 @@ export async function askBeforeClosing(leave: () => void, stay: () => void): Pro
     say("info", "正在存檔並停止伺服器…");
     const links: number[] = [];
     try {
-      for (const { id } of running) {
-        const link = await openServer(id, "0", 0, new Channel<ServerHeard>());
-        links.push(link);
-        await askServer(link, { do: "stop", id: 1 });
+      // 看說明的時候可能有的已經停了，所以重新看一次；一個連不上，其他的照樣要停。
+      let reason = "";
+      for (const { id, name } of await look()) {
+        try {
+          const link = await openServer(id, "0", 0, new Channel<ServerHeard>());
+          links.push(link);
+          await askServer(link, { do: "stop", id: 1 });
+        } catch (error) { reason = `「${name}」${reasonOf(error)}`; }
       }
+      // 剛好在這時停好的也會連不上，要看現在還有沒有在執行。
+      if (reason && (await look()).length) throw reason;
       while (!closed && (await look()).length) await new Promise((done) => setTimeout(done, LOOK_MS));
       // 等的時候按 Esc 收掉說明，就是不關閉了。
       if (!closed) leave();

@@ -72,8 +72,8 @@ export function packsSection(context: Context): Section {
         })] : []),
         kit.button(on ? "停用" : "啟用", () => act({ pack: on ? "disable" : "enable", name: pack.name }), { disabled: !usable }),
         kit.button("移除", () => confirm(`移除「${pack.name}」？`, ["會移到資源回收筒。", "它加的方塊、物品和機關可能不能用。", ...(pack.terrain ? ["它有世界生成的內容，移除之後世界可能打不開。建議先備份。"] : [])], "移除", async () => {
-          // 執行中要先停用；停用不了就不移除。
-          if (ready() && on && !(await act({ pack: "disable", name: pack.name }))) return;
+          // 執行中要先停用；停用不了就不移除。問的時候可能剛在遊戲裡啟用，要看現在的。
+          if (ready() && enabled?.includes(own) && !(await act({ pack: "disable", name: pack.name }))) return;
           await removePack(id, pack.name).catch((error) => failed("沒有移除", error));
           await load();
         }))),
@@ -153,7 +153,7 @@ export function packsSection(context: Context): Section {
   // ---------- 資源包 ----------
   /** 正在檢查網址。 */
   let checking = false;
-  /** 填了還沒有使用的網址；這時重讀會把它和檢查的結果清掉。 */
+  /** 填了還沒有使用的網址，或正在打詢問的文字；這時重讀會把打好的和檢查的結果清掉。 */
   let editing = () => false;
   const drawResource = async () => {
     editing = () => false;
@@ -163,7 +163,7 @@ export function packsSection(context: Context): Section {
     const now = values["resource-pack"] ?? "";
     let url = now;
     let checked: CheckedPack | null = null;
-    editing = () => checking || url !== now;
+    editing = () => checking || url !== now || document.activeElement === words.input;
     const result = kit.stack();
     const use = kit.button("使用這個資源包", async () => {
       try {
@@ -230,9 +230,14 @@ export function packsSection(context: Context): Section {
       ] : []));
   };
 
+  let reading = 0;
   const load = async () => {
+    const mine = ++reading;
     try {
-      data = await serverPacks(id);
+      const next = await serverPacks(id);
+      // 晚到的是舊的，可能是上一個世界的。
+      if (mine !== reading) return;
+      data = next;
       if (!kept()) enabled = data.enabled;
       draw();
       if (ready()) await live.ask((ask) => ({ do: "packs", id: ask })).catch(() => {});
@@ -242,7 +247,9 @@ export function packsSection(context: Context): Section {
     enabled = names;
     draw();
     // 停止時記下來的可能剛做好，不能再列成「下次啟動後」。
-    if (data?.pending.length) void serverPacks(id).then((next) => { data = next; draw(); }, () => {});
+    if (!data?.pending.length) return;
+    const mine = ++reading;
+    void serverPacks(id).then((next) => { if (mine === reading) { data = next; draw(); } }, () => {});
   });
   const update = () => {
     void load();

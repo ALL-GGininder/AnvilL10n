@@ -64,9 +64,14 @@ export function addonsSection(context: Context): Section {
       "會複製一份，原來的檔案不會改變。",
     ], "我知道了", () => { localStorage.setItem(TOLD, "1"); return choose(); });
   };
+  let reading = 0;
   const load = async () => {
+    const mine = ++reading;
     try {
-      all = await serverAddons(id);
+      const next = await serverAddons(id);
+      // 晚到的是舊的。
+      if (mine !== reading) return;
+      all = next;
       draw();
     } catch (error) { list.replaceChildren(kit.message("error", reasonOf(error))); }
   };

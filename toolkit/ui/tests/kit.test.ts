@@ -1,8 +1,8 @@
 // 元件的行為：鍵盤操作、ARIA、回報的值。長相由 tests-pixel 檢查。
 import { beforeAll, beforeEach, expect, test, vi } from "vitest";
 import {
-  type TableRow, button, checkbox, colorButton, colorPicker, dialog, draggable, dropTarget, dropdown, enchantRow, entry, field, filters, flyout, numberField,
-  progress, scale, scaleChoice, scrollArea, searchField, setScale, sideMenu, slider, slot, slotGrid, tabs, textArea, textField, toast, tooltipBox, translationTable, virtualList,
+  type TableRow, button, checkbox, colorButton, colorPicker, dialog, draggable, dropTarget, dropdown, enchantRow, entry, field, filters, flyout, fresh, numberField,
+  progress, scale, scaleChoice, scrollArea, searchField, setScale, sideMenu, slider, slot, slotGrid, steady, tabs, textArea, textField, toast, tooltipBox, translationTable, virtualList,
 } from "../src/kit";
 
 beforeAll(() => {
@@ -141,6 +141,32 @@ test("數字欄：上下鍵與按鈕停在範圍內，打字可以超出，不�
   const decimal = show(numberField(0.1, (value) => seen.push(value), { step: 0.2 }));
   press(decimal.input, "ArrowUp");
   expect(seen.at(-1)).toBe(0.3);
+});
+
+test("數字欄有「-」「+」時，標題連到輸入框，不是「-」", () => {
+  const number = numberField(5, () => {}, { buttons: true });
+  const label = show(field("記憶體", number)).querySelector("label")!;
+  expect(document.getElementById(label.htmlFor)).toBe(number.input);
+});
+
+test("數字欄：上下鍵改的，離開或按 Enter 時和打字一樣送出 change", () => {
+  const seen: string[] = [];
+  const { input } = show(numberField(10, () => {}, { min: 1, max: 1000 }));
+  input.addEventListener("change", () => seen.push(input.value));
+  input.focus();
+  press(input, "ArrowUp");
+  press(input, "ArrowUp");
+  expect(seen).toEqual([]);
+  // 換到別的視窗時也有 blur，但是還在這一欄。
+  input.dispatchEvent(new FocusEvent("blur"));
+  expect(seen).toEqual([]);
+  input.blur();
+  expect(seen).toEqual(["12"]);
+  input.focus();
+  press(input, "ArrowDown");
+  press(input, "Enter");
+  input.blur();
+  expect(seen).toEqual(["12", "11"]);
 });
 
 test("滑桿：直接打數字改值，可以超出範圍；清空照原版；Esc 放棄", () => {
@@ -352,6 +378,59 @@ test("彈窗有名稱，關閉後移除並通知", () => {
   expect([box.open, document.getElementById(box.getAttribute("aria-labelledby")!)?.textContent]).toEqual([true, "附魔等級"]);
   box.querySelector("button")!.click();
   expect([closed.mock.calls.length, document.querySelector("dialog")]).toEqual([1, null]);
+});
+
+/** 像真的滑鼠在 (`x`, 0) 按一下；按鈕停用時收不到 `click`。 */
+const tap = (node: HTMLButtonElement, x = 0) => {
+  pointer(node, "pointerdown", x);
+  if (!node.disabled) node.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true, cancelable: true }));
+};
+const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+test("連按：彈窗剛打開時不收滑鼠，停手之後才收；鍵盤照常", async () => {
+  const yes = vi.fn();
+  const open = () => { const box = dialog({ title: "刪除？", body: [], actions: [button("刪除", yes)] }); return box.querySelector("button")!; };
+  const from = show(button("刪除", () => {}));
+  tap(from);
+  const first = open();
+  tap(first);
+  await wait(300);
+  tap(first);
+  await wait(300);
+  // 離打開已經超過半秒，但是一直沒有停手。
+  tap(first);
+  expect(yes).not.toHaveBeenCalled();
+  await wait(550);
+  tap(first);
+  expect(yes).toHaveBeenCalledTimes(1);
+  // 按 Enter 或由程式按的，`detail` 是 0。
+  open().click();
+  expect(yes).toHaveBeenCalledTimes(2);
+  // 已經移到別的位置才按，不用等。
+  tap(open(), 100);
+  expect(yes).toHaveBeenCalledTimes(3);
+});
+
+test("連按：同一個位置換上來的按鈕不算，別的位置和沒有換過的照常", async () => {
+  const [first, second, other] = [vi.fn(), vi.fn(), vi.fn()];
+  const area = show(document.createElement("div"));
+  steady(area);
+  area.append(button("第一列", first));
+  tap(area.querySelector("button")!, 200);
+  tap(area.querySelector("button")!, 200);
+  expect(first).toHaveBeenCalledTimes(2);
+  area.replaceChildren(button("第二列", second), button("別的", other));
+  const [next, far] = area.querySelectorAll("button");
+  tap(next, 200);
+  expect(second).not.toHaveBeenCalled();
+  tap(far, 300);
+  expect(other).toHaveBeenCalledTimes(1);
+  tap(next, 200);
+  expect(second).toHaveBeenCalledTimes(1);
+  // 沒有換掉，但是意思變了。
+  fresh(next);
+  tap(next, 200);
+  expect(second).toHaveBeenCalledTimes(1);
 });
 
 test("彈窗裡有欄位時，打開就能直接打字", () => {

@@ -65,7 +65,7 @@ export function playersSection(context: Context): Section {
     });
   };
   const deop = (name: string) => {
-    const go = () => void act({ act: "deop", name });
+    const go = () => act({ act: "deop", name });
     if (data!.ops.length > 1) return go();
     confirm(`取消 ${name} 的 OP？`, ["這是最後一位 OP。之後在遊戲裡就沒有人能管理伺服器，只能從 AnvilKit 再加回來。"], "取消 OP", go);
   };
@@ -105,6 +105,20 @@ export function playersSection(context: Context): Section {
     return kit.row(kit.text(name, "normal", { wrap: true }), kit.text(note, "muted", { wrap: true }), kit.spacer(), ...actions);
   };
 
+  /** 使用者可能已經用記事本改好了，問之前先重讀。 */
+  const repair = async (file: string) => {
+    await load();
+    const items = data!.broken.filter((item) => item.file === file);
+    if (!items.length) return kit.toast(`${FILES[file]}已經沒有壞掉的`, "檔案在外面改過了");
+    const whole = items.some((item) => item.index === null);
+    confirm(whole ? `把${FILES[file]}換成空的？` : `移除 ${items.length} 筆？`, [
+      ...(whole ? [file === "whitelist.json" ? "白名單會是空的，要重新加人。" : file.startsWith("banned") ? "以前封鎖的人都進得來了。" : "所有人都不再是 OP。"] : []),
+      "會先複製一份原檔，放在伺服器的資料夾裡。",
+    ], whole ? "換成空的" : "移除", async () => {
+      try { kit.toast("修好了", `原檔在 ${await repairPlayers(id, file, whole ? null : items.map((item) => item.index!))}`, 10); } catch (error) { failed("沒有修好", error); }
+      await load();
+    });
+  };
   const drawNotes = () => {
     if (!data) return;
     const broken = new Map<string, typeof data.broken>();
@@ -115,13 +129,7 @@ export function playersSection(context: Context): Section {
       ...[...broken].flatMap(([file, items]) => {
         const whole = items.some((item) => item.index === null);
         const say = whole ? `${FILES[file]}的檔案讀不懂：${items[0].reason}。` : `${FILES[file]}裡有 ${items.length} 筆壞掉：${items.map((item) => `第 ${item.index! + 1} 筆${item.who && `（${item.who}）`}${item.reason}`).join("、")}。`;
-        return [kit.message("error", say), kit.button(whole ? `把${FILES[file]}換成空的` : "移除壞掉的", () => confirm(whole ? `把${FILES[file]}換成空的？` : `移除 ${items.length} 筆？`, [
-          ...(whole ? [file === "whitelist.json" ? "白名單會是空的，要重新加人。" : file.startsWith("banned") ? "以前封鎖的人都進得來了。" : "所有人都不再是 OP。"] : []),
-          "會先複製一份原檔，放在伺服器的資料夾裡。",
-        ], whole ? "換成空的" : "移除", async () => {
-          try { kit.toast("修好了", `原檔在 ${await repairPlayers(id, file, whole ? null : items.map((item) => item.index!))}`, 10); } catch (error) { failed("沒有修好", error); }
-          await load();
-        }), { disabled: context.card().condition !== "stopped" })];
+        return [kit.message("error", say), kit.button(whole ? `把${FILES[file]}換成空的` : "移除壞掉的", () => repair(file), { disabled: context.card().condition !== "stopped" })];
       }),
       ...(data.pending.length ? [kit.heading("下次啟動後套用"), ...data.pending.map((next) => kit.row(kit.text(actText(next), "normal", { wrap: true }), kit.spacer(), kit.button("不要了", async () => {
         await forgetPlayerAct(id, next).catch((error) => failed("沒有取消", error));
@@ -142,13 +150,14 @@ export function playersSection(context: Context): Section {
         return;
       }
       // 手機版的玩家前面多一個「.」。
-      if (!/^(?=.{3,16}$)\.?[A-Za-z0-9_]+$/.test(wanted)) return field.setInvalid("玩家名稱是 3 到 16 個英文字母、數字或底線");
+      if (!/^(?=.{3,16}$)\.?[A-Za-z0-9_]+$/.test(wanted)) return field.setInvalid("玩家名稱是 3 到 16 個英文字母、數字或底線"), void kit.toast("這不是玩家名稱", "要 3 到 16 個英文字母、數字或底線");
       if (kind === "ban") return ban(wanted);
       if (await act({ act: kind, name: wanted })) field.setValue("");
     };
     const field = kit.textField("", (next) => { name = next; field.setInvalid(null); }, { label: "名稱", placeholder: kind !== "ban_ip" ? "玩家名稱" : kept() ? "IPv4 位址，或線上玩家的名稱" : "IPv4 位址" });
-    field.input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) void go(); });
-    add.replaceChildren(kit.row(field, kit.button({ allow: "加進白名單", op: "設成 OP", ban: "封鎖", ban_ip: "封鎖 IP" }[kind], go, { tone: "primary" })));
+    field.input.addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.isComposing) button.click(); });
+    const button = kit.button({ allow: "加進白名單", op: "設成 OP", ban: "封鎖", ban_ip: "封鎖 IP" }[kind], go, { tone: "primary" });
+    add.replaceChildren(kit.row(field, button));
   };
 
   let turn = 0;
@@ -170,9 +179,14 @@ export function playersSection(context: Context): Section {
     else list.replaceChildren(...rows);
   };
   const draw = () => { drawNotes(); void drawList(); };
+  let reading = 0;
   const load = async () => {
+    const mine = ++reading;
     try {
-      data = await serverPlayers(id);
+      const next = await serverPlayers(id);
+      // 晚到的是舊的。
+      if (mine !== reading) return;
+      data = next;
       draw();
     } catch (error) { notes.replaceChildren(kit.message("error", reasonOf(error))); }
   };

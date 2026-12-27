@@ -32,17 +32,23 @@ export async function sendDialog(command: string, version: string): Promise<void
     const options = [...names.map((name) => ({ value: name, label: name })), ...(kind === "give" && names.length > 1 ? [{ value: EVERYONE, label: "全部的人" }] : [])];
     who.replaceChildren(names.length ? kit.dropdown(options, player, (next) => { player = next; }, "給：") : kit.message("info", "現在沒有人在線上。"));
   };
+  /** 送出之後不能再換伺服器或玩家。 */
+  const lock = (on: boolean) => box.querySelectorAll<HTMLButtonElement>(".kit-dropdown").forEach((node) => { node.disabled = on; });
   const ok = kit.button("送出", async () => {
+    // 連線和回答都要等一下，一律送給按下時選的那一位。
+    const to = player;
     ok.disabled = true;
+    lock(true);
     kit.setText(problem, "");
     const line = live(card.id);
     try {
       await line.open();
-      await line.ask((id) => ({ do: "deliver", id, command, version, to: player === EVERYONE ? null : player }));
+      await line.ask((id) => ({ do: "deliver", id, command, version, to: to === EVERYONE ? null : to }));
       box.close();
-      kit.toast("送出去了", player === EVERYONE ? "全部的人" : player);
+      kit.toast("送出去了", to === EVERYONE ? "全部的人" : to);
     } catch (error) {
       kit.setText(problem, reasonOf(error));
+      lock(false);
       ok.disabled = false;
     } finally { line.close(); }
   }, { tone: "primary" });

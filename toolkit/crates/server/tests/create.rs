@@ -15,7 +15,7 @@ use anvilkit_component::Home;
 use anvilkit_server::backup::{self, BACKUPS_ENV};
 use anvilkit_server::check::{Problem, check};
 use anvilkit_server::console::Core;
-use anvilkit_server::create::{CreateError, Step, Wish, accept_eula, adopt, create};
+use anvilkit_server::create::{CreateError, Step, Wish, accept_eula, adopt, adopt_until, create};
 use anvilkit_server::fetch::Cancel;
 use anvilkit_server::folder::{BackupPlan, Config, Folder, Place, Servers};
 use anvilkit_server::java::{self, JAVA_ENV};
@@ -305,6 +305,20 @@ fn importing_changes_nothing() {
     }
     assert!(adopt(&home, "a", &dir.path().join("none")).is_err());
     assert_eq!(Servers::new(&home).list().len(), 1);
+}
+
+/// 核對途中取消：不會加進清單，也不留下做到一半的資料夾。
+#[test]
+fn importing_can_be_cancelled() {
+    let (dir, home) = home();
+    let old = dir.path().join("舊的");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("server.jar"), common::jar("1.21.11", LANG)).unwrap();
+    let cancel = Cancel::default();
+    cancel.now();
+    assert!(matches!(adopt_until(&home, "甲", &old, &cancel), Err(CreateError::Cancelled)));
+    assert!(Servers::new(&home).list().is_empty());
+    assert!(adopt_until(&home, "甲", &old, &Cancel::default()).is_ok());
 }
 
 /// 第 12 條的自動部分：每個檔案都核對；沒做完的 Java 不會被當成裝好了。

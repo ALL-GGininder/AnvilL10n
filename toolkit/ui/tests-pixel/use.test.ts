@@ -603,6 +603,111 @@ test("伺服器的內容像 HTML、很長或有換行時，每一頁都沒有多
   expect(found).toEqual([]);
 });
 
+describe("伺服器：真的滑鼠和鍵盤", () => {
+  /** 打開伺服器分頁；`setup` 先準備好伺服器。`path` 是依序要按的按鈕。 */
+  const open = async (setup: string, path: string[] = [], [width, height]: [number, number] = [1200, 675]) => {
+    await page.open(`${url}?theme=builtin&page=text`, width, height);
+    await page.eval(`(async () => {
+      localStorage.clear();
+      await import("/tests-pixel/fake-servers.ts");
+      ${setup}
+      const { servers } = await import("/src/tools/servers/index.ts");
+      app.replaceChildren(kit.tabs([servers]));
+    })()`);
+    for (const words of path) await tap(await at(words));
+  };
+  /** 按得到的按鈕、選項或標題中間的位置；有彈窗時只找彈窗裡的。 */
+  const at = async (words: string) => {
+    const find = `(() => {
+      const top = [...document.querySelectorAll("dialog")].at(-1) ?? document;
+      const node = [...top.querySelectorAll("button, label, .kit-option")].find((node) => node.textContent.startsWith(${JSON.stringify(words)}) && !node.disabled && node.checkVisibility());
+      if (!node) return null;
+      node.scrollIntoView({ block: "nearest" });
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2 };
+    })()`;
+    await expect.poll(() => page.eval(find), { message: `找不到「${words}」` }).not.toBeNull();
+    return (await page.eval<{ x: number; y: number }>(find));
+  };
+  /** 真的按一下。`count` 是連按的第幾下，和瀏覽器自己數的相同。 */
+  const tap = async ({ x, y }: { x: number; y: number }, count = 1) => {
+    await page.mouse("mouseMoved", x, y);
+    for (const type of ["mousePressed", "mouseReleased"]) await page.send("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: count });
+    await page.settle();
+  };
+  const focus = (label: string) => page.eval(`(() => { const node = document.getElementById([...document.querySelectorAll("label")].find((node) => node.textContent === ${JSON.stringify(label)}).htmlFor); node.focus(); node.select(); })()`);
+  const plan = () => page.eval<{ at: string; keep: number }>(`(({ at, keep }) => ({ at, keep }))(fake.here("a").plan)`);
+
+  test("備份：改好一欄按 Tab，存檔的時候接著打下一欄，字都還在，也不會存到一半", async () => {
+    await open(`fake.add("a"); fake.delay.server_backup_plan = fake.delay.server_backups = 60;`, ["伺服器 a", "備份"]);
+    await sleep(150);
+    await focus("時間");
+    await page.type("05:00");
+    await page.key("Tab");
+    await page.eval("document.activeElement.select()");
+    for (const letter of "15") { await sleep(120); await page.type(letter); }
+    await page.key("Tab");
+    await expect.poll(plan).toEqual({ at: "05:00", keep: 15 });
+  });
+
+  test("備份：剛打完 1 時伺服器停了，不會存成只留 1 份；上下鍵改的也會存", async () => {
+    await open(`fake.add("a", { condition: "kept", status: fake.RUNNING });`, ["伺服器 a", "備份"]);
+    await focus("每個世界留幾份自動備份");
+    await page.type("1");
+    await page.eval(`fake.become("a", null)`);
+    await expect.poll(() => page.eval(`fake.calls.filter(({ name }) => name === "server_backups").length`)).toBeGreaterThan(1);
+    await sleep(100);
+    expect((await plan()).keep).toBe(10);
+    await page.type("5");
+    await page.key("ArrowUp");
+    await page.key("Tab");
+    await expect.poll(plan).toEqual({ at: "04:00", keep: 16 });
+  });
+
+  const did = () => page.eval<string[]>(`[...fake.calls.map(({ name }) => name).filter((name) => /start|repair/.test(name)), ...fake.asks.map((ask) => ask.do)]`);
+  test("一直點「啟動」不會剛啟動就停止，一直點「停止」不會停好又啟動", async () => {
+    await open(`fake.add("a"); fake.delay.server_start = 400;`, ["伺服器 a"]);
+    const spot = await at("啟動");
+    for (let i = 0; i < 8; i++) { await tap(spot, Math.min(i + 1, 3)); await sleep(100); }
+    expect(await did()).toEqual(["server_start"]);
+    await sleep(600);
+    await tap(spot);
+    await page.eval(`setTimeout(() => fake.become("a", null), 400); 0`);
+    for (let i = 0; i < 8; i++) { await tap(spot); await sleep(100); }
+    expect(await did()).toEqual(["server_start", "stop"]);
+  });
+
+  test("沒有建立成功，或記憶體填錯時，不用捲動就看得到原因", async () => {
+    const seen = (words: string) => page.eval<boolean>(`(() => {
+      const node = [...document.querySelectorAll(".t")].find((node) => node.textContent.includes(${JSON.stringify(words)}) && node.checkVisibility());
+      if (!node) return false;
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(x + width / 2, y + height / 2)) && y + height <= innerHeight;
+    })()`);
+    for (const size of [[960, 540], [1920, 1080]] as [number, number][]) {
+      await open(`fake.answers.server_create = () => { throw { kind: "failed", message: "沒有下載到 server.jar：連線中途斷掉。" }; };`, ["建立伺服器", "建立"], size);
+      await expect.poll(() => seen("連線中途斷掉"), { message: `${size}：沒有建立的原因` }).toBe(true);
+      await focus("記憶體（MB）");
+      await page.type("99999");
+      expect(await seen("要留 2 GB 給 Windows"), `${size}：記憶體的原因`).toBe(true);
+    }
+  });
+
+  test("危險的按鈕按兩下，第二下不會變成彈窗裡的確定", async () => {
+    // 這個大小時，兩顆「換成空的」剛好疊在一起。
+    await open(`fake.add("a").players.broken = [{ file: "ops.json", index: 0, who: "", reason: "沒有名稱" }, { file: "banned-players.json", index: null, who: "", reason: "少了括號" }];`, ["伺服器 a", "玩家"], [960, 540]);
+    const spot = await at("把封鎖的玩家換成空的");
+    await tap(spot);
+    await tap(spot, 2);
+    expect(await page.eval(`document.querySelector("dialog .kit-actions button:last-child").getBoundingClientRect().top < ${spot.y}`)).toBe(true);
+    expect(await did()).toEqual([]);
+    // 停手之後照樣按得到。
+    await sleep(600);
+    await tap(await at("換成空的"));
+    expect(await did()).toEqual(["server_repair"]);
+  });
+});
+
 test("內建字型沒有的字改用系統字型，不會是方框", async () => {
   await page.open(`${url}?theme=builtin&page=text`);
   await page.eval(`document.querySelector("#app").append(Object.assign(kit.text("鑰匙 ไทย 😀 한"), { id: "odd" }))`);

@@ -5,11 +5,12 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BackupPlan, ServerAddon, ServerBackup, ServerBackups, ServerCard, ServerEvent, ServerField, ServerHeard, ServerPacks, ServerPlayers, ServerProblem, ServerStatus } from "../src/api";
 import { tabs } from "../src/kit";
+import { output } from "../src/tools/items/shared/shell";
 import { servers } from "../src/tools/servers";
 import { askBeforeClosing } from "../src/tools/servers/closing";
 import { enableHosting, hostMap } from "../src/tools/servers/host";
 import { sendDialog } from "../src/tools/servers/send";
-import { problemText } from "../src/tools/servers/words";
+import { problemText, timeText } from "../src/tools/servers/words";
 import { beforeClosing, guardWindow, keep } from "../src/tools/shared/unsaved";
 
 interface Fake { card: ServerCard; problems: ServerProblem[]; events: ServerEvent[]; last: string }
@@ -562,7 +563,7 @@ test("設定：執行中標示要重新啟動才生效", async () => {
 });
 
 const copy = (more: Partial<ServerBackup> = {}): ServerBackup =>
-  ({ file: "world-1.zip", world: "world", version: "1.21.11", time: 1_798_000_000, manual: false, size: 5e6, local: "D:\\備份\\a.zip", cloud: null, here: true, there: false, ...more });
+  ({ file: "world-1.zip", world: "world", version: "1.21.11", core: "vanilla", time: 1_798_000_000, manual: false, size: 5e6, local: "D:\\備份\\a.zip", cloud: null, here: true, there: false, ...more });
 
 test("備份：預設在本機；改成雲端時問舊的要不要一起放上去", async () => {
   add("a");
@@ -2261,4 +2262,384 @@ test("建立：世界的名稱太長時，不會把表情符號切成一半", as
   await press("選世界資料夾");
   await press("建立");
   expect(called("server_create")[0].args.wish.name).toBe(`${"a".repeat(59)}😀`);
+});
+
+/** 像真的滑鼠按一下。 */
+const tap = async (node: HTMLElement) => {
+  node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+  if (!(node as HTMLButtonElement).disabled) node.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true, cancelable: true }));
+  await settle();
+};
+test("連按：「啟動」換成「停止」、停好換回「啟動」、只剩放上雲端時，等的時候一直點都不算", async () => {
+  const { card } = await page("");
+  await tap(button("啟動")!);
+  await status({ state: "starting" });
+  await tap(button("停止")!);
+  expect(asks("stop")).toHaveLength(0);
+  await status({ state: "running" });
+  await wait(550);
+  await tap(button("停止")!);
+  expect(asks("stop")).toHaveLength(1);
+  await status({ state: "stopping" });
+  await tap(button("停止")!);
+  await status({ state: "stopping", sending: true });
+  await tap(button("停止")!);
+  expect(asks("stop"), "一直點就不等雲端了").toHaveLength(1);
+  card.condition = "stopped";
+  card.status = null;
+  await told("gone");
+  await tap(button("啟動")!);
+  expect(called("server_start")).toHaveLength(1);
+  await wait(550);
+  await tap(button("啟動")!);
+  expect(called("server_start")).toHaveLength(2);
+});
+
+const copies = () => document.getElementById([...document.querySelectorAll("label")].find((node) => node.textContent === "每個世界留幾份自動備份")!.htmlFor) as HTMLInputElement;
+test("備份：打到一半時伺服器的狀態變了，正在打的字和焦點都還在，也不會存起來", async () => {
+  await kept("備份");
+  const node = copies();
+  node.focus();
+  await type(node, "1");
+  await status({ saving: 50 });
+  await status({});
+  world.servers.get("a")!.card.condition = "stopped";
+  await told("gone");
+  expect([copies() === node, node.value, document.activeElement === node]).toEqual([true, "1", true]);
+  expect(called("server_backup_plan")).toHaveLength(0);
+  await type(node, "15");
+  node.dispatchEvent(new Event("change"));
+  await settle();
+  expect(world.plan.keep).toBe(15);
+});
+
+test("備份：用上下鍵改份數，離開那一欄就存；停止中的伺服器也說存好了", async () => {
+  await page("備份");
+  const node = copies();
+  node.focus();
+  for (let i = 0; i < 2; i++) node.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp" }));
+  node.blur();
+  await settle();
+  expect([node.value, world.plan.keep]).toEqual(["12", 12]);
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("已經存檔");
+});
+
+test("備份：份數改小、會刪掉現有的備份時先問；不要的話換回原來的", async () => {
+  world.saved = Array.from({ length: 6 }, (_, at) => copy({ file: `${at}.zip`, world: at < 4 ? "world" : "另一個" }));
+  await page("備份");
+  const change = async (value: string) => { await type(copies(), value); copies().dispatchEvent(new Event("change")); await settle(); };
+  await change("4");
+  expect(world.plan.keep, "沒有超過的不用問").toBe(4);
+  await change("1");
+  expect(shown()).toContain("有 4 份超過");
+  await press("取消");
+  expect([copies().value, world.plan.keep]).toEqual(["4", 4]);
+  await change("1");
+  await press("改成 1 份");
+  expect([copies().value, world.plan.keep]).toEqual(["1", 1]);
+});
+
+test("備份：填錯時說得出原因，改好就不見", async () => {
+  await page("備份");
+  const at = field("04:00");
+  for (const [node, bad, good, why] of [[at, "4:00", "05:00", "00:00 到 23:59"], [copies(), "0", "5", "1 到 1000 的整數"]] as const) {
+    await type(node, bad);
+    node.dispatchEvent(new Event("change"));
+    await settle();
+    expect(shown()).toContain(why);
+    expect(called("server_backup_plan").every(({ args }) => args.plan.at !== bad && args.plan.keep !== 0)).toBe(true);
+    await type(node, good);
+    node.dispatchEvent(new Event("change"));
+    await settle();
+    expect(shown()).not.toContain(why);
+  }
+  expect(world.plan).toMatchObject({ at: "05:00", keep: 5 });
+});
+
+test("送到伺服器：按下之後才換選單，也送給按下時選的那一位，通知寫的也是同一位", async () => {
+  add("a", { condition: "kept", status: { ...RUNNING, players: ["Alex", "Steve"] } });
+  add("b", { condition: "kept", status: { ...RUNNING, players: ["Bob"] } });
+  const slow = later<void>();
+  world.answers.server_open = (args) => slow.promise.then(() => COMMANDS.server_open(args));
+  await sendDialog("/give @p stone", "1.21.11");
+  await press("送出");
+  const menus = [...document.querySelectorAll<HTMLButtonElement>("dialog .kit-dropdown")];
+  expect(menus.map((node) => node.disabled)).toEqual([true, true]);
+  // 選單在按下之前就打開著，照樣選得到。
+  menus[1].disabled = false;
+  await choose("給：Alex", "Steve");
+  slow.done();
+  await settle();
+  expect(called("server_ask").at(-1)!.args.ask).toMatchObject({ do: "deliver", to: "Alex" });
+  await told({ told: { is: "answer", id: 1, error: null } });
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("送出去了Alex");
+});
+
+test("物品產生器：「送到伺服器」連按，只開一個彈窗", async () => {
+  add("a", { condition: "kept", status: { ...RUNNING, players: ["Alex"] } });
+  const { nodes, show } = output({ version: "1.21.11" } as never, document.createElement("div"), async () => {}, () => "");
+  document.body.append(...nodes);
+  show("/give @p stone", []);
+  const slow = later<void>();
+  world.answers.server_list = () => slow.promise.then(() => COMMANDS.server_list({}));
+  for (let i = 0; i < 3; i++) await press("送到伺服器");
+  slow.done();
+  await settle();
+  expect(document.querySelectorAll("dialog")).toHaveLength(1);
+});
+
+test("玩家：清單檔在外面已經改好了，按「移除壞掉的」時不會再動它", async () => {
+  world.players.broken = [{ file: "banned-players.json", index: 0, who: "", reason: "沒有名稱" }];
+  await page("玩家");
+  world.players.broken = [];
+  await press("移除壞掉的");
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(called("server_repair")).toHaveLength(0);
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("已經沒有壞掉的");
+  expect(button("移除壞掉的")).toBeUndefined();
+});
+
+test("備份：另一個視窗剛改成雲端，這裡改份數不會把它改回本機", async () => {
+  await page("備份");
+  world.plan = { ...world.plan, to: "cloud_folder", cloud_folder: "D:\\雲端" };
+  await type(copies(), "20");
+  copies().dispatchEvent(new Event("change"));
+  await settle();
+  expect(world.plan).toMatchObject({ keep: 20, to: "cloud_folder", cloud_folder: "D:\\雲端" });
+  expect(button("雲端硬碟（同步資料夾）"), "畫面也要換成現在的").toBeDefined();
+});
+
+test("備份：打開這一頁時正在備份，做完之後清單也有新的那一份", async () => {
+  await kept("");
+  await status({ saving: 99 });
+  await press("備份");
+  expect(shown()).toContain("還沒有備份");
+  world.saved = [copy({ manual: true })];
+  await status({});
+  expect(shown()).not.toContain("還沒有備份");
+});
+
+test("匯入：核對途中按取消就停下來；那一刻剛好做完的話，從清單拿掉，不會跳過去", async () => {
+  world.answers.pick_path = () => "D:\\舊的伺服器";
+  await open();
+  for (const finished of [false, true]) {
+    const slow = later<string>();
+    world.answers.server_adopt = () => slow.promise;
+    await press("匯入現有的伺服器");
+    await press("匯入");
+    expect(called("server_cancel")).toHaveLength(finished ? 1 : 0);
+    await press("取消");
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(called("server_cancel")).toHaveLength(finished ? 2 : 1);
+    if (finished) { add("new"); slow.done("new"); } else slow.failed({ kind: "cancelled" });
+    await settle();
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(button("建立伺服器"), "取消之後跳到別的畫面").toBeDefined();
+  }
+  expect(called("server_remove").map(({ args }) => args.id)).toEqual(["new"]);
+  expect(shown()).not.toContain("正在核對");
+  // 沒有按取消的照常。
+  world.answers.server_adopt = () => { add("own"); return "own"; };
+  await press("匯入現有的伺服器");
+  await press("匯入");
+  expect(button("返回")!.parentElement!.textContent).toContain("伺服器 own");
+  expect(called("server_cancel")).toHaveLength(2);
+});
+
+test("建立：網路不通、還在查有哪些版本時也能返回", async () => {
+  world.answers.server_choices = () => new Promise(() => {});
+  await open();
+  await press("建立伺服器");
+  expect(shown()).toContain("正在向 Mojang 查有哪些版本");
+  await press("返回");
+  expect(button("建立伺服器")).toBeDefined();
+});
+
+test("建立：加入世界之前或途中按取消，說明伺服器已經建立好、沒有世界", async () => {
+  for (const copying of [false, true]) {
+    document.body.replaceChildren();
+    const [making, bringing] = [later<string>(), later<void>()];
+    world.answers.server_create = () => making.promise;
+    world.answers.server_world_import = () => bringing.promise;
+    world.answers.pick_path = () => "D:\\地圖.zip";
+    await open();
+    await press("建立伺服器");
+    await press("選 zip");
+    await press("建立");
+    if (!copying) await press("取消");
+    add("new", { name: "地圖" });
+    making.done("new");
+    await settle();
+    if (copying) {
+      expect(shown()).toContain("正在複製世界");
+      await press("取消");
+      bringing.failed({ kind: "cancelled" });
+      await settle();
+    }
+    expect(document.querySelector("dialog")!.textContent).toMatch(/沒有加入世界.*會產生全新的世界/);
+    await press("知道了");
+    expect(button("返回")!.parentElement!.textContent).toContain("地圖");
+  }
+});
+
+test("停止再關閉：有一個已經自己停了或連不上，其他的照樣停；都停了就關閉", async () => {
+  for (const id of ["a", "b", "c"]) add(id, { condition: "kept", status: RUNNING });
+  const stop = (id: string) => Object.assign(world.servers.get(id)!.card, { condition: "stopped", status: null });
+  const asked: string[] = [];
+  world.answers.server_open = ({ id }) => {
+    // 正要連線時剛好停好。
+    if (id === "b") { stop("b"); throw "連不上伺服器。"; }
+    asked.push(id);
+    return 1;
+  };
+  world.answers.server_ask = () => { stop("c"); };
+  const leave = vi.fn();
+  await askBeforeClosing(leave, () => {});
+  stop("a");
+  await press("停止再關閉");
+  await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1), 3000);
+  expect(asked).toEqual(["c"]);
+  expect(shown()).not.toContain("沒有停止");
+});
+
+test("備份：還原別的世界或別種伺服器的備份時說清楚，說的和真正換掉的是同一個世界", async () => {
+  world.saved = [copy({ file: "1", world: "乙", core: "fabric" })];
+  await page("備份");
+  await press("還原");
+  const said = () => document.querySelector("dialog")!.textContent!;
+  expect(said()).toContain("這是「乙」的備份，不是目前使用的「world」");
+  expect(said()).toContain("「world」裡面會變成「乙」");
+  expect(said()).toContain("這一份是 Fabric 做的，現在是 原版");
+  await press("取消");
+  // 另一個視窗切換了世界，這一頁還沒有重讀。
+  world.answers.server_backups = () => ({ ...COMMANDS.server_backups({}) as ServerBackups, world: "乙", core: "fabric" });
+  await press("還原");
+  expect(said()).toContain("目前的世界「乙」會換成");
+  expect(said()).not.toContain("不是目前使用的");
+  await press("還原");
+  expect(called("server_restore").at(-1)!.args).toMatchObject({ file: "1", world: "乙" });
+});
+
+test("有背景程序但是一直連不上：說明原因和怎麼停止，不說「啟動中」；連上之後就不見", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  add("a", { condition: "kept", status: null });
+  world.answers.server_open = () => Promise.reject("連不上伺服器（存取被拒）。");
+  await open();
+  expect(shown()).toContain("沒有回應");
+  await enter("a");
+  expect(shown(), "只有一次連不上時，還不用說").toContain("正在連上伺服器");
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(shown()).toContain("連不上它的背景程序：連不上伺服器（存取被拒）。");
+  expect(shown()).toContain("在遊戲裡輸入 /stop");
+  expect(shown()).not.toContain("啟動中");
+  delete world.answers.server_open;
+  await vi.advanceTimersByTimeAsync(2500);
+  await status({});
+  expect(shown()).not.toContain("連不上它的背景程序");
+  expect(button("停止")!.disabled).toBe(false);
+});
+
+test("時間：不是今年的寫出年份", () => {
+  const at = (year: number) => timeText(new Date(year, 0, 2, 3, 4).getTime() / 1000);
+  const now = new Date().getFullYear();
+  expect(at(now)).not.toContain(String(now));
+  expect(at(now - 1)).toContain(String(now - 1));
+  expect(at(2099)).toContain("2099");
+});
+
+test("清單：一次讀不到之後又讀得到，錯誤要消失", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  add("a");
+  await open();
+  world.answers.server_list = () => Promise.reject("測試的失敗");
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(shown()).toContain("讀不到伺服器的清單");
+  delete world.answers.server_list;
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(shown()).not.toContain("讀不到伺服器的清單");
+  expect(shown()).toContain("伺服器 a");
+});
+
+test("加入世界：名稱是空的不能按「加入」", async () => {
+  await page("世界");
+  world.answers.pick_path = () => "D:\\地圖";
+  await press("加入世界資料夾");
+  await type(document.querySelector<HTMLInputElement>("dialog input")!, "  ");
+  expect(button("加入")!.disabled).toBe(true);
+});
+
+test("玩家：做完之前再按 Enter 或「取消 OP」都不理會；名稱不對時說得出原因", async () => {
+  world.players.ops = [{ name: "Alex", level: 4, bypass: false }, { name: "Steve", level: 4, bypass: false }];
+  await kept("玩家");
+  await press("OP");
+  for (let i = 0; i < 3; i++) await press("取消 OP");
+  expect(asks("player")).toHaveLength(1);
+  await press("白名單");
+  const input = await typeName("Notch");
+  for (let i = 0; i < 2; i++) input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+  expect(asks("player")).toHaveLength(2);
+  await press("OP");
+  await typeName("a b");
+  expect(document.querySelector(".kit-toasts")!.textContent).toContain("3 到 16 個英文字母");
+});
+
+test("玩家、模組、死亡紀錄、資料包：晚到的舊內容不會蓋掉新的", async () => {
+  await page("", { core: "fabric" });
+  const old = { ...world.players, broken: [{ file: "ops.json", index: 0, who: "", reason: "舊的" }] };
+  for (const [tab, command, stale, sign] of [
+    ["玩家", "server_players", old, "舊的"], ["模組", "server_addons", [], "還沒有模組"], ["死亡紀錄", "server_deaths", [], "還沒有人死亡"], ["資料包與資源包", "server_packs", { ...world.packs, world: "舊的世界" }, "舊的世界"],
+  ] as [string, string, unknown, string][]) {
+    const slow = later<void>();
+    world.answers[command] = () => slow.promise.then(() => stale);
+    await press(tab);
+    delete world.answers[command];
+    await press("總覽");
+    await press(tab);
+    slow.done();
+    await settle();
+    expect(shown(), tab).not.toContain(sign);
+  }
+});
+
+test("主控台：斷線時還有好幾個指令在等，同樣的說明只跳一次", async () => {
+  await kept("主控台");
+  const input = document.querySelector<HTMLInputElement>("input[placeholder^=輸入指令]")!;
+  for (const command of ["say 1", "say 2", "say 3"]) {
+    await type(input, command);
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await settle();
+  }
+  expect(asks("command")).toHaveLength(3);
+  await told("gone");
+  expect(document.querySelectorAll("dialog")).toHaveLength(1);
+});
+
+test("設定：記憶體不是整數或超出範圍時，用中文說明，不送出", async () => {
+  await page("設定");
+  for (const bad of ["4096.5", "-5", "99999999"]) {
+    await type(document.querySelector<HTMLInputElement>("[role=spinbutton]")!, bad);
+    await press("存檔");
+    expect(shown(), bad).toContain("記憶體要是 1024 到 14336 的整數");
+  }
+  expect(called("server_configure")).toHaveLength(0);
+});
+
+test("備份：換過本機的位置之後可以改回預設", async () => {
+  world.plan.folder = "E:\\別的";
+  await page("備份");
+  await press("改回預設的位置");
+  expect(world.plan.folder).toBeNull();
+  expect(button("改回預設的位置")).toBeUndefined();
+});
+
+test("資料包：問要不要移除的時候在遊戲裡啟用了，也會先停用再移除", async () => {
+  await kept("資料包與資源包");
+  answering();
+  const enabled = async (...names: string[]) => { await told({ told: { is: "packs", enabled: names } }); };
+  await enabled("file/b.zip");
+  await press("移除");
+  await enabled("file/a.zip", "file/b.zip");
+  await reply("移除");
+  await vi.waitFor(() => expect(called("server_pack_remove")).toHaveLength(1));
+  expect(asks("pack").map(({ args }) => args.ask.act)).toEqual([{ pack: "disable", name: "a.zip" }]);
 });

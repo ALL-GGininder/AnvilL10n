@@ -75,6 +75,8 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
   const start = kit.button("啟動", () => void begin(), { tone: "primary" });
   const stop = kit.button("停止", () => line.ask((id) => ({ do: "stop", id })).catch((error) => failed(`「${card.name}」沒有停止`, error)));
   let busy = false;
+  /** 右上角那一顆現在做什麼；還沒畫過是空的。 */
+  let does = "";
 
   /** `sure`：知道世界不見了，要讓遊戲產生全新的。 */
   const begin = async (sure = false) => {
@@ -112,11 +114,16 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
     addons.hidden = card.core !== "fabric" && card.core !== "paper";
     kit.setText(addons.querySelector<HTMLElement>(".t")!, addonWord(card.core));
     const kept = card.condition === "kept";
+    // 只剩放上雲端時，再按一次就是不等了。
+    const skips = kept && status?.state === "stopping" && !!status.sending;
+    // 都在同一個位置：等的時候一直點，不能剛啟動就停止、剛停好又啟動，或不等雲端。
+    const next = skips ? "skip" : kept ? "stop" : "start";
+    if (does && does !== next) kit.fresh(kept ? stop : start);
+    does = next;
     start.hidden = kept;
     start.disabled = busy || card.condition !== "stopped";
     stop.hidden = !kept;
-    // 只剩放上雲端時，再按一次就是不等了。
-    stop.disabled = !line.connected || (status?.state === "stopping" && !status.sending);
+    stop.disabled = !line.connected || (status?.state === "stopping" && !skips);
   };
 
   /** 一次只看一次；看的時候又有人要求，看完再看一次。 */
@@ -170,7 +177,8 @@ export function serverPage(panel: HTMLElement, first: ServerCard, onLeave: () =>
       else node.removeAttribute("aria-current");
     });
     const section = made.get(id)!;
-    main.replaceChildren(section.node);
+    // 同一頁只重讀：拿掉再放回去的話，正在打的字會不見，或被瀏覽器當成打完了存起來。
+    if (section.node.parentElement !== main) main.replaceChildren(section.node);
     section.shown?.();
   };
 

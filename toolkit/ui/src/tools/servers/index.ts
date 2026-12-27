@@ -24,6 +24,8 @@ export const servers: kit.Tab = {
   id: "servers",
   title: "伺服器",
   mount(panel) {
+    // 清單、按鈕常常在按下之後換掉，連按時不能按到換上來的那一個。
+    kit.steady(panel);
     let screen: Screen = { close: () => {} };
     /** 換一個畫面之前，先收掉原本的。 */
     const go = (show: () => Screen) => {
@@ -71,6 +73,8 @@ function listPage(panel: HTMLElement, onOpen: (card: ServerCard) => void, onCrea
       })] : []));
       found.querySelectorAll("button")[at]?.focus();
     } catch (error) {
+      // 下次讀到的就算和上次一樣，也要把錯誤換掉。
+      drawn = "";
       if (!left) found.replaceChildren(kit.message("error", `讀不到伺服器的清單：${reasonOf(error)}`));
     }
   };

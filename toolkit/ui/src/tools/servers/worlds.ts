@@ -107,13 +107,14 @@ export function worldsSection(context: Context): Section {
 /** 加入一個世界：先取名稱，再複製。地圖翻譯匯出之後也用它。 */
 export async function addWorld(id: string, path: string, onDone: () => unknown): Promise<void> {
   let name = path.split(/[\\/]/).filter(Boolean).at(-1)?.replace(/\.zip$/i, "") ?? "world";
+  const ok = kit.button("加入", async () => {
+    box.close();
+    if (await job("加入世界", (progress) => importWorld(id, path, name.trim(), progress))) kit.toast("加入好了", "切換過去就能使用");
+    await onDone();
+  }, { tone: "primary" });
   const box = kit.dialog({
     title: "加入世界",
-    body: [kit.text(path, "soft", { wrap: true }), kit.field("叫什麼名稱", kit.textField(name, (next) => { name = next; })), kit.message("info", "會複製一份，原來的不會改變。")],
-    actions: [kit.button("取消", () => box.close()), kit.button("加入", async () => {
-      box.close();
-      if (await job("加入世界", (progress) => importWorld(id, path, name.trim(), progress))) kit.toast("加入好了", "切換過去就能使用");
-      await onDone();
-    }, { tone: "primary" })],
+    body: [kit.text(path, "soft", { wrap: true }), kit.field("叫什麼名稱", kit.textField(name, (next) => { name = next; ok.disabled = next.trim() === ""; })), kit.message("info", "會複製一份，原來的不會改變。")],
+    actions: [kit.button("取消", () => box.close()), ok],
   });
 }

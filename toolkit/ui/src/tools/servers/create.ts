@@ -1,9 +1,9 @@
 // 建立伺服器、匯入現有的伺服器。
 import { Channel } from "@tauri-apps/api/core";
-import { type ServerCore, type ServerRefusal, type ServerStep, type WorldPeek, adoptServer, cancelServer, createServer, importWorld, paperVersions, peekWorld, pickPath, saveServerSettings, serverChoices, switchWorld } from "../../api";
+import { type ServerCore, type ServerRefusal, type ServerStep, type WorldPeek, adoptServer, cancelServer, createServer, importWorld, paperVersions, peekWorld, pickPath, removeServer, saveServerSettings, serverChoices, switchWorld } from "../../api";
 import * as kit from "../../kit";
 import { ABOUT, paperChoice } from "./cores";
-import { confirm, failed } from "./desk";
+import { confirm, failed, tell } from "./desk";
 import { working } from "../shared/unsaved";
 import type { Screen } from "./server";
 import { CORES, reasonOf } from "./words";
@@ -45,7 +45,8 @@ type Leaving = (go: () => void) => boolean;
 /** `left` 回答畫面是不是已經換掉了；等過之後都要先看，才不會蓋掉別的畫面。 */
 async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean, setLeaving: (next: Leaving) => void): Promise<void> {
   const { map, onDone, onBack } = parts;
-  panel.replaceChildren(kit.page(kit.message("info", "正在向 Mojang 查有哪些版本…")));
+  // 網路不通時要等一分多鐘才會失敗，這段時間要能回去看執行中的伺服器。
+  panel.replaceChildren(kit.page(kit.message("info", "正在向 Mojang 查有哪些版本…"), kit.button("返回", onBack)));
   let choices;
   try {
     choices = await serverChoices();
@@ -89,6 +90,7 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
 
   const nameField = kit.textField(name, (next) => { name = next; ready(); });
   const memoryField = kit.numberField(memory, (next) => { memory = next; ready(); }, { min: 1024, max: most, step: 512, buttons: true, onBroken: () => { memory = undefined; ready(); } });
+  const memoryWhy = kit.text("", "error", { wrap: true });
   const place = kit.text("放在 AnvilKit 的資料夾", "muted", { wrap: true });
   const pick = async () => {
     const next = await pickPath({ kind: "folder", title: "選擇空的資料夾，放伺服器的檔案" }).catch(() => null);
@@ -101,8 +103,10 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
   const ready = () => {
     const reason = memoryReason();
     memoryField.setInvalid(reason);
+    memoryWhy.hidden = reason === null;
+    kit.setText(memoryWhy, reason ? `${reason}。` : "");
     create.disabled = reason !== null || name.trim() === "" || tooNew() || (peeking || (core === "paper" && !(papers && paper.usable())));
-    say(tooNew() ? `這個世界是 ${world!.peek.level.version ?? "比較新的版本"} 存的，不能用比較舊的 ${version} 開啟。` : reason && `記憶體：${reason}。`);
+    say(null);
   };
 
   const paper = paperChoice(() => ready());
@@ -156,6 +160,7 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
     worldBox.replaceChildren(
       kit.row(kit.text(`世界：${path}`, "normal", { wrap: true }), kit.spacer(), ...picks, kit.button("改用新的", () => { picked++; peeking = false; world = null; drawWorld(); ready(); })),
       kit.text("會複製一份，原來的檔案不會改變。", "muted", { wrap: true }),
+      ...(tooNew() ? [kit.message("error", `這個世界是 ${level.version ?? "比較新的版本"} 存的，不能用比較舊的 ${version} 開啟。`)] : []),
       ...(level.version === null ? [kit.message("warning", "看不出這個世界是哪個版本存的，請自己選相同的版本。")] : []),
       ...(old ? [kit.message("warning", `這個世界是 ${level.version} 存的，沒有相同的版本可以選。它會升級到 ${version}，地圖的機關可能壞掉。`)] : []),
       ...(resources ? [kit.message("info", "這個世界附有資源包。伺服器不會自動給玩家：要先放到網路上，再到「資料包與資源包」填網址。公開之前請先看地圖的授權。")] : []),
@@ -211,17 +216,17 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
   });
   drawCloud();
 
+  // 沒有建立成功的原因放在最上面：回來時焦點在「名稱」，下面的要捲動才看得到。
   const form = kit.page(
-    kit.text("建立伺服器"),
+    kit.text("建立伺服器"), problem,
     kit.field("名稱", nameField),
     kit.field("種類", coreField), coreAbout,
     kit.field("遊戲版本", versions),
     worldBox,
-    kit.field("記憶體（MB）", memoryField),
+    kit.field("記憶體（MB）", memoryField), memoryWhy,
     kit.row(kit.button("選別的位置", pick), place),
     kit.field("備份存到哪裡", backup), cloudBox,
     source,
-    problem,
     kit.row(kit.button("返回", onBack), kit.spacer(), create));
   /** 填了什麼；和 `untouched` 不同就是使用者改過。版本不算：換地圖時本來就會重選。 */
   const filled = () => JSON.stringify([name, memory ?? null, folder, world?.path, options, core, cloud]);
@@ -259,7 +264,7 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
     };
     try {
       const id = await createServer({ core, name: name.trim(), version, memory_mb: memory!, folder, test_build: core === "paper" && paper.testBuild, statistics: core === "paper" && paper.statistics, ...(cloud === null ? {} : { backup: { to: "cloud_folder", cloud_folder: cloud } }) }, progress);
-      if (world && cancelled) kit.toast("沒有加入世界", "取消時伺服器已經建立好了");
+      if (world && cancelled) noWorld();
       else if (world) {
         cancel.disabled = false;
         kit.setText(label, "正在複製世界");
@@ -278,6 +283,9 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
       if (next) confirm("改用剛才的地圖開伺服器？", ["上一個伺服器沒有建立。", "現在填的內容會清掉。"], "使用地圖", next);
     } finally { end(bad); }
   };
+  /** 按取消時伺服器已經建立好了，只是少了世界。這時啟動會產生全新的，所以要說清楚。 */
+  const noWorld = () => tell("伺服器建立好了，但是沒有加入世界",
+    `你在加入世界之前按了取消。現在啟動「${name.trim()}」會產生全新的世界；要用選的那一個，請到「世界」頁加入。不要這個伺服器的話，可以在總覽移除。`);
   /** 複製世界、切換過去，再套用勾選的設定。傳回 `false` 是有一步沒做到，已經說明了。 */
   const bringWorld = async (id: string, path: string): Promise<boolean> => {
     const own = (path.split(/[\\/]/).filter(Boolean).at(-1) ?? "").replace(/\.zip$/i, "").replace(/[<>:"/\\|?*]/g, " ").replace(/[. ]+$/, "").trim() || "map";
@@ -285,7 +293,10 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
     try {
       await importWorld(id, path, folder, new Channel());
     } catch (error) {
-      if ((error as ServerRefusal).kind === "cancelled") return true;
+      if ((error as ServerRefusal).kind === "cancelled") {
+        noWorld();
+        return true;
+      }
       failed("伺服器建立好了，但是沒有加入世界", `${reasonOf(error)}可以到「世界」頁再試一次。`);
       return false;
     }
@@ -323,18 +334,25 @@ export async function adopt(onDone: (id: string) => void): Promise<void> {
   let name = shorten(path.split(/[\\/]/).filter(Boolean).at(-1) ?? "伺服器");
   const problem = kit.scrollArea("沒有匯入的原因");
   problem.hidden = true;
+  /** 正在核對，以及核對時按了取消。 */
+  let [checking, dropped] = [false, false];
   const ok = kit.button("匯入", async () => {
-    ok.disabled = true;
+    ok.disabled = checking = true;
     const done = kit.toastUntil("正在核對伺服器的檔案…");
+    const end = working(`匯入「${name.trim()}」`, () => box.close());
     try {
       const id = await adoptServer(name, path);
+      checking = false;
+      // 按取消的那一刻剛好做完：從清單拿掉，原來的檔案不會動。
+      if (dropped) return await removeServer(id).catch((error) => failed("取消之前已經匯入了", `沒有從清單拿掉：${reasonOf(error)}`));
       box.close();
       onDone(id);
     } catch (error) {
+      checking = false;
       problem.hidden = false;
       problem.replaceChildren(kit.message("error", reasonOf(error)));
       ok.disabled = false;
-    } finally { done(); }
+    } finally { done(); end(); }
   }, { tone: "primary" });
   const box = kit.dialog({
     title: "匯入現有的伺服器",
@@ -345,6 +363,11 @@ export async function adopt(onDone: (id: string) => void): Promise<void> {
       problem,
     ],
     actions: [kit.button("取消", () => box.close()), ok],
+    onClose: () => {
+      if (!checking) return;
+      dropped = true;
+      void cancelServer();
+    },
   });
 }
 
