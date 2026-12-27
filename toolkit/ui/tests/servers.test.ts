@@ -2302,3 +2302,30 @@ test("建立：網路不通、還在查有哪些版本時也能返回", async ()
   await press("返回");
   expect(button("建立伺服器")).toBeDefined();
 });
+
+test("建立：加入世界之前或途中按取消，說明伺服器已經建立好、沒有世界", async () => {
+  for (const copying of [false, true]) {
+    document.body.replaceChildren();
+    const [making, bringing] = [later<string>(), later<void>()];
+    world.answers.server_create = () => making.promise;
+    world.answers.server_world_import = () => bringing.promise;
+    world.answers.pick_path = () => "D:\\地圖.zip";
+    await open();
+    await press("建立伺服器");
+    await press("選 zip");
+    await press("建立");
+    if (!copying) await press("取消");
+    add("new", { name: "地圖" });
+    making.done("new");
+    await settle();
+    if (copying) {
+      expect(shown()).toContain("正在複製世界");
+      await press("取消");
+      bringing.failed({ kind: "cancelled" });
+      await settle();
+    }
+    expect(document.querySelector("dialog")!.textContent).toMatch(/沒有加入世界.*會產生全新的世界/);
+    await press("知道了");
+    expect(button("返回")!.parentElement!.textContent).toContain("地圖");
+  }
+});

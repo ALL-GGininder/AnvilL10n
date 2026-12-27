@@ -6,10 +6,13 @@ import { working } from "../shared/unsaved";
 import type { Context } from "./server";
 import { reasonOf } from "./words";
 
-/** 說明為什麼沒做到。 */
-export function failed(title: string, error: unknown): void {
-  const box = kit.dialog({ title, body: [kit.message("error", reasonOf(error))], actions: [kit.button("知道了", () => box.close())] });
+/** 只是說明，不用選。 */
+export function tell(title: string, words: string, kind: kit.MessageKind = "info"): void {
+  const box = kit.dialog({ title, body: [kit.message(kind, words)], actions: [kit.button("知道了", () => box.close())] });
 }
+
+/** 說明為什麼沒做到。 */
+export const failed = (title: string, error: unknown): void => tell(title, reasonOf(error), "error");
 
 /** 會影響別人或回不去的動作，先說清楚再問。`lines` 要列出會影響什麼。取消或按 Esc 時呼叫 `onNo`。 */
 export function confirm(title: string, lines: string[], action: string, onYes: () => unknown, onNo: () => unknown = () => {}): void {

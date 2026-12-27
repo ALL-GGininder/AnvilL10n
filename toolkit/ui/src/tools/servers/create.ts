@@ -3,7 +3,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { type ServerCore, type ServerRefusal, type ServerStep, type WorldPeek, adoptServer, cancelServer, createServer, importWorld, paperVersions, peekWorld, pickPath, removeServer, saveServerSettings, serverChoices, switchWorld } from "../../api";
 import * as kit from "../../kit";
 import { ABOUT, paperChoice } from "./cores";
-import { confirm, failed } from "./desk";
+import { confirm, failed, tell } from "./desk";
 import { working } from "../shared/unsaved";
 import type { Screen } from "./server";
 import { CORES, reasonOf } from "./words";
@@ -260,7 +260,7 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
     };
     try {
       const id = await createServer({ core, name: name.trim(), version, memory_mb: memory!, folder, test_build: core === "paper" && paper.testBuild, statistics: core === "paper" && paper.statistics, ...(cloud === null ? {} : { backup: { to: "cloud_folder", cloud_folder: cloud } }) }, progress);
-      if (world && cancelled) kit.toast("沒有加入世界", "取消時伺服器已經建立好了");
+      if (world && cancelled) noWorld();
       else if (world) {
         cancel.disabled = false;
         kit.setText(label, "正在複製世界");
@@ -279,6 +279,9 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
       if (next) confirm("改用剛才的地圖開伺服器？", ["上一個伺服器沒有建立。", "現在填的內容會清掉。"], "使用地圖", next);
     } finally { end(bad); }
   };
+  /** 按取消時伺服器已經建立好了，只是少了世界。這時啟動會產生全新的，所以要說清楚。 */
+  const noWorld = () => tell("伺服器建立好了，但是沒有加入世界",
+    `你在加入世界之前按了取消。現在啟動「${name.trim()}」會產生全新的世界；要用選的那一個，請到「世界」頁加入。不要這個伺服器的話，可以在總覽移除。`);
   /** 複製世界、切換過去，再套用勾選的設定。傳回 `false` 是有一步沒做到，已經說明了。 */
   const bringWorld = async (id: string, path: string): Promise<boolean> => {
     const own = (path.split(/[\\/]/).filter(Boolean).at(-1) ?? "").replace(/\.zip$/i, "").replace(/[<>:"/\\|?*]/g, " ").replace(/[. ]+$/, "").trim() || "map";
@@ -286,7 +289,10 @@ async function fill(panel: HTMLElement, parts: CreateParts, left: () => boolean,
     try {
       await importWorld(id, path, folder, new Channel());
     } catch (error) {
-      if ((error as ServerRefusal).kind === "cancelled") return true;
+      if ((error as ServerRefusal).kind === "cancelled") {
+        noWorld();
+        return true;
+      }
       failed("伺服器建立好了，但是沒有加入世界", `${reasonOf(error)}可以到「世界」頁再試一次。`);
       return false;
     }
