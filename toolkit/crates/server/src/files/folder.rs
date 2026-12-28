@@ -496,21 +496,30 @@ mod tests {
         let (_dir, servers) = servers();
         let folder = servers.folder("a").unwrap();
         let (stop, taken) = (AtomicBool::new(false), AtomicUsize::new(0));
-        let waited = std::thread::scope(|scope| {
-            scope.spawn(|| {
+        let waited: io::Result<Vec<usize>> = std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
                 while !stop.load(SeqCst) {
                     let _turn = folder.turn("a.lock").unwrap();
                     taken.fetch_add(1, SeqCst);
                     sleep(Duration::from_millis(20));
                 }
             });
-            let waited = (0..20).try_for_each(|_| folder.turn("a.lock").map(drop));
+            let waited = (0..20).map(|_| {
+                // 對方又拿到之後才開始等，不然會趁對方還在等的時候連續拿好幾次。
+                let before = taken.load(SeqCst);
+                while taken.load(SeqCst) == before && !other.is_finished() {
+                    sleep(Duration::from_millis(1));
+                }
+                let begin = taken.load(SeqCst);
+                let _turn = folder.turn("a.lock")?;
+                Ok(taken.load(SeqCst) - begin)
+            });
+            let waited = waited.collect();
             stop.store(true, SeqCst);
             waited
         });
-        let taken = taken.into_inner();
-        // 輪流的話大約 20 次。
-        assert!(waited.is_ok() && taken < 100, "{waited:?}，對方拿了 {taken} 次");
+        // 每次等的時候，對方又拿了幾次。輪流的話幾乎都是 0。
+        assert!(waited.as_ref().is_ok_and(|waited| waited.iter().sum::<usize>() < 40), "{waited:?}");
     }
 
     #[test]
