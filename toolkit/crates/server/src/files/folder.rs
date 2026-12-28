@@ -324,9 +324,12 @@ impl Folder {
     }
 
     /// 和 [`Self::hold`] 相同，但是等別的程序放開。
+    ///
+    /// 先占住「下一個」再等：放開之後馬上又要拿的，要排在後面。只隔一陣子看一次的話，
+    /// 對方放開的空檔太短，一直看不到，磁碟慢的時候會等到放棄。
     pub fn turn(&self, name: &str) -> io::Result<File> {
         let begin = Instant::now();
-        loop {
+        let wait = |name: &str| loop {
             if let Some(held) = self.hold(name)? {
                 return Ok(held);
             }
@@ -334,7 +337,9 @@ impl Folder {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "別的程式一直占著伺服器的紀錄"));
             }
             sleep(Duration::from_millis(5));
-        }
+        };
+        let _next = wait(&format!("{name}.next"))?;
+        wait(name)
     }
 }
 
