@@ -1062,14 +1062,17 @@ fn two_processes_can_change_the_records() {
         std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "change_child", "--ignored"])
             .env(CHILD, setup.dir.path().join("home"))
-            .stdout(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
             .unwrap()
     };
-    let (mut one, mut two) = (go(), go());
-    let good = [one.wait().unwrap().success(), two.wait().unwrap().success()];
-    assert_eq!((good, book(&setup.folder).last), ([true, true], 400));
+    let children = [go(), go()];
+    for child in children {
+        let done = child.wait_with_output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stdout));
+    }
+    assert_eq!(book(&setup.folder).last, 400);
 }
 
 /// 磁碟沒有接上時，不能當成已經刪掉。

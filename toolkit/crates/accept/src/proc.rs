@@ -4,7 +4,7 @@ use std::mem;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -12,7 +12,7 @@ use windows_sys::Win32::System::ProcessStatus::{
     GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
 };
 use windows_sys::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject,
 };
 
 struct Handle(HANDLE);
@@ -61,15 +61,33 @@ pub fn parent(id: u32) -> Option<u32> {
     all().into_iter().find(|process| process.id == id).map(|process| process.parent)
 }
 
+/// 什麼時候開始的。已經結束，或是沒有權限看的系統程序時是 `None`。
+fn started(id: u32) -> Option<u64> {
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut created, mut a, mut b, mut c) = (zero, zero, zero, zero);
+    // SAFETY: 只寫入區域變數；handle 由 Handle 關閉。
+    let read = unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, id);
+        !handle.is_null() && GetProcessTimes(Handle(handle).0, &mut created, &mut a, &mut b, &mut c) != 0
+    };
+    read.then_some(u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime))
+}
+
 /// `root` 底下的所有程序，不含自己。
 pub fn descendants(root: u32) -> Vec<Process> {
-    let all = all();
+    tree(root, &all(), started)
+}
+
+/// 編號會重複使用：開機時就在的 `winlogon.exe`，記著的可能是別的程序現在用的編號。
+/// 所以比它早開始的，不是它開的。
+fn tree(root: u32, all: &[Process], started: impl Fn(u32) -> Option<u64>) -> Vec<Process> {
     let mut found: Vec<Process> = Vec::new();
-    let mut parents = vec![root];
-    while let Some(parent) = parents.pop() {
+    let mut parents = vec![(root, started(root))];
+    while let Some((parent, begun)) = parents.pop() {
         for process in all.iter().filter(|p| p.parent == parent && p.id != root) {
-            if found.iter().all(|f| f.id != process.id) {
-                parents.push(process.id);
+            let time = started(process.id);
+            if time.is_some() && time >= begun && found.iter().all(|f| f.id != process.id) {
+                parents.push((process.id, time));
                 found.push(process.clone());
             }
         }
@@ -130,5 +148,24 @@ pub fn wait_until(limit: Duration, mut done: impl FnMut() -> bool) -> Option<Dur
             return None;
         }
         sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_process_with_a_reused_parent_is_not_a_child() {
+        let all = [(20, 10, "a"), (30, 20, "b"), (40, 20, "winlogon"), (50, 40, "dwm"), (60, 10, "gone")]
+            .map(|(id, parent, name)| Process { id, parent, name: name.into() });
+        let times = |id| {
+            [(10, 100), (20, 110), (30, 120), (40, 5), (50, 6)]
+                .iter()
+                .find(|(one, _)| *one == id)
+                .map(|(_, time)| *time)
+        };
+        let found: Vec<u32> = tree(10, &all, times).iter().map(|process| process.id).collect();
+        assert_eq!(found, [20, 30]);
     }
 }

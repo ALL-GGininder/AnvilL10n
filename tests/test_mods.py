@@ -63,6 +63,13 @@ def test_reads_jars_inside_jars_up_to_four_levels(tmp_path):
     assert "level5.jar" in warning and "太深" in warning
 
 
+def test_made_mods_do_not_depend_on_the_clock(monkeypatch):
+    """打包後的元件和原始碼各做一次來比較，自編的模組要每次都相同。"""
+    now = nested(1)
+    monkeypatch.setattr("time.localtime", lambda *_: (2001, 2, 3, 4, 5, 6, 5, 34, 0))
+    assert nested(1) == now
+
+
 def test_the_same_mods_are_found_from_a_folder_or_the_files(tmp_path):
     folder = pack(tmp_path / "My Pack")
     ways = [[folder], [folder / "mods"], sorted((folder / "mods").glob("*.jar"))]
