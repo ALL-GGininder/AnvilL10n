@@ -324,9 +324,12 @@ impl Folder {
     }
 
     /// 和 [`Self::hold`] 相同，但是等別的程序放開。
+    ///
+    /// 先占住「下一個」再等：放開之後馬上又要拿的，要排在後面。只隔一陣子看一次的話，
+    /// 對方放開的空檔太短，一直看不到，磁碟慢的時候會等到放棄。
     pub fn turn(&self, name: &str) -> io::Result<File> {
         let begin = Instant::now();
-        loop {
+        let wait = |name: &str| loop {
             if let Some(held) = self.hold(name)? {
                 return Ok(held);
             }
@@ -334,7 +337,9 @@ impl Folder {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "別的程式一直占著伺服器的紀錄"));
             }
             sleep(Duration::from_millis(5));
-        }
+        };
+        let _next = wait(&format!("{name}.next"))?;
+        wait(name)
     }
 }
 
@@ -486,6 +491,40 @@ mod tests {
                 assert_eq!(folder.config().unwrap().memory_mb, number);
             }
         });
+    }
+
+    /// 一放開就馬上再拿的，不能讓等著的一直輪不到。看的是次數，不是秒數，電腦忙不忙都一樣。
+    #[test]
+    fn the_waiting_one_goes_next() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+        let (_dir, servers) = servers();
+        let folder = servers.folder("a").unwrap();
+        let (stop, taken) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let waited: io::Result<Vec<usize>> = std::thread::scope(|scope| {
+            let other = scope.spawn(|| {
+                while !stop.load(SeqCst) {
+                    let _turn = folder.turn("a.lock").unwrap();
+                    taken.fetch_add(1, SeqCst);
+                    sleep(Duration::from_millis(20));
+                }
+            });
+            let waited = (0..20).map(|_| {
+                // 對方又拿到之後才開始等，不然會趁對方還在等的時候連續拿好幾次。
+                let before = taken.load(SeqCst);
+                while taken.load(SeqCst) == before && !other.is_finished() {
+                    sleep(Duration::from_millis(1));
+                }
+                let begin = taken.load(SeqCst);
+                let _turn = folder.turn("a.lock")?;
+                Ok(taken.load(SeqCst) - begin)
+            });
+            let waited = waited.collect();
+            stop.store(true, SeqCst);
+            waited
+        });
+        // 每次等的時候，對方又拿了幾次。輪流的話幾乎都是 0。
+        assert!(waited.as_ref().is_ok_and(|waited| waited.iter().sum::<usize>() < 40), "{waited:?}");
     }
 
     #[test]
