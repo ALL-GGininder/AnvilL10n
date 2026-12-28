@@ -488,6 +488,31 @@ mod tests {
         });
     }
 
+    /// 一放開就馬上再拿的，不能讓等著的一直輪不到。看的是次數，不是秒數，電腦忙不忙都一樣。
+    #[test]
+    fn the_waiting_one_goes_next() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+        let (_dir, servers) = servers();
+        let folder = servers.folder("a").unwrap();
+        let (stop, taken) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let waited = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !stop.load(SeqCst) {
+                    let _turn = folder.turn("a.lock").unwrap();
+                    taken.fetch_add(1, SeqCst);
+                    sleep(Duration::from_millis(20));
+                }
+            });
+            let waited = (0..20).try_for_each(|_| folder.turn("a.lock").map(drop));
+            stop.store(true, SeqCst);
+            waited
+        });
+        let taken = taken.into_inner();
+        // 輪流的話大約 20 次。
+        assert!(waited.is_ok() && taken < 100, "{waited:?}，對方拿了 {taken} 次");
+    }
+
     #[test]
     fn a_failed_write_keeps_the_old_file() {
         let dir = tempfile::tempdir().unwrap();
