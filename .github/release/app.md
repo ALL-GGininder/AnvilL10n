@@ -1,12 +1,12 @@
 # AnvilKit {{version}}
 
-（待填：一兩句說明這一版，以及誰需要更新）
+{{notice}}（待填：一兩句說明這一版，以及誰需要更新）
 
 ## 改了什麼
 
 （待填：照使用者看得到的功能分類，每項一行）
 
-全部的項目和測試結果在 [v{{version}}.md](https://github.com/ALL-GGininder/AnvilL10n/blob/v{{version}}/docs/acceptance/v{{version}}.md)。
+全部的項目和測試結果在 [{{record}}](https://github.com/ALL-GGininder/AnvilL10n/blob/v{{version}}/docs/acceptance/{{record}})。
 
 ## 怎麼開始
 
@@ -33,7 +33,7 @@
 
 （待填：照測試紀錄的「沒有驗證」寫，人工驗收沒做的也要列出來）
 
-測試結果在 [v{{version}}.md](https://github.com/ALL-GGininder/AnvilL10n/blob/v{{version}}/docs/acceptance/v{{version}}.md)。
+測試結果在 [{{record}}](https://github.com/ALL-GGininder/AnvilL10n/blob/v{{version}}/docs/acceptance/{{record}})。
 
 ## 隱私
 

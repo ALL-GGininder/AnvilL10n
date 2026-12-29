@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 草稿的 tag，例如 v4.0.0 或 component-v1.2.3
+        description: 草稿的 tag，例如 v4.0.0、v4.0.0-rc.1 或 component-v1.2.3
         type: string
         required: true
 
@@ -67,7 +67,7 @@ jobs:
           KIND: ${{ steps.draft.outputs.kind }}
           ID: ${{ steps.draft.outputs.id }}
         run: |
-          latest=false # Latest 只留給主程式最新的版本
+          latest=false # Latest 只留給主程式最新的正式版；測試版在草稿就標成 Pre-release，公開後不變
           if [ "$KIND" = app ]; then latest=$(python tools/release_check.py --root target latest "${TAG#v}"); fi
           if ! gh api -X PATCH "repos/$GH_REPO/releases/$ID" -F draft=false -f make_latest="$latest" --jq .html_url; then
             {
