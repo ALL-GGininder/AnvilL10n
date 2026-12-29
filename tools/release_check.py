@@ -8,7 +8,7 @@
     python tools/release_check.py draft app <release.json> <檔案的資料夾>    公開之前，核對草稿
     python tools/release_check.py latest 4.0.0                這一版要不要標成 Latest（true 或 false）
 
---root 可以指定另一份原始碼，例如從 v3.0.2 開的修正分支：那裡沒有這支程式。流程的說明在 docs/開發.md。
+--root 可以指定另一份原始碼，例如從 v3.0.2 開的修正分支：那裡沒有這支程式。流程的說明在 docs/dev/開發.md。
 """
 
 import argparse
@@ -104,7 +104,7 @@ def _links(root: Path, names: list[str], version: str, component: str) -> list[s
     """文件裡的發佈頁網址和檔名，指到別的版本的。"""
     patterns = {
         rf"releases/tag/v({VERSION})": version, rf"AnvilKit-({VERSION})-windows": version,
-        rf"component-v({VERSION})": component, rf"anvill10n-component-({VERSION})\.zip": component,
+        rf"acceptance/v({VERSION})\.md": version, rf"component-v({VERSION})": component, rf"anvill10n-component-({VERSION})\.zip": component,
     }  # fmt: skip
     return [
         f"{name} 第 {number} 行寫的是 {match[0]}，應該是 {expected}"
@@ -186,7 +186,7 @@ def ready(root: Path, kind: str, version: str) -> None:
         lock = component_lock(root)
         if component_version(root) != lock["version"]:
             problems.append(f"原始碼的元件是 {component_version(root)}，component.lock.json 還是 {lock['version']}：先發佈元件，再更新 lock")
-        pages = ["README.md", "docs/usage.md"]
+        pages = ["README.md", "docs/usage.md", *(path.relative_to(root).as_posix() for path in sorted((root / "docs/guide").glob("*.md")))]
         problems += _links(root, pages, current, lock["version"])
         record = f"docs/acceptance/v{current}.md"
         if (root / record).is_file():

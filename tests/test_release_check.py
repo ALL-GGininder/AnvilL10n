@@ -49,8 +49,8 @@ def repo(tmp_path) -> Path:
     app, component = check.app_version(root), check.component_lock(root)["version"]
     # 準備下一版元件時，原始碼會比 lock 新；測試從兩邊相同開始
     edit(root, "src/anvill10n/__init__.py", f'"{check.component_version(root)}"', f'"{component}"')
-    page = f"{check.RELEASES}/tag/v{app} AnvilKit-{app}-windows-x64.zip {check.RELEASES}/tag/component-v{component}\n"
-    for name in ("README.md", "docs/usage.md", f"docs/acceptance/v{app}.md"):
+    page = f"{check.RELEASES}/tag/v{app} AnvilKit-{app}-windows-x64.zip {check.RELEASES}/tag/component-v{component} acceptance/v{app}.md\n"
+    for name in ("README.md", "docs/usage.md", "docs/guide/伺服器.md", f"docs/acceptance/v{app}.md"):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(page, encoding="utf-8")
     git(tmp_path, "init", "-q", "repo")
@@ -115,10 +115,12 @@ def test_not_ready_until_the_documents_are_changed(repo):
     app = check.app_version(repo)
     edit(repo, "README.md", f"tag/v{app}", "tag/v0.0.1")
     edit(repo, "docs/usage.md", "\n", "\n這一版還沒發佈\n")
+    edit(repo, "docs/guide/伺服器.md", f"acceptance/v{app}", "acceptance/v0.0.1")
+    edit(repo, "docs/guide/伺服器.md", "\n", "\n這一版還沒發佈\n")
     (repo / f"docs/acceptance/v{app}.md").unlink()
     edit(repo, "src/anvill10n/__init__.py", check.component_version(repo), "99.0.0")
     found = problems(check.ready, repo, "app", app)
-    for expected in ("README.md 第 1 行", "docs/usage.md 還寫著", "沒有測試紀錄", "先發佈元件"):
+    for expected in ("README.md 第 1 行", "docs/usage.md 還寫著", "docs/guide/伺服器.md 第 1 行", "docs/guide/伺服器.md 還寫著", "沒有測試紀錄", "先發佈元件"):
         assert expected in found
 
 

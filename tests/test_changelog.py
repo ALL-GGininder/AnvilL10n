@@ -1,4 +1,4 @@
-"""docs/changelog.md 要夠短，只讀前 100 行就看得到交接與最近的修改。規則在 docs/命名規則.md。"""
+"""docs/changelog.md 要夠短，只讀前 100 行就看得到交接與最近的修改。規則在 docs/dev/命名規則.md。"""
 
 import re
 from pathlib import Path
