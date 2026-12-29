@@ -16,9 +16,9 @@
 
 ## 模組翻譯
 
-挑出要翻的模組，把缺少的繁體中文翻好，做成一個資源包，放進遊戲就能用。模組不會被修改。
+把模組缺少的繁體中文翻好，做成一個資源包，放進遊戲就能用。模組不會被修改。
 
-![選擇要翻譯的模組：每個模組缺多少，下面是共幾筆、大約幾批](docs/images/mods-choose.png)
+![模組翻譯的畫面：左邊是分類，中間是原文與譯文對照](docs/images/mods-translate.png)
 
 [怎麼翻譯模組](docs/guide/翻譯模組.md)
 
@@ -69,4 +69,4 @@ Copyright (C) 2026 DreamOver9183、elvischen0226-sudo。以 [AGPL-3.0-only](LICE
 
 NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
 
-這不是 Minecraft 的官方產品，沒有經過 Mojang 或 Microsoft 認可，也和它們沒有關係。這個專案不包含 Minecraft 的遊戲檔案、材質或字型。圖中的地圖、模組和物品都是自己做的示範內容。
+這不是 Minecraft 的官方產品，沒有經過 Mojang 或 Microsoft 認可，也和它們沒有關係。這個專案不包含 Minecraft 的遊戲檔案、材質或字型。圖中是正式版 3.0.2 的畫面；地圖、模組、物品圖示和名稱都是自己做的示範內容。
