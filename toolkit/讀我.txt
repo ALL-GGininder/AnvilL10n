@@ -1,4 +1,9 @@
-AnvilKit 4.0.0
+AnvilKit 4.0.0-rc.1
+
+【這是測試版】
+
+給願意幫忙測試的人，還不是正式版。用之前先備份要留的地圖、譯文和世界，
+伺服器請先開新的世界來試。找到問題請到下面的【回報問題】。
 
 給 Minecraft Java 版玩家和地圖作者的小工具：
   ・地圖翻譯：把英文地圖翻成台灣繁體中文。
@@ -18,7 +23,7 @@ AnvilKit 4.0.0
 需要 Windows 11。請先用官方啟動器安裝並啟動過一次 Minecraft Java 版。
 
 使用說明：https://github.com/ALL-GGininder/AnvilL10n/blob/main/docs/usage.md
-發佈頁：　https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v4.0.0
+發佈頁：　https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v4.0.0-rc.1
 元件發佈頁：https://github.com/ALL-GGininder/AnvilL10n/releases/tag/component-v1.2.2
 
 
