@@ -103,6 +103,8 @@ export PATH="$HOME/.cargo/bin:/d/anvilkit-tools/mingw64/bin:$PATH"
 - `README.md`、`docs/usage.md` 的發佈頁連結與檔名：**真的要發佈時才改**，否則使用者會連到不存在的頁面
 - 新增 `docs/acceptance/v<版本>.md`，並更新 `docs/開發.md` 的連結
 
+測試版（`4.0.0-rc.1`）只改前三項，`讀我.txt` 要寫這是測試版，見 [docs/開發.md](docs/開發.md#發佈的步驟)。
+
 `toolkit/component.lock.json` 跟著元件的版本，不用改。
 
 ## 整理文件時
