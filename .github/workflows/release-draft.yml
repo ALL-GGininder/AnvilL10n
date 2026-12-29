@@ -11,7 +11,7 @@ on:
         options: [主程式, 元件]
         required: true
       version:
-        description: 版本，例如 4.0.0；要和原始碼相同
+        description: 版本，例如 4.0.0，測試版是 4.0.0-rc.1；要和原始碼相同
         type: string
         required: true
       ref:
@@ -111,7 +111,9 @@ jobs:
       - name: 建立草稿
         run: |
           title="AnvilKit ${TAG#v}"; [ "$KIND" = app ] || title="翻譯元件 ${TAG#component-v}"
-          if ! url=$(gh release create "$TAG" files/*.zip files/SHA256SUMS.txt --draft --target "$SHA" --title "$title" --notes-file notes.md); then
+          flags=(--draft)
+          if [[ $TAG == *-rc.* ]]; then flags+=(--prerelease); title+="（測試版）"; fi
+          if ! url=$(gh release create "$TAG" files/*.zip files/SHA256SUMS.txt "${flags[@]}" --target "$SHA" --title "$title" --notes-file notes.md); then
             {
               echo "## GitHub 不讓流程做 $TAG 的草稿"
               echo "CI 通過了。要發佈的 commit 和 \`main\` 的 workflow 不同時會這樣（例如從舊版開的修正分支）。請由作者在自己的電腦執行，再執行「發佈 2：公開」："
@@ -119,7 +121,7 @@ jobs:
               echo "git checkout $SHA"
               echo "gh run download $GITHUB_RUN_ID --name $KIND --dir files"
               echo "python <main 的 repo>/tools/release_check.py --root . notes $KIND files > notes.md"
-              echo "gh release create $TAG files/*.zip files/SHA256SUMS.txt --draft --target $SHA --title \"$title\" --notes-file notes.md"
+              echo "gh release create $TAG files/*.zip files/SHA256SUMS.txt ${flags[*]} --target $SHA --title \"$title\" --notes-file notes.md"
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1

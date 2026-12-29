@@ -8,6 +8,8 @@
     python tools/release_check.py draft app <release.json> <檔案的資料夾>    公開之前，核對草稿
     python tools/release_check.py latest 4.0.0                這一版要不要標成 Latest（true 或 false）
 
+主程式的測試版寫成 4.0.0-rc.1：發佈成 Pre-release，不會變成 Latest，README 和使用說明照樣指到正式版。
+
 --root 可以指定另一份原始碼，例如從 v3.0.2 開的修正分支：那裡沒有這支程式。流程的說明在 docs/開發.md。
 """
 
@@ -26,10 +28,12 @@ HERE = Path(__file__).resolve().parent.parent
 RELEASES = "https://github.com/ALL-GGininder/AnvilL10n/releases"
 SUMS = "SHA256SUMS.txt"
 TODO = "（待填"
-VERSION = r"\d+\.\d+\.\d+"
+STABLE = r"\d+\.\d+\.\d+"
+VERSION = STABLE + r"(?:-rc\.[1-9]\d*)?"  # 測試版只有主程式有
 # 會放進元件的檔案。requirements.lock 另外比，因為裡面也有只給測試用的套件
 CONTENT = ("src", "LICENSE", "tools/component.spec", "tools/licenses")
 TAG = {"app": "v{}", "component": "component-v{}"}
+TEST_VERSION = "測試版"  # 測試版的 讀我.txt 要寫，正式版不能留著
 ZIP = {"app": "AnvilKit-{}-windows-x64.zip", "component": "anvill10n-component-{}.zip"}
 
 
@@ -54,6 +58,15 @@ def _number(version: str) -> tuple[int, ...]:
     return tuple(map(int, version.split(".")))
 
 
+def is_test(version: str) -> bool:
+    return "-" in version
+
+
+def _final(version: str) -> str:
+    """測試版之後要發佈的正式版；測試紀錄用它的名稱。"""
+    return version.partition("-")[0]
+
+
 # ---------------------------------------------------------------- 版本
 
 
@@ -73,7 +86,7 @@ def versions(root: Path) -> None:
     """改版本號要一起改的地方。清單和 CLAUDE.md 的「改主程式的版本號」相同。"""
     version, problems = app_version(root), []
     if not re.fullmatch(VERSION, version):
-        raise Problems(f"toolkit/package.json 的版本不是三個數字：{version}")
+        raise Problems(f"toolkit/package.json 的版本要是三個數字，測試版後面加 -rc.1：{version}")
     package = json.loads(_text(root, "toolkit/package-lock.json"))
     cargo = tomllib.loads(_text(root, "toolkit/Cargo.toml"))
     guide = _text(root, "toolkit/讀我.txt")
@@ -186,14 +199,24 @@ def ready(root: Path, kind: str, version: str) -> None:
         lock = component_lock(root)
         if component_version(root) != lock["version"]:
             problems.append(f"原始碼的元件是 {component_version(root)}，component.lock.json 還是 {lock['version']}：先發佈元件，再更新 lock")
-        pages = ["README.md", "docs/usage.md"]
-        problems += _links(root, pages, current, lock["version"])
-        record = f"docs/acceptance/v{current}.md"
-        if (root / record).is_file():
-            pages.append(record)
-        else:
+        final, guide = _final(current), _text(root, "toolkit/讀我.txt")
+        record = f"docs/acceptance/v{final}.md"
+        has_record = (root / record).is_file()
+        if not has_record:
             problems.append(f"沒有測試紀錄 {record}")
-        problems += [f"{name} 還寫著「還沒發佈」" for name in pages if "還沒發佈" in _text(root, name)]
+        if is_test(current):
+            # 一般使用者還是用正式版，所以 README 和使用說明先不改
+            if _tagged(root, TAG["app"].format(final)):
+                problems.append(f"正式版 {final} 已經發佈過，不能再發佈它的測試版")
+            if TEST_VERSION not in guide:
+                problems.append(f"讀我.txt 沒有寫這是{TEST_VERSION}")
+        else:
+            pages = ["README.md", "docs/usage.md"]
+            problems += _links(root, pages, current, lock["version"])
+            pages += [record] * has_record
+            problems += [f"{name} 還寫著「還沒發佈」" for name in pages if "還沒發佈" in _text(root, name)]
+            if TEST_VERSION in guide:
+                problems.append(f"讀我.txt 還寫著這是{TEST_VERSION}")
     _stop_if(problems)
     print(f"可以做 {tag} 的草稿")
 
@@ -203,10 +226,18 @@ def notes(root: Path, kind: str, folder: Path, templates: Path) -> str:
     version = {"app": app_version, "component": component_version}[kind](root)
     path = folder / ZIP[kind].format(version)
     values = {
-        "version": version, "tag": TAG[kind].format(version), "component": component_lock(root)["version"],
+        "version": version, "tag": TAG[kind].format(version), "record": f"v{_final(version)}.md",
+        "notice": _notice(version) if is_test(version) else "", "component": component_lock(root)["version"],
         "file": path.name, "size": f"{path.stat().st_size:,}", "sha256": _sha256(path),
     }  # fmt: skip
     return re.sub(r"\{\{(\w+)\}\}", lambda match: values[match[1]], (templates / f"{kind}.md").read_text(encoding="utf-8"))
+
+
+def _notice(version: str) -> str:
+    return (
+        f"> **這是 {_final(version)} 的測試版，不是正式版。**給願意幫忙測試的人；一般使用請下載[最新的正式版]({RELEASES}/latest)。\n"
+        "> 用之前先備份要留的地圖、譯文和世界，伺服器請先開新的世界來試。\n\n"
+    )
 
 
 def draft(root: Path, kind: str, release: dict, folder: Path) -> None:
@@ -216,6 +247,8 @@ def draft(root: Path, kind: str, release: dict, folder: Path) -> None:
     commit = _git(root, "rev-parse", "HEAD").strip()
     if not release["draft"]:
         problems.append("這一版已經公開了")
+    if release["prerelease"] != is_test(version):
+        problems.append(f"{version} {'要' if is_test(version) else '不能'}標成 Pre-release")
     if release["tag_name"] != tag:
         problems.append(f"草稿的 tag 是 {release['tag_name']}，原始碼是 {tag}")
     if release["target_commitish"] != commit:
@@ -256,9 +289,11 @@ def _inside_component(root: Path, path: Path, version: str) -> list[str]:
 
 
 def latest(root: Path, version: str) -> bool:
-    """修正舊版（例如 4.0.0 之後的 3.0.3）時，Latest 要留給比較新的版本。"""
+    """修正舊版（例如 4.0.0 之後的 3.0.3）時，Latest 要留給比較新的版本；測試版一律不是。"""
+    if is_test(version):
+        return False
     tags = _git(root, "tag", "--list", "v*").split()
-    return all(_number(version) >= _number(tag[1:]) for tag in tags if re.fullmatch(rf"v{VERSION}", tag))
+    return all(_number(version) >= _number(tag[1:]) for tag in tags if re.fullmatch(rf"v{STABLE}", tag))
 
 
 def main() -> int:

@@ -39,13 +39,28 @@ def edit(repo: Path, name: str, old: str, new: str) -> None:
     (repo / name).write_text(text.replace(old, new, 1), encoding="utf-8", newline="\n")
 
 
+def set_version(repo: Path, new: str) -> None:
+    """像真的改版本號：只改主程式自己的，不動版本剛好相同的套件。"""
+    old = check.app_version(repo)
+    for name, count in (("package.json", 1), ("package-lock.json", 2), ("Cargo.toml", 1), ("讀我.txt", 2)):
+        path = repo / "toolkit" / name
+        path.write_text(path.read_text(encoding="utf-8").replace(old, new, count), encoding="utf-8", newline="\n")
+    path = repo / "toolkit/Cargo.lock"
+    crates = path.read_text(encoding="utf-8").split("[[package]]")
+    path.write_text("[[package]]".join(c if "source = " in c else c.replace(old, new) for c in crates), encoding="utf-8", newline="\n")
+    guide = repo / "toolkit/讀我.txt"
+    text = guide.read_text(encoding="utf-8").replace(check.TEST_VERSION, "")
+    guide.write_text(text + check.TEST_VERSION * check.is_test(new), encoding="utf-8", newline="\n")
+
+
 @pytest.fixture
 def repo(tmp_path) -> Path:
-    """可以發佈的樣子：版本和目前的原始碼相同，文件也改好了。"""
+    """可以發佈正式版的樣子：文件也改好了。原始碼現在是測試版時，用它之後的正式版。"""
     root = tmp_path / "repo"
     for name in FILES:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, root / name)
+    set_version(root, check.app_version(root).partition("-")[0])
     app, component = check.app_version(root), check.component_lock(root)["version"]
     # 準備下一版元件時，原始碼會比 lock 新；測試從兩邊相同開始
     edit(root, "src/anvill10n/__init__.py", f'"{check.component_version(root)}"', f'"{component}"')
@@ -151,7 +166,8 @@ def packed(repo: Path, folder: Path, kind: str) -> dict:
     (folder / check.SUMS).write_text(f"{digest}  {path.name}\n", encoding="utf-8", newline="\n")
     body = check.notes(repo, kind, folder, ROOT / ".github/release")
     assert "{{" not in body and digest in body and path.name in body
-    return {"draft": True, "tag_name": check.TAG[kind].format(version), "target_commitish": git(repo, "rev-parse", "HEAD"), "body": body}
+    return {"draft": True, "tag_name": check.TAG[kind].format(version), "target_commitish": git(repo, "rev-parse", "HEAD"), "body": body,
+            "prerelease": check.is_test(version)}  # fmt: skip
 
 
 @pytest.mark.parametrize("kind", ["app", "component"])
@@ -163,7 +179,7 @@ def test_a_draft_is_published_only_when_everything_matches(repo, tmp_path, kind)
     check.draft(repo, kind, release, folder)
 
     for change, expected in (
-        ({"draft": False}, "已經公開"), ({"tag_name": "v0.0.1"}, "tag 是 v0.0.1"),
+        ({"draft": False}, "已經公開"), ({"prerelease": True}, "不能標成 Pre-release"), ({"tag_name": "v0.0.1"}, "tag 是 v0.0.1"),
         ({"target_commitish": "main"}, "不是完整的 commit"), ({"body": "寫好了"}, "沒有這個檔案的 SHA-256"),
     ):  # fmt: skip
         assert expected in problems(check.draft, repo, kind, release | change, folder)
@@ -197,3 +213,57 @@ def test_a_fix_for_an_old_version_is_not_the_latest(repo):
         git(repo, "tag", tag)
     assert not check.latest(repo, "3.0.3")
     assert check.latest(repo, "4.0.0") and check.latest(repo, "4.0.1") and check.latest(repo, "10.0.0")
+
+
+@pytest.fixture
+def trial(repo) -> Path:
+    """4.0.0-rc.1 的樣子：README 和使用說明還是上一個正式版的。"""
+    set_version(repo, f"{check.app_version(repo)}-rc.1")
+    for name in ("README.md", "docs/usage.md"):
+        (repo / name).write_text(f"{check.RELEASES}/tag/v0.0.1 新功能還沒發佈\n", encoding="utf-8")
+    commit(repo)
+    return repo
+
+
+def test_a_test_version_leaves_the_documents_alone(trial):
+    app = check.app_version(trial)
+    final = app.partition("-")[0]
+    check.versions(trial)
+    check.ready(trial, "app", app)
+    assert "原始碼是" in problems(check.ready, trial, "app", final)
+
+    record = trial / f"docs/acceptance/v{final}.md"
+    record.rename(record.with_name("other.md"))
+    edit(trial, "toolkit/讀我.txt", check.TEST_VERSION, "")
+    git(trial, "tag", f"v{final}")
+    found = problems(check.ready, trial, "app", app)
+    for expected in (f"沒有測試紀錄 docs/acceptance/v{final}.md", "沒有寫這是測試版", f"正式版 {final} 已經發佈過"):
+        assert expected in found
+
+
+def test_a_final_version_must_not_say_it_is_a_test(repo):
+    edit(repo, "toolkit/讀我.txt", "\n", "\n這是測試版\n")
+    assert "還寫著這是測試版" in problems(check.ready, repo, "app", check.app_version(repo))
+
+
+@pytest.mark.parametrize("wrong", ["4.0.0-rc", "4.0.0-rc.0", "4.0.0-beta.1", "4.0.0-rc.1.2", "4.0"])
+def test_only_one_way_to_write_a_test_version(repo, wrong):
+    set_version(repo, wrong)
+    assert "-rc.1" in problems(check.versions, repo)
+
+
+def test_a_test_version_is_published_as_a_prerelease(trial, tmp_path):
+    folder = tmp_path / "files"
+    release = packed(trial, folder, "app")
+    final = check.app_version(trial).partition("-")[0]
+    assert f"這是 {final} 的測試版" in release["body"] and f"docs/acceptance/v{final}.md" in release["body"]
+    release["body"] = re.sub(r"（待填.*?）", "寫好了", release["body"])
+    check.draft(trial, "app", release, folder)
+    assert "要標成 Pre-release" in problems(check.draft, trial, "app", release | {"prerelease": False}, folder)
+
+
+def test_a_test_version_is_never_the_latest(repo):
+    for tag in ("v3.0.2", "v4.0.0-rc.1"):
+        git(repo, "tag", tag)
+    assert not check.latest(repo, "4.0.0-rc.2") and not check.latest(repo, "5.0.0-rc.1")
+    assert check.latest(repo, "3.0.3") and check.latest(repo, "4.0.0")
