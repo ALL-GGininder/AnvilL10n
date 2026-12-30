@@ -1,4 +1,4 @@
-"""資料夾之間的相依方向：只能用前面的，不能用後面的。說明在 docs/開發.md。"""
+"""資料夾之間的相依方向：只能用前面的，不能用後面的。說明在 docs/dev/開發.md。"""
 
 import ast
 from pathlib import Path

@@ -1,5 +1,5 @@
 # 每個 PR 和 main 的每次推送都會跑；發佈草稿也用同一份，所以測過的檔案就是要發佈的檔案。
-# 說明在 docs/開發.md 的「自動測試與發佈」。
+# 說明在 docs/dev/開發.md 的「自動測試與發佈」。
 name: CI
 
 on:
@@ -31,7 +31,7 @@ defaults:
 
 env:
   REF: ${{ inputs.ref || github.sha }}
-  # 和兩位作者用的相同。元件的 Python 不能比上一版舊，見 docs/開發.md 的「發佈元件」
+  # 和兩位作者用的相同。元件的 Python 不能比上一版舊，見 docs/dev/開發.md 的「發佈元件」
   PYTHON: 3.14.11
   RUST: 1.100.1-x86_64-pc-windows-gnu
   NODE: 24

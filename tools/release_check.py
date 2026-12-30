@@ -10,7 +10,7 @@
 
 主程式的測試版寫成 4.0.0-rc.1：發佈成 Pre-release，不會變成 Latest，README 和使用說明照樣指到正式版。
 
---root 可以指定另一份原始碼，例如從 v3.0.2 開的修正分支：那裡沒有這支程式。流程的說明在 docs/開發.md。
+--root 可以指定另一份原始碼，例如從 v3.0.2 開的修正分支：那裡沒有這支程式。流程的說明在 docs/dev/開發.md。
 """
 
 import argparse
@@ -117,7 +117,7 @@ def _links(root: Path, names: list[str], version: str, component: str) -> list[s
     """文件裡的發佈頁網址和檔名，指到別的版本的。"""
     patterns = {
         rf"releases/tag/v({VERSION})": version, rf"AnvilKit-({VERSION})-windows": version,
-        rf"component-v({VERSION})": component, rf"anvill10n-component-({VERSION})\.zip": component,
+        rf"acceptance/v({VERSION})\.md": version, rf"component-v({VERSION})": component, rf"anvill10n-component-({VERSION})\.zip": component,
     }  # fmt: skip
     return [
         f"{name} 第 {number} 行寫的是 {match[0]}，應該是 {expected}"
@@ -211,7 +211,7 @@ def ready(root: Path, kind: str, version: str) -> None:
             if TEST_VERSION not in guide:
                 problems.append(f"讀我.txt 沒有寫這是{TEST_VERSION}")
         else:
-            pages = ["README.md", "docs/usage.md"]
+            pages = ["README.md", "docs/usage.md", *(path.relative_to(root).as_posix() for path in sorted((root / "docs/guide").glob("*.md")))]
             problems += _links(root, pages, current, lock["version"])
             pages += [record] * has_record
             problems += [f"{name} 還寫著「還沒發佈」" for name in pages if "還沒發佈" in _text(root, name)]

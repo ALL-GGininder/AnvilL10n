@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<meta charset="utf-8">
+<title>AnvilKit 封面</title>
+<style>
+/* 1 個像素點＝4px，位置與大小都是它的倍數，縮小一半還是整數。
+   Cubic 11 的一個字是 12 點，字級用 12px 的整數倍（48、72、144）。 */
+@font-face { font-family: Cubic; src: url(../S0/fonts/Cubic_11.woff); }
+* { box-sizing: border-box; margin: 0; }
+body { position: relative; width: 1280px; height: 640px; overflow: hidden; font: 48px/48px Cubic; color: #fff; }
+canvas { display: block; image-rendering: pixelated; }
+#back, body > * { position: absolute; }
+h1 { left: 64px; top: 104px; font: 144px/144px Cubic; text-shadow: 4px 0, 12px 0, 24px 12px #11141b, 12px 12px #11141b; white-space: nowrap; }
+/* 標題往右多疊一點變粗；An 太擠，多空一點。 */
+h1 i { font-style: normal; letter-spacing: 12px; }
+h1 b { margin-left: 12px; font-weight: 400; color: #ffa63d; }
+p { left: 64px; top: 328px; white-space: nowrap; text-shadow: 4px 4px #11141b; }
+#scene { right: 68px; top: 80px; display: flex; align-items: center; gap: 12px; }
+.tile { position: relative; width: 104px; height: 104px; display: grid; place-items: center; font: 72px/72px Cubic; }
+/* 鐵板：黑框、上亮線、下暗邊，四角各缺一點，和主程式的按鈕相同。 */
+.slab {
+  background: var(--base); border: solid #11141b; border-width: 4px 0; position: relative;
+  box-shadow: inset 0 4px var(--top), inset 0 -8px var(--foot), -4px 0 #11141b, 4px 0 #11141b;
+}
+.iron { --base: #4a566c; --top: #7f8fab; --foot: #323b4b; color: #c3cad6; }
+.ember { --base: #ffa63d; --top: #ffd08f; --foot: #b8691a; color: #11141b; }
+ul { left: 68px; top: 448px; padding: 0; list-style: none; display: flex; gap: 20px; }
+li { width: 368px; height: 112px; display: flex; align-items: center; justify-content: center; gap: 16px; text-shadow: 4px 4px #11141b; }
+</style>
+<canvas id="back"></canvas>
+<h1><i>An</i>vil<b>Kit</b></h1>
+<div id="scene">
+  <div class="tile slab iron">A</div>
+  <canvas data-art="arrow"></canvas>
+  <canvas data-art="icon" data-dot="12"></canvas>
+  <canvas data-art="arrow"></canvas>
+  <div class="tile slab ember">文</div>
+</div>
+<p>給 Minecraft Java 版的 Windows 小工具</p>
+<ul>
+  <li class="slab iron"><canvas data-art="map"></canvas><span>地圖翻譯</span></li>
+  <li class="slab iron"><canvas data-art="mod"></canvas><span>模組翻譯</span></li>
+  <li class="slab iron"><canvas data-art="item"></canvas><span>物品產生器</span></li>
+</ul>
+<script>
+// 圖示全部自己畫。icon 和 toolkit/scripts/make_icon.py 相同。
+const COLORS = {
+  k: "#11141b", w: "#e6eaf0", s: "#a5aebd", e: "#a5aebd", m: "#7f899b", l: "#c3cad6", d: "#4a566c",
+  y: "#ffd08f", o: "#ffa63d", c: "#b8691a", b: "#5b8cff", i: "#b3ccff", n: "#3a5fcd",
+};
+const ART = {
+  icon: [
+    "..kkkkkkkkkk....", ".kyyyyyyyyyyk...", ".kyokokokoyyk...", ".kyyyyyyyyyyk...",
+    ".kooooooooook...", "..kkkookkkkk....", "....kok.........", "kkkkkkkkkkkkkkk.",
+    "klllllllllllllmk", ".kkmmmmmmmmmmdk.", "...kdmmmmmmdkk..", "....kdmmmmdk....",
+    "....kdmmmmdk....", "..kkdmmmmmmdkk..", ".kmmmmmmmmmmddk.", ".kkkkkkkkkkkkkk.",
+  ],
+  map: [
+    ".........kkkk...", "........kyyook..", ".......kyokkook.", ".kk....kookkook.",
+    "kwwkk..kooooook.", "kwwwwkkskooookk.", "kwwwwwssskookwwk", "kwwwwwsssskkwwwk",
+    "kwwwwwsssswwwwwk", "kbbbbwsssbwwwwwk", "kwwwwbbbbsbbbbbk", "kwwwwwsssswwwwwk",
+    "keewwwsssmeewwwk", ".kkeewsmmkkkeewk", "...kkemkk...kkek", ".....kk.......k.",
+  ],
+  mod: [
+    ".....kkk........", "....kiiik.......", "...kibbbik......", ".kkkkbbbkkkk....",
+    "kiiiibbbiiiik...", "kbbbbbbbbbbbk...", "kbnbbbbbbbbbkk..", "knknbbbbbbbbkik.",
+    ".k.kbbbbbbbbibik", "...kbbbbbbbbbbbk", ".k.kbbbbbbbbnbnk", "kikibbbbbbbbknk.",
+    "kbibbbbbbbbbkk..", "kbbbbbbbbbbbk...", "knnnnnnnnnnnk...", ".kkkkkkkkkkk....",
+  ],
+  item: [
+    "..........k.....", ".........kyk....", "...y.....kok....", "..ywy.kkkyoykkk.",
+    "...y.kyyyoooyyyk", "......kcooooock.", ".......koooook..", ".......koocook..",
+    "......kycckccyk.", ".....klckk.kkck.", "....klmk.....k..", "...klmk.........",
+    "..klmk.......y..", ".klmk.......ywy.", "klmk.........y..", ".kk.............",
+  ],
+  arrow: ["....kk...", "....kyk..", "kkkkkyyk.", "kyyyyyoyk", "koooooook", "kkkkkook.", "....kok..", "....kk..."],
+};
+function paint(canvas, width, height, dot, draw) {
+  Object.assign(canvas, { width, height });
+  canvas.style.width = `${width * dot}px`;
+  canvas.style.height = `${height * dot}px`;
+  const context = canvas.getContext("2d");
+  draw((x, y, w, h, color) => { context.fillStyle = color; context.fillRect(x, y, w, h); });
+}
+for (const canvas of document.querySelectorAll("[data-art]")) {
+  const rows = ART[canvas.dataset.art];
+  paint(canvas, rows[0].length, rows.length, canvas.dataset.dot ?? 4, (fill) => {
+    rows.forEach((row, y) => [...row].forEach((c, x) => c !== "." && fill(x, y, 1, 1, COLORS[c])));
+  });
+}
+// 背景：鉚釘鐵板，和 toolkit/crates/theme/src/art.rs 的 rivets() 相同。
+paint(document.getElementById("back"), 320, 160, 4, (fill) => {
+  for (let x = 0; x < 320; x += 32) for (let y = 0; y < 160; y += 32) {
+    fill(x, y, 32, 32, "#323b4b");
+    fill(x, y, 32, 1, "#3d4759"); fill(x, y, 1, 32, "#3d4759");
+    fill(x, y + 31, 32, 1, "#28303d"); fill(x + 31, y, 1, 32, "#28303d");
+    for (const [a, b] of [[3, 3], [28, 3], [3, 28], [28, 28]]) {
+      fill(x + a, y + b, 1, 1, "#4a566c"); fill(x + a, y + b + 1, 1, 1, "#212834");
+    }
+  }
+});
+</script>
+</html>

@@ -2,7 +2,7 @@
 
 這裡只寫容易做錯、又不容易從程式看出來的事。做法與指令看這幾份：
 
-- [docs/開發.md](docs/開發.md)：整體結構、Python 元件（`src/`、`tests/`、`tools/`）
+- [docs/dev/開發.md](docs/dev/開發.md)：整體結構、Python 元件（`src/`、`tests/`、`tools/`）
 - [toolkit/README.md](toolkit/README.md)：主程式 AnvilKit（Rust 與 TypeScript）的工具、指令、資料夾分工
 - [docs/介面規格.md](docs/介面規格.md)：主程式和元件的約定；要改就兩邊一起改
 - [docs/README.md](docs/README.md)：文件目錄；計畫的狀態、驗收紀錄放在哪裡
@@ -19,20 +19,20 @@
 
 - **開始工作前，只讀前 100 行**（`Read` 加 `limit: 100`）。不要整份讀完，也不要讀 `docs/archive/` 裡封存的。「交接中」有給這位使用者的，先把重點告訴使用者；分不出使用者是哪一位時也要說。
 - **前 100 行找不到的，才用關鍵字搜尋**，再只讀找到的那一則。指令在 changelog 的開頭。
-- **準備推送時，加一則到最上面**，並更新「交接中」。寫法和封存的方式見[命名規則](docs/命名規則.md#修改記錄與交接)。
+- **準備推送時，加一則到最上面**，並更新「交接中」。寫法和封存的方式見[命名規則](docs/dev/命名規則.md#修改記錄與交接)。
 
 ## 取名字之前，先讀命名規則
 
-要做下面任何一件事，**先打開 [docs/命名規則.md](docs/命名規則.md) 讀對應的一節**，不要照舊檔案或舊 commit 的寫法猜。以前的寫法和現在不同。
+要做下面任何一件事，**先打開 [docs/dev/命名規則.md](docs/dev/命名規則.md) 讀對應的一節**，不要照舊檔案或舊 commit 的寫法猜。以前的寫法和現在不同。
 
 | 要做的事 | 讀這一節 |
 | :-- | :-- |
-| 改版本號、準備發佈 | [版本號](docs/命名規則.md#版本號)；怕和另一位作者撞號時看[兩個人同時要發佈](docs/命名規則.md#兩個人同時要發佈) |
-| 修改或新增更新計畫 | [計畫的版本](docs/命名規則.md#計畫的版本) |
-| 新增里程碑，或提到 `P4-U1`、`T3` 這類代號 | [里程碑代號](docs/命名規則.md#里程碑代號) |
-| 看到沒有 `P` 的代號，例如 `M3`、`S1` | [以前的代號](docs/命名規則.md#以前的代號) |
-| 開分支、寫 commit、打 tag | [分支、commit 與 tag](docs/命名規則.md#分支commit-與-tag) |
-| 新增或搬動文件 | [文件](docs/命名規則.md#文件) |
+| 改版本號、準備發佈 | [版本號](docs/dev/命名規則.md#版本號)；怕和另一位作者撞號時看[兩個人同時要發佈](docs/dev/命名規則.md#兩個人同時要發佈) |
+| 修改或新增更新計畫 | [計畫的版本](docs/dev/命名規則.md#計畫的版本) |
+| 新增里程碑，或提到 `P4-U1`、`T3` 這類代號 | [里程碑代號](docs/dev/命名規則.md#里程碑代號) |
+| 看到沒有 `P` 的代號，例如 `M3`、`S1` | [以前的代號](docs/dev/命名規則.md#以前的代號) |
+| 開分支、寫 commit、打 tag | [分支、commit 與 tag](docs/dev/命名規則.md#分支commit-與-tag) |
+| 新增或搬動文件 | [文件](docs/dev/命名規則.md#文件) |
 
 最容易寫錯的兩點：
 
@@ -70,15 +70,16 @@ export PATH="$HOME/.cargo/bin:/d/anvilkit-tools/mingw64/bin:$PATH"
 | `toolkit/crates/` | `cargo test --locked -p <crate>`；影響多個 crate 時用 `--workspace` |
 | `toolkit/crates/server/` | `cargo test --locked -p anvilkit-server`；改到送給伺服器的指令或啟動方式時，再用真的伺服器跑 [`accept -- server`](toolkit/README.md#伺服器管理的驗收)：假伺服器測不出真的伺服器的規矩 |
 | `toolkit/ui/` | `npm test`；改到外觀再加 `npm run test:pixels` |
+| 任何 `.md` | `.venv/Scripts/python.exe -m pytest -q -n0 tests/test_docs.py`，檢查全部的連結 |
 | `docs/changelog.md` | `.venv/Scripts/python.exe -m pytest -q -n0 tests/test_changelog.py` |
 | `component.lock.json` | `npm run check:lock` 和 `cargo test --locked -p anvilkit-component` |
 | `.github/`、`tools/release_check.py` | `.venv/Scripts/python.exe -m pytest -q -n0 tests/test_release_check.py`，並在 PR 看 CI 的結果 |
 
-合併到 `main` 之前，PR 的「CI 通過」要是綠色。CI 沒有測的項目在 [docs/開發.md](docs/開發.md#合併之前)。
+合併到 `main` 之前，PR 的「CI 通過」要是綠色。CI 沒有測的項目在 [docs/dev/開發.md](docs/dev/開發.md#合併之前)。
 
-- 新增套件前，先確認授權和 `AGPL-3.0-only` 相容（[docs/開發.md](docs/開發.md#第三方元件)）。
+- 新增套件前，先確認授權和 `AGPL-3.0-only` 相容（[docs/dev/開發.md](docs/dev/開發.md#第三方元件)）。
 - **不要直接跑 `cargo fmt --all`**：`main` 上有一批還沒排版的程式，會混進無關的修改。只檢查自己改的檔案：`rustfmt --edition 2024 --check --config-path . <檔案>`。
-- Python 元件的資料夾有固定的先後順序，只能用前面的（[docs/開發.md](docs/開發.md#資料夾)）。`tests/test_structure.py` 會檢查，不要為了通過而增加例外。
+- Python 元件的資料夾有固定的先後順序，只能用前面的（[docs/dev/開發.md](docs/dev/開發.md#資料夾)）。`tests/test_structure.py` 會檢查，不要為了通過而增加例外。
 - `monkeypatch` 要改**讀取那個名稱的模組**。改錯地方不會有錯誤，測試卻什麼都沒有驗證到。
 - 只整理 Python 元件的程式時，用 `tools/bench.py` 的 `fingerprint` 和 `compare` 確認輸出完全相同。
 - `toolkit/ui/src/api.ts` 的型別要和 Rust 一致，跟著一起改。
@@ -89,7 +90,7 @@ export PATH="$HOME/.cargo/bin:/d/anvilkit-tools/mingw64/bin:$PATH"
 - **元件的內容只要改變，就要升元件的版本**（`src/anvill10n/__init__.py`）。主程式只用版本判斷裝過沒有，不重算雜湊；版本不變時，已經裝過的人不會更新。
 - 元件重新打包後，更新 `toolkit/component.lock.json` 的 `sha256` 與 `size`，主程式也要重新建置。
 - **元件單獨發佈**，tag 是 `component-v<元件版本>`；`v<版本>` 是主程式的。元件有改變時先發佈元件，再發佈主程式。
-- **發佈只走 Actions 的「發佈 1：做草稿」和「發佈 2：公開」**，步驟在 [docs/開發.md](docs/開發.md#發佈的步驟)。不要用 `gh release create`，也不要在草稿的頁面按「Publish release」：會跳過核對，元件也會變成「Latest」。
+- **發佈只走 Actions 的「發佈 1：做草稿」和「發佈 2：公開」**，步驟在 [docs/dev/開發.md](docs/dev/開發.md#發佈的步驟)。不要用 `gh release create`，也不要在草稿的頁面按「Publish release」：會跳過核對，元件也會變成「Latest」。
 - `anvilkit.exe` 和 `WebView2Loader.dll` 一定要放在一起。
 - 要散布的檔案只用 `npm run release` 產生，不要直接複製 `target/release/`。
 
@@ -100,13 +101,15 @@ export PATH="$HOME/.cargo/bin:/d/anvilkit-tools/mingw64/bin:$PATH"
 - `toolkit/package.json`、`toolkit/package-lock.json`（兩處）
 - `toolkit/Cargo.toml`、`toolkit/Cargo.lock`
 - `toolkit/讀我.txt` 的第一行與網址
-- `README.md`、`docs/usage.md` 的發佈頁連結與檔名：**真的要發佈時才改**，否則使用者會連到不存在的頁面
-- 新增 `docs/acceptance/v<版本>.md`，並更新 `docs/開發.md` 的連結
+- `README.md`、`docs/usage.md`、`docs/guide/` 的發佈頁連結與檔名：**真的要發佈時才改**，否則使用者會連到不存在的頁面
+- 新增 `docs/acceptance/v<版本>.md`，並更新 `docs/dev/開發.md` 的連結
 
-測試版（`4.0.0-rc.1`）只改前三項，`讀我.txt` 要寫這是測試版，見 [docs/開發.md](docs/開發.md#發佈的步驟)。
+測試版（`4.0.0-rc.1`）只改前三項，`讀我.txt` 要寫這是測試版，見 [docs/dev/開發.md](docs/dev/開發.md#發佈的步驟)。
 
 `toolkit/component.lock.json` 跟著元件的版本，不用改。
 
 ## 整理文件時
 
 `docs/usage.md`、`docs/acceptance/v<版本>.md`、`docs/介面規格.md`、`docs/spikes.md` **不能搬動或改名**：發佈頁、`讀我.txt` 或元件的原始碼連到它們。
+
+根目錄的 `README.md` 是介紹頁，只放圖和簡短的文字；細節寫在 `docs/guide/`（給使用者）和 `docs/dev/`（給開發者）。截圖只用正式發佈的版本拍，內容全部自編，不能有官方材質。

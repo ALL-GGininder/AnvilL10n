@@ -4,7 +4,7 @@ Minecraft Java 版的工具包：物品產生器、地圖翻譯、模組翻譯�
 
 這份文件給開發者；一般使用請看[使用說明](../docs/usage.md)。
 
-約定在 [介面規格](../docs/介面規格.md)，各里程碑的驗收結果在 [docs/acceptance/P3/](../docs/acceptance/P3/)。
+約定在 [介面規格](../docs/介面規格.md)，各里程碑的驗收結果在 [docs/acceptance/](../docs/acceptance/)。
 
 ## 需要的工具
 
@@ -43,7 +43,7 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `npm run test:app -- real` | 打包好的主程式接**打包好的元件**，從安裝走到還原，另測下載安裝與大地圖，約 3 分鐘；要先 `npm run pack`，並有 `../.venv`（只用來組出自編的測試地圖） |
 | `npm run check:lock` | 核對 `component.lock.json` 和 `../dist/` 的元件 zip，不符就失敗 |
 | `npm run pack` | 先做 `check:lock`，再建置 release 版，連同第三方授權和 `讀我.txt` 放到 `dist/AnvilKit/` |
-| `npm run release` | 做 `pack`，再壓縮成 `dist/AnvilKit-<版本>-windows-x64.zip`，並把雜湊寫進 `dist/SHA256SUMS.txt`；要有 `../dist/` 裡的元件 zip 和 `../.venv`。要公開的檔案由[發佈的流程](../docs/開發.md#發佈的步驟)執行它來產生 |
+| `npm run release` | 做 `pack`，再壓縮成 `dist/AnvilKit-<版本>-windows-x64.zip`，並把雜湊寫進 `dist/SHA256SUMS.txt`；要有 `../dist/` 裡的元件 zip 和 `../.venv`。要公開的檔案由[發佈的流程](../docs/dev/開發.md#發佈的步驟)執行它來產生 |
 | `cargo run -p accept -- T0` | 對 `dist/AnvilKit/` 做〔機〕驗收，約 2 分鐘，會開啟視窗 |
 | `cargo run -p accept -- S1` | 確認本機遊戲的材質都讀得到，要公開的檔案裡沒有官方材質與字型 |
 | `cargo run -p accept -- T1 --server …` | 用真正的伺服器核對指令，見下方「伺服器驗收」 |
@@ -54,7 +54,7 @@ export CARGO_TARGET_DIR=/d/anvilkit-tools/target   # 選用；多人同時建置
 | `cargo run -p accept -- data …` | 重新產生內附的版本資料，見下方「版本資料」 |
 | `cargo run -p accept -- T0 --claude` | 再加上用 Claude Code 實際呼叫一次；要先登入 `claude`，會用掉一點額度 |
 
-**要散布的檔案一律由 `npm run pack` 產生**，不要直接複製 `target/release/`。量執行檔大小也用它：直接 `cargo build` 不會拿掉沒用到的 tauri 指令，會大將近 1 MB。
+**要散布的檔案一律由 `npm run release` 產生**（它會先做 `pack`），不要直接複製 `target/release/`。量執行檔大小用 `pack`：直接 `cargo build` 不會拿掉沒用到的 tauri 指令，會大將近 1 MB。
 
 - `anvilkit.exe` 旁邊一定要有 `WebView2Loader.dll`，否則連 `mcp` 模式都打不開。
 - `licenses/` 由 `scripts/licenses.mjs` 產生：`AnvilKit.txt` 是專案自己的授權（根目錄的 `LICENSE`），`Packages.txt` 列出連結進執行檔的每個套件、原始碼網址和授權全文。套件沒有附授權檔時，`pack` 會停下來，要把原專案的授權放進 `licenses/`。
@@ -153,7 +153,8 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `library/` | 玩家的存檔：`items/`、`villagers/`、`spawners/`，一個 JSON 一份 |
 | `agent/` | 在程式裡啟動 Claude Code 的工作資料夾：`mcp.json` 和 `lock` |
 | `servers/<編號>/` | 一個伺服器：`server.json` 是設定，`files/` 是遊戲的檔案（匯入的在別的地方），`run.json`、`run.lock` 是正在執行的，`events.jsonl` 等是紀錄 |
-| `java/` | 從 Mojang 下載的 Java |
+| `java/` | 從官方啟動器複製，或從 Mojang 下載的 Java |
+| `webview/` | WebView2 的暫存資料 |
 
 ## 執行
 
@@ -184,7 +185,7 @@ cargo run -p accept -- T3 [--exe <anvilkit.exe>] [--claude [--model haiku]] [--s
 | `crates/server/` | 伺服器管理：保管程序、具名管道、下載、備份、世界、玩家、Fabric 與 Paper；`src/` 依用途分成 `running/`、`output/`、`download/`、`files/`、`manage/`，各檔案的分工寫在 `src/lib.rs`，假的伺服器在 `tests/bin/` | P6 |
 | `component.lock.json` | 固定的元件版本、網址與雜湊；`scripts/check-lock.mjs` 核對 | J1、J4 |
 | `crates/accept/` | 〔機〕驗收，一個里程碑一個檔案；`cdp.rs` 可以操作 release 版的視窗 | 各里程碑 |
-| `src-tauri/src/commands/` | 介面呼叫的 command；`items.rs` 是 T2，`entities.rs` 是 T4，`map.rs` 由 J1 新增；`server.rs`、`hosting.rs`、`cores.rs`、`people.rs`、`realms.rs`、`packs.rs` 是 P6 | T2、T4、J1、P6 |
+| `src-tauri/src/commands/` | 介面呼叫的 command；`items.rs` 是 T2，`agent.rs`、`library.rs` 是 P4，`entities.rs` 是 T4，`map.rs` 由 J1 新增；`server.rs`、`hosting.rs`、`cores.rs`、`people.rs`、`realms.rs`、`packs.rs` 是 P6 | T2、T4、J1、P6 |
 | `src-tauri/src/mcasset.rs`、`theme.rs` | 提供遊戲 jar 裡的圖片，以及介面的材質與字型 | S1 |
 | `ui/src/kit/` | 介面元件，工具只從這裡取用 | S1 |
 | `ui/gallery/`、`ui/tests-pixel/` | 元件總表；像素、鍵盤、對比與捲動測試 | S1 |
