@@ -2,9 +2,9 @@
 
 # AnvilKit
 
-給 Minecraft Java 版的 Windows 小工具：把英文地圖和模組翻成台灣繁體中文，用畫面做出想要的物品、村民商人和生怪磚。不用會寫程式，也不用背指令。
+給 Minecraft Java 版的 Windows 小工具：把英文地圖和模組翻成台灣繁體中文，用畫面做出想要的物品、村民商人和生怪磚。
 
-**[下載 v3.0.2](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v3.0.2)**｜[使用說明](docs/usage.md)｜[支援與限制](docs/guide/支援與限制.md)｜[回報問題](https://github.com/ALL-GGininder/AnvilL10n/issues)
+[下載 v3.0.2](https://github.com/ALL-GGininder/AnvilL10n/releases/tag/v3.0.2)｜[使用說明](docs/usage.md)｜[支援與限制](docs/guide/支援與限制.md)｜[回報問題](https://github.com/ALL-GGininder/AnvilL10n/issues)
 
 ## 地圖翻譯
 
