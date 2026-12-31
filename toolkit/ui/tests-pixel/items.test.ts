@@ -307,6 +307,18 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
       await set(value);
     };
 
+    // 要排在會送出假的焦點事件、或重設顯示卡的測試前面：看的是開啟之後從來沒有收到事件的樣子。
+    test("剛開啟、還沒切換過視窗：在最前面就一直畫，不在就停", async () => {
+      await motion("no-preference"); // 測試的電腦可能關掉了動畫效果，例如 Windows Server
+      await sleep(1200);
+      const front = await screen.invoke<boolean>("in_front", {});
+      const before = await screen.frames();
+      await sleep(1000);
+      const drawn = await screen.frames() - before;
+      if (front) expect(drawn).toBeGreaterThan(10);
+      else expect(drawn).toBe(0);
+    });
+
     test("顯示卡重設後，3D 會自己恢復", async () => {
       await screen.until(`document.querySelector(".kit-at-main canvas") !== null`);
       // 不會動的時候重設，舊的一份也不能留下來；下面量轉速時才會是一倍。
