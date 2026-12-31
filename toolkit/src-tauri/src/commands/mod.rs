@@ -18,9 +18,18 @@ mod strange_tests;
 
 use anvilkit_component::Home;
 use serde::Serialize;
-use tauri::State;
+use tauri::{State, WebviewWindow};
+use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
 use crate::theme;
+
+/// 使用者是不是正在用這個視窗。Tauri 的 `is_focused` 看的是外層視窗自己有沒有鍵盤焦點，
+/// 焦點移進裡面的 WebView2 之後就可能回答沒有，所以直接問 Windows 哪個視窗在最前面。
+#[tauri::command]
+pub fn in_front(window: WebviewWindow) -> bool {
+    // SAFETY: 只是查詢，沒有參數。
+    window.hwnd().is_ok_and(|own| own.0 == unsafe { GetForegroundWindow() })
+}
 
 #[derive(Serialize)]
 pub struct AppInfo {

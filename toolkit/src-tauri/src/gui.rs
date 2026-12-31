@@ -71,6 +71,7 @@ pub fn run() -> Result<(), String> {
         .register_asynchronous_uri_scheme_protocol(mcasset::SCHEME, mcasset::handle)
         .invoke_handler(tauri::generate_handler![
             closing::answer_close,
+            commands::in_front,
             commands::app_info,
             commands::items::versions,
             commands::items::build_item,

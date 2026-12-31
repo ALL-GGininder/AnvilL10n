@@ -1,7 +1,9 @@
 // 物品產生器的畫面邏輯。主程式的回答由測試給；真的 Rust 由 tests-pixel/items.test.ts 檢查。
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import type { Built, Catalog, Enchantment, FieldError, Item, Notice, Preview, Saved, SavedRow } from "../src/api";
+import { watchFocus } from "../src/api";
 import shared from "./library.json";
 import { type Draft, clean, isTouched, notes, previewer } from "../src/tools/items/shared/draft";
 import { enchantmentPanel } from "../src/tools/items/item/enchantments";
@@ -227,6 +229,35 @@ test("旋轉：正面看到正面，左右轉半圈後左右相反", () => {
   // 往右拖，正面朝右；往下拖，正面朝下。
   expect(turn(turning(Math.PI / 2, 0), [0, 0, 1])).toEqual([1, 0, 0]);
   expect(turn(turning(0, Math.PI / 2), [0, 0, 1])).toEqual([0, -1, 0]);
+});
+
+test("一開始有沒有焦點，照主程式說的，不照 Tauri 的 is_focused；問的時候又變了就照事件", async () => {
+  let answer: (front: boolean) => void = () => {};
+  mockWindows("main");
+  mockIPC((command) => {
+    if (command === "in_front") return new Promise<boolean>((done) => { answer = done; });
+    // 焦點在 WebView2 裡面時，Tauri 會這樣回答。
+    if (command === "plugin:window|is_focused") return false;
+  }, { shouldMockEvents: true });
+  const start = async () => {
+    const heard: boolean[] = [];
+    answer = () => {};
+    const waiting = watchFocus((focused) => heard.push(focused));
+    const idle = answer;
+    await vi.waitFor(() => expect(answer).not.toBe(idle));
+    return { heard, waiting };
+  };
+
+  const first = await start();
+  answer(true);
+  (await first.waiting)();
+  expect(first.heard).toEqual([true]);
+
+  const second = await start();
+  await emit("tauri://focus");
+  answer(false);
+  (await second.waiting)();
+  expect(second.heard).toEqual([true]);
 });
 
 /** 每 `step` 毫秒算一次，共 `ms` 毫秒；回傳左右轉了多少（弧度）。`look` 每次都會呼叫。 */

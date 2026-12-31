@@ -150,11 +150,17 @@ export interface Found { total: number; approximate: boolean; items: { id: strin
 /**
  * 視窗得到或失去焦點時呼叫，一開始也會呼叫一次。
  * 網頁自己的 `document.hasFocus()` 不準：視窗沒有焦點時，WebView2 仍然可能回答有。
+ * Tauri 的 `isFocused()` 也不準：焦點移進 WebView2 之後，視窗在最前面仍然可能回答沒有。
  */
 export async function watchFocus(change: (focused: boolean) => void): Promise<() => void> {
-  const window = getCurrentWindow();
-  const stop = await window.onFocusChanged(({ payload }) => change(payload));
-  change(await window.isFocused());
+  let told = false;
+  const stop = await getCurrentWindow().onFocusChanged(({ payload }) => {
+    told = true;
+    change(payload);
+  });
+  const focused = await invoke<boolean>("in_front");
+  // 等回答的時候又變了，事件比較新。
+  if (!told) change(focused);
   return stop;
 }
 
