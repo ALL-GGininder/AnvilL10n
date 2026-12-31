@@ -97,6 +97,8 @@ describe.each([["builtin", "找不到遊戲"], ["vanilla", "假遊戲"]])("%s �
 
       await screen.click(screen.button("新增交易"));
       await screen.until(`document.activeElement === ${screen.input("物品")}`);
+      // 焦點馬上就移過去，錯誤要等 Rust 回答；指令清掉時，訊息也一起換好了。
+      await screen.until(`${screen.input("指令")}.value === ""`);
       expect(await screen.said()).toContain("第 2 筆交易的商品：還沒選物品");
       await screen.find("物品", "diamond_sword");
       await screen.fill("最多次數", "3");
