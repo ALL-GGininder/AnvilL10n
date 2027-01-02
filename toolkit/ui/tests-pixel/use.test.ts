@@ -526,7 +526,7 @@ test("伺服器的內容像 HTML、很長或有換行時，每一頁都沒有多
       server_list: [card], server_check: [{ what: "jar", reason: odd }, { what: "player_file", file: odd, reason: odd }, { what: "world_newer", world: odd, server: "1.21.11" }],
       server_events: { events: [{ time: 1, what: "crashed", detail: odd, mods: [odd] }, { time: 1, what: "act_failed", detail: odd }], last: odd },
       server_worlds: [{ name: "world", active: true, fresh: false, level, problem: null }, { name: odd, active: false, fresh: false, level: null, problem: odd }], server_world_size: 5,
-      server_place: { lan: null, port: 25565, files: odd },
+      server_place: { lan: null, port: 25567, allowed: 0, files: odd },
       server_settings: { groups: [{ title: "玩法", fields: [{ key: "motd", name: "說明文字", kind: "text" }, { key: "mode", name: "模式", kind: "choice", choices: [{ value: "a", label: "甲" }] }] }], values: { motd: odd, mode: odd, [odd]: odd, "resource-pack": odd, "resource-pack-prompt": odd }, secrets: [], others: [odd], stamp: "s", running: { motd: "x" + odd },
         memory_mb: 2048, total_mb: 16384, java: odd, awake: "off", restart: false, has_icon: false },
       server_players: { allowed: [person], ops: [person, person], banned: [person], banned_ips: [person], broken: [{ file: "ops.json", index: 0, who: odd, reason: odd }], pending: [{ act: "ban", name: odd, reason: odd, until: null }], whitelist: false },

@@ -23,7 +23,7 @@ let world: {
 const called = (name: string) => world.calls.filter((call) => call.name === name);
 const RUNNING: ServerStatus = { state: "running", since: 0, stuck: false, players: [] };
 const add = (id: string, more: Partial<ServerCard> = {}, problems: ServerProblem[] = []): Fake => {
-  const fake: Fake = { card: { id, name: `伺服器 ${id}`, version: "1.21.11", core: "vanilla", condition: "stopped", status: null, problem: null, ...more }, problems, events: [], last: "" };
+  const fake: Fake = { card: { id, name: `伺服器 ${id}`, version: "1.21.11", core: "vanilla", condition: "stopped", status: null, problem: null, port: 25570, ...more }, problems, events: [], last: "" };
   world.servers.set(id, fake);
   return fake;
 };
@@ -43,7 +43,7 @@ const COMMANDS: Record<string, (args: any) => unknown> = {
   server_ask: () => {},
   server_leave: () => {},
   server_events: ({ id }) => { const { events, last } = world.servers.get(id)!; return { events, last }; },
-  server_place: () => ({ lan: world.lan, port: 25570, files: "D:\\伺服器" }),
+  server_place: () => ({ lan: world.lan, port: 25570, allowed: null, files: "D:\\伺服器" }),
   server_remove: ({ id }) => { world.servers.delete(id); },
   server_settings: () => ({
     groups: [{ title: "玩法", fields: FIELDS }], values: { ...world.values }, secrets: ["rcon.password"], others: ["my-key"], stamp: "s1",
@@ -61,7 +61,7 @@ const COMMANDS: Record<string, (args: any) => unknown> = {
   server_newer: () => ["26.4.1", "26.4"],
   server_players: () => structuredClone(world.players),
   server_player_act: ({ act }) => !["allow", "op", "ban", "ban_ip"].includes(act.act),
-  server_history: () => [{ time: 1, act: "op", who: "Alex", here: false }, { time: 2, act: "ban_ip", who: "", here: true, problem: "已經封鎖了。" }],
+  server_history: () => [{ time: 1, act: "op", who: "Alex", here: false }, { time: 2, act: "ban_ip", who: "", here: true, problem: "已經封鎖了。" }, { time: 3, act: "deliver", who: "", here: true }, { time: 4, act: "deliver", who: "Steve", here: true }],
   server_repair: () => "D:\\原檔",
   server_worlds: () => [
     { name: "world", active: true, fresh: false, problem: null, level: { data_version: 1, version: "1.21.11", name: "a", mode: 0, difficulty: 2, hardcore: false, seed: "-9007199254740993", played: 5 } },
@@ -387,6 +387,7 @@ test("記憶體、位址和資料包的問題，說明的做法都對", async ()
   expect(pack).toContain("壞的 包.zip");
   // 執行中當掉的也說得出是記憶體。
   expect(await see({ what: "crashed", trouble: "heap" })).toContain("把記憶體調高");
+  expect(await see({ what: "crashed", trouble: "hung" })).toContain("卡住太久沒有反應");
 });
 
 test("停止時正在備份的伺服器，不說成啟動中", async () => {
@@ -686,6 +687,8 @@ test("玩家：停止時記下來；封鎖 OP、移除最後一位 OP 之前先�
   await press("紀錄");
   expect(shown()).toContain("設成 OP Alex　遊戲或主控台");
   expect(shown()).toContain("沒有做到：已經封鎖了。");
+  expect(shown(), "`/give @a` 沒有名稱").toContain("送東西給全部的人　AnvilKit");
+  expect(shown()).toContain("送東西給 Steve　AnvilKit");
 });
 
 test("玩家：在外面開啟時不送出，說明要去哪裡改；停止時收手機版的名稱", async () => {
@@ -1337,6 +1340,40 @@ const type = async (field: HTMLInputElement, value: string) => {
 };
 const field = (value: string) => [...document.querySelectorAll<HTMLInputElement>("input")].find((input) => input.value === value)!;
 /** 停止中的伺服器，打開其中一頁。 */
+test("連接埠：清單和總覽都看得到；不是 25565 時提醒要一起輸入", async () => {
+  add("b", { port: null, condition: "unusable", problem: "讀不懂" });
+  await kept("總覽");
+  expect(shown()).toContain("連接埠是 25570，後面的「:25570」要一起輸入");
+  world.answers.server_place = () => ({ lan: world.lan, port: 25565, allowed: null, files: "D:\\x" });
+  await status({});
+  expect(shown()).toContain("不用另外輸入");
+  expect(shown()).not.toContain("要一起輸入");
+  await press("返回");
+  expect(shown()).toContain("1.21.11．連接埠 25570");
+  expect(shown().match(/連接埠/g), "讀不懂設定檔的不寫").toHaveLength(1);
+});
+
+test("白名單開著時，總覽說得出進得來的是誰；玩家頁可以關閉，先說明後果", async () => {
+  await kept("總覽");
+  expect(shown()).not.toContain("白名單開著");
+  world.answers.server_place = () => ({ lan: world.lan, port: 25565, allowed: 0, files: "D:\\x" });
+  await status({});
+  expect(shown()).toContain("白名單開著，但是裡面沒有人");
+  world.answers.server_place = () => ({ lan: world.lan, port: 25565, allowed: 3, files: "D:\\x" });
+  await status({});
+  expect(shown()).toContain("只有裡面的 3 個人和 OP 進得來");
+  await press("玩家");
+  world.players.whitelist = true;
+  await status({ lists: 1 });
+  expect(shown()).not.toContain("關閉白名單");
+  await press("白名單");
+  await press("關閉白名單");
+  expect(shown()).toContain("知道位址的人都進得來");
+  expect(asks("player")).toHaveLength(0);
+  await press("關閉白名單");
+  expect(asks("player").at(-1)!.args.ask).toMatchObject({ act: { act: "gate", on: false } });
+});
+
 const page = async (tab: string, more: Partial<ServerCard> = {}) => {
   const fake = add("a", more);
   await open();
@@ -2693,7 +2730,7 @@ test("備份：先說哪些不在裡面、哪些不能直接還原", async () =>
 });
 
 test("總覽：伺服器的檔案放在會同步到雲端的資料夾時提醒", async () => {
-  world.answers.server_place = () => ({ lan: null, port: 25565, files: "C:\\OneDrive\\桌面\\伺服器", synced: true });
+  world.answers.server_place = () => ({ lan: null, port: 25565, allowed: null, files: "C:\\OneDrive\\桌面\\伺服器", synced: true });
   await page("總覽");
   expect(shown()).toContain("看起來會同步到雲端");
 });
