@@ -57,7 +57,7 @@ def translate(
     feedback 是先前已知不能用的譯文與原因（uid → 譯文, 問題）；only 限制只翻這些 uid。
     """
     found = records.load(workspace)
-    failed = [record for record in found if record.status == records.GUARD_FAILED] if retry_failed else []
+    failed = [r for r in found if r.status == records.GUARD_FAILED and not r.has_player] if retry_failed else []
     if failed:
         engine.forget()
         for record in failed:
@@ -151,7 +151,7 @@ class Session:
         self._shared = {
             (shared_kind(r.kind), r.markup): r.translation for r in done if r.kind in SHARED_KINDS and not r.separate
         }
-        self._sentences = [r.raw_text_joined for r in found if r.kind not in NAME_KINDS]
+        self._sentences = [r.raw_text_joined for r in found if r.kind not in NAME_KINDS and not r.has_player]  # 會附給模型參考
         # 名稱原文 → 譯名；包含先前已經翻好的
         self.names = {
             r.raw_text_joined.strip(): visible_text(r.translation).strip()

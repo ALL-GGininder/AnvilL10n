@@ -2,6 +2,7 @@
 
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from anvill10n.textcomp.markup import has_marks
 from anvill10n.translate import glossary, guardrail
 from anvill10n.translate.names import (
     FAILED,
+    HIDDEN,
     NOT_CHOSEN,
     PENDING,
     SAME_ENGLISH,
@@ -26,6 +28,7 @@ from anvill10n.translate.names import (
     names_in,
     readable,
     reason_of,
+    source_of,
     status_of,
     version_of,
 )
@@ -62,6 +65,26 @@ class Reading:
         """每一筆的顏色；舊版建立的工作區還沒有時是 None。"""
         return records.load_styles(self.workspace)
 
+    @cached_property
+    def hidden_texts(self) -> dict[str, dict]:
+        """因為玩家名稱遮住的原文。檔案損壞時是空的：只影響這幾筆，不必讓整張地圖打不開。"""
+        try:
+            return records.load_hidden(self.workspace)
+        except WorkspaceError:
+            return {}
+
+    def original(self, record: Record) -> Record | None:
+        """遮住的那一筆原本的樣子，只能給使用者看；沒有遮住，或找不到原文時是 None。"""
+        content = self.hidden_texts.get(record.uid) if record.reason == records.PLAYER_NAME else None
+        return replace(record, **content) if content else None
+
+    def is_hidden(self, record: Record) -> bool:
+        """只因為玩家名稱才保留英文的。本來就不能翻的（例如機關會比對）不算。"""
+        if record.reason != records.PLAYER_NAME:
+            return False
+        original = self.original(record)
+        return original is None or status_of(original) in (PENDING, WAITS)
+
     @property
     def pending(self) -> int:
         return sum(record.status == records.PENDING for record in self.found)
@@ -95,6 +118,7 @@ class Reading:
                 "waiting_for_person": counts[WAITS],
                 "failed": counts[FAILED],
                 "skipped": sum(map(is_kept, texts)),
+                "hidden": sum(map(self.is_hidden, texts)),
             },
             "person": counts[WAITS],
             "names": {"total": len(names), "confirmed": sum(name.confirmed for name in names)},
@@ -106,11 +130,14 @@ class Reading:
         return self.by_uid[uid]
 
     def entries(self) -> list[Entry]:
-        """可以由人翻譯的文字；共用譯文的只算一項。"""
+        """可以由人翻譯的文字；共用譯文的只算一項。
+
+        用來做表格。使用者可能把表格交給別的 AI，所以不含有玩家名稱的，自己填過的也一樣。
+        """
         names, found = self.names, {}
         for record in self.found:
-            if record.status == records.SKIP and not is_kept(record):
-                continue  # 抽取時就判斷不需要翻譯
+            if record.status == records.SKIP and not is_kept(record) or record.has_player:
+                continue  # 抽取時就判斷不需要翻譯，或含有玩家名稱
             if not (is_translatable(record) or record.reason in UNUSABLE):
                 continue
             if record.kind in NAME_KINDS:
@@ -126,7 +153,12 @@ class Reading:
             entries.append(Entry(main, group, is_name, name))
         return entries
 
-    def view(self, record: Record, names: Mapping[str, Name] | None = None) -> dict:
+    def view(self, record: Record, names: Mapping[str, Name] | None = None, *, revealed: bool = False) -> dict:
+        """給介面看的一筆。revealed 時，因為玩家名稱遮住的也顯示原文；不能用在會回傳給 Agent 的地方。"""
+        version, is_hidden = version_of(record), self.is_hidden(record)
+        status = HIDDEN if is_hidden else status_of(record)
+        if revealed and (original := self.original(record)):
+            record = original if not is_hidden else replace(original, reason=record.reason)
         is_name = record.kind in NAME_KINDS
         confirmed = record.confirmed
         if is_name:
@@ -134,7 +166,9 @@ class Reading:
             confirmed = name is not None and name.confirmed
         reason = reason_of(record)
         if record.reason == records.PLAYER_NAME and (source := record.anchor.get("player_from")):
-            reason += f"（判斷的依據：{source}）。確定那不是玩家的名稱時，選「退回重翻」就會放行"
+            reason += f"（判斷的依據：{source}）"
+            if is_hidden:
+                reason += "。可以自己填譯文，不會送給 AI；確定那不是玩家的名稱時，選「退回重翻」交給 Agent"
         if record.status == records.TRANSLATED and not reason:  # 合格但值得看一下的
             reason = "；".join(guardrail.notices(record.markup, record.translation, record.kind)) or None
         return {
@@ -144,36 +178,47 @@ class Reading:
             "where": record.context_hint + (f" 第 {record.line} 行" if record.line else ""),
             "text": record.markup or record.raw_text_joined,
             "translation": record.translation,
-            "status": status_of(record),
+            "status": status,
             "reason": reason,
             "by": record.by,
             "confirmed": confirmed,
             "separate": record.separate,
-            "version": version_of(record),
+            "version": version,
             "text_spans": spans(record, record.markup, self.styles),
             "translation_spans": spans(record, record.translation, self.styles),
         }
 
     def texts(
         self, status: str = "all", kind: str | None = None, query: str = "", offset: int = 0, limit: int = 100,
-        *, mod: str | None = None,
+        *, mod: str | None = None, revealed: bool = False,
     ) -> dict:  # fmt: skip
-        """mod 只列出這個模組（命名空間）的文字。沒有勾選的模組不列，整合包會有好幾萬筆。"""
+        """mod 只列出這個模組（命名空間）的文字。沒有勾選的模組不列，整合包會有好幾萬筆。
+
+        revealed 見 view；這時也可以用原文搜尋。
+        """
         needle, names = query.casefold(), self.names
 
         def matches(record: Record) -> bool:
             if record.status == records.SKIP and record.reason in (NOT_CHOSEN, SAME_ENGLISH):
                 return False
+            if status == "skipped":
+                chosen = is_kept(record)
+            elif status == HIDDEN:
+                chosen = self.is_hidden(record)
+            else:
+                chosen = status in ("all", status_of(record))
+            original = self.original(record) if revealed and needle else None
+            words = (*_searchable(record), *(_searchable(original) if original else ()))
             return (
-                (is_kept(record) if status == "skipped" else status in ("all", status_of(record)))
+                chosen
                 and (kind is None or (kind == "name") == (record.kind in NAME_KINDS))
                 and (mod is None or mod in record.anchor.get("spaces", ()))
-                and (not needle or any(needle in text.casefold() for text in _searchable(record)))
+                and (not needle or any(needle in text.casefold() for text in words))
             )
 
         found = [record for record in self.found if matches(record)]
         page = found[max(0, offset) : max(0, offset) + limit]
-        return {"total": len(found), "revision": self.revision, "items": [self.view(record, names) for record in page]}
+        return {"total": len(found), "revision": self.revision, "items": [self.view(record, names, revealed=revealed) for record in page]}
 
     def name_list(self, query: str = "", offset: int = 0, limit: int = 100) -> dict:
         found = [name for name in self.names.values() if _matches(query, name.source, name.target)]
@@ -195,14 +240,15 @@ class Reading:
         }  # fmt: skip
 
     def lookup(self, query: str = "", limit: int = 50) -> dict:
-        """名稱表裡已有譯名的詞。"""
+        """名稱表裡已有譯名的詞。Agent 也會用，所以不列含有玩家名稱的。"""
+        private = {source_of(record) for record in self.found if record.has_player}
         known = {
             term.source: {"source": term.source, "target": term.target, "confirmed": term.locked}
             for term in self.terms.values()
-            if term.target
+            if term.target and term.source not in private
         }
         for name in self.names.values():
-            if name.target and not name.separate:
+            if name.target and not name.separate and name.source not in private:
                 known[name.source] = {"source": name.source, "target": name.target, "confirmed": name.confirmed}
         found = [item for item in known.values() if _matches(query, item["source"], item["target"])]
         return {"names": list(_within(found[: max(1, limit)], MAX_CHARS - 20))}

@@ -145,8 +145,10 @@ class Writing(Reading):
         self.state.forget(record.uid)
 
     def _reopen(self, record: Record) -> None:
-        """退回待翻，次數重新計算。"""
+        """退回待翻，次數重新計算。含有玩家名稱的不能交給 Agent，留給人填。"""
         record.status, record.translation, record.reason = records.PENDING, None, None
+        if record.has_player:
+            record.status, record.reason = records.GUARD_FAILED, records.NEEDS_PERSON
         record.by, record.confirmed = None, False
         self.state.forget(record.uid)
 

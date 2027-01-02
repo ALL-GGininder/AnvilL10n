@@ -35,10 +35,13 @@ const tools: Record<string, (args: any) => unknown> = {
     const count = (status: string) => world.items.filter((i) => i.status === status).length;
     return {
       workspace: world.selected, stage: world.stage, revision: world.revision, person: world.person, names: { total: 0, confirmed: 0 }, unfinished_restore: world.restoring, styles: "ready",
-      counts: { total: world.items.length, translated: count("translated"), pending: count("pending"), failed: count("failed"), skipped: 0, unsupported: 0 },
+      counts: { total: world.items.length - count("hidden"), translated: count("translated"), pending: count("pending"), failed: count("failed"), skipped: 0, hidden: count("hidden") },
     };
   },
-  list_texts: ({ offset, limit }) => ({ total: world.items.length, revision: world.revision, items: world.items.slice(offset, offset + limit) }),
+  list_texts: ({ offset, limit, filter }) => {
+    const items = filter === "hidden" ? world.items.filter((i) => i.status === filter) : world.items;
+    return { total: items.length, revision: world.revision, items: items.slice(offset, offset + limit) };
+  },
 };
 
 beforeEach(() => {
@@ -198,6 +201,119 @@ test("建立之後找殘留英文要等時，進度留在畫面上；找不到�
   fail({ kind: "component", message: "停了" });
   await wait(10);
   expect(boxText()).toContain("建立中文地圖：完成");
+});
+
+const HIDDEN = item(9, { text: "Corvelle guards the gate", status: "hidden", reason: "含有玩家名稱，不送給 AI，保留原文" });
+const translated = (n: number) => item(n, { translation: `譯文 ${n}`, status: "translated" });
+/** 建立一次，停在結果的彈窗。 */
+const buildOnce = async (result: object, leftovers: object[] = []) => {
+  world.answers = { ...world.answers, ...job(() => ({ state: "done", message: "", percent: 100, result: { ...RESULT, ...result } })),
+    build: () => ({ job: "job-1" }), check: () => ({ errors: [], warnings: [], leftovers }) };
+  button("建立中文地圖").click();
+  const before = boxText();
+  button("建立").click();
+  await wait(10);
+  return before;
+};
+/** 彈窗裡每一則訊息的種類。 */
+const kinds = () => [...document.querySelectorAll("dialog .kit-message")].map((node) => node.className.replace("kit-message kit-", ""));
+
+test("還沒有譯文就建立：事前先說，做完也不用綠色的完成", async () => {
+  await open();
+  expect(await buildOnce({ written: 0, changed_files: 0 })).toContain("還沒有任何譯文");
+  expect(boxText()).toContain("沒有寫入任何譯文，地圖裡的文字和原圖一樣");
+  expect(boxText()).toContain("還有 3 筆沒翻好，在遊戲裡會是英文");
+  expect(boxText()).not.toContain("寫入 0 筆");
+  expect(kinds()).toEqual(["warning", "warning"]);
+  expect(button("匯出地圖"), "不擋住").toBeTruthy();
+});
+
+test("完成畫面說還有幾筆英文；建立期間翻好的不算進去", async () => {
+  world.items = [translated(1), item(2), item(3)];
+  await open();
+  world.answers.job_status = () => ({ state: "running", message: "", percent: 1 });
+  await buildOnce({});
+  expect(boxText()).toContain("寫入 1 筆");
+  expect(kinds()).toEqual(["done", "warning"]);
+  expect(boxText()).toContain("還有 2 筆沒翻好");
+  button("關閉").click();
+  world.items = [translated(1), translated(2), translated(3)];
+  world.revision++;
+  await wait(1100);
+  expect(await buildOnce({ written: 3 })).not.toContain("沒翻好");
+  expect(boxText()).not.toContain("沒翻好");
+});
+
+test("含有玩家名稱的：不說都翻好了，可以只看這幾筆、自己填", async () => {
+  world.stage = "done";
+  world.items = [translated(1)];
+  await open();
+  const filter = () => button("有玩家名稱");
+  expect([filter().hidden, text().includes("都翻好了，可以建立中文地圖")]).toEqual([true, true]);
+  world.items = [translated(1), HIDDEN];
+  world.revision++;
+  await wait(1100);
+  expect([filter().hidden, filter().textContent]).toEqual([false, "有玩家名稱1"]);
+  expect(text()).not.toContain("都翻好了，可以建立中文地圖");
+  expect(text()).toContain("1 筆含有玩家名稱，沒有送給 AI，不自己填就會保留英文");
+  button("看這幾筆").click();
+  await wait(10);
+  expect(called("list_texts").at(-1)!.args.filter).toBe("hidden");
+  expect(document.querySelectorAll(".kit-list .kit-tr")).toHaveLength(1);
+  expect(text()).toContain("Corvelle guards the gate");
+
+  const filled = { ...HIDDEN, translation: "柯維守著大門", status: "translated" as const, reason: null, version: "v10" };
+  world.answers.edit_text = () => { world.items = [translated(1), filled]; world.revision++; return { item: filled }; };
+  edit(0, "柯維守著大門");
+  await wait(10);
+  expect(called("edit_text").at(-1)!.args).toMatchObject({ id: "t9", translation: "柯維守著大門", base_version: "v9" });
+  await wait(1100);
+  expect([filter().hidden, text().includes("這裡沒有文字")], "正在看的分類先留著").toEqual([false, true]);
+  button("全部").click();
+  await wait(10);
+  expect(filter().hidden).toBe(true);
+});
+
+test("含有玩家名稱的交給 Agent 之前要先問", async () => {
+  world.items = [HIDDEN, item(2)];
+  world.answers.set_status = () => ({ changed: 1 });
+  await open();
+  button("退回重翻").click();
+  expect([boxText().includes("連同裡面的名稱"), called("set_status").length]).toEqual([true, 0]);
+  button("取消").click();
+  button("退回重翻").click();
+  button("交給 Agent").click();
+  await wait(10);
+  expect(called("set_status").at(-1)!.args).toMatchObject({ ids: ["t9"], action: "release" });
+  document.querySelectorAll<HTMLElement>(".kit-list .kit-tr")[1].querySelector<HTMLElement>(".kit-cell")!
+    .dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true }));
+  button("退回重翻").click();
+  expect([boxText(), called("set_status").length], "一般的不問").toEqual(["", 2]);
+});
+
+test("建立前後都說有幾筆含有玩家名稱；殘留英文不重複同一句", async () => {
+  world.items = [translated(1), HIDDEN];
+  await open();
+  const reason = "含有玩家名稱，不送給 AI，保留原文";
+  expect(await buildOnce({}, [{ file: "a.mcfunction", where: "第 2 行", text: "（含有玩家名稱，不送給 AI）", reason }])).toContain("1 筆含有玩家名稱");
+  expect(boxText()).toContain("按左邊的「有玩家名稱」自己填");
+  expect(boxText()).toContain(`殘留英文：a.mcfunction 第 2 行（${reason}）`);
+});
+
+test("還原之後的筆數，做完才問", async () => {
+  world.items = [translated(1), translated(2)];
+  world.answers = {
+    ...job(() => { world.items = [translated(1), item(2)]; return { state: "done", message: "", percent: 100, result: RESULT }; }),
+    list_snapshots: () => ({ snapshots: [{ id: "0003", time: "2026-12-23T10:00:00+08:00", note: "產生地圖", translated: 1 }] }), restore: () => ({ job: "job-1" }),
+  };
+  await open();
+  button("還原").click();
+  await wait(10);
+  [...document.querySelectorAll<HTMLElement>("dialog button")].find((b) => b.textContent!.includes("產生地圖"))!.click();
+  button("還原").click();
+  await wait(10);
+  expect(boxText()).toContain("還原：完成");
+  expect(boxText()).toContain("還有 1 筆沒翻好");
 });
 
 test("Agent 翻不好的名稱要自己填，不叫使用者等 Agent", async () => {

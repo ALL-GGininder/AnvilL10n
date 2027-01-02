@@ -30,10 +30,11 @@ export type View = "names" | Filter;
 const viewsOf = (names: string): { value: View; label: string }[] => [
   { value: "names", label: names }, { value: "all", label: "全部" }, { value: "pending", label: "待翻" },
   { value: "person", label: "待你確認" }, { value: "failed", label: "不合格" }, { value: "skipped", label: "不翻譯" },
+  { value: "hidden", label: "有玩家名稱" },
 ];
 
 /** 名稱才有 `name`：沒有標記的原文、用在幾處，是不是同名但單獨翻譯的例外。 */
-type Row = kit.TableRow & { name?: { source: string; places: number; separate: boolean } };
+type Row = kit.TableRow & { name?: { source: string; places: number; separate: boolean }; /** 含有玩家名稱，還沒有送給 AI。 */ hidden?: boolean };
 const SEPARATE = "同名但單獨翻譯";
 
 const nameRow = (item: NameItem): Row => ({
@@ -43,13 +44,14 @@ const nameRow = (item: NameItem): Row => ({
   shown: { text: item.text_spans ?? item.source, translation: item.translation_spans ?? item.target ?? "" },
   note: item.confirmed ? { kind: "done", text: "已確認" } : item.target ? { kind: "warning", text: "等你確認" } : undefined,
 });
-const NOTES: Partial<Record<TextItem["status"], "warning" | "error" | "info">> = { person: "warning", failed: "error", skip: "info", unsupported: "info" };
+const NOTES: Partial<Record<TextItem["status"], "warning" | "error" | "info">> = { person: "warning", failed: "error", skip: "info", hidden: "info", unsupported: "info" };
 const textRow = (item: TextItem): Row => ({
   // 模組的名稱沒有名稱表，但一樣可以單獨翻譯。
   ...(item.kind === "name" || item.type === "mod_name" ? { name: { source: item.text, places: 1, separate: item.separate } } : {}),
   id: item.id, where: item.separate ? `${item.where}（${SEPARATE}）` : item.where, text: item.text, translation: item.translation ?? "", version: item.version,
   shown: { text: item.text_spans ?? undefined, translation: item.translation_spans ?? undefined },
   note: item.reason ? { kind: NOTES[item.status] ?? "info", text: worded(item.reason) } : undefined,
+  hidden: item.status === "hidden",
 });
 
 /**
@@ -231,7 +233,7 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
   };
   const edited = (row: Row, item: TextItem): Row => ({
     ...row, translation: item.translation ?? "", shown: { ...row.shown, translation: item.translation_spans ?? undefined }, version: item.version,
-    note: listed === "names" ? { kind: "done", text: "已確認" } : textRow(item).note,
+    note: listed === "names" ? { kind: "done", text: "已確認" } : textRow(item).note, hidden: false,
   });
 
   let turn = 0;
@@ -380,8 +382,11 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
   const show = (chosen: View) => {
     view = chosen;
     filters.setValue(chosen);
+    drawHidden();
     reload();
   };
+  /** 大部分的地圖沒有，所以有的時候才顯示。正在看的時候填完了也先留著，才知道自己在哪裡。 */
+  const drawHidden = () => filters.setShown("hidden", view === "hidden" || (progress?.counts.hidden ?? 0) > 0);
   const confirmAll = () => act(`${words.names}沒有確認`, async () => {
     const { confirmed, stage } = await here("confirm_names", { all: true });
     // 等人處理時 Agent 已經不會再翻，不能叫使用者等它。
@@ -401,6 +406,8 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
     filters.setCount("person", person);
     filters.setCount("failed", counts.failed);
     filters.setCount("skipped", counts.skipped);
+    filters.setCount("hidden", counts.hidden ?? 0);
+    filters.setShown("hidden", view === "hidden" || (counts.hidden ?? 0) > 0);
   };
 
   // ---------- 下方：選取的這一筆 ----------
@@ -445,7 +452,11 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
   };
   const skip = kit.button("不翻譯", () => status(listed === "skipped" ? "unskip" : "skip"));
   const confirm = kit.button("確認這筆", () => status("confirm"));
-  const release = kit.button("退回重翻", () => status("release"));
+  const release = kit.button("退回重翻", () => {
+    if (!rows[table.selected]?.hidden) return status("release");
+    // 平常的退回只是重翻，這裡卻會把名稱送出去，不能按錯。
+    ask("交給 Agent 翻？", "這段文字會連同裡面的名稱一起送給 AI，內容相同的也會。確定那不是玩家的名稱再交出去；不確定時，可以自己填譯文。", "交給 Agent", () => void status("release"));
+  });
   const apart = kit.button("單獨翻譯", separate);
   const everything = kit.button("全部退回重翻", releaseAll);
   const drawButtons = () => {

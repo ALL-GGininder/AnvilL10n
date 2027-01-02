@@ -39,7 +39,7 @@ def service(path):
 
 def shown(current: Reading) -> dict:
     """所有查詢的結果。"""
-    kinds = ("all", "pending", "person", "failed", "translated", "skipped")
+    kinds = ("all", "pending", "person", "failed", "translated", "skipped", "hidden")
     return {
         "summary": current.summary(), "texts": [current.texts(kind, limit=10_000) for kind in kinds],
         "names": current.name_list(limit=10_000), "lookup": current.lookup(limit=10_000),
@@ -49,8 +49,8 @@ def shown(current: Reading) -> dict:
 
 def stored(current: Reading) -> dict:
     """物件裡的每一項內容。"""
-    return {key: value for key, value in vars(current).items() if key not in ("names", "styles")} | {
-        "names": current.names, "styles": current.styles,
+    return {key: value for key, value in vars(current).items() if key not in ("names", "styles", "hidden_texts")} | {
+        "names": current.names, "styles": current.styles, "hidden_texts": current.hidden_texts,
     }  # fmt: skip
 
 

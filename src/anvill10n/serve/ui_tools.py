@@ -68,14 +68,14 @@ def add_ui_tools(tool, service: Service) -> None:
 
     @tool
     def list_texts(
-        filter: Literal["all", "pending", "person", "failed", "translated", "skipped"] = "all",
+        filter: Literal["all", "pending", "person", "failed", "translated", "skipped", "hidden"] = "all",
         kind: Literal["name", "text"] | None = None,
         query: str = "",
         offset: int = 0,
         limit: int = 100,
     ) -> dict[str, Any]:
-        """文字清單，可以篩選與搜尋。"""
-        return service.read().texts(filter, kind, query, offset, limited(limit))
+        """文字清單，可以篩選與搜尋。hidden 是因為玩家名稱沒有送給 AI 的；只有介面看得到原文。"""
+        return service.read().texts(filter, kind, query, offset, limited(limit), revealed=True)
 
     @tool
     def edit_text(

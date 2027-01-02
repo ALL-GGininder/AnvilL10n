@@ -2,7 +2,7 @@
 import { showInFolder } from "../../api";
 import * as kit from "../../kit";
 import { hostMap } from "../servers/host";
-import type { Built, Checked, Exported, Leftover, Problems } from "../shared/translate/component";
+import type { Built, Checked, Counts, Exported, Leftover, Problems } from "../shared/translate/component";
 import type { Desk } from "../shared/translate/dialogs";
 
 /** 一次最多列幾項，其餘只說數量。 */
@@ -10,11 +10,21 @@ const LISTED = 200;
 
 const BATCHES = ["語言檔與說明", "資料包文字", "世界存檔", "指令方塊與機關名稱"];
 
+/** 會留在地圖裡的英文有幾筆；都翻好時是空的。 */
+function remaining(counts: Counts | undefined): HTMLElement[] {
+  if (!counts) return [];
+  const [waiting, hidden] = [counts.total - counts.translated, counts.hidden ?? 0];
+  return [
+    ...(waiting > 0 ? [kit.message("warning", `還有 ${waiting} 筆沒翻好，在遊戲裡會是英文。`)] : []),
+    ...(hidden > 0 ? [kit.message("warning", `${hidden} 筆含有玩家名稱，沒有送給 AI，在遊戲裡會是英文。要翻的話，按左邊的「有玩家名稱」自己填。`)] : []),
+  ];
+}
+
 /**
  * `unfinished`：上次還原換好了譯文，但成品沒換上。這時預設用那份紀錄當時選的項目把它做完。
  * `onBuild` 收到 `undefined` 代表不指定，由元件決定：還原沒做完時用當時的，否則是全部。
  */
-export function buildDialog(desk: Desk, waiting: number, unfinished: boolean, onBuild: (batches?: number[]) => void): void {
+export function buildDialog(desk: Desk, counts: Counts | undefined, unfinished: boolean, onBuild: (batches?: number[]) => void): void {
   const chosen = new Set(BATCHES.map((_, i) => i + 1));
   let finishing = unfinished;
   const ok = kit.button("建立", () => {
@@ -38,7 +48,7 @@ export function buildDialog(desk: Desk, waiting: number, unfinished: boolean, on
       kit.text("每次都從原圖重新建立，原圖不會被修改。第一次可以先只選一項，進遊戲看過沒問題再加。", "soft", { wrap: true }),
       ...(unfinished ? [kit.message("warning", "上次的還原還沒做完。"), kit.checkbox("用當時選的項目做完還原", true, (on) => { finishing = on; draw(); })] : []),
       ...choices,
-      ...(waiting > 0 ? [kit.message("warning", `還有 ${waiting} 筆沒翻好，會保留英文。`)] : []),
+      ...(counts?.translated === 0 ? [kit.message("warning", "還沒有任何譯文，現在建立的話，文字會和原圖一樣是英文。建議先翻譯。")] : remaining(counts)),
     ],
     actions: [kit.button("取消", () => box.close()), ok],
   });
@@ -49,7 +59,9 @@ function findings({ errors, warnings }: Problems, leftovers: Leftover[], kept: B
   const details = [
     ...errors.map((line) => kit.message("error", line)), ...warnings.map((line) => kit.message("warning", line)),
     ...kept.map(({ name, reason }) => kit.message("warning", `「${name}」保留英文：${reason}`)),
-    ...leftovers.map(({ file, where, text, reason }) => kit.message("info", `殘留英文「${text}」：${file} ${where}${reason ? `（${reason}）` : ""}`)),
+    ...leftovers.map(({ file, where, text, reason }) => kit.message("info",
+      // 遮住的文字只會說「含有玩家名稱」，和原因重複。
+      `殘留英文${text.includes("含有玩家名稱") ? "" : `「${text}」`}：${file} ${where}${reason ? `（${reason}）` : ""}`)),
   ];
   if (details.length === 0) return [];
   const parts = ([[errors, "個錯誤"], [warnings, "個提醒"], [kept, "個名稱保留英文"], [leftovers, "處殘留英文"]] as const)
@@ -69,16 +81,20 @@ function showChecked(result: Checked): void {
   });
 }
 
-/** `leftovers` 是殘留的英文；查不到時是 `null`。 */
-export const builtDialog = (desk: Desk, title: string, result: Built, leftovers: Leftover[] | null, onExport: () => void): void =>
-  desk.later(title, () => showBuilt(desk, title, result, leftovers, onExport), { map: true });
+/** `leftovers` 是殘留的英文；查不到時是 `null`。`counts` 是這份地圖用的筆數，查不到時不提。 */
+export const builtDialog = (desk: Desk, title: string, result: Built, leftovers: Leftover[] | null, counts: Counts | undefined, onExport: () => void): void =>
+  desk.later(title, () => showBuilt(desk, title, result, leftovers, counts, onExport), { map: true });
 
-function showBuilt(desk: Desk, title: string, result: Built, leftovers: Leftover[] | null, onExport: () => void): void {
+function showBuilt(desk: Desk, title: string, result: Built, leftovers: Leftover[] | null, counts: Counts | undefined, onExport: () => void): void {
   const found = findings(result.report, leftovers ?? [], result.kept_english);
+  // 只選一部分項目，或還原到還沒翻的時候，寫入 0 筆是正常的，但不能看起來像翻好了。
+  const empty = result.written === 0 && result.report.errors.length === 0;
   const box: HTMLDialogElement = desk.boundDialog({
     title, wide: found.length > 0, calm: true,
     body: [
-      kit.message(result.report.errors.length ? "error" : "done", `寫入 ${result.written} 筆，改了 ${result.changed_files} 個檔案，花了 ${result.seconds.toFixed(1)} 秒。`),
+      empty ? kit.message("warning", "沒有寫入任何譯文，地圖裡的文字和原圖一樣。")
+        : kit.message(result.report.errors.length ? "error" : "done", `寫入 ${result.written} 筆，改了 ${result.changed_files} 個檔案，花了 ${result.seconds.toFixed(1)} 秒。`),
+      ...remaining(counts),
       ...found,
     ],
     actions: [kit.button("關閉", () => box.close()), kit.button("匯出地圖", () => { box.close(); onExport(); }, { tone: "primary" })],

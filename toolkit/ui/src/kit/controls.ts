@@ -465,6 +465,8 @@ export function dropdown<T extends string>(
 /** 同一排的切換按鈕，例如「全部／待翻／不合格」，右側可以帶數字或「3/5」。 */
 export interface FilterControl<T extends string> extends HTMLDivElement {
   setCount(value: T, count: number | string): void;
+  /** 平常用不到的分類，有東西才顯示。 */
+  setShown(value: T, shown: boolean): void;
   setValue(value: T): void;
 }
 
@@ -486,6 +488,7 @@ export function filters<T extends string>(
   choose(value);
   return Object.assign(el("div", { className: "kit-stack", role: "group", ariaLabel: label }, ...buttons), {
     setCount(of: T, count: number | string) { setText(counts.get(of)!, String(count)); },
+    setShown(of: T, shown: boolean) { buttons[options.findIndex((option) => option.value === of)].hidden = !shown; },
     setValue: choose,
   });
 }

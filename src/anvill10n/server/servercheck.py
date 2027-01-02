@@ -144,8 +144,9 @@ def heal(
         for uid, (record, issue) in blamed.items():
             feedback[uid] = (record.translation, [f"遊戲無法載入這個譯文：{issue.message[:300]}"])
             record.translation = None
-            record.status, record.reason = (records.MANUAL, records.SERVER_ERROR) if last else (records.PENDING, None)
-            if last:
+            keep = last or record.has_player  # 含有玩家名稱的不能送去重翻
+            record.status, record.reason = (records.MANUAL, records.SERVER_ERROR) if keep else (records.PENDING, None)
+            if keep:
                 reverted.append(record)
         with lock(workspace):
             records.save(workspace, found)
