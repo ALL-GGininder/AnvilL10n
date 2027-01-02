@@ -1,5 +1,6 @@
 """哪些名稱裡有玩家名稱。名稱表、錯誤訊息和圖片的文字都不是一筆 Record，送給 AI 之前要問這裡。"""
 
+import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
@@ -34,9 +35,14 @@ class Private:
     def __contains__(self, text: str) -> bool:
         """使用者放行過的文字裡有的，不算。整句都放行過的更不算，即使另一處是自己填的。"""
         if text not in self._answers:
-            is_mentioned = self.mentions(text) and not any(text in known for known in (*self._allowed, *self._ordinary))
-            self._answers[text] = text not in self._released and (text in self._sources or is_mentioned)
+            is_private = text in self._sources or (self.mentions(text) and not self._is_known(text))
+            self._answers[text] = text not in self._released and is_private
         return self._answers[text]
+
+    def _is_known(self, text: str) -> bool:
+        """本來就會送出的文字裡有沒有它；要是完整的單字，有 Annual 不代表可以送出 Ann。"""
+        whole = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(text)}(?![A-Za-z0-9_])")
+        return any(text in known and whole.search(known) for known in (*self._allowed, *self._ordinary))
 
     def mentions(self, text: str) -> bool:
         """有沒有提到玩家，不管使用者放行過什麼；無法判斷時也算有。"""
