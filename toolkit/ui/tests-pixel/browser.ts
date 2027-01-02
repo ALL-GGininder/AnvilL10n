@@ -11,6 +11,9 @@ const EDGE = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles]
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Windows 一時不給連線，不是頁面的問題。在 GitHub 和自己的電腦各遇過一次；連接埠只用了一百個左右，原因不明。 */
+const REFUSED = "net::ERR_NO_BUFFER_SPACE";
+
 export class Page {
   #id = 0;
   #socket: WebSocket;
@@ -121,15 +124,31 @@ export class Page {
     await this.navigate(url);
   }
 
-  /** 開啟元件總表的一頁，等它準備好。視窗大小不變。 */
+  /**
+   * 開啟元件總表的一頁，等它準備好。視窗大小不變。
+   *
+   * 一頁有幾十個檔案，少一個就永遠不會好。只有 Windows 一時不給連線時重新載入，最多兩次；其他錯誤都留著。
+   */
   async navigate(url: string): Promise<void> {
     await this.send("Page.bringToFront");
-    await this.eval("window.ready = false").catch(() => {});
-    await this.send("Page.navigate", { url });
-    for (let left = 400; left > 0; left--, await sleep(50)) {
-      if (await this.eval("window.ready === true").catch(() => false)) return this.settle();
+    for (let again = 2; ; again--) {
+      const before = this.errors.length;
+      const refused = () => again > 0 && this.errors.slice(before).some((error) => error.includes(REFUSED));
+      await this.eval("window.ready = false").catch(() => {});
+      await this.send("Page.navigate", { url });
+      let ready = false;
+      for (let left = 400; left > 0 && !ready && !refused(); left--) {
+        ready = await this.eval<boolean>("window.ready === true").catch(() => false);
+        if (!ready) await sleep(50);
+      }
+      if (ready) await this.settle();
+      if (!refused()) {
+        if (ready) return;
+        throw new Error(`20 秒內沒有準備好：${url}\n${this.errors.join("\n")}`);
+      }
+      console.warn(`重新載入 ${url}：${this.errors.splice(before).join("\n")}`);
+      await sleep(500);
     }
-    throw new Error(`20 秒內沒有準備好：${url}\n${this.errors.join("\n")}`);
   }
 
   async screenshot(): Promise<PNG> {
