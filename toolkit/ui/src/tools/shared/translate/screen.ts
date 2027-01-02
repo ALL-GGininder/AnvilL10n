@@ -427,6 +427,7 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
       if (listed === "names" && action === "confirm") await here("confirm_names", { ids: [id] });
       else {
         const { changed, hidden = 0, names = 0 } = await here("set_status", { ids: [id], action, ...(allowed ? { allow_names: true } : {}) });
+        if (left) return;
         // 平常的退回只是重翻，這裡卻會把名稱送出去，不能按錯。由元件判斷，畫面上的可能還沒更新。
         if (names > 0) {
           return ask("交給 Agent 翻？", "這段文字會連同裡面的名稱一起送給 AI，內容相同的也會。確定那不是玩家的名稱再交出去；不確定時，可以自己填譯文。", "交給 Agent", () => void status(action, id, true));

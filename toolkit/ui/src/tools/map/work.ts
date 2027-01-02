@@ -48,11 +48,12 @@ function actionsOf(work: Work) {
   };
   const build = () => work.act("不能建立", async () => {
     // 打好字直接按這裡時，那一筆正在存。
-    if (!(await work.saved())) return;
+    if (!(await work.saved()) || work.isLeft()) return;
     const { counts } = await here("progress", {});
+    if (work.isLeft()) return;
     const unfinished = Boolean(now.restoring?.batches);
     buildDialog(desk, counts, unfinished,
-      (batches) => void built("建立中文地圖", () => here("build", batches ? { batches } : {}), { building: !unfinished, partial: batches !== undefined }));
+      (batches, partial) => void built("建立中文地圖", () => here("build", batches ? { batches } : {}), { building: !unfinished, partial }));
   });
   const restore = () => act("不能還原", async () => {
     const { snapshots } = await here("list_snapshots", {});

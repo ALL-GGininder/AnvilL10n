@@ -370,6 +370,33 @@ test("只選一部分的項目：說明沒有選的仍是英文", async () => {
   expect(boxText()).toContain("沒有選的仍是英文");
 });
 
+test("還原沒做完時改成自己選、而且全選：不說只選了一部分", async () => {
+  world.items = [translated(1)];
+  world.restoring = { batches: [1] };
+  await open();
+  world.answers = { ...world.answers, ...job(() => ({ state: "done", message: "", percent: 100, result: RESULT })), build: () => ({ job: "job-1" }), check: () => ({ errors: [], warnings: [], leftovers: [] }) };
+  button("建立中文地圖").click();
+  await wait(10);
+  [...document.querySelectorAll<HTMLElement>("dialog label")].find((label) => label.textContent!.includes("用當時選的項目"))!.click();
+  button("建立").click();
+  await wait(10);
+  expect(called("build").at(-1)!.args.batches).toEqual([1, 2, 3, 4]);
+  expect(boxText()).toContain("建立中文地圖：完成");
+  expect(boxText()).not.toContain("一部分");
+});
+
+test.each([0, 100])("按下建立之後 %i 毫秒換了地圖，舊地圖的視窗不會跳出來", async (ms) => {
+  await open();
+  const { progress } = tools;
+  world.answers.progress = (args) => new Promise((done) => setTimeout(done, 400)).then(() => progress(args));
+  button("建立中文地圖").click();
+  await wait(ms);
+  button("換地圖").click();
+  await wait(1000);
+  expect(text()).toContain("已匯入的地圖");
+  expect(document.querySelector("dialog")).toBeNull();
+});
+
 test("問到進度之前，不顯示「有玩家名稱」", async () => {
   world.items = [HIDDEN];
   const { progress } = tools;

@@ -157,6 +157,7 @@ class Writing(Reading):
         """決定不翻譯，保留原文。"""
         self._reopen(record)
         record.status, record.by = records.SKIP, by
+        record.confirmed = record.separate and by == PERSON  # 例外沒有名稱表可以鎖定，人決定了就算確認
         record.reason = records.PERSON_SKIP if by == PERSON else records.MODEL_SKIP
 
     def _same_name(self, record: Record) -> list[Record]:

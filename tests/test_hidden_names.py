@@ -9,7 +9,7 @@ from test_serve import imported, tellraw
 from anvill10n import workspace as workspaces
 from anvill10n.build import build
 from anvill10n.common.errors import WorkspaceError
-from anvill10n.extract import extract
+from anvill10n.extract import extract, players
 from anvill10n.media import pictures
 from anvill10n.server import servercheck
 from anvill10n.serve import agent_tools
@@ -169,6 +169,41 @@ def test_command_line_translation_never_sends_them(tmp_path, monkeypatch):
     servercheck.heal(path, engine, None)
     assert (line(path, 2).status, line(path, 2).reason) == (records.MANUAL, records.SERVER_ERROR)
     assert "遊戲無法載入這個譯文" in engine.sent and NAME[3:] not in engine.sent
+
+
+@pytest.mark.parametrize(("target", "damaged", "told"), [(NAME, False, False), ("@a", True, False), ("@a", False, True)])
+def test_half_a_name_in_the_server_message(tmp_path, monkeypatch, target, damaged, told):
+    """只有指令的對象是玩家，文字本身沒有名稱；遊戲附上的那一段仍然可能有半個名稱。沒有玩家的檔案照樣附上。"""
+    path = imported(tmp_path / "root", ["say hi", f'tellraw {target} "Welcome home"'])
+    if damaged:
+        (path / players.NAMES).unlink()
+    fill(path, 2, "歡迎回家")
+    build(path)
+    issue = servercheck.ServerIssue(f'Malformed JSON at position 20: ...{target[2:]} "歡迎<--[HERE]', line(path, 2).file)
+    answers = iter([([issue], None), ([], None)])
+    monkeypatch.setattr(servercheck, "check_server", lambda *_: next(answers))
+    monkeypatch.setattr(servercheck, "_blame", lambda workspace, issues, found: {r.uid: (r, issue) for r in found if r.translation})
+    engine = Listening()
+    servercheck.heal(path, engine, None)
+    assert "遊戲無法載入這個譯文" in engine.sent and ("<--[HERE]" in engine.sent) == told
+
+
+@pytest.mark.parametrize("content", [None, "{", "null", '{"a": 1}', "[1]"])
+def test_without_the_list_of_players_nothing_unsure_is_sent(tmp_path, content):
+    """名單不見或損壞時無法判斷，寧可不送；本來就會送出的名稱照常使用。"""
+    path = imported(tmp_path / "root", [SEEN, tellraw(f"{NAME} guards the gate"), 'give @s stone[custom_name="Old Ferry"]'])
+    fill(path, 3, "舊渡船")
+    texts = [pictures.Text(words, [0, 0, 9, 9], 9, True) for words in (f"{NAME}'s Shop", "Old Ferry")]
+    pictures.save(path, [pictures.PictureItem("a", "a.png", False, texts)])
+    glossary.save(path, [*glossary.load(path), glossary.Term(NAME, "柯維", True)])
+    file = path / players.NAMES
+    file.unlink() if content is None else file.write_text(content, encoding="utf-8")
+    engine = Listening()
+    assert pictures.translate(path, engine, None) == (1, 1)
+    assert "Old Ferry" in engine.sent and NAME not in engine.sent and "柯維" not in engine.sent
+    assert "Old Ferry" in looked_up(path) and NAME not in looked_up(path)
+    extract(path)
+    assert players.load_names(path) == {NAME.casefold()}
 
 
 def test_even_a_pending_one_is_not_sent(tmp_path):
@@ -379,3 +414,71 @@ def test_a_person_can_keep_the_english(tmp_path, words):
     assert result_of(path).splitlines()[1] == words.format(f"Old {NAME}")
     assert Progress(path).set_status([names_of(path), names_of(path, 3)], "unskip") == 2
     assert Progress(path).summary()["counts"]["hidden"] == 2 and line(path, 2).raw_text_joined == records.HIDDEN
+
+
+def item(name: str, kind: str = "stone") -> str:
+    return f'give @s {kind}[custom_name="{name}"]'
+
+
+def choose(path, number: int, action: str) -> Progress:
+    current = Progress(path)
+    current.set_status([names_of(path, number)], action)
+    return current
+
+
+@pytest.mark.parametrize("decide", [lambda path: fill(path, 2, "老柯維"), lambda path: choose(path, 2, "skip")])
+def test_released_names_are_still_followed(tmp_path, decide):
+    """同一段文字有一處是自己填的，另一處放行了：放行的那一處照樣要用一致的譯名。"""
+    name = f"Old {NAME}"
+    path = imported(tmp_path / "root", [SEEN, tellraw(name), item(name), tellraw(f"{name} left town")])
+    decide(path)
+    for number in (3, 4):
+        Progress(path).release([names_of(path, number)], allow_names=True)
+    fill(path, 3, "老柯維")
+    assert name in looked_up(path)
+    current = Progress(path)
+    batch = current.next_batch(100, None)
+    while not any("left town" in one["text"] for one in batch["items"]):
+        current.submit(batch["batch"], [{"id": one["id"], "text": f"譯名{number}"} for number, one in enumerate(batch["items"])])
+        current.confirm_names()
+        batch = current.next_batch(100, None)
+    [sentence] = [one for one in batch["items"] if "left town" in one["text"]]
+    [rejected] = current.submit(batch["batch"], [{"id": sentence["id"], "text": "別人離開了"}])["rejected"]
+    assert "老柯維" in rejected["reason"]
+
+
+def test_a_released_name_is_translated_again(tmp_path):
+    """一般文字也寫著同一個名稱、而且自己填過時，退回的名稱照樣要重翻，不能套回舊的譯名。"""
+    name = f"Old {NAME}"
+    path = imported(tmp_path / "root", [SEEN, tellraw(name), item(name)])
+    fill(path, 2, "老柯維")
+    fill(path, 3, "老柯維")
+    choose(path, 3, "release")
+    Progress(path).release([names_of(path, 3)], allow_names=True)
+    assert names_of(path, 3) in [one["id"] for one in Progress(path).next_batch(100, None)["items"]]
+    assert (line(path, 3).status, line(path, 2).translation) == (records.PENDING, "老柯維")
+
+
+@pytest.mark.parametrize("joined", [2, 3])
+@pytest.mark.parametrize("words", ["老柯維", None])
+def test_joining_brings_the_others_along(tmp_path, joined, words):
+    """單獨填好的併回同名，或遮著的併進填好的：同名的要相同，也不能讓 Agent 停下來。"""
+    name = f"Old {NAME}"
+    path = imported(tmp_path / "root", [SEEN, item(name), item(name, "stick"), tellraw("Go home now")])
+    current = Progress(path)
+    while current.stage() != "text":  # 示範地圖自己的名稱
+        batch = current.next_batch(100, None)
+        current.submit(batch["batch"], [{"id": one["id"], "text": f"譯名{number}"} for number, one in enumerate(batch["items"])])
+        current.confirm_names()
+    choose(path, joined, "separate")
+    if words:
+        fill(path, 2, words)
+    else:
+        choose(path, 2, "skip")
+    assert Progress(path).stage() == "text"
+    choose(path, joined, "join")
+    both = [line(path, number) for number in (2, 3)]
+    assert [(r.translation, r.status) for r in both] == [(words, records.TRANSLATED if words else records.SKIP)] * 2
+    current = Progress(path)
+    assert (current.stage(), current.summary()["counts"]["hidden"]) == ("text", 0)
+    assert NAME not in repr(current.next_batch(100, None)) and looked_up(path).count(name) == 0

@@ -22,15 +22,15 @@ function remaining(counts: Counts | undefined): HTMLElement[] {
 
 /**
  * `unfinished`：上次還原換好了譯文，但成品沒換上。這時預設用那份紀錄當時選的項目把它做完。
- * `onBuild` 收到 `undefined` 代表不指定，由元件決定：還原沒做完時用當時的，否則是全部。
+ * `onBuild` 收到 `undefined` 代表不指定，由元件決定：還原沒做完時用當時的，否則是全部。`partial` 是只選了一部分。
  */
-export function buildDialog(desk: Desk, counts: Counts | undefined, unfinished: boolean, onBuild: (batches?: number[]) => void): void {
+export function buildDialog(desk: Desk, counts: Counts | undefined, unfinished: boolean, onBuild: (batches: number[] | undefined, partial: boolean) => void): void {
   const chosen = new Set(BATCHES.map((_, i) => i + 1));
   let finishing = unfinished;
   const ok = kit.button("建立", () => {
     box.close();
     const all = chosen.size === BATCHES.length;
-    onBuild(finishing || (all && !unfinished) ? undefined : [...chosen].sort());
+    onBuild(finishing || (all && !unfinished) ? undefined : [...chosen].sort(), !finishing && !all);
   }, { tone: "primary" });
   const choices = BATCHES.map((name, i) => kit.checkbox(name, true, (on) => {
     if (on) chosen.add(i + 1);

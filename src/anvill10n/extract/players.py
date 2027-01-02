@@ -177,12 +177,13 @@ def finder(names: Collection[str]) -> Callable[[str], str | None]:
     return mentioned
 
 
-def load_names(workspace: Path) -> set[str]:
-    """找到的玩家名稱；沒有名單（舊的工作區、模組專案）或損壞時是空的。"""
+def load_names(workspace: Path) -> set[str] | None:
+    """找到的玩家名稱；沒有名單（模組專案）、不見或損壞時是 None，和「沒有玩家」不同。"""
     try:
-        return set(json.loads(read_shared(workspace / NAMES)))
-    except (OSError, ValueError, TypeError):
-        return set()
+        names = json.loads(read_shared(workspace / NAMES))
+    except (OSError, ValueError):
+        return None
+    return set(names) if isinstance(names, list) and all(isinstance(name, str) for name in names) else None
 
 
 def save_names(workspace: Path, names: Iterable[str]) -> None:
@@ -195,9 +196,7 @@ def in_workspace_name(workspace: Path) -> bool:
     def letters(name: str) -> str:  # 由檔名取的工作區名稱，_ 等符號都換成了 -
         return re.sub(r"[^a-z0-9]", "", name.casefold())
 
-    try:
-        names = json.loads(read_shared(workspace / NAMES))
-    except (OSError, ValueError):
+    if (names := load_names(workspace)) is None:
         return True
     return any(part in letters(workspace.name) for name in names if (part := letters(name)))
 

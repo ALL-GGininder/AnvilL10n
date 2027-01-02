@@ -519,7 +519,7 @@ class Progress(Writing):
             records.hide(same)
             self.state.forget(same.uid)
         self.regroup()
-        if is_name and source not in self.groups.sources:
+        if is_name and source not in self.groups.names:
             self._undecide(source)  # 記住舊譯名，之後改填別的時，才找得到用過它的句子
         return len(group)
 
@@ -541,11 +541,37 @@ class Progress(Writing):
             return False
         record.separate, record.confirmed = separate, False
         self.regroup()
-        if record.reason == records.PLAYER_NAME:
-            return True  # 還遮著，沒有譯文要處理
-        if not separate and (target := self._decided_elsewhere(record)) and not self._adapt(record, target, AGENT):
-            self._reopen(record)
+        if separate:
+            return True
+        if record.reason != records.PLAYER_NAME:  # 還遮著的沒有譯文要處理
+            if (target := self._decided_elsewhere(record)) and not self._adapt(record, target, AGENT):
+                self._reopen(record)
+        self._open_same(record)
         return True
+
+    def _open_same(self, record: Record) -> None:
+        """併回同名之後，含有玩家名稱的要一起遮著，或一起填好；有一處已經放回來時，照那一處處理其他的。"""
+        source = source_of(self.original(record) or record)
+        shown = [r for r in self.groups.names.get(source, ()) if r.has_player]
+        hidden = [
+            r for r in self.found
+            if r.reason == records.PLAYER_NAME and r.kind in NAME_KINDS and not r.separate
+            and (original := self.original(r)) and source_of(original) == source
+        ]  # fmt: skip
+        if not shown or not hidden:
+            return
+        for one in hidden:
+            records.reveal(one, self.hidden_texts[one.uid])
+        self.regroup()
+        shown.sort(key=lambda r: r is record)  # 其他地方已經決定的優先
+        decided = next((r for r in shown if r.status == records.TRANSLATED or is_kept(r)), None)
+        if decided and is_kept(decided):
+            self.keep(decided)
+        elif decided:
+            self._decide_name(decided, decided.translation)
+        for one in hidden:
+            if one.status == records.PENDING:
+                self._reopen(one)
 
     def _decided_elsewhere(self, record: Record) -> str | None:
         term = self.terms.get(source_of(record))

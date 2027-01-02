@@ -371,7 +371,7 @@ def _media(arguments: argparse.Namespace) -> None:
         done, kept = pictures.translate(workspace, _engine(arguments), _official(workspace))
         print(f"翻譯了 {done} 段")
         if kept:
-            print(f"另有 {kept} 段含有玩家名稱，沒有送出；請自己在 {folder / 'pictures.json'} 填 translation")
+            print(f"另有 {kept} 段可能含有玩家名稱，沒有送出；請自己在 {folder / 'pictures.json'} 填 translation")
     elif arguments.step == "render":
         for item in pictures.render(workspace, load_settings("media").get("font", pictures.FONT)):
             print(f"  {item.id}  {folder / f'{item.id}.preview.png'}" + ("（已確認）" if item.is_approved else ""))
