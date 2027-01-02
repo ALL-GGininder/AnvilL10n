@@ -29,6 +29,7 @@ HOLDER = "holder"  # 指令的分數參數；不是玩家的證據，只用來�
 _NAME = re.compile(r"[.*]?([A-Za-z0-9_]{3,16})")  # 開頭的符號代表基岩版玩家（Floodgate）
 _WORD = re.compile(r"[A-Za-z0-9_]+")
 _UNUSUAL = re.compile(r"(?=.*[a-z])(?=.*[0-9_]).{5,}")  # 不會是一般單字，例如 Alex_77
+_ADDS_ES = ("s", "x", "z", "ch", "sh", "o")  # 複數加 es 的字尾，例如 Marsh → Marshes；times 不是 Tim 的複數
 _HEAD = re.compile(
     r"""(?:SkullOwner|\bprofile)\\*["']?\s*[:=]\s*(?:\{[^{}\[\]]*?\bname\\*["']?\s*:\s*)?
         (?:(\\*["'])([A-Za-z0-9_]{3,16})\1|([A-Za-z0-9_]{3,16})(?=\s*(?:[,}\]]|$)))""",
@@ -167,7 +168,8 @@ def finder(names: Collection[str]) -> Callable[[str], str | None]:
     def mentioned(text: str) -> str | None:
         for word in _WORD.findall(PLACEHOLDER.sub(" ", text).casefold()):
             for part in (word, *word.split("_")):
-                for name in (part, part.removesuffix("s"), part.removesuffix("es")):  # 複數和 glossary 的規則相同
+                stem = part.removesuffix("es")
+                for name in (part, part.removesuffix("s"), stem if stem.endswith(_ADDS_ES) else part):
                     if name in names:
                         return name
             if _UNUSUAL.fullmatch(word) and (name := next((name for name in unusual if name in word), None)):
