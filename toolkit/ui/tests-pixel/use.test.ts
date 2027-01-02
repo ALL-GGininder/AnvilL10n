@@ -815,6 +815,51 @@ describe.each(styles)("%s：譯文表格的顏色", (kind) => {
   });
 });
 
+describe.each(styles)("%s：清單的一列", (kind) => {
+  test("有線隔開；滑鼠或鍵盤移到的那一列才變亮，字仍然看得清楚；「刪除」和別的按鈕隔開", async () => {
+    await page.open(`${url}?theme=${kind}&page=text`, 1280, 720);
+    await page.eval(`app.replaceChildren(kit.el("div", {}, ...["甲", "乙", "丙"].map((name) => kit.record(name,
+      kit.row(name, kit.text("使用中", "done"), kit.text("5.0 GB", "muted"), kit.spacer(), kit.button("切換過去", () => {}), kit.apart(kit.button("刪除", () => {}))),
+      kit.text("生存．普通", "muted"), kit.text("讀不到", "error")))))`);
+    await page.settle();
+    const rows = await page.eval<(Rect & { line: number; gap: number })[]>(`[...document.querySelectorAll(".kit-record")].map((node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      const [go, remove] = [...node.querySelectorAll("button")].map((button) => button.getBoundingClientRect());
+      return { x, y, width, height, line: parseFloat(getComputedStyle(node).borderBottomWidth), gap: remove.left - go.right };
+    })`);
+    const g = await page.eval<number>("kit.guiPixel()");
+    expect(rows.map(({ line, gap }) => line > 0 && gap >= 12 * g)).toEqual([true, true, true]);
+    expect(rows[1].y, "兩列之間有空隙的話，滑鼠停在那裡時看不出是哪一列").toBeCloseTo(rows[0].y + rows[0].height, 1);
+
+    const lit = () => page.eval<boolean[]>(`[...document.querySelectorAll(".kit-record")].map((node) => getComputedStyle(node).backgroundColor !== "rgba(0, 0, 0, 0)")`);
+    const move = (x: number, y: number) => page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y }).then(() => page.settle());
+    await move(1, 719);
+    expect(await lit()).toEqual([false, false, false]);
+    await move(rows[1].x + rows[1].width / 2, rows[1].y + rows[1].height / 2);
+    expect(await lit()).toEqual([false, true, false]);
+    const found = await page.eval<{ words: string; color: string; rect: Rect }[]>(`[...document.querySelectorAll(".kit-record")[1].querySelectorAll(".t:not(button .t)")].map((node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      const d = devicePixelRatio;
+      return { words: node.textContent, color: getComputedStyle(node).color, rect: { x: x * d, y: y * d, width: width * d, height: height * d } };
+    })`);
+    expect(found.map(({ words }) => words)).toEqual(["乙", "使用中", "5.0 GB", "生存．普通", "讀不到"]);
+    await page.eval(`document.head.insertAdjacentHTML("beforeend", "<style>.t { visibility: hidden !important; }</style>")`);
+    await page.settle();
+    const image = await page.screenshot();
+    const values = found.map(({ words, color, rect }) => {
+      const back = [...pixels(image, rect)].map((at) => luminance(image.data.subarray(at)));
+      return { words, value: contrast(luminance(color.match(/[\d.]+/g)!.map(Number)), back.reduce((sum, value) => sum + value, 0) / back.length) };
+    });
+    console.log(`${kind} 變亮的一列：${values.map(({ words, value }) => `${words} ${value.toFixed(2)}`).join("、")}`);
+    expect(values.filter(({ value }) => value < 4.5)).toEqual([]);
+
+    await move(1, 719);
+    await page.eval("document.activeElement.blur()");
+    await page.key("Tab");
+    expect(await lit(), "鍵盤走到第一列的按鈕").toEqual([true, false, false]);
+  });
+});
+
 describe.each(styles)("%s：文字與背景的對比", (kind) => {
   test.each(["sheet", "items", "nogame", "dialog", "table"])("%s", async (name) => {
     await page.open(`${url}?theme=${kind}&page=${name}`, 1280, 1000);
