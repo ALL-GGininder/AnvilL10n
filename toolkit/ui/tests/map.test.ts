@@ -444,6 +444,16 @@ test("Agent 翻不好的名稱要自己填，不叫使用者等 Agent", async ()
   expect(document.querySelector("dialog")!.textContent).not.toContain("等 Agent");
 });
 
+test("確認名稱後已經沒有要翻的：不叫人按不存在的「翻譯其他文字」", async () => {
+  world.stage = "waiting_for_person";
+  world.answers.confirm_names = () => { world.stage = "done"; world.revision++; return { confirmed: 2, stage: "done" }; };
+  await open();
+  button("全部確認").click();
+  await wait(10);
+  expect(text()).toContain("沒有其他要翻的文字了");
+  expect(text()).not.toContain("翻譯其他文字");
+});
+
 test("Agent 交回時通知，自己存檔不通知", async () => {
   await open();
   world.answers.edit_text = ({ id, translation, base_version }) => {
@@ -887,6 +897,7 @@ test("連接其他 Agent 分兩步，設定和提示詞各複製各的；提示�
   await wait(10);
   expect(boxText()).toContain("1. 複製設定，在終端機執行一次");
   expect(boxText()).toContain("2. 複製提示詞，貼進 Agent 的對話");
+  expect(boxText()).toContain("先關掉再開，才看得到新的工具");
   button("複製設定").click();
   await wait(10);
   button("複製提示詞").click();

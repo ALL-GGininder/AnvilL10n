@@ -141,7 +141,7 @@ async function openAgent(first: Server): Promise<void> {
         kit.dropdown((["map", "mods", "items"] as const).map((value) => ({ value, label: SERVERS[value].title })), server, (next) => { server = next; draw(); }, "工具：")),
       where, how, kit.scrollArea("設定", config), kit.row(limit, kit.spacer(), kit.button("複製設定", () => copyConfig(), { tone: "primary" })), configSaid,
       kit.heading("2. 複製提示詞，貼進 Agent 的對話"),
-      kit.text("連上之後它不會自己開始，AnvilKit 也不能叫它開始，要在它的對話裡說。", "soft", { wrap: true }),
+      kit.text("Agent 已經開著的話，先關掉再開，才看得到新的工具。連上之後它不會自己開始，AnvilKit 也不能叫它開始，要在它的對話裡說。", "soft", { wrap: true }),
       kit.scrollArea("提示詞", prompt), kit.row(kit.spacer(), kit.button("複製提示詞", () => copyPrompt(), { tone: "primary" })), promptSaid,
       kit.text("一次只接一個 Agent。同時接兩個不會弄壞譯文，但會重複翻譯，浪費額度。", "muted", { wrap: true }), testSaid,
     ],

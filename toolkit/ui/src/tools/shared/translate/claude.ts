@@ -137,6 +137,10 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
 
   // ---------- 開始與停止 ----------
 
+  /** 開得起來，就代表已經在別的地方裝好、登入了；不更新的話，這一排會一直叫人安裝。 */
+  const works = () => {
+    if (!check?.claude || check.billing === null) void look();
+  };
   const start = async (task: AgentTask, allowApiKey = false): Promise<void> => {
     if (starting) return;
     starting = true;
@@ -144,6 +148,7 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
     try {
       await startAgent(kind, task, model || null, allowApiKey);
       starting = false;
+      works();
       // 準備的時候已經換了地圖：`leave` 那時還沒有東西可以停。
       if (gone) return void stopAgent().catch(() => {});
       await poll();
@@ -202,7 +207,7 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
       case "back": say(`要先處理${words.names}`, kit.message("warning", `有${words.names}要先翻好、確認，才能繼續翻其他文字。${kept}`)); break;
       case "no_progress":
         say("沒有翻成", kit.message("warning", "Claude 這一輪沒有交回合格的譯文，已經停止，才不會一直用掉額度。"),
-          kit.text(`可以換一個模型再試，或在「不合格」看原因、自己翻。${kept}`, "soft", { wrap: true }));
+          kit.text(`可以換一個模型再試，或在「待你確認」看原因、自己翻。${kept}`, "soft", { wrap: true }));
         break;
       case "failed":
         say("翻譯停止了", kit.message("error", outcome.message), ...(kept ? [kit.text(kept, "soft", { wrap: true })] : []));

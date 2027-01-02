@@ -399,6 +399,7 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
     // 等人處理時 Agent 已經不會再翻，不能叫使用者等它。
     const rest = { names: "其餘的還沒有譯名，請自己填，或等 Agent 翻完。", waiting_for_person: `其餘的 Agent 翻不好，請在「${words.names}」裡自己填譯名。` }[stage as string];
     if (rest) notice(`還有${words.names}沒確認`, kit.message("warning", `確認了 ${confirmed} 個。${rest}`));
+    else if (stage === "done") kit.toast(`${words.names}已確認`, "沒有其他要翻的文字了，接下來看上方的說明。", 10);
     else kit.toast(`${words.names}已確認`, "接著按「翻譯其他文字」，或對你的 Agent 說「我確認好了，請繼續」。", 10);
   });
   // 翻譯中、等人確認和翻完時，上面那一排沒有這個按鈕。

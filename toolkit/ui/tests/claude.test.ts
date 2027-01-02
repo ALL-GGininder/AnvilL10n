@@ -175,6 +175,17 @@ test("還不能用 Claude 時，也看得出三種翻法；按了翻譯就帶到
   expect(box()!.textContent).toContain("登入由 Claude Code 處理");
 });
 
+test("在別的地方裝好之後直接按翻譯：開始了就不再叫人安裝", async () => {
+  check = { ...check, claude: false, billing: null };
+  await show();
+  check = shared.check as AgentCheck;
+  answers.agent_start = () => null;
+  button("翻譯名稱").click();
+  await wait();
+  expect([called("agent_check").length, button("怎麼安裝")]).toEqual([2, undefined]);
+  expect(row!.textContent).toContain("模型：");
+});
+
 test("還沒問到 Claude 能不能用時，就可以連接其他 Agent", async () => {
   answers.agent_check = () => new Promise(() => {});
   await show();
