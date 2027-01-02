@@ -322,6 +322,23 @@ def test_plurals_are_found_the_same_way_everywhere(tmp_path):
     assert answer["rejected"] == []
 
 
+@pytest.mark.parametrize("words", ["Open it three times", "Read both lines first", "Times are hard", "The mines are closed"])
+def test_ordinary_words_are_not_plurals_of_a_name(tmp_path, words):
+    """Tim 的複數是 Tims，不是 times；遮住的話，一般的句子都不會翻譯。"""
+    names = ["Tim", "Lin", "Min"]
+    path = imported(tmp_path / "root", [*(f"give {name} stone" for name in names), 'give @s stone[custom_name="Tim"]', tellraw(words)])
+    fill(path, 4, "提姆")
+    assert (line(path, 4).has_player, line(path, 5).raw_text_joined) == (True, words)
+    engine = Listening()
+    translate(path, engine, None)
+    assert words in engine.sent and "提姆" not in engine.sent and "Tim" not in engine.sent.replace(words, "")
+
+
+@pytest.mark.parametrize("words", ["Two Maxes", "Both Foxes left", "Three Marcos", "The Heroes won", "Tims", "Tim's"])
+def test_real_plurals_of_a_name_are_found(words):
+    assert players.finder({"max", "fox", "marco", "hero", "tim"})(words)
+
+
 def test_pictures_leave_them_out(tmp_path):
     path = imported(tmp_path / "root", [SEEN, tellraw("Go home now")])
     texts = [pictures.Text(words, [0, 0, 9, 9], 9, True) for words in (f"{NAME}'s Shop", "Danger")]
@@ -329,6 +346,21 @@ def test_pictures_leave_them_out(tmp_path):
     engine = Listening()
     assert pictures.translate(path, engine, None) == (1, 1)
     assert "Danger" in engine.sent and NAME not in engine.sent
+
+
+@pytest.mark.parametrize("has_list", [True, False])
+def test_part_of_a_word_does_not_make_a_name_safe(tmp_path, has_list):
+    """放行過 Annual，或名單不見時別處有 Annual，都不代表 Ann 可以送出去；單獨出現過的才可以。"""
+    lines = ["tag Ann add seen", "tag RoundLength add seen", tellraw("Annual RoundLength"), tellraw("Annual event today"), tellraw("Go home now")]
+    path = imported(tmp_path / "root", lines)
+    Progress(path).release([line(path, 3).uid], allow_names=True)
+    if not has_list:
+        (path / players.NAMES).unlink()
+    texts = [pictures.Text(words, [0, 0, 9, 9], 9, True) for words in ("Ann", "RoundLength", "event today", "home")]
+    pictures.save(path, [pictures.PictureItem("a", "a.png", False, texts)])
+    engine = Listening()
+    assert pictures.translate(path, engine, None) == (3, 1)
+    assert "RoundLength" in engine.sent and "event today" in engine.sent and "Ann" not in engine.sent
 
 
 @pytest.mark.parametrize("reason", [records.REBUILD_FAILED, records.SERVER_ERROR])
