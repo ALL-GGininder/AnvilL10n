@@ -27,6 +27,8 @@ pub enum Trouble {
     Mods,
     /// 資料包的內容壞了，載入不了。
     Pack,
+    /// 執行中卡住太久，遊戲自己結束。
+    Hung,
     #[serde(other)]
     Unknown,
 }
@@ -40,6 +42,13 @@ const FROM_PACK: &str = " from pack file/";
 
 /// 伺服器自己的錯誤，等級是 ERROR，整行就是這一句。主執行緒接著存檔並結束；Java 有時會留著，不會自己結束。
 pub const DYING: &str = "Encountered an unexpected exception";
+
+/// 卡住太久時，另一個執行緒說的，等級是 ERROR，整行就是這一句；接著遊戲就自己結束。
+/// 前一句是原版和 Fabric 的，後一句是 Paper 的；用真的 26.4.1 卡住過，1.20.6 和 1.21.11 的檔案裡也有。
+pub const HUNG: [&str; 2] = [
+    "Considering it to be crashed, server will forcibly shutdown.",
+    "The server has stopped responding! This is (probably) not a Paper bug.",
+];
 
 const SIGNS: [(&str, Trouble); 17] = [
     // Fabric Loader 0.20.1 的句子；啟動時固定用英文。

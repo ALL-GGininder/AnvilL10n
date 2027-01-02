@@ -56,7 +56,7 @@ export function overviewSection(context: Context): Section {
   };
 
   const address = async (): Promise<HTMLElement[]> => {
-    const { lan, port } = await serverPlace(id);
+    const { lan, port, allowed } = await serverPlace(id);
     const copy = (text: string) => kit.button(text, () => copyText(text, "已複製", text));
     const suffix = port === 25565 ? "" : `:${port}`;
     return [
@@ -64,6 +64,12 @@ export function overviewSection(context: Context): Section {
       lan === null
         ? kit.message("info", "這台電腦現在沒有連上區域網路，別人還不能加入。")
         : kit.row("同一個網路的朋友：", copy(lan + suffix)),
+      port === 25565
+        ? kit.text("連接埠是 25565，不用另外輸入。", "muted", { wrap: true })
+        : kit.message("info", `連接埠是 ${port}，後面的「${suffix}」要一起輸入，少了會連不上。每個伺服器的連接埠可能不同，換一個伺服器時要給朋友新的位址。`),
+      ...(allowed === null ? [] : [allowed
+        ? kit.message("info", `白名單開著，只有裡面的 ${allowed} 個人和 OP 進得來。要讓別人加入，請到「玩家」頁加進白名單。`)
+        : kit.message("warning", "白名單開著，但是裡面沒有人，只有 OP 進得來。請到「玩家」頁把朋友加進白名單，或在那裡關閉它。")]),
     ];
   };
 

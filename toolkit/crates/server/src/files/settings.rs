@@ -168,6 +168,18 @@ pub fn running(folder: &Folder) -> BTreeMap<String, String> {
     read_json(&running_file(folder)).ok().flatten().unwrap_or_default()
 }
 
+/// 伺服器現在用的值，不含密碼。執行中的（`alive`）不會重讀檔案，改好的要重新啟動才生效。
+pub fn in_use(folder: &Folder, config: &Config, alive: bool) -> BTreeMap<String, String> {
+    let kept = if alive { running(folder) } else { BTreeMap::new() };
+    // 沒有記下來的話（那時寫不進去），檔案裡的最接近。
+    if kept.is_empty() { plain(&Properties::parse(&load(folder, config).unwrap_or_default())) } else { kept }
+}
+
+/// 白名單有沒有打開。還沒有這一欄時（第一次啟動之前）是遊戲的預設：26.3 起是打開的。
+pub fn whitelist(values: &BTreeMap<String, String>, version: &str) -> bool {
+    values.get("white-list").map_or_else(|| place(version) >= place("26.3"), |value| value == "true")
+}
+
 /// 改寫 `server.properties`，傳回檔案現在的內容；沒有改變時不寫。
 /// 視窗和保管程序是不同的程序，一次只讓一個改，才不會蓋掉對方剛改的。
 fn rewrite<E>(
@@ -381,7 +393,7 @@ fn ports(
     for other in servers.list().into_iter().filter(|other| other.id != folder.id) {
         let Ok(config) = other.config() else { continue };
         let theirs = Properties::parse(&fs::read(file(&other, &config)).unwrap_or_default());
-        if main.is_some() && main == Some(crate::check::port(&theirs)) {
+        if main.is_some() && main == Some(crate::check::port(theirs.get("server-port"))) {
             wrong.entry("server-port".into()).or_insert(format!("「{}」已經用了這個連接埠", config.name));
         }
     }
@@ -428,6 +440,7 @@ mod tests {
             for (key, value) in official.all.iter().chain(own) {
                 assert_eq!(check(find(key), value), Ok(()), "{} {key}={value}", known.version);
             }
+            assert_eq!(whitelist(&BTreeMap::new(), known.version), own["white-list"] == "true", "{} 的預設", known.version);
         }
         assert!(TABLE.iter().flat_map(|group| &group.fields).all(|field| !field.name.is_empty()));
     }

@@ -437,6 +437,32 @@ fn the_players_page_shows_the_whitelist_in_use() {
     assert_eq!(shown(), true, "停止時看檔案");
 }
 
+/// 執行中換了連接埠，要重新啟動才生效：這之前給朋友的位址、清單上的連接埠，都是正在用的那一個。
+#[test]
+fn the_address_shows_the_port_in_use() {
+    let setup = Setup::new();
+    let shown = || {
+        let place = serde_json::to_value(server::server_place("a".into(), setup.home()).unwrap()).unwrap();
+        let card = serde_json::to_value(&server::server_list(setup.home())[0]).unwrap();
+        assert_eq!(place["port"], card["port"]);
+        (place["port"].clone(), place["allowed"].clone())
+    };
+    let save = |port: &str, whitelist: &str| {
+        let changes = [("server-port", port), ("white-list", whitelist)].map(|(key, value)| (key.to_owned(), value.to_owned()));
+        assert!(hosting::server_save_settings("a".into(), changes.into(), None, setup.home()).is_ok());
+    };
+    assert_eq!(shown(), (25565.into(), serde_json::Value::Null), "沒有寫是 25565");
+    save("25567", "true");
+    fs::write(setup.folder.files(&setup.config).join("whitelist.json"), r#"[{"uuid":"00000000-0000-4000-8000-000000000001","name":"Alex"}]"#).unwrap();
+    assert_eq!(shown(), (25567.into(), 1.into()));
+    anvilkit_server::settings::remember(&setup.folder, &setup.config).unwrap();
+    let running = setup.folder.lock().unwrap().unwrap();
+    save("25570", "false");
+    assert_eq!(shown(), (25567.into(), 1.into()));
+    drop(running);
+    assert_eq!(shown(), (25570.into(), serde_json::Value::Null), "停止時看檔案");
+}
+
 /// 停止時記下的資料包和難度跟著世界走：切換之後不能套用到另一個世界，切換回來還在。
 #[test]
 fn waiting_changes_stay_with_their_world() {

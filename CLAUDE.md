@@ -11,6 +11,7 @@
 - [更新計畫 v5.2](docs/plans/AnvilL10n-更新計畫-v5.2.md)：記憶體與檔案佔用最佳化。9 個問題在 3.0.1 修好，最佳化只做完 `P5-T5`；寫程式之前要先通知另一位作者，見第 7 節
 - [更新計畫 v6.1](docs/plans/AnvilL10n-更新計畫-v6.1.md)：伺服器管理。除了 `P6-U7` 都做完了，等進遊戲驗收，見 [P6-J1](docs/acceptance/P6/J1.md)
 - [更新計畫 v7.1](docs/plans/AnvilL10n-更新計畫-v7.1.md)：伺服器管理的檢查與提醒、NeoForge 與 Forge、模組包。等 4.0.0 正式版發佈之後才動工，先看第 1 節要決定的事
+- [更新計畫 v8.0](docs/plans/AnvilL10n-更新計畫-v8.0.md)：把使用說明改寫得清晰易讀，再複製到 GitHub Wiki。還沒動工；改 `docs/usage.md` 或 `docs/guide/` 時先看第 4 節的寫法
 
 說明、註解、畫面訊息和 commit 訊息都用台灣繁體中文，短而直接；識別字用英文。
 
