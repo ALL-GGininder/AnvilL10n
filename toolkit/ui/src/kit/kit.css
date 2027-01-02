@@ -386,6 +386,15 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 .mods-row > .kit-button { flex: none; }
 .mods-row > [hidden] { display: none; }
 
+/* ---------- 清單的一列 ---------- */
+.kit-record { display: flex; flex-direction: column; gap: 4g; padding: 4g; border-bottom: 1g solid var(--line, #555); }
+/* 只看鍵盤的焦點：滑鼠按過的按鈕還留著焦點，會有兩列同時變亮。 */
+.kit-record:is(:hover, :has(:focus-visible)) { background: #ffffff1c; }
+/* 背景變亮後，灰字和紅字要跟著變亮才看得清楚。 */
+.kit-record:is(:hover, :has(:focus-visible)) .kit-tone-muted { --c: #d0d0d0; }
+.kit-record:is(:hover, :has(:focus-visible)) .kit-tone-error { --c: #ffb4b4; }
+.kit-apart { margin-left: 12g; }
+
 /* ---------- 譯文表格 ---------- */
 /* 一段字可能跨好幾行，所以底線與刪除線用瀏覽器畫的。 */
 .kit-styled .t::before, .kit-styled .t::after { content: none; }
