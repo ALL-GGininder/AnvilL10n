@@ -2212,6 +2212,47 @@ fn a_dead_server_is_ended_and_restarted() {
     }
 }
 
+/// 卡住太久，遊戲自己結束。原版直接結束；Paper 照平常的方式關閉，看起來像有人停止它。
+/// 句子和順序是用真的 26.4.1 卡住時看到的，後面跟著幾百行堆疊。
+#[test]
+fn a_hung_server_says_so_and_restarts() {
+    const VANILLA: &str = "Considering it to be crashed, server will forcibly shutdown.";
+    const PAPER: &str = "The server has stopped responding! This is (probably) not a Paper bug.";
+    for (mode, said, closes, code) in [("", VANILLA, false, 1), ("paper", PAPER, true, 0), ("paper", PAPER, true, 1)] {
+        let mut server = Server::new(mode);
+        server.configure(|config| config.restart = true);
+        server.start();
+        let mut window = server.open();
+        window.state(State::Running);
+        let say = |text: &str| window.link.send(&Ask::Command { id: 900, text: format!("fake {text}") }).unwrap();
+        say(&format!("error {said}"));
+        (0..120).for_each(|line| say(&format!("raw \tat a.b(SourceFile:{line})")));
+        if closes {
+            say("log Stopping server");
+        }
+        say(&format!("exit {code}"));
+        window.state(State::Waiting);
+        window.state(State::Running);
+        let crashed = server.crashed();
+        assert_eq!((crashed.trouble, crashed.detail), (Some(Trouble::Hung), format!("結束代碼 {code}")), "{mode}");
+        assert!(fs::read_to_string(server.folder.last_lines()).unwrap().contains(said), "畫面附的那幾行要看得到原因");
+    }
+}
+
+/// 玩家用物品名稱的換行做得出假的一行。之後有人用 `/stop` 停止時，照樣是正常停止，不能重開。
+#[test]
+fn a_forged_hang_does_not_turn_a_stop_into_a_crash() {
+    let mut server = Server::new("");
+    server.configure(|config| config.restart = true);
+    server.start();
+    let mut window = server.open();
+    window.state(State::Running);
+    window.command("fake error Considering it to be crashed, server will forcibly shutdown.").unwrap();
+    window.command("stop").unwrap();
+    server.wait();
+    assert_eq!((server.count(What::Started), server.events().last()), (1, Some(&What::Stopped)), "{:?}", server.events());
+}
+
 /// 不再回答，也沒有輸出，但是還在寫磁碟：可能是很大的世界還在存。寫完才能結束它。
 #[test]
 fn a_dead_server_that_is_still_writing_is_not_ended() {

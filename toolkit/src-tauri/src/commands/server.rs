@@ -25,6 +25,7 @@ use anvilkit_server::keeper::Happened;
 use anvilkit_server::link::{self, Link, Presence};
 use anvilkit_server::message::{Ask, Status, Tell};
 use anvilkit_server::mojang::Versions;
+use anvilkit_server::players;
 use anvilkit_server::properties::Properties;
 use anvilkit_server::settings;
 use serde::{Deserialize, Serialize};
@@ -111,6 +112,13 @@ pub struct Card {
     /// 有保管程序時才有。
     status: Option<Status>,
     problem: Option<String>,
+    /// 正在用的連接埠；設定檔讀不懂時是 `None`。
+    port: Option<u16>,
+}
+
+/// Java 還在執行，或有保管程序。
+pub(super) fn alive(folder: &Folder) -> bool {
+    matches!(link::presence(folder), Ok(Presence::Kept | Presence::Lost(_)))
 }
 
 fn world(folder: &Folder, config: &Config) -> PathBuf {
@@ -131,6 +139,7 @@ fn card(folder: &Folder) -> Card {
                 condition: Condition::Unusable,
                 status: None,
                 problem: Some(e.to_string()),
+                port: None,
             };
         }
     };
@@ -144,8 +153,10 @@ fn card(folder: &Folder) -> Card {
         _ if check::world_used(&world(folder, &config)) => Condition::Outside,
         _ => Condition::Stopped,
     };
+    let values = settings::in_use(folder, &config, matches!(condition, Condition::Kept | Condition::Lost));
+    let port = Some(check::port(values.get("server-port").map(String::as_str)));
     let Config { name, version, core, .. } = config;
-    Card { id: folder.id.clone(), name, version, core: Some(core), condition, status, problem: None }
+    Card { id: folder.id.clone(), name, version, core: Some(core), condition, status, problem: None, port }
 }
 
 #[tauri::command(async)]
@@ -378,7 +389,10 @@ pub fn server_events(id: String, home: State<'_, Home>) -> Reply<Diary> {
 pub struct Place {
     /// 區域網路的位址；沒有網路時是 `None`。
     lan: Option<String>,
+    /// 正在用的：在設定裡換了之後，要重新啟動才會改變。
     port: u16,
+    /// 白名單打開時裡面有幾個人；沒有打開是 `None`。
+    allowed: Option<usize>,
     files: PathBuf,
     /// 看起來放在會同步到雲端的資料夾裡。
     synced: bool,
@@ -388,8 +402,14 @@ pub struct Place {
 pub fn server_place(id: String, home: State<'_, Home>) -> Reply<Place> {
     let (folder, config) = configured(&home, &id)?;
     let files = folder.files(&config);
-    let properties = Properties::parse(&fs::read(files.join("server.properties")).unwrap_or_default());
-    Ok(Place { lan: lan(), port: check::port(&properties), synced: backup::is_synced(&files), files })
+    let values = settings::in_use(&folder, &config, alive(&folder));
+    Ok(Place {
+        lan: lan(),
+        port: check::port(values.get("server-port").map(String::as_str)),
+        allowed: settings::whitelist(&values, &config.version).then(|| players::read(&folder, &config).allowed.len()),
+        synced: backup::is_synced(&files),
+        files,
+    })
 }
 
 /// 這台電腦在區域網路的位址。UDP 的「連線」只決定要走哪一張網路卡，不會送出任何資料。

@@ -14,7 +14,7 @@ const options = (list: readonly (readonly [string, string])[]) => list.map(([val
 
 export function worldsSection(context: Context): Section {
   const { id } = context;
-  const list = kit.stack();
+  const list = kit.el("div");
   const stopped = () => context.card().condition === "stopped";
   let turn = 0;
   /** 大小要算一陣子，算過的先留著。 */
@@ -49,13 +49,13 @@ export function worldsSection(context: Context): Section {
     if (!world.fresh && !sizes.has(world.name)) {
       void measure(world.name).then((text) => { sizes.set(world.name, text); kit.setText(amount, text); }, () => {});
     }
-    return kit.stack(
+    return kit.record(world.name,
       kit.row(kit.text(world.name, "normal", { wrap: true }), ...(world.active ? [kit.text("使用中", "done")] : []), amount, kit.spacer(),
         ...(world.active ? [] : [
           kit.button("切換過去", () => change("沒有切換", () => switchWorld(id, world.name), `換成「${world.name}」了`), { disabled: !stopped() }),
-          kit.button("刪除", () => confirm(`刪除「${world.name}」？`, [
+          kit.apart(kit.button("刪除", () => confirm(`刪除「${world.name}」？`, [
             `大小：${sizes.get(world.name) ?? "還在計算"}。會移到資源回收筒。`, "這個世界的備份不會刪除。", "太大放不進資源回收筒時，Windows 會先問；按取消就不會刪。",
-          ], "刪除", () => change("沒有刪除", () => deleteWorld(id, world.name).then(() => sizes.delete(world.name)), "已經移到資源回收筒")), { disabled: !stopped() }),
+          ], "刪除", () => change("沒有刪除", () => deleteWorld(id, world.name).then(() => sizes.delete(world.name)), "已經移到資源回收筒")), { disabled: !stopped() })),
         ])),
       note);
   };

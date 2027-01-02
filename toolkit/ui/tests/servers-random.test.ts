@@ -77,7 +77,7 @@ async function play(seed: number): Promise<void> {
   const wrong: string[] = [];
   const level = { data_version: 4671, version: "1.21.11", name: null, mode: 0, difficulty: 2, hardcore: false, seed: "1", played: 5 };
   const make = (id: string, name: string, core = pick<ServerCore>(["vanilla", "fabric", "paper"])) => fakes.set(id, {
-    card: { id, name, version: "1.21.11", core, condition: "stopped", status: null, problem: null }, events: [], eula: chance(0.8),
+    card: { id, name, version: "1.21.11", core, condition: "stopped", status: null, problem: null, port: 25565 }, events: [], eula: chance(0.8),
     values: { "online-mode": "true", "max-players": "20", "resource-pack": chance(0.5) ? "https://example.test/a.zip" : "", "white-list": "true" }, memory: 4096,
     plan: { every: pick(["day", "week", "hours", "month", "off"]), number: 1, at: "04:00", keep: 10, folder: null, to: "local", cloud_folder: null },
     worlds: [{ name: "world", active: true, fresh: false, problem: null, level }, { name: "另一個", active: false, fresh: false, problem: null, level }],
@@ -212,7 +212,7 @@ async function play(seed: number): Promise<void> {
       setTimeout(() => { if (to.open) to.send({ told: { is: "answer", id: ask.id, error } }); }, calm ? 0 : random() * 6);
     },
     server_events: ({ id }) => ({ events: here(id).events, last: "最後" }),
-    server_place: () => ({ lan: null, port: 25565, files: "D:\\x" }),
+    server_place: () => ({ lan: null, port: 25565, allowed: null, files: "D:\\x" }),
     server_remove: ({ id }) => { still(id); fakes.delete(id); },
     // 名稱相同的話，下面就分不出是哪一個。
     server_rename: ({ id, name }) => { here(id).card.name = `${name}${++clock}`; },
