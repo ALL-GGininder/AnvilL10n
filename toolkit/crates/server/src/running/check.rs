@@ -140,8 +140,9 @@ pub fn world_used(world: &Path) -> bool {
     matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock))
 }
 
-pub fn port(properties: &Properties) -> u16 {
-    properties.get("server-port").and_then(|text| text.trim().parse().ok()).unwrap_or(PORT)
+/// `text` 是 `server-port` 那一欄。
+pub fn port(text: Option<&str>) -> u16 {
+    text.and_then(|text| text.trim().parse().ok()).unwrap_or(PORT)
 }
 
 /// 玩家檔讀得懂嗎；沒有這個檔案是正常的。
@@ -197,7 +198,7 @@ pub fn check(home: &Home, folder: &Folder, config: &Config) -> Vec<Problem> {
         found.push(Problem::Place { reason });
     }
     let properties = Properties::parse(&fs::read(files.join("server.properties")).unwrap_or_default());
-    let port = port(&properties);
+    let port = port(properties.get("server-port"));
     if port_taken(&properties, port) {
         found.push(Problem::Port { port });
     }

@@ -69,7 +69,7 @@ function listPage(panel: HTMLElement, onOpen: (card: ServerCard) => void, onCrea
       const at = [...found.querySelectorAll("button")].indexOf(document.activeElement as HTMLButtonElement);
       found.replaceChildren(...(cards.length ? [kit.text("你的伺服器"), ...cards.map((card) => {
         const players = card.status?.players.length;
-        return kit.entry(card.name, stateOf(card).label + (players ? `．${players} 人在線上` : ""), `${card.core ? CORES[card.core] : ""} ${card.version}`.trim(), () => onOpen(card));
+        return kit.entry(card.name, stateOf(card).label + (players ? `．${players} 人在線上` : ""), `${card.core ? CORES[card.core] : ""} ${card.version}${card.port ? `．連接埠 ${card.port}` : ""}`.trim(), () => onOpen(card));
       })] : []));
       found.querySelectorAll("button")[at]?.focus();
     } catch (error) {

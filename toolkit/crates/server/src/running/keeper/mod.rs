@@ -83,6 +83,8 @@ const AGAIN: Duration = Duration::from_secs(5);
 const LOOK: Duration = Duration::from_secs(1);
 /// 當掉或啟動失敗時留下最後幾行。
 const LAST: usize = 50;
+/// 說了卡住太久之後，多久以內結束的才算。Paper 會先等 10 秒，再把世界存完。
+const HANGING: Duration = Duration::from_secs(300);
 /// 有人進來、斷線時，伺服器自己寫的固定句子，例如 `Alex[/127.0.0.1:50000] logged in with entity id 12 at (…)`。
 /// 「誰加入了」「誰離開了」常常被外掛和模組改掉，這兩句改不掉。
 const CAME: &str = "] logged in with entity id ";
@@ -611,6 +613,8 @@ struct Keeper {
     broken: bool,
     /// 什麼時候說存檔失敗了。
     unsaved: Option<Instant>,
+    /// 什麼時候說卡住太久了。
+    hung: Option<Instant>,
     /// 當掉之後什麼時候問的，還沒有回答。
     probed: Option<Instant>,
     /// 當掉之後沒有自己結束，由這裡結束了。
@@ -733,6 +737,7 @@ impl Keeper {
             stuck: false,
             killed: false,
             broken: false,
+            hung: None,
             unsaved: None,
             probed: None,
             helped: false,
@@ -781,7 +786,7 @@ impl Keeper {
         (self.ready, self.dirty, self.asked, self.reason) = (None, false, false, "");
         (self.held, self.played, self.saved_at) = (false, false, Instant::now());
         (self.broken, self.unsaved, self.probed, self.helped, self.early) = (false, None, None, false, false);
-        self.wrote = None;
+        (self.hung, self.wrote) = (None, None);
         let took: Option<Took> = read_json(&self.folder.stop_file()).ok().flatten();
         self.slow = took.is_some_and(|took| u128::from(took.ms) >= SLOW.as_millis());
         self.become_(State::Starting);
@@ -1028,6 +1033,8 @@ impl Keeper {
             self.saved();
         }
         let orderly = code == Some(0) && self.unsaved.is_none();
+        // 很久以前說的和這次無關，也可能是玩家用物品名稱做出來的假的一行。
+        let hung = !self.asked && self.ready.is_some() && self.hung.is_some_and(|at| at.elapsed() < HANGING);
         let code = match code {
             _ if self.helped => "沒有自己結束，已經幫它結束".into(),
             _ if self.killed && self.broken => "沒有自己結束，由你強制結束".into(),
@@ -1041,6 +1048,8 @@ impl Keeper {
             // 當掉之後常常還會存檔，結束代碼也可能是 0。
             _ if self.broken => if self.ready.is_some() { What::Crashed } else { What::Failed },
             _ if self.killed => What::Killed,
+            // Paper 卡住時照平常的方式關閉，看起來像有人停止它。
+            _ if hung => What::Crashed,
             // 還沒存完就結束了：Windows 不等它，或是存檔途中當掉。
             State::Stopping if !orderly => What::CutShort,
             State::Stopping => What::Stopped,
@@ -1053,7 +1062,9 @@ impl Keeper {
             let all: Vec<&str> = all.map(|line| line.text.as_str()).collect();
             let end = all.len().saturating_sub(LAST);
             // 當掉的那一句後面常有幾十行堆疊，從它的前面一點開始，才看得到原因。
-            let died = all.iter().position(|line| self.broken && line.ends_with(trouble::DYING));
+            let died = all.iter().position(|line| {
+                (self.broken && line.ends_with(trouble::DYING)) || (hung && trouble::HUNG.iter().any(|said| line.ends_with(said)))
+            });
             let from = died.map_or(end, |at| end.min(at.saturating_sub(10)));
             let last = &all[from..all.len().min(from + LAST)];
             // 看不出原因時，畫面會附上這幾行。
@@ -1069,7 +1080,8 @@ impl Keeper {
                 }
                 (trouble, mods) = (Some(found.0), found.1);
             } else {
-                trouble = trouble::memory(last);
+                // 記憶體不夠也會卡住，那才是原因。
+                trouble = trouble::memory(last).or(hung.then_some(Trouble::Hung));
             }
         }
         let detail = match what {

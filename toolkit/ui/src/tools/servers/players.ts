@@ -126,6 +126,8 @@ export function playersSection(context: Context): Section {
     notes.replaceChildren(
       ...(context.card().condition === "outside" ? [kit.message("info", OUTSIDE)] : []),
       ...(!data.whitelist && view === "allowed" ? [kit.row(kit.message("warning", "白名單現在沒有打開，任何人都進得來。"), kit.button("打開白名單", () => act({ act: "gate", on: true })))] : []),
+      ...(data.whitelist && view === "allowed" ? [kit.row(kit.text("白名單開著，只有裡面的人和 OP 進得來。26.3 起，新的伺服器預設就是打開的。", "soft", { wrap: true }), kit.spacer(), kit.button("關閉白名單", () =>
+        confirm("關閉白名單？", ["知道位址的人都進得來。裡面的名單會留著。"], "關閉白名單", () => act({ act: "gate", on: false }))))] : []),
       ...[...broken].flatMap(([file, items]) => {
         const whole = items.some((item) => item.index === null);
         const say = whole ? `${FILES[file]}的檔案讀不懂：${items[0].reason}。` : `${FILES[file]}裡有 ${items.length} 筆壞掉：${items.map((item) => `第 ${item.index! + 1} 筆${item.who && `（${item.who}）`}${item.reason}`).join("、")}。`;
@@ -167,7 +169,7 @@ export function playersSection(context: Context): Section {
       const all = await serverHistory(id).catch((error) => kit.message("error", `讀不到紀錄：${reasonOf(error)}`));
       if (mine !== turn) return;
       if (!Array.isArray(all)) return list.replaceChildren(all);
-      const lines = all.map((done) => ({ done, text: `${timeText(done.time)}　${DONE[done.act] ?? DONE.unknown}${done.who && ` ${done.who}`}　${done.here ? "AnvilKit" : "遊戲或主控台"}${done.problem ? `　沒有做到：${done.problem}` : ""}` }));
+      const lines = all.map((done) => ({ done, text: `${timeText(done.time)}　${DONE[done.act] ?? DONE.unknown}${done.who ? ` ${done.who}` : done.act === "deliver" ? "全部的人" : ""}　${done.here ? "AnvilKit" : "遊戲或主控台"}${done.problem ? `　沒有做到：${done.problem}` : ""}` }));
       const found = lines.filter(({ text }) => text.toLowerCase().includes(words));
       return list.replaceChildren(...(found.length ? found.slice(0, 300).map(({ done, text }) => kit.text(text, done.problem ? "error" : "soft", { wrap: true })) : [kit.text("沒有紀錄", "muted")]));
     }
