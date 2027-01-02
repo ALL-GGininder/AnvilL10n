@@ -184,8 +184,9 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 /* 外框畫在這一層，捲動的話會跟著內容捲走；要捲動的內容放進 .kit-menu-body 或搜尋結果那一層。 */
 .kit-popup { position: fixed; z-index: 10; overflow: clip; }
 .kit-menu { --s: var(--s-popup); --w: var(--w-popup); padding: 7g; display: flex; flex-direction: column; }
-/* 往外留 4 個 GUI 像素，焦點框才不會被切掉。 */
+/* 往外留 4 個 GUI 像素，焦點框才不會被切掉。選項的框畫在裡面，不用留；留了的話，捲動時字會畫到外框上。 */
 .kit-menu-body { min-height: 0; overflow: hidden auto; margin: -4g; padding: 4g; display: flex; flex-direction: column; }
+.kit-menu-body[role="listbox"] { margin: 0; padding: 0; }
 .kit-menu-body > * { flex: none; }
 .kit-option { flex: none; display: flex; justify-content: space-between; gap: 12g; padding: 3g 4g; }
 .kit-option.kit-on { background: #000; box-shadow: inset 0 0 0 1g var(--accent, #fff); }
@@ -410,8 +411,9 @@ input:checked + .kit-check { --s: var(--s-checkbox-on); --w: var(--w-checkbox-on
 /* 前兩欄取整數個 GUI 像素，不同縮放的換行才會相同。 */
 .kit-tr { display: grid; grid-template-columns: 86g round(down, calc((100% - 102g) / 2), 1g) 1fr; gap: 8g; padding: 5g 8g; border-bottom: 1g solid var(--line, #555); align-items: start; }
 .kit-th { flex: none; padding-right: 14g; }
-.kit-tr[aria-selected="true"] { background: #000000b0; }
-.kit-list:focus-visible .kit-tr[aria-selected="true"] { box-shadow: inset 0 0 0 1g var(--accent, #fff); }
+.kit-tr[aria-selected="true"] { background: #000000b0; box-shadow: inset 3g 0 0 #fff; }
+/* 焦點框也用 box-shadow，會蓋掉左邊的白條，所以兩個一起寫。 */
+.kit-list:focus-visible .kit-tr[aria-selected="true"] { box-shadow: inset 0 0 0 1g var(--accent, #fff), inset 3g 0 0 #fff; }
 .kit-list:has(.kit-tr):focus-visible { outline: none; }
 .kit-cell { min-width: 0; }
 /* 還沒翻的那一格是空的，撐滿整列才點得到。 */

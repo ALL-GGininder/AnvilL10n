@@ -139,6 +139,34 @@ describe("只用鍵盤操作", () => {
     expect(await page.eval(`document.querySelectorAll("[role=row]").length`)).toBeLessThan(80);
   });
 
+  test("譯文表格：選取的那一列左邊有白色長條，用滑鼠點或鍵盤走都看得到", async () => {
+    await open("table");
+    /** 選取的列、它的下一列，最左邊 3 個 GUI 像素裡白色占多少。 */
+    const white = async () => {
+      const { rows, g } = await page.eval<{ rows: Rect[]; g: number }>(`(() => {
+        const on = document.querySelector("[role=row][aria-selected=true]"), d = devicePixelRatio;
+        const g = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--g")) || 2;
+        return { g: g * d, rows: [on, on.nextElementSibling].map((row) => { const { x, y, width, height } = row.getBoundingClientRect(); return { x: x * d, y: y * d, width: width * d, height: height * d }; }) };
+      })()`);
+      const shot = await page.screenshot();
+      return rows.map(({ x, y, height }) => {
+        // 四邊各留 1 個 GUI 像素：鍵盤的焦點框和分隔線畫在那裡。
+        const at = [...pixels(shot, { x: x + g, y: y + 2 * g, width: 2 * g - 1, height: height - 4 * g })];
+        return at.filter((i) => luminance(shot.data.subarray(i)) > 0.9).length / at.length;
+      });
+    };
+    await page.eval(`document.querySelector("#kit-row-2 .kit-cell").click()`);
+    await blur();
+    const [mouse, other] = await white();
+    expect([mouse > 0.95, other < 0.05], `滑鼠：選取 ${mouse}，下一列 ${other}`).toEqual([true, true]);
+    await focus("[role=grid]");
+    await page.key("ArrowDown");
+    await page.settle();
+    const [keyboard, next] = await white();
+    expect([keyboard > 0.95, next < 0.05], `鍵盤：選取 ${keyboard}，下一列 ${next}`).toEqual([true, true]);
+    expect(await page.eval(`getComputedStyle(document.querySelector("[role=row][aria-selected=true]")).boxShadow.match(/inset/g).length`), "焦點框要留著").toBe(2);
+  });
+
   // 長短不一的資料，元件放在 window.t。
   const make = (count: number) => page.eval(`(() => {
     const rows = Array.from({ length: ${count} }, (_, i) => ({ id: "r" + i, where: "告示牌", text: "Text " + i + (i % 3 ? "" : " some longer words that need several lines".repeat(8)), translation: "譯文 " + i }));
@@ -366,6 +394,15 @@ describe("只用鍵盤操作", () => {
       expect([moved, hidden, wide], "外框捲動、外框裝不下、選項被切到").toEqual([0, 0, 0]);
       expect([box.y >= 0, box.y + box.height <= tall, inside(body, box), inside(item, body)], key).toEqual([true, true, true, true]);
     }
+    // 捲到中間：上下都還有選項時，字不能畫到外框和它的留白上。
+    await page.eval(`(() => { const body = document.querySelector(".kit-menu-body"); body.scrollTop = body.scrollHeight / 2 + 5; })()`);
+    await page.settle();
+    const edges = await page.eval<number[]>(`(() => {
+      const box = document.querySelector(".kit-popup"), body = box.querySelector(".kit-menu-body");
+      const outer = box.getBoundingClientRect(), inner = body.getBoundingClientRect(), pad = getComputedStyle(box);
+      return [inner.top - outer.top - parseFloat(pad.paddingTop), outer.bottom - inner.bottom - parseFloat(pad.paddingBottom)];
+    })()`);
+    expect(edges.every((gap) => gap >= -0.5), `清單超出留白：${edges}`).toBe(true);
     await page.key("Escape");
   });
 
