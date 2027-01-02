@@ -6,7 +6,10 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Mutex, PoisonError};
 
-use anvilkit_component::{ComponentError, Home, Installed, Installer, Kind, LOCK, Scale, Source, TableFont, check_writable};
+use anvilkit_agent::prompts;
+use anvilkit_component::{
+    ComponentError, Home, Installed, Installer, Kind, LOCK, Scale, Source, TableFont, check_writable,
+};
 use anvilkit_core::game::Game;
 use anvilkit_mcp::link::{self, CallError, Sessions};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -202,7 +205,10 @@ pub fn change_settings(
     .map_err(|e| match e.kind() {
         // 唯讀、被別的程式開著，或是那個名稱其實是資料夾。
         ErrorKind::PermissionDenied => {
-            format!("設定沒有存檔（{e}）。請確認 {} 裡的 settings.json 不是唯讀，也沒有被別的程式開著。", home.path().display())
+            format!(
+                "設定沒有存檔（{e}）。請確認 {} 裡的 settings.json 不是唯讀，也沒有被別的程式開著。",
+                home.path().display()
+            )
         }
         _ => format!("設定沒有存檔（{e}）。請確認磁碟空間後再試。"),
     })?;
@@ -269,6 +275,14 @@ pub fn show_in_folder(path: PathBuf) -> Result<(), String> {
 pub struct AgentSetup {
     exe: PathBuf,
     moved: bool,
+    prompts: AgentPrompts,
+}
+
+/// 接好之後貼進 Agent 對話的提示詞。
+#[derive(Serialize)]
+pub struct AgentPrompts {
+    map: String,
+    mods: String,
 }
 
 fn this_exe() -> Result<PathBuf, String> {
@@ -281,7 +295,8 @@ pub fn agent_setup(home: State<'_, Home>) -> Result<AgentSetup, String> {
     // Windows 的路徑不分大小寫。
     let same = |old: PathBuf| old.to_string_lossy().to_lowercase() == exe.to_string_lossy().to_lowercase();
     let moved = home.settings().agent_exe.is_some_and(|old| !same(old));
-    Ok(AgentSetup { exe, moved })
+    let prompts = AgentPrompts { map: prompts::outside(Kind::Map), mods: prompts::outside(Kind::Mods) };
+    Ok(AgentSetup { exe, moved, prompts })
 }
 
 #[tauri::command(async)]

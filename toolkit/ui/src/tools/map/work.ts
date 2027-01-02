@@ -81,10 +81,10 @@ export const mapFlavor: Flavor = {
     const waiting = person + counts.failed;
     const hidden = counts.hidden ?? 0;
     return {
-      names: () => [kit.message("info", `先翻名稱（還差 ${names.total - names.confirmed} 個確認）。可以交給 Agent，也可以自己填。`)],
+      names: () => [kit.message("info", `先翻名稱（還差 ${names.total - names.confirmed} 個確認）。`)],
       waiting_for_person: () => [kit.message("warning", person > 0 ? "有些名稱 Agent 翻不好，請自己填譯名。全部確認之後才會翻其他文字。" : "名稱都翻好了。確認之後，Agent 才會翻其他文字。"),
         ...(work.view() === "names" ? [] : [kit.button("看名稱", () => work.show("names"))]), kit.button("全部確認", () => work.confirmAll(), { tone: "primary" })],
-      text: () => [kit.message("info", `正在翻其他文字，還有 ${counts.pending} 筆。`)],
+      text: () => [kit.message("info", `還有 ${counts.pending} 筆其他文字沒翻。`)],
       done: () => [
         waiting > 0 ? kit.message("warning", `Agent 能翻的都翻好了，還有 ${waiting} 筆要由你決定${hidden ? `，另外 ${hidden} 筆含有玩家名稱，要自己填` : ""}。`)
           : hidden > 0 ? kit.message("warning", `其他的都翻好了。${hidden} 筆含有玩家名稱，沒有送給 AI，不自己填就會保留英文。`)
@@ -151,5 +151,5 @@ export const mapFlavor: Flavor = {
     return [checker, kit.button("還原", of(work).restore)];
   },
 
-  main: (work) => kit.button("建立中文地圖", of(work).build, { tone: "primary" }),
+  main: (work) => kit.button("建立中文地圖", of(work).build),
 };

@@ -135,7 +135,7 @@ export interface Flavor {
   notes(work: Work): { nodes: HTMLElement[]; draw(now: Progress): void };
   /** 左下角的按鈕，排在表格的後面。 */
   side(work: Work): HTMLElement[];
-  /** 右下角最主要的按鈕。 */
+  /** 右下角最主要的按鈕；有譯文之後才用主要按鈕的樣子。 */
   main(work: Work): HTMLElement;
 }
 
@@ -399,13 +399,17 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
     // 等人處理時 Agent 已經不會再翻，不能叫使用者等它。
     const rest = { names: "其餘的還沒有譯名，請自己填，或等 Agent 翻完。", waiting_for_person: `其餘的 Agent 翻不好，請在「${words.names}」裡自己填譯名。` }[stage as string];
     if (rest) notice(`還有${words.names}沒確認`, kit.message("warning", `確認了 ${confirmed} 個。${rest}`));
-    else kit.toast(`${words.names}已確認`, "Agent 可以繼續翻其他文字了。");
+    else kit.toast(`${words.names}已確認`, "接著按「翻譯其他文字」，或對你的 Agent 說「我確認好了，請繼續」。", 10);
   });
-  const claude = claudeRow({ kind: desk.kind, workspace: map.name, onChange: onAccepted, say: notice });
+  // 翻譯中、等人確認和翻完時，上面那一排沒有這個按鈕。
+  const connect = kit.button("連接其他 Agent", () => agentDialog(desk.kind));
+  const claude = claudeRow({ kind: desk.kind, workspace: map.name, onChange: onAccepted, say: notice, onConnect: (shown) => { connect.hidden = shown; } });
   const drawProgress = (now: Progress) => {
     const { stage, counts, person, names } = now;
     claude.setStage(stage);
     kit.setText(done, `已翻好 ${counts.translated}／${counts.total}`);
+    // 一筆都還沒翻時，下一步是翻譯，不是建立。
+    main.classList.toggle("kit-primary", counts.translated > 0);
     bar.value = counts.total ? (counts.translated / counts.total) * 100 : 0;
     next.replaceChildren(kit.row(...flavor.step(work, now)));
     filters.setCount("names", `${names.confirmed}/${names.total}`);
@@ -486,8 +490,8 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
   const test = async () => {
     kit.toast("正在測試連線", "通常幾秒就好，最多 45 秒。");
     const { ok, message } = await testConnection(desk.kind).catch((error) => ({ ok: false, message: reason(error) }));
-    if (ok) kit.toast("Agent 可以連線", message);
-    else notice("Agent 不能連線", kit.message("error", message));
+    if (ok) kit.toast("AnvilKit 這邊正常", message, 10);
+    else notice("AnvilKit 沒有回應", kit.message("error", message));
   };
   const sources = async () => new Map((await loadRows(call, "all", "", null, () => true))!.map(({ id, text }) => [id, text]));
 
@@ -516,6 +520,7 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
     },
   };
   const notes = flavor.notes(work);
+  const main = flavor.main(work);
   tools.replaceChildren(...flavor.tools(work, actions));
   panel.replaceChildren(kit.screen({
     header: kit.stack(kit.row(map.map_name, kit.stack(done, bar)), next, claude, ...notes.nodes, trouble),
@@ -524,8 +529,8 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
       kit.button("匯入表格", () => act("表格沒有匯入", () => importTable(here, sources, () => left, () => void refresh()))),
       ...flavor.side(work)),
     leftWidth: 122, main: table,
-    footer: kit.row(kit.button("連接其他 Agent", () => agentDialog(desk.kind)), kit.button("測試連線", () => test()), kit.spacer(), apart, skip, confirm, release,
-      flavor.main(work)),
+    footer: kit.row(connect, kit.button("測試連線", () => test()), kit.spacer(), apart, skip, confirm, release,
+      main),
   }));
   drawButtons();
   const settle = async () => {

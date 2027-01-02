@@ -39,14 +39,19 @@ pub struct Link {
 impl Link {
     /// 找到已安裝的元件並啟動，確認協定版本。
     async fn open(home: &Home, lock: &Lock, wanted: &Wanted, workspaces: &Path) -> Result<Self, ComponentError> {
-        let mut command = Installed::find(home, lock)?.command(wanted.kind, wanted.mode, workspaces, wanted.fixed_name());
+        let mut command =
+            Installed::find(home, lock)?.command(wanted.kind, wanted.mode, workspaces, wanted.fixed_name());
         // 官方譯名要從使用者選的遊戲資料夾讀。
         if let Some(folder) = home.settings().game_folder {
             command.env(GAME_ENV, folder);
         }
-        std::fs::create_dir_all(workspaces).map_err(|e| ComponentError::Folder(wanted.kind, workspaces.into(), e.to_string()))?;
+        std::fs::create_dir_all(workspaces)
+            .map_err(|e| ComponentError::Folder(wanted.kind, workspaces.into(), e.to_string()))?;
         let deadline = Instant::now() + START_LIMIT;
-        let link = Self::spawn(command.into(), home.open_log(&format!("{}-{}", wanted.kind.name(), wanted.mode.name()))).await.map_err(ComponentError::Broken)?;
+        let link =
+            Self::spawn(command.into(), home.open_log(&format!("{}-{}", wanted.kind.name(), wanted.mode.name())))
+                .await
+                .map_err(ComponentError::Broken)?;
         let reason = match timeout_at(deadline, link.call(CallToolRequestParams::new("component_info"))).await {
             Ok(Ok(info)) => match info.structured_content.as_ref().and_then(|info| info["protocol"].as_u64()) {
                 Some(protocol) if protocol == u64::from(lock.protocol) => return Ok(link),
@@ -333,7 +338,7 @@ pub async fn probe(exe: &Path, server: &str) -> Result<String, String> {
     link.close().await;
     match answer {
         Ok(Ok(result)) if result.is_error == Some(true) => Err(text_of(&result)),
-        Ok(Ok(_)) => Ok("連線正常，工具有正確回答。".into()),
+        Ok(Ok(_)) => Ok("工具有正確回答。這只測了 AnvilKit，Agent 有沒有連上，要到 Agent 裡看。".into()),
         Ok(Err(e)) => Err(format!("主程式沒有正確回答（{e}）。請重新開啟程式再試。")),
         Err(_) => Err(format!("等了 {} 秒沒有回答。請重新開啟程式再試。", PROBE_LIMIT.as_secs())),
     }

@@ -5,6 +5,7 @@ import {
   type AgentCheck, type AgentRefusal, type AgentState, type AgentTask, type Kind, agentCheck, agentState, changeSettings, startAgent, stopAgent,
 } from "../../../api";
 import * as kit from "../../../kit";
+import { agentDialog } from "../agent";
 import { isAway } from "../away";
 import { HERE } from "../privacy";
 import { terminalDialog } from "./terminal";
@@ -40,6 +41,8 @@ export interface ClaudeOptions {
   onChange(): void;
   /** 說明一件事；使用者正在打字時要等他改完才顯示。 */
   say(title: string, ...body: kit.Child[]): void;
+  /** 這一排有沒有「連接其他 Agent」；沒有的時候，別的地方要放一個。 */
+  onConnect?(shown: boolean): void;
 }
 
 /** 看過的結果；換了畫面再回來時，不必再說一次。 */
@@ -248,7 +251,8 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
     if (shown === drawn) return;
     drawn = shown;
     const task = stage === "names" || stage === "text" ? stage : null;
-    node.hidden = !active && (task === null || check === null);
+    node.hidden = !active && task === null;
+    options.onConnect?.(!active && task !== null);
     if (node.hidden) return;
     if (active) {
       const what = `Claude 正在翻${words[active.task]}，已交回 ${active.accepted} 筆`;
@@ -259,20 +263,23 @@ export function claudeRow(options: ClaudeOptions): ClaudeControl {
       if (running.parentElement !== node) node.replaceChildren(running);
       return;
     }
-    if (!check!.claude) {
-      return node.replaceChildren(kit.row(kit.text("想直接在這裡翻譯，要先安裝 Claude Code。", "soft"), kit.spacer(), kit.button("怎麼安裝", install)));
-    }
-    if (check!.billing === null) {
-      const why = check!.problem;
-      return node.replaceChildren(kit.row(why ? kit.message("warning", why) : kit.text("想直接在這裡翻譯，要先登入 Claude。", "soft"), kit.spacer(),
-        ...(why ? [kit.button("再檢查一次", look)] : []), kit.button("登入 Claude", login, { tone: "primary", disabled: starting })));
-    }
     const off = { disabled: starting || taken() };
+    const connect = kit.button("連接其他 Agent", () => agentDialog(kind));
+    // 還不能用時也放著：按了會帶使用者做缺的那一步，才看得出這裡可以翻。
+    const go = kit.button(starting ? "正在準備…" : `翻譯${words[task!]}`, () => start(task!), { tone: "primary", ...off });
+    const ways = (claude: string) => kit.text(`可以在這裡用 Claude 翻${claude}、交給其他 Agent，或自己在表格裡填。`, "soft", { wrap: true });
+    // 還沒問到 Claude 能不能用（要一兩秒），或問不到。
+    if (check === null) return node.replaceChildren(kit.row(ways(""), kit.spacer(), connect));
+    if (!check.claude) return node.replaceChildren(kit.row(go, ways("（要先安裝）"), kit.spacer(), kit.button("怎麼安裝", install), connect));
+    if (check.billing === null) {
+      const why = check.problem;
+      return node.replaceChildren(kit.row(...(why ? [kit.message("warning", why)] : [go, ways("（要先登入）")]), kit.spacer(),
+        ...(why ? [kit.button("再檢查一次", look)] : []), kit.button("登入 Claude", login, { disabled: starting }), connect));
+    }
     const other = now?.active ? [kit.text("Claude 正在翻另一個分頁的，翻完或停止之後才能開始。", "soft")] : [];
     node.replaceChildren(kit.row(
-      kit.button(starting ? "正在準備…" : `翻譯${words[task!]}`, () => start(task!), { tone: "primary", ...off }),
-      kit.dropdown(MODELS, model, (next) => { model = next; localStorage.setItem(MODEL_KEY, next); }, "模型："), ...other, kit.spacer(),
-      kit.button("和 Claude 對話", () => talk(), off)));
+      go, kit.dropdown(MODELS, model, (next) => { model = next; localStorage.setItem(MODEL_KEY, next); }, "模型："), ...other, kit.spacer(),
+      kit.button("和 Claude 對話", () => talk(), off), connect));
   };
 
   node.hidden = true;

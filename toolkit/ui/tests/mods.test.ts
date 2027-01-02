@@ -500,7 +500,7 @@ test("每次呼叫都說是哪一種專案；給其他 Agent 的設定和地圖�
 });
 
 test("第一次把模組的文字交給 Agent 之前，會說明送到哪裡，即使以前看過地圖的說明", async () => {
-  world.answers.agent_setup = () => ({ exe: "C:\\anvilkit.exe", moved: false });
+  world.answers.agent_setup = () => ({ exe: "C:\\anvilkit.exe", moved: false, prompts: { map: "地圖", mods: "請用 anvilkit-mods" } });
   await open();
   button("連接其他 Agent", panel("mods")).click();
   await wait(20);

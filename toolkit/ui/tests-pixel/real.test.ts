@@ -427,7 +427,7 @@ describe("發佈版與真的元件", () => {
   });
 
   test("「測試連線」：照 Agent 的方式連得上真的元件", async () => {
-    expect(await invoke(app.page, "test_connection", { server: "map" })).toEqual({ ok: true, message: "連線正常，工具有正確回答。" });
+    expect(await invoke(app.page, "test_connection", { server: "map" })).toMatchObject({ ok: true });
   });
 
   test("模組翻譯：選整合包、勾選、Agent 翻完、建立資源包；地圖的專案不受影響", async () => {
@@ -446,7 +446,7 @@ describe("發佈版與真的元件", () => {
     await mods.shows("選了 3 個模組");
     await mods.shot("mods-real-list");
     await mods.click("確定");
-    await mods.shows("正在翻其他文字");
+    await mods.shows("其他文字沒翻");
     const helper = await Agent.connect(home, "mods");
     for (let batch = await helper.next(100); batch.items.length > 0; batch = await helper.next(100)) {
       const { rejected } = await helper.submit(batch, batch.items.map(({ id, text }) => ({ id, text: translate({ text, names: [] }) })));

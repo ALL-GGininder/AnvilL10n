@@ -96,7 +96,7 @@ describe.each(STYLES)("從選模組到資源包，%s 風格（%s）", (theme) =>
     await screen.shows("常用詞都翻好了", 3000);
     expect((await agent.call("next_batch")).items).toEqual([]);
     await screen.click("全部確認");
-    await screen.shows("正在翻其他文字，還有 5 筆");
+    await screen.shows("還有 5 筆其他文字沒翻");
     const batch = await agent.call("next_batch");
     expect(batch.items).toHaveLength(5);
     expect(JSON.stringify(batch.items)).not.toContain("Mossy");
