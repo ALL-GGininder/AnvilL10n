@@ -216,7 +216,7 @@ def written(result) -> set[str]:
 
 
 def test_only_confirmed_pictures_are_written(workspace):
-    assert pictures.translate(workspace, Script(lambda item, attempt: "危險，請勿進入"), None) == 3
+    assert pictures.translate(workspace, Script(lambda item, attempt: "危險，請勿進入"), None) == (3, 0)
     rendered = {item.file: item for item in pictures.render(workspace, FONT)}
     assert set(rendered) == {POSTER, GHOST, MAP}  # 動畫貼圖不自動處理
     for item in rendered.values():

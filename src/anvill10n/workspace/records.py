@@ -42,6 +42,8 @@ PLAYER_NAME = "player_name"
 # 因為玩家名稱遮住的文字，原本的內容：uid → SHOWN_AGAIN 的欄位。只留在本機，使用者放行後才放回 strings.jsonl
 HIDDEN_TEXTS = "l10n/hidden.json"
 SHOWN_AGAIN = ("status", "reason", "raw_text_joined", "markup", "placeholders")
+HIDDEN = "（含有玩家名稱，不送給 AI）"
+NEEDS_PERSON = "含有玩家名稱，不送給 AI；請自己填譯文"
 
 # 每一筆的顏色與粗斜體，只用來顯示：uid → {標記編號或 base → 樣式}，沒有樣式的不列。
 # 不放進 Record：舊版的元件讀到不認得的欄位會說檔案已損壞，使用者就不能裝回舊版
@@ -92,6 +94,11 @@ class Record:
     @property
     def line(self) -> int:
         return self.anchor["line"]
+
+    @property
+    def has_player(self) -> bool:
+        """裡面有玩家名稱，而且使用者沒有放行。自己填了譯文的也算：看得到原文，但一樣不能送給 AI。"""
+        return "player_from" in self.anchor
 
     @property
     def name(self) -> str:
@@ -148,6 +155,14 @@ def load_hidden(workspace: Path) -> dict[str, dict]:
         raise damaged(HIDDEN_TEXTS, error) from None
 
 
+def hidden_or_none(workspace: Path) -> dict[str, dict]:
+    """遮住的原文。檔案損壞時是空的：只影響這幾筆，不必讓整張地圖打不開。"""
+    try:
+        return load_hidden(workspace)
+    except WorkspaceError:
+        return {}
+
+
 def save_styles(workspace: Path, styles: dict[str, dict]) -> None:
     write_atomic(workspace / STYLES, f"{json.dumps(styles, indent=0, sort_keys=True)}\n".encode())
 
@@ -164,11 +179,24 @@ def load_styles(workspace: Path) -> dict[str, dict] | None:
     return styles if is_whole else None
 
 
-def show(record: Record, content: dict) -> None:
-    """放回因為玩家名稱遮住的文字；位置說明裡的名稱仍然遮住。"""
+def hide(record: Record) -> None:
+    """遮住含有玩家名稱的文字；原文要先存在 HIDDEN_TEXTS。"""
+    record.status, record.reason = MANUAL, PLAYER_NAME
+    record.raw_text_joined, record.markup, record.placeholders = HIDDEN, "", []
+    record.translation, record.by, record.confirmed = None, None, False
+
+
+def reveal(record: Record, content: dict) -> None:
+    """放回遮住的文字，讓使用者自己填譯文。仍然記著裡面有玩家名稱（has_player），不會送給 AI。"""
     for key in SHOWN_AGAIN:
         setattr(record, key, content[key])
-    record.anchor.pop("player_from", None)
+    record.anchor.setdefault("player_from", HIDDEN)  # 舊版的工作區沒有記
+
+
+def show(record: Record, content: dict) -> None:
+    """放行：使用者確認那不是玩家，之後和一般的文字一樣送給 AI。位置說明裡的名稱仍然遮住。"""
+    reveal(record, content)
+    del record.anchor["player_from"]
     record.allowed = True
 
 

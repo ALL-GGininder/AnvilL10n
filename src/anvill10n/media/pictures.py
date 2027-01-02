@@ -27,6 +27,7 @@ from anvill10n.translate import glossary
 from anvill10n.translate.chunking import Chunk, Task
 from anvill10n.translate.engines import Engine
 from anvill10n.translate.glossary import OfficialTerms
+from anvill10n.translate.private import private_in, sendable
 from anvill10n.translate.session import Session
 from anvill10n.workspace import records
 from anvill10n.workspace.records import sha256
@@ -140,19 +141,21 @@ def _text(group: Sequence[dict]) -> Text:
     )  # fmt: skip
 
 
-def translate(workspace: Path, engine: Engine, official: OfficialTerms | None) -> int:
-    """翻譯還沒有譯文的圖片文字；回傳這次完成的筆數。"""
-    items = load(workspace)
-    waiting = {
+def translate(workspace: Path, engine: Engine, official: OfficialTerms | None) -> tuple[int, int]:
+    """翻譯還沒有譯文的圖片文字；回傳這次完成的段數，以及因為有玩家名稱而沒有送出的段數。"""
+    items, found = load(workspace), records.load(workspace)
+    private = private_in(workspace, found)
+    untranslated = {
         f"{item.id}_{index}": text
         for item in items if item.note is None
         for index, text in enumerate(item.texts) if text.translation is None and text.source.strip()
     }  # fmt: skip
+    waiting = {uid: text for uid, text in untranslated.items() if text.source not in private}
+    kept = len(untranslated) - len(waiting)
     if not waiting:
-        return 0
+        return 0, kept
     engine.prepare()
-    found = records.load(workspace)
-    session = Session(engine, glossary.locked(glossary.load(workspace)), official, found, lambda message: None)
+    session = Session(engine, glossary.locked(sendable(glossary.load(workspace), private)), official, found, lambda message: None)
     tasks = [Task(uid, KIND, "圖片上的文字，由 OCR 辨識", text.source, [uid]) for uid, text in waiting.items()]
     session.run([Chunk(tasks[start : start + 30]) for start in range(0, len(tasks), 30)], lambda outcomes: None)
     done = 0
@@ -162,7 +165,7 @@ def translate(workspace: Path, engine: Engine, official: OfficialTerms | None) -
             text.translation = outcome.text
             done += 1
     save(workspace, items)
-    return done
+    return done, kept
 
 
 def render(workspace: Path, font: str) -> list[PictureItem]:

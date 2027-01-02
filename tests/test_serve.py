@@ -1193,6 +1193,7 @@ def test_player_names_are_never_returned(tmp_path):
         await helper("lookup_names", limit=500)
         texts = await person("list_texts", limit=500)
         assert {"The brave leader", "Old Mask"} <= {item["text"] for item in texts["items"]}
+        person.seen.pop()  # 只有這個工具可以看到遮住的原文，見 test_hidden_names.py
         await person("list_names", limit=500)
         await person("list_workspaces")
         await person.result("build")
@@ -1254,7 +1255,8 @@ def test_player_names_in_texts_and_places_are_hidden(tmp_path):
         await helper("lookup_names", limit=500)
         await person("list_names", limit=500)
         listed = await person("list_texts", query="玩家名稱", limit=500)
-        assert listed["total"] == 9 and {(i["status"], i["translation"]) for i in listed["items"]} == {("unsupported", None)}
+        assert listed["total"] == 9 and {(i["status"], i["translation"]) for i in listed["items"]} == {("hidden", None)}
+        person.seen.pop()  # 只有這個工具可以看到遮住的原文
         await person.result("build")
         await person("check")
         return "\n".join(person.seen + helper.seen).lower()
@@ -1605,24 +1607,24 @@ def test_a_wrong_guess_can_be_released(tmp_path):
         items = (await person("list_texts", query="玩家名稱", limit=500))["items"]
         assert [item["where"][-5:] for item in items] == [f"第 {line} 行" for line in (2, 3, 4, 5)]
         assert all("talk.mcfunction 第 1 行的指令" in item["reason"] and "退回重翻" in item["reason"] for item in items)
-        for action in ("confirm", "skip", "unskip"):
+        for action in ("confirm", "unskip"):
             assert (await person("set_status", ids=[items[0]["id"]], action=action))["changed"] == 0
-        assert "不能修改" in await person.error("edit_text", id=items[0]["id"], translation="城", base_version=items[0]["version"])
+        assert await person("set_status", ids=[items[0]["id"]], action="release") == {"changed": 0, "hidden": 0, "names": 1}
         await work(helper)
         await person("confirm_names", all=True)
         assert (await work(helper))["stage"] == "done"
-        assert name not in "\n".join(person.seen + helper.seen)
+        assert name not in "\n".join(helper.seen)
 
-        assert (await person("set_status", ids=[items[0]["id"]], action="release"))["changed"] == 1
+        assert (await person("set_status", ids=[items[0]["id"]], action="release", allow_names=True))["changed"] == 1
         batch = await helper("next_batch")
         assert [item["text"] for item in batch["items"]] == [f"{name} is a lovely city"]
         await helper("submit_translations", batch=batch["batch"], translations=[fake(item) for item in batch["items"]])
-        assert (await person("set_status", ids=[items[2]["id"]], action="release"))["changed"] == 2  # 同名的物品
+        assert (await person("set_status", ids=[items[2]["id"]], action="release", allow_names=True))["changed"] == 2  # 同名的物品
         assert [item["text"] for item in (await helper("next_batch"))["items"]] == [f"{name} Key"]
-        assert f"Nobody left {name}" not in "\n".join(person.seen + helper.seen)
+        assert f"Nobody left {name}" not in "\n".join(helper.seen)
         await person.result("build")
         [snapshot] = (await person("list_snapshots"))["snapshots"]
-        await person("set_status", ids=[items[1]["id"]], action="release")
+        await person("set_status", ids=[items[1]["id"]], action="release", allow_names=True)
         await person.result("restore", id=snapshot["id"])
         assert (await person("list_texts", query="玩家名稱"))["total"] == 1
 
@@ -1633,7 +1635,7 @@ def test_a_wrong_guess_can_be_released(tmp_path):
     assert [record.line for record in hidden_texts(path)] == [3]
     (path / records.HIDDEN_TEXTS).unlink()
     with pytest.raises(WorkspaceError, match="重新匯入"):
-        Progress(path).set_status([hidden_texts(path)[0].uid], "release")
+        Progress(path).release([hidden_texts(path)[0].uid], allow_names=True)
 
 
 def test_released_names_keep_the_mechanism_working(tmp_path):
@@ -1644,7 +1646,7 @@ def test_released_names_keep_the_mechanism_working(tmp_path):
 
     async def scenario(person, helper):
         [item] = (await person("list_texts", query="玩家名稱"))["items"]
-        await person("set_status", ids=[item["id"]], action="release")
+        await person("set_status", ids=[item["id"]], action="release", allow_names=True)
         await work(helper)
         await person("confirm_names", all=True)
         await person.result("build")

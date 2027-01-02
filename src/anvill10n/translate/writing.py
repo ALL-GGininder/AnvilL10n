@@ -70,6 +70,7 @@ class Writing(Reading):
     def regroup(self) -> None:
         """紀錄的名稱、原文或例外改過之後呼叫；整份換成新的清單時不用。"""
         self._groups = None
+        self.__dict__.pop("private", None)
 
     @property
     def names(self) -> dict[str, Name]:
@@ -145,8 +146,10 @@ class Writing(Reading):
         self.state.forget(record.uid)
 
     def _reopen(self, record: Record) -> None:
-        """退回待翻，次數重新計算。"""
+        """退回待翻，次數重新計算。含有玩家名稱的不能交給 Agent，留給人填。"""
         record.status, record.translation, record.reason = records.PENDING, None, None
+        if record.has_player:
+            record.status, record.reason = records.GUARD_FAILED, records.NEEDS_PERSON
         record.by, record.confirmed = None, False
         self.state.forget(record.uid)
 
@@ -154,6 +157,7 @@ class Writing(Reading):
         """決定不翻譯，保留原文。"""
         self._reopen(record)
         record.status, record.by = records.SKIP, by
+        record.confirmed = record.separate and by == PERSON  # 例外沒有名稱表可以鎖定，人決定了就算確認
         record.reason = records.PERSON_SKIP if by == PERSON else records.MODEL_SKIP
 
     def _same_name(self, record: Record) -> list[Record]:
@@ -171,7 +175,11 @@ class Writing(Reading):
             return self._same_name(record)
         if record.kind in SHARED_KINDS:
             same = self.groups.shared.get(Groups.key(record), ())
-            return [r for r in same if is_translatable(r) and r.reason not in (NOT_CHOSEN, SAME_ENGLISH)]
+            unusable = record.reason in UNUSABLE
+            return [
+                r for r in same
+                if (is_translatable(r) and r.reason not in (NOT_CHOSEN, SAME_ENGLISH)) or (unusable and r.reason in UNUSABLE)
+            ]  # fmt: skip
         return [record]
 
     def _spread(self, decided: Record, target: str, by: str) -> None:

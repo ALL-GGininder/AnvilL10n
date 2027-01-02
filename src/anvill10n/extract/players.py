@@ -11,16 +11,16 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from pathlib import Path
 
 from anvill10n.common.files import read_shared, write_atomic
 from anvill10n.extract.words import COMMON
 from anvill10n.textcomp import ComponentError, json_codec, snbt_codec
 from anvill10n.textcomp.markup import PLACEHOLDER
-from anvill10n.workspace.records import MANUAL, PLAYER_NAME, SHOWN_AGAIN, Record
+from anvill10n.workspace import records as stored
+from anvill10n.workspace.records import HIDDEN, SHOWN_AGAIN, Record
 
-HIDDEN = "（含有玩家名稱，不送給 AI）"
 NAMES = "l10n/players.json"  # 找到的玩家名稱；只留在本機，用來檢查工作區的名稱
 
 SURE, SCORE, AUTHOR = "sure", "score", "author"  # 名稱的來源
@@ -29,6 +29,7 @@ HOLDER = "holder"  # 指令的分數參數；不是玩家的證據，只用來�
 _NAME = re.compile(r"[.*]?([A-Za-z0-9_]{3,16})")  # 開頭的符號代表基岩版玩家（Floodgate）
 _WORD = re.compile(r"[A-Za-z0-9_]+")
 _UNUSUAL = re.compile(r"(?=.*[a-z])(?=.*[0-9_]).{5,}")  # 不會是一般單字，例如 Alex_77
+_ADDS_ES = ("s", "x", "z", "ch", "sh", "o")  # 複數加 es 的字尾，例如 Marsh → Marshes；times 不是 Tim 的複數
 _HEAD = re.compile(
     r"""(?:SkullOwner|\bprofile)\\*["']?\s*[:=]\s*(?:\{[^{}\[\]]*?\bname\\*["']?\s*:\s*)?
         (?:(\\*["'])([A-Za-z0-9_]{3,16})\1|([A-Za-z0-9_]{3,16})(?=\s*(?:[,}\]]|$)))""",
@@ -147,20 +148,7 @@ class Players:
         names = self.names
         if not names:
             return {}
-        unusual = [name for name in names if _UNUSUAL.fullmatch(name)]
-
-        def mentioned(text: str) -> str | None:
-            """文字裡的第一個玩家名稱。"""
-            for word in _WORD.findall(PLACEHOLDER.sub(" ", text).casefold()):
-                for part in (word, *word.split("_")):
-                    for name in (part, part.removesuffix("s")):
-                        if name in names:
-                            return name
-                if _UNUSUAL.fullmatch(word) and (name := next((name for name in unusual if name in word), None)):
-                    return name
-            return None
-
-        hidden = {}
+        mentioned, hidden = finder(names), {}
         for record in records:
             if mentioned(record.context_hint):
                 record.context_hint = HIDDEN
@@ -168,10 +156,36 @@ class Players:
                 record.anchor["at"] = HIDDEN
             if name := mentioned(record.raw_text_joined):
                 hidden[record.uid] = {key: getattr(record, key) for key in SHOWN_AGAIN}
-                record.status, record.reason = MANUAL, PLAYER_NAME
-                record.raw_text_joined, record.markup, record.placeholders = HIDDEN, "", []
+                stored.hide(record)
                 record.anchor["player_from"] = HIDDEN if mentioned(names[name]) else names[name]
         return hidden
+
+
+def finder(names: Collection[str]) -> Callable[[str], str | None]:
+    """找出文字裡第一個玩家名稱的函式；名稱都是小寫。"""
+    unusual = [name for name in names if _UNUSUAL.fullmatch(name)]
+
+    def mentioned(text: str) -> str | None:
+        for word in _WORD.findall(PLACEHOLDER.sub(" ", text).casefold()):
+            for part in (word, *word.split("_")):
+                stem = part.removesuffix("es")
+                for name in (part, part.removesuffix("s"), stem if stem.endswith(_ADDS_ES) else part):
+                    if name in names:
+                        return name
+            if _UNUSUAL.fullmatch(word) and (name := next((name for name in unusual if name in word), None)):
+                return name
+        return None
+
+    return mentioned
+
+
+def load_names(workspace: Path) -> set[str] | None:
+    """找到的玩家名稱；沒有名單（模組專案）、不見或損壞時是 None，和「沒有玩家」不同。"""
+    try:
+        names = json.loads(read_shared(workspace / NAMES))
+    except (OSError, ValueError):
+        return None
+    return set(names) if isinstance(names, list) and all(isinstance(name, str) for name in names) else None
 
 
 def save_names(workspace: Path, names: Iterable[str]) -> None:
@@ -184,9 +198,7 @@ def in_workspace_name(workspace: Path) -> bool:
     def letters(name: str) -> str:  # 由檔名取的工作區名稱，_ 等符號都換成了 -
         return re.sub(r"[^a-z0-9]", "", name.casefold())
 
-    try:
-        names = json.loads(read_shared(workspace / NAMES))
-    except (OSError, ValueError):
+    if (names := load_names(workspace)) is None:
         return True
     return any(part in letters(workspace.name) for name in names if (part := letters(name)))
 

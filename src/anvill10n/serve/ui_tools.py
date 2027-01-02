@@ -68,14 +68,14 @@ def add_ui_tools(tool, service: Service) -> None:
 
     @tool
     def list_texts(
-        filter: Literal["all", "pending", "person", "failed", "translated", "skipped"] = "all",
+        filter: Literal["all", "pending", "person", "failed", "translated", "skipped", "hidden"] = "all",
         kind: Literal["name", "text"] | None = None,
         query: str = "",
         offset: int = 0,
         limit: int = 100,
     ) -> dict[str, Any]:
-        """文字清單，可以篩選與搜尋。"""
-        return service.read().texts(filter, kind, query, offset, limited(limit))
+        """文字清單，可以篩選與搜尋。hidden 是因為玩家名稱沒有送給 AI 的；只有介面看得到原文。"""
+        return service.read().texts(filter, kind, query, offset, limited(limit), revealed=True)
 
     @tool
     def edit_text(
@@ -92,13 +92,22 @@ def add_ui_tools(tool, service: Service) -> None:
     def set_status(
         ids: list[str],
         action: Literal["confirm", "release", "skip", "unskip", "separate", "join"],
+        allow_names: bool = False,
         workspace: Expected = None,
     ) -> dict[str, Any]:
         """confirm 同意譯文；release 交還給 Agent 重翻；skip 不翻譯；unskip 恢復翻譯。
 
         separate 把這幾處名稱標成例外（同名但意思不同，各自有譯名）；join 併回同名的。
+        release 遇到含有玩家名稱的：使用者自己填過的只會遮回去，hidden 是筆數；還遮著的不會改變，names 是筆數，
+        使用者確認可以把名稱交給 AI 之後，加上 allow_names 再呼叫一次。
         """
-        return service.change(lambda current: {"changed": current.set_status(ids, action)}, workspace)
+
+        def change(current: Progress) -> dict:
+            if action == "release":
+                return current.release(ids, allow_names=allow_names)
+            return {"changed": current.set_status(ids, action)}
+
+        return service.change(change, workspace)
 
     @tool
     def confirm_names(ids: list[str] | None = None, all: bool = False, workspace: Expected = None) -> dict[str, Any]:

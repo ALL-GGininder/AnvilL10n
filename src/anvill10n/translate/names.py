@@ -14,6 +14,7 @@ from anvill10n.workspace.records import NAME_KINDS, Record
 PENDING, TRANSLATED, WAITS, FAILED, SKIPPED, UNSUPPORTED = (
     "pending", "translated", "person", "failed", "skip", "unsupported",
 )  # fmt: skip
+HIDDEN = "hidden"  # 因為玩家名稱遮住，可以由人填譯文；要看原文才知道，見 Reading.is_hidden
 _KEPT = (records.MODEL_SKIP, records.PERSON_SKIP)  # 由 Agent 或人決定保留原文；其他的 skip 是抽取時自動判斷的
 UNUSABLE = (records.REBUILD_FAILED, records.SERVER_ERROR)  # 譯文不能用，要換一種寫法
 # 模組翻譯：不發給 AI 的原因

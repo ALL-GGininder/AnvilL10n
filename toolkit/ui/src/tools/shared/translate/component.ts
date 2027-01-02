@@ -3,14 +3,19 @@ import { type ComponentError, type ErrorCode, type Kind, callComponent } from ".
 import type { TipText } from "../../../kit";
 
 export type Stage = "names" | "waiting_for_person" | "text" | "done";
-export type Filter = "all" | "pending" | "person" | "failed" | "translated" | "skipped";
+export type Filter = "all" | "pending" | "person" | "failed" | "translated" | "skipped" | "hidden";
 export type Action = "confirm" | "release" | "skip" | "unskip" | "separate" | "join";
 
+export type Counts = Progress["counts"];
 export interface Progress {
   workspace: string;
   stage: Stage;
   revision: number;
-  counts: { total: number; pending: number; translated: number; waiting_for_person: number; failed: number; skipped: number };
+  counts: {
+    total: number; pending: number; translated: number; waiting_for_person: number; failed: number; skipped: number;
+    /** 因為含有玩家名稱，沒有送給 AI、保留英文的，不算在 `total` 裡。元件 1.2.3 才有。 */
+    hidden?: number;
+  };
   person: number;
   names: { total: number; confirmed: number };
   /**
@@ -35,8 +40,8 @@ export interface TextItem extends Spans {
   where: string;
   text: string;
   translation: string | null;
-  /** 篩選用的四種以外，還有 `skip`（不翻譯）和 `unsupported`（不能修改）。 */
-  status: "pending" | "translated" | "person" | "failed" | "skip" | "unsupported";
+  /** 篩選用的四種以外，還有 `skip`（不翻譯）、`hidden`（含有玩家名稱，可以自己填）和 `unsupported`（不能修改）。 */
+  status: "pending" | "translated" | "person" | "failed" | "skip" | "hidden" | "unsupported";
   reason: string | null;
   by: string | null;
   confirmed: boolean;
@@ -120,7 +125,8 @@ interface Tools {
   edit_text: [{ id: string; translation: string; base_version: string; keep_simplified?: boolean } & Target, Edited];
   /** 補上顏色資料，不會改變譯文。 */
   add_styles: [Target, Job<{ styles: number }>];
-  set_status: [{ ids: string[]; action: Action } & Target, { changed: number }];
+  /** 退回含有玩家名稱的：自己填過的只會遮回去（`hidden` 筆）；還遮著的不會改變（`names` 筆），使用者同意交給 AI 之後才帶 `allow_names`。 */
+  set_status: [{ ids: string[]; action: Action; allow_names?: boolean } & Target, { changed: number; hidden?: number; names?: number }];
   confirm_names: [{ ids?: string[]; all?: boolean } & Target, { confirmed: number; stage: Stage }];
   /** 省略 `batches` 是全部；上次還原沒做完時，是那份紀錄當時選的。 */
   build: [{ batches?: number[] } & Target, Job<Built>];

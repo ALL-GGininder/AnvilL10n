@@ -1,7 +1,7 @@
 // 地圖翻譯在主要畫面裡專用的部分：建立中文地圖、檢查、匯出、還原、補上顏色。
 import { pickPath } from "../../api";
 import * as kit from "../../kit";
-import type { Built, Job, Leftover, Progress } from "../shared/translate/component";
+import type { Built, Counts, Job, Leftover, Progress } from "../shared/translate/component";
 import type { Flavor, Work } from "../shared/translate/screen";
 import { buildDialog, builtDialog, checkedDialog, exportedDialog } from "./dialogs";
 import { settingsDialog } from "./settings";
@@ -23,25 +23,38 @@ function actionsOf(work: Work) {
       desk.failed("地圖沒有匯出", error);
     }
   };
-  const built = async (title: string, start: () => Promise<Job<Built>>): Promise<void> => {
+  /**
+   * `building`：建立時 Agent 可能還在翻，做完才問筆數的話，會和寫進去的對不起來，所以先問。還原會換掉譯文，做完才問。
+   * `partial`：只選了一部分的項目。
+   */
+  const built = async (title: string, start: () => Promise<Job<Built>>, { building = false, partial = false } = {}): Promise<void> => {
     try {
+      const ask = async (): Promise<Counts | undefined> => (await here("progress", {}).catch(() => null))?.counts;
+      const before = building ? await ask() : undefined;
       let leftovers: Leftover[] | null = null;
       // 大地圖要找好幾秒，所以進度留在畫面上。找不到清單不影響已經做好的成品。
       const list = async () => { leftovers = work.isLeft() ? null : await here("check", {}).then((found) => found.leftovers).catch(() => null); };
       const result = await desk.runJob(title, start, "原來的中文地圖沒有改變。", { step: "整理殘留英文清單", run: list });
       // 已經換到別張地圖：匯出會變成那一張，所以只通知。
       if (work.isLeft()) kit.toast(`${title}：完成`, `「${project.map_name}」已經做好，換回這張地圖就可以匯出。`, 10);
-      else builtDialog(desk, `${title}：完成`, result, leftovers, () => void exportMap());
+      else {
+        const counts = before ?? await ask();
+        builtDialog(desk, `${title}：完成`, { result, leftovers, counts, partial }, () => void exportMap());
+      }
     } catch (error) {
       desk.failed(work.isLeft() ? `「${project.map_name}」${title}：沒有完成` : `${title}：沒有完成`, error);
     }
     await refresh();
   };
-  const build = () => {
-    const counts = work.progress()?.counts;
-    buildDialog(desk, counts ? counts.total - counts.translated : 0, Boolean(now.restoring?.batches),
-      (batches) => void built("建立中文地圖", () => here("build", batches ? { batches } : {})));
-  };
+  const build = () => work.act("不能建立", async () => {
+    // 打好字直接按這裡時，那一筆正在存。
+    if (!(await work.saved()) || work.isLeft()) return;
+    const { counts } = await here("progress", {});
+    if (work.isLeft()) return;
+    const unfinished = Boolean(now.restoring?.batches);
+    buildDialog(desk, counts, unfinished,
+      (batches, partial) => void built("建立中文地圖", () => here("build", batches ? { batches } : {}), { building: !unfinished, partial }));
+  });
   const restore = () => act("不能還原", async () => {
     const { snapshots } = await here("list_snapshots", {});
     if (work.isLeft()) return;
@@ -66,12 +79,18 @@ export const mapFlavor: Flavor = {
 
   step(work, { stage, counts, person, names }) {
     const waiting = person + counts.failed;
+    const hidden = counts.hidden ?? 0;
     return {
       names: () => [kit.message("info", `先翻名稱（還差 ${names.total - names.confirmed} 個確認）。可以交給 Agent，也可以自己填。`)],
       waiting_for_person: () => [kit.message("warning", person > 0 ? "有些名稱 Agent 翻不好，請自己填譯名。全部確認之後才會翻其他文字。" : "名稱都翻好了。確認之後，Agent 才會翻其他文字。"),
         ...(work.view() === "names" ? [] : [kit.button("看名稱", () => work.show("names"))]), kit.button("全部確認", () => work.confirmAll(), { tone: "primary" })],
       text: () => [kit.message("info", `正在翻其他文字，還有 ${counts.pending} 筆。`)],
-      done: () => [waiting > 0 ? kit.message("warning", `Agent 能翻的都翻好了，還有 ${waiting} 筆要由你決定。`) : kit.message("done", "都翻好了，可以建立中文地圖。")],
+      done: () => [
+        waiting > 0 ? kit.message("warning", `Agent 能翻的都翻好了，還有 ${waiting} 筆要由你決定${hidden ? `，另外 ${hidden} 筆含有玩家名稱，要自己填` : ""}。`)
+          : hidden > 0 ? kit.message("warning", `其他的都翻好了。${hidden} 筆含有玩家名稱，沒有送給 AI，不自己填就會保留英文。`)
+            : kit.message("done", "都翻好了，可以建立中文地圖。"),
+        ...(hidden > 0 && work.view() !== "hidden" ? [kit.spacer(), kit.button("看這幾筆", () => work.show("hidden"))] : []),
+      ],
     }[stage]();
   },
 

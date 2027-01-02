@@ -7,7 +7,7 @@ from anvill10n.common.files import write_atomic
 from anvill10n.extract import players
 from anvill10n.extract.extractor import ExtractResult, Extractor
 from anvill10n.workspace import records, verify_original
-from anvill10n.workspace.records import Record
+from anvill10n.workspace.records import NAME_KINDS, Record
 
 GRAPH = "l10n/graph.json"  # 函式之間的呼叫關係，以及被機關拿來比對的文字
 
@@ -19,10 +19,27 @@ def extract(workspace: Path) -> ExtractResult:
     if (workspace / records.STRINGS).exists():
         old = records.load(workspace)
         allowed = {record.uid for record in old if record.allowed}
+        # 含有玩家名稱、由使用者自己填了譯文的；同名的要一起
+        filled = [record for record in old if record.has_player and record.reason != records.PLAYER_NAME]
+        uids = {record.uid for record in filled}
+        names = {record.raw_text_joined.strip() for record in filled if record.kind in NAME_KINDS and not record.separate}
+        alone = {record.uid for record in old if record.separate}
         for record in result.records:
-            if record.uid in allowed and record.uid in result.hidden:
-                records.show(record, result.hidden[record.uid])
+            if (content := result.hidden.get(record.uid)) is None:
+                continue
+            if record.uid in allowed:
+                records.show(record, content)
+            elif record.uid in uids:
+                records.reveal(record, content)
+            elif record.kind in NAME_KINDS and record.uid not in alone and content["raw_text_joined"].strip() in names:
+                records.reveal(record, content)
         _keep_translations(result.records, old)
+        for record in result.records:
+            if record.has_player and record.status == records.PENDING:  # 先前的譯文對不上，不能變成待翻
+                if record.kind in NAME_KINDS:
+                    record.status, record.reason = records.GUARD_FAILED, records.NEEDS_PERSON
+                else:
+                    records.hide(record)
     hidden = json.dumps(result.hidden, ensure_ascii=False, indent=1)
     write_atomic(workspace / records.HIDDEN_TEXTS, f"{hidden}\n".encode("utf-8", "surrogatepass"))
     players.save_names(workspace, result.players)

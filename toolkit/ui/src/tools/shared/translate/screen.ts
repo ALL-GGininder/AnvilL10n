@@ -25,15 +25,17 @@ const PAGE = 500;
 const SLOW_MS = 300;
 /** 關閉視窗前，最多等存檔多久。 */
 const SAVE_MS = 10_000;
+const HIDDEN_AGAIN = "裡面有玩家名稱，所以只清掉譯文、遮起來。要重新填，或確定要交給 Agent，按左邊的「有玩家名稱」。";
 
 export type View = "names" | Filter;
-const viewsOf = (names: string): { value: View; label: string }[] => [
+const viewsOf = (names: string, isMods: boolean): { value: View; label: string }[] => [
   { value: "names", label: names }, { value: "all", label: "全部" }, { value: "pending", label: "待翻" },
   { value: "person", label: "待你確認" }, { value: "failed", label: "不合格" }, { value: "skipped", label: "不翻譯" },
+  ...(isMods ? [] : [{ value: "hidden" as const, label: "有玩家名稱" }]),
 ];
 
 /** 名稱才有 `name`：沒有標記的原文、用在幾處，是不是同名但單獨翻譯的例外。 */
-type Row = kit.TableRow & { name?: { source: string; places: number; separate: boolean } };
+type Row = kit.TableRow & { name?: { source: string; places: number; separate: boolean }; };
 const SEPARATE = "同名但單獨翻譯";
 
 const nameRow = (item: NameItem): Row => ({
@@ -43,7 +45,7 @@ const nameRow = (item: NameItem): Row => ({
   shown: { text: item.text_spans ?? item.source, translation: item.translation_spans ?? item.target ?? "" },
   note: item.confirmed ? { kind: "done", text: "已確認" } : item.target ? { kind: "warning", text: "等你確認" } : undefined,
 });
-const NOTES: Partial<Record<TextItem["status"], "warning" | "error" | "info">> = { person: "warning", failed: "error", skip: "info", unsupported: "info" };
+const NOTES: Partial<Record<TextItem["status"], "warning" | "error" | "info">> = { person: "warning", failed: "error", skip: "info", hidden: "info", unsupported: "info" };
 const textRow = (item: TextItem): Row => ({
   // 模組的名稱沒有名稱表，但一樣可以單獨翻譯。
   ...(item.kind === "name" || item.type === "mod_name" ? { name: { source: item.text, places: 1, separate: item.separate } } : {}),
@@ -114,6 +116,8 @@ export interface Work {
   act(title: string, action: () => Promise<unknown>): Promise<void>;
   /** 使用者自己改了東西，馬上更新，不必通知。 */
   refresh(): Promise<void>;
+  /** 等正在存的譯文存好；沒有存成、要先處理時是 `false`。 */
+  saved(): Promise<boolean>;
   confirmAll(): void;
   /** 換表格的字型。 */
   setFont(font: "system" | "game"): void;
@@ -369,7 +373,7 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
   const done = kit.text("", "done");
   const bar = kit.progress("翻譯進度", 0);
   const next = kit.el("div");
-  const filters = kit.filters<View>("篩選", viewsOf(words.names), view, (chosen) => show(chosen));
+  const filters = kit.filters<View>("篩選", viewsOf(words.names, desk.kind === "mods"), view, (chosen) => show(chosen));
   const reload = () => {
     jump = selected() ?? "";
     ready = false;
@@ -380,8 +384,16 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
   const show = (chosen: View) => {
     view = chosen;
     filters.setValue(chosen);
+    drawHidden();
     reload();
   };
+  /** 大部分的地圖沒有，所以有的時候才顯示。正在看的時候填完了也先留著，才知道自己在哪裡。 */
+  const drawHidden = (count = progress?.counts.hidden ?? 0) => {
+    if (desk.kind === "mods") return;
+    filters.setCount("hidden", count);
+    filters.setShown("hidden", view === "hidden" || count > 0);
+  };
+  drawHidden();
   const confirmAll = () => act(`${words.names}沒有確認`, async () => {
     const { confirmed, stage } = await here("confirm_names", { all: true });
     // 等人處理時 Agent 已經不會再翻，不能叫使用者等它。
@@ -401,18 +413,28 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
     filters.setCount("person", person);
     filters.setCount("failed", counts.failed);
     filters.setCount("skipped", counts.skipped);
+    drawHidden(counts.hidden ?? 0);
   };
 
   // ---------- 下方：選取的這一筆 ----------
 
   const selected = () => rows[table.selected]?.id;
-  const status = async (action: Action) => {
-    const id = selected();
+  /** `id` 是按下的那一筆：確認的彈窗開著時，清單可能重讀，選取的會變成別筆。 */
+  const status = async (action: Action, id = selected(), allowed = false): Promise<void> => {
     if (id === undefined) return;
     let done = false;
     await act("沒有改變", async () => {
       if (listed === "names" && action === "confirm") await here("confirm_names", { ids: [id] });
-      else if ((await here("set_status", { ids: [id], action })).changed === 0) return kit.toast("沒有改變", "這一筆已經是這個狀態，或不能翻譯。");
+      else {
+        const { changed, hidden = 0, names = 0 } = await here("set_status", { ids: [id], action, ...(allowed ? { allow_names: true } : {}) });
+        if (left) return;
+        // 平常的退回只是重翻，這裡卻會把名稱送出去，不能按錯。由元件判斷，畫面上的可能還沒更新。
+        if (names > 0) {
+          return ask("交給 Agent 翻？", "這段文字會連同裡面的名稱一起送給 AI，內容相同的也會。確定那不是玩家的名稱再交出去；不確定時，可以自己填譯文。", "交給 Agent", () => void status(action, id, true));
+        }
+        if (hidden > 0) kit.toast("已經遮回去了", HIDDEN_AGAIN, 10);
+        else if (changed === 0) return kit.toast("沒有改變", "這一筆已經是這個狀態，或不能翻譯。");
+      }
       done = true;
     });
     if (!done) return;
@@ -441,7 +463,10 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
     if (left || !ready || stale || rows.length === 0 || [view, query, mod].join() !== asked) return;
     const ids = rows.map((row) => row.id);
     ask("全部交還給 Agent？", `這 ${ids.length} 筆會回到待翻，重新計算次數。目前的譯文會清掉。`, "退回重翻",
-      () => void act("沒有退回", () => here("set_status", { ids, action: "release" })));
+      () => void act("沒有退回", async () => {
+        const { hidden = 0 } = await here("set_status", { ids, action: "release" });
+        if (hidden > 0) kit.toast(`${hidden} 筆沒有交給 Agent`, HIDDEN_AGAIN, 10);
+      }));
   };
   const skip = kit.button("不翻譯", () => status(listed === "skipped" ? "unskip" : "skip"));
   const confirm = kit.button("確認這筆", () => status("confirm"));
@@ -478,7 +503,12 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
     ask(`停止翻譯，換${words.what}？`, `Claude 正在翻${words.one}，換掉會讓它停下來。已經交回的譯文都會留著。`, `停止並換${words.what}`, action);
   };
   const work: Work = {
-    desk, project: map, file, here, isLeft: () => left, isAway: unseen, progress: () => progress, view: () => view, act, refresh, confirmAll: () => void confirmAll(), setFont: table.setFont, leaving,
+    desk, project: map, file, here, isLeft: () => left, isAway: unseen, progress: () => progress, view: () => view, act, refresh,
+    saved: async () => {
+      await settle();
+      return !dialogsUnsaved();
+    },
+    confirmAll: () => void confirmAll(), setFont: table.setFont, leaving,
     show(chosen, only = mod) {
       mod = only;
       show(chosen);
@@ -498,15 +528,16 @@ export const workPage = (desk: Desk, map: Workspace, flavor: Flavor, actions: Sc
       flavor.main(work)),
   }));
   drawButtons();
+  const settle = async () => {
+    table.commit();
+    await Promise.race([Promise.all([...saving.values()].map(({ done }) => done)), new Promise((late) => setTimeout(late, SAVE_MS))]);
+    // 等存檔的結果處理完：清掉 `saving`，該開的彈窗也開了。
+    await new Promise((settled) => setTimeout(settled));
+  };
   const forget = keepUnsaved({
     // 已經拿掉的畫面沒有東西可以存。
     unsaved: () => panel.isConnected && (table.changed || saving.size > 0 || dialogsUnsaved()),
-    save: async () => {
-      table.commit();
-      await Promise.race([Promise.all([...saving.values()].map(({ done }) => done)), new Promise((late) => setTimeout(late, SAVE_MS))]);
-      // 等存檔的結果處理完：清掉 `saving`，該開的彈窗也開了。
-      await new Promise((settled) => setTimeout(settled));
-    },
+    save: settle,
   });
   void poll();
   return leave;

@@ -190,6 +190,7 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     const before = await screen.rows();
 
     await screen.click("建立中文地圖");
+    await screen.shows("每次都從原圖重新建立");
     await screen.shot("build");
     await screen.click("建立");
     await screen.shows("寫入譯文");
@@ -802,6 +803,7 @@ describe.each(STYLES)("元件有問題，%s 風格（%s）", (theme) => {
       await screen.shows("已翻好 0／8");
       // 先只建立第 1、2 批，再建立全部。
       await screen.click("建立中文地圖");
+      await screen.shows("每次都從原圖重新建立");
       for (const label of ["世界存檔", "指令方塊與機關名稱"]) await app.page.eval(`[...document.querySelectorAll("dialog label")].find((l) => l.textContent === ${JSON.stringify(label)}).click()`);
       await screen.click("建立");
       await screen.shows("建立中文地圖：完成");

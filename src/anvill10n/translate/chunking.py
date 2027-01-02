@@ -58,10 +58,13 @@ def load_calls(workspace: Path) -> dict[str, list[str]]:
 
 
 def chunk(found: Iterable[Record], calls: Mapping[str, list[str]]) -> tuple[list[Chunk], list[Record]]:
-    """把 pending 的紀錄分批；回傳分批結果，以及太長而無法放進一批的紀錄。"""
+    """把 pending 的紀錄分批；回傳分批結果，以及太長而無法放進一批的紀錄。
+
+    送給 AI 的都從這裡出去，所以含有玩家名稱的在這裡再擋一次。
+    """
     by_file: dict[str, list[Record]] = defaultdict(list)
     for record in found:
-        if record.status == records.PENDING:
+        if record.status == records.PENDING and not record.has_player:
             by_file[record.file].append(record)
 
     shared = _shared_tasks(record for group in by_file.values() for record in group)

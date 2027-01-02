@@ -196,7 +196,7 @@ def candidates(found: Iterable[Record], official: OfficialTerms | None) -> dict[
     counts: Counter[str] = Counter()
     certain, middle = set(), set()
     for record in found:
-        if record.status not in (records.PENDING, records.TRANSLATED, records.GUARD_FAILED):
+        if record.status not in (records.PENDING, records.TRANSLATED, records.GUARD_FAILED) or record.has_player:
             continue
         text = PLACEHOLDER.sub(" ", record.raw_text_joined)
         if record.kind in NAME_KINDS and _PHRASE.fullmatch(name := text.strip()):
