@@ -739,6 +739,8 @@ test("世界：每一列的說明；執行中不能切換；刪除要先確認",
   await enter("a");
   await press("世界");
   for (const text of ["種子 -9007199254740993", "生存．普通", "還沒產生", "內容不完整", "5.0 GB", "使用中"]) expect(shown()).toContain(text);
+  // 每一列都有自己的名稱，按鈕和名稱在同一列。
+  expect(button("刪除")!.closest("[role=group]")!.ariaLabel).toBe("新的");
   expect(button("切換過去")!.disabled && button("刪除")!.disabled).toBe(true);
   card.condition = "stopped";
   card.status = null;

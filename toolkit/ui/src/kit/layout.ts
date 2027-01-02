@@ -106,6 +106,19 @@ export const fill = (...children: Child[]): HTMLDivElement => el("div", { classN
 
 export const spacer = (): HTMLDivElement => el("div", { className: "kit-spacer" });
 
+/**
+ * 清單裡的一列，例如一個世界，由上往下排。列之間有線，滑鼠移到或鍵盤走到時整列變亮，看得出按鈕是哪一列的。
+ * 各列直接放在一起，不要再包一層 `stack()`，否則中間會有空隙。`label` 是名稱，給螢幕閱讀器。
+ */
+export const record = (label: string, ...children: Child[]): HTMLDivElement =>
+  el("div", { className: "kit-record", role: "group", ariaLabel: label }, ...children.map((c) => content(c)));
+
+/** 和左邊的按鈕隔開。用在一列裡會弄丟東西的按鈕，例如「刪除」。 */
+export function apart<E extends HTMLElement>(node: E): E {
+  node.classList.add("kit-apart");
+  return node;
+}
+
 /** 可以捲動的區域，捲軸是像素樣式。能用鍵盤捲動，所以要給 `label`。 */
 export function scrollArea(label: string, ...children: Child[]): HTMLDivElement {
   return el("div", { className: "kit-scroll", tabIndex: 0, role: "region", ariaLabel: label }, ...children.map((c) => content(c)));
