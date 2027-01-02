@@ -35,6 +35,11 @@ impl Keeper {
         match text {
             // 結束之後才收到的不算，否則等著重開時會變成正在關閉。
             _ if self.java.is_none() => return,
+            // 不用問：主執行緒卡住了，遊戲馬上會自己結束。
+            _ if trouble::HUNG.contains(&text) => {
+                self.hung = Some(Instant::now());
+                return;
+            }
             trouble::DYING => {
                 (self.broken, self.early) = (true, false);
                 if self.state != State::Stopping {
@@ -121,6 +126,8 @@ impl Keeper {
             return;
         }
         if self.announced("commands.stop.stopping", text) && self.state != State::Stopping && self.java.is_some() {
+            // 還會處理指令，所以沒有卡住。
+            self.hung = None;
             self.closing_itself();
             return;
         }

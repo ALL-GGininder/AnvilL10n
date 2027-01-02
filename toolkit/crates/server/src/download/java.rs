@@ -179,16 +179,18 @@ fn ready_from(home: &Home, needs: &Needs, chosen: Option<&Path>, launchers: &[Pa
 }
 
 /// 同一種 Java 一次只有一個程式在準備，兩邊寫進同一個檔案會壞掉。`waiting` 的錯誤是不等了。
+///
+/// 先拿，拿不到才問要不要再等：磁碟很慢時，還沒拿過就可能過了時限，那時並沒有別人占著。
 fn turn<E>(
     home: &Home, needs: &Needs, waiting: impl Fn() -> Result<(), E>, disk: impl Fn(io::Error) -> E,
 ) -> Result<File, E> {
     fs::create_dir_all(home.path().join("java")).map_err(&disk)?;
     loop {
-        waiting()?;
-        match hold(&own(home, &needs.component).with_extension("lock")).map_err(&disk)? {
-            Some(held) => return Ok(held),
-            None => thread::sleep(Duration::from_millis(100)),
+        if let Some(held) = hold(&own(home, &needs.component).with_extension("lock")).map_err(&disk)? {
+            return Ok(held);
         }
+        waiting()?;
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -524,6 +526,18 @@ mod tests {
         assert_eq!(ready_from(&home, &needs, None, &[java.clone()]), Err(reason.into()));
         drop(busy);
         assert!(ready_from(&home, &needs, None, &[java]).is_ok());
+    }
+
+    #[test]
+    fn a_free_turn_is_taken_even_when_time_is_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        let needs = Needs { component: "test-only-runtime".into(), major_version: 21 };
+        // 磁碟很慢時，第一次去拿之前就過了時限。沒有人占著，不能說別的視窗正在準備。
+        let held = turn(&home, &needs, || Err("時限到了"), |_| "磁碟");
+        assert!(held.is_ok(), "{held:?}");
+        // 真的有人占著時才放棄。
+        assert_eq!(turn(&home, &needs, || Err("時限到了"), |_| "磁碟").unwrap_err(), "時限到了");
     }
 
     #[test]
