@@ -397,6 +397,19 @@ test.each([0, 100])("按下建立之後 %i 毫秒換了地圖，舊地圖的視�
   expect(document.querySelector("dialog")).toBeNull();
 });
 
+test("退回還沒有結果時換了地圖，不問要不要交給 Agent", async () => {
+  world.items = [HIDDEN];
+  world.answers.set_status = () => new Promise((done) => setTimeout(() => done({ changed: 0, hidden: 0, names: 1 }), 400));
+  await open();
+  button("退回重翻").click();
+  await wait(100);
+  expect(called("set_status")).toHaveLength(1);
+  button("換地圖").click();
+  await wait(1000);
+  expect(text()).toContain("已匯入的地圖");
+  expect(document.querySelector("dialog")).toBeNull();
+});
+
 test("問到進度之前，不顯示「有玩家名稱」", async () => {
   world.items = [HIDDEN];
   const { progress } = tools;
@@ -442,6 +455,16 @@ test("Agent 翻不好的名稱要自己填，不叫使用者等 Agent", async ()
   await wait(10);
   expect(document.querySelector("dialog")!.textContent).toContain("請在「名稱」裡自己填譯名");
   expect(document.querySelector("dialog")!.textContent).not.toContain("等 Agent");
+});
+
+test("確認名稱後已經沒有要翻的：不叫人按不存在的「翻譯其他文字」", async () => {
+  world.stage = "waiting_for_person";
+  world.answers.confirm_names = () => { world.stage = "done"; world.revision++; return { confirmed: 2, stage: "done" }; };
+  await open();
+  button("全部確認").click();
+  await wait(10);
+  expect(text()).toContain("沒有其他要翻的文字了");
+  expect(text()).not.toContain("翻譯其他文字");
 });
 
 test("Agent 交回時通知，自己存檔不通知", async () => {
@@ -854,7 +877,7 @@ test("元件啟動要幾秒時說明正在啟動；很快就好時不閃", async
 test("第一次連接 Agent 前先說明文字會送到哪裡，看過就不再問", async () => {
   let read = false;
   world.answers = {
-    get_settings: () => ({ privacy_read: read }), agent_setup: () => ({ exe: "C:\\anvilkit.exe", moved: false }),
+    get_settings: () => ({ privacy_read: read }), agent_setup: () => ({ exe: "C:\\anvilkit.exe", moved: false, prompts: { map: "翻譯地圖的提示詞", mods: "翻譯模組的提示詞" } }),
     change_settings: ({ changes }) => { read = changes.privacy_read; return {}; },
   };
   await open();
@@ -872,6 +895,62 @@ test("第一次連接 Agent 前先說明文字會送到哪裡，看過就不再�
   button("連接其他 Agent").click();
   await wait(10);
   expect(button("複製設定")).toBeDefined();
+});
+
+test("連接其他 Agent 分兩步，設定和提示詞各複製各的；提示詞跟著工具換", async () => {
+  const copied: string[] = [];
+  let works = true;
+  vi.stubGlobal("navigator", { clipboard: { writeText: async (value: string) => { if (!works) throw new Error("不能複製（測試）"); copied.push(value); } } });
+  world.answers = {
+    get_settings: () => ({ privacy_read: true }), agent_copied: () => null, test_connection: () => ({ ok: true, message: "工具有正確回答。" }),
+    agent_setup: () => ({ exe: "C:\\anvilkit.exe", moved: false, prompts: { map: "翻譯地圖的提示詞", mods: "翻譯模組的提示詞" } }),
+  };
+  await open();
+  button("連接其他 Agent").click();
+  await wait(10);
+  expect(boxText()).toContain("1. 複製設定，在終端機執行一次");
+  expect(boxText()).toContain("2. 複製提示詞，貼進 Agent 的對話");
+  expect(boxText()).toContain("先關掉再開，才看得到新的工具");
+  button("複製設定").click();
+  await wait(10);
+  button("複製提示詞").click();
+  await wait(10);
+  expect(copied).toEqual([setupFor("claude", "map", "C:\\anvilkit.exe").config, "翻譯地圖的提示詞"]);
+  expect(boxText()).toContain("提示詞已複製");
+  expect(called("agent_copied"), "只有設定裡有程式的位置").toHaveLength(1);
+
+  const choose = async (from: string, to: string) => {
+    button(from).click();
+    [...document.querySelectorAll<HTMLElement>("[role=option]")].find((o) => o.textContent === to)!.click();
+    await wait(10);
+  };
+  await choose("Agent：Claude Code", "Antigravity CLI");
+  expect(boxText()).toContain("1. 複製設定，貼進設定檔");
+  expect(boxText()).toContain("請選允許");
+  await choose("工具：地圖翻譯", "物品產生器");
+  works = false;
+  button("複製提示詞").click();
+  await wait(10);
+  expect(boxText()).toContain("沒有複製成功。提示詞已經選取");
+  expect((document.activeElement as HTMLTextAreaElement).value).toContain("anvilkit-items");
+  button("測試連線").click();
+  await wait(10);
+  expect(boxText()).toContain("物品產生器：AnvilKit 這邊正常");
+  vi.unstubAllGlobals();
+});
+
+test("下一步是翻譯時，建立中文地圖不是主要的按鈕；連接其他 Agent 一直找得到一個", async () => {
+  const primary = () => button("建立中文地圖").classList.contains("kit-primary");
+  const connects = () => [...document.querySelectorAll<HTMLElement>("button")].filter((b) => b.textContent === "連接其他 Agent" && !b.closest("[hidden]")).length;
+  world.stage = "names";
+  await open();
+  expect([primary(), connects()]).toEqual([false, 1]);
+  expect(text()).toContain("先翻名稱");
+  world.items = [translated(1), item(2), item(3)];
+  world.stage = "waiting_for_person";
+  world.revision++;
+  await wait(1100);
+  expect([primary(), connects()]).toEqual([true, 1]);
 });
 
 test("名稱清單的同名要到全部文字裡選一處，才單獨翻譯；例外可以併回", async () => {

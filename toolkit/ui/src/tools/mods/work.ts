@@ -74,7 +74,7 @@ export const modsFlavor: Flavor = {
       names: () => [kit.message("info", `先翻常用詞（還差 ${names.total - names.confirmed} 個確認），其他文字會參考它們。`), kit.spacer(), skip],
       waiting_for_person: () => [kit.message("warning", person > 0 ? "有些常用詞 Agent 翻不好，請自己填譯名，或略過。" : "常用詞都翻好了。確認之後，才會翻其他文字。"), kit.spacer(),
         ...(work.view() === "names" ? [] : [kit.button("看常用詞", () => work.show("names"))]), skip, kit.button("全部確認", () => work.confirmAll(), { tone: "primary" })],
-      text: () => [kit.message("info", `正在翻其他文字，還有 ${counts.pending} 筆${estimate ? `，AI 大約要 ${estimate} 批` : ""}。`)],
+      text: () => [kit.message("info", `還有 ${counts.pending} 筆其他文字沒翻${estimate ? `，AI 大約要 ${estimate} 批` : ""}。`)],
       done: () => [waiting > 0 ? kit.message("warning", `Agent 能翻的都翻好了，還有 ${waiting} 筆要由你決定。`) : kit.message("done", "都翻好了，可以建立資源包。")],
     }[stage]();
   },
@@ -119,7 +119,7 @@ export const modsFlavor: Flavor = {
 
   side: (work) => [kit.button("還原", () => restore(work))],
 
-  main: (work) => kit.button("建立資源包", () => build(work), { tone: "primary" }),
+  main: (work) => kit.button("建立資源包", () => build(work)),
 };
 
 const restore = (work: Work) => work.act("不能還原", async () => {

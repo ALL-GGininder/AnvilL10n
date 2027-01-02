@@ -152,6 +152,47 @@ test("另外收費時要先同意；取消就不開始", async () => {
   expect(called("agent_start").at(-1)!.args).toEqual({ kind: "map", task: "text", model: null, allowApiKey: true });
 });
 
+test("還不能用 Claude 時，也看得出三種翻法；按了翻譯就帶到缺的那一步", async () => {
+  const labels = () => [...row!.querySelectorAll("button")].map((b) => b.textContent);
+  check = { ...check, claude: false, billing: null };
+  await show();
+  expect(labels()).toEqual(["翻譯名稱", "怎麼安裝", "連接其他 Agent"]);
+  expect(row!.textContent).toContain("可以在這裡用 Claude 翻（要先安裝）、交給其他 Agent，或自己在表格裡填。");
+  answers.agent_start = () => refuse("no_claude");
+  button("翻譯名稱").click();
+  await wait();
+  expect(box()!.textContent).toContain("先安裝 Claude Code");
+  box()!.close();
+  row!.leave();
+  row!.remove();
+
+  check = { ...check, claude: true };
+  await show("text");
+  expect(labels()).toEqual(["翻譯其他文字", "登入 Claude", "連接其他 Agent"]);
+  answers.agent_start = () => refuse("logged_out");
+  button("翻譯其他文字").click();
+  await wait(5);
+  expect(box()!.textContent).toContain("登入由 Claude Code 處理");
+});
+
+test("在別的地方裝好之後直接按翻譯：開始了就不再叫人安裝", async () => {
+  check = { ...check, claude: false, billing: null };
+  await show();
+  check = shared.check as AgentCheck;
+  answers.agent_start = () => null;
+  button("翻譯名稱").click();
+  await wait();
+  expect([called("agent_check").length, button("怎麼安裝")]).toEqual([2, undefined]);
+  expect(row!.textContent).toContain("模型：");
+});
+
+test("還沒問到 Claude 能不能用時，就可以連接其他 Agent", async () => {
+  answers.agent_check = () => new Promise(() => {});
+  await show();
+  expect([...row!.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["連接其他 Agent"]);
+  expect(row!.hidden).toBe(false);
+});
+
 test("沒有安裝：說明去哪裡裝，再檢查一次就好；不能開始的其他原因照樣說明", async () => {
   check = { ...check, claude: false, billing: null };
   await show();
@@ -286,7 +327,8 @@ test("登入過期：說明之後，按鈕換成登入", async () => {
   expect(box()!.textContent).toContain("登入已經過期");
   box()!.close();
   await wait(5);
-  expect(row!.textContent).toContain("要先登入 Claude");
+  expect(row!.textContent).toContain("要先登入");
+  expect(button("登入 Claude")).toBeDefined();
 });
 
 test("離開專案時停止翻譯，之後不再問", async () => {

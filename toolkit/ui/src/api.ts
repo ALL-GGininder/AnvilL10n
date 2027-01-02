@@ -372,7 +372,8 @@ export const pickFiles = (title: string, extensions: string[]) => invoke<string[
 export const showInFolder = (path: string) => invoke<void>("show_in_folder", { path });
 
 /** `moved`：主程式的位置和上次複製設定時不同，Agent 會連不上。 */
-export const agentSetup = () => invoke<{ exe: string; moved: boolean }>("agent_setup");
+/** `prompts` 是接好之後貼進 Agent 對話的提示詞。 */
+export const agentSetup = () => invoke<{ exe: string; moved: boolean; prompts: Record<Kind, string> }>("agent_setup");
 /** 使用者複製了設定，記下主程式現在的位置。 */
 export const agentCopied = () => invoke<void>("agent_copied");
 // ---------- 在這裡叫 Claude Code 翻譯（P4-U3） ----------

@@ -340,11 +340,13 @@ describe.each(STYLES)("從安裝到匯出，%s 風格（%s）", (theme) => {
     expect(await app.page.eval("window.copied")).toBe(`claude mcp add --scope user anvilkit-map -- "${exe}" mcp map`);
     // 複製到剪貼簿之後才記下位置。
     await expect.poll(() => JSON.parse(readFileSync(join(home, "settings.json"), "utf8")).agent_exe).toBe(exe);
+    await screen.click("複製提示詞");
+    expect(await app.page.eval("window.copied")).toMatch(/^請用 anvilkit-map 的工具翻譯目前的地圖.*確認好了再繼續/);
     await screen.click("測試連線");
-    await screen.shows("地圖翻譯：連線正常");
+    await screen.shows("地圖翻譯：AnvilKit 這邊正常");
     await screen.shot("agent");
     await screen.click("關閉");
-    expect(await invoke(app.page, "test_connection", { server: "items" })).toEqual({ ok: true, message: "連線正常，工具有正確回答。" });
+    expect(await invoke(app.page, "test_connection", { server: "items" })).toMatchObject({ ok: true, message: expect.stringContaining("工具有正確回答") });
   });
 
   test("Agent 使用中不能重新安裝，元件保持不動", async () => {
@@ -679,6 +681,17 @@ describe.each(STYLES)("元件有問題，%s 風格（%s）", (theme) => {
     const shown = (text: string) => screen.wait(`終端機的「${text}」`, `document.querySelector(".claude-terminal .xterm-rows")?.textContent.replaceAll("\u00a0", " ").includes(${JSON.stringify(text)})`);
     try {
       await bring(screen, join(files, "Lake Town.zip"), "Lake Town");
+      await screen.shows("可以在這裡用 Claude 翻（要先登入）");
+      // 最小的視窗也放得下：三個按鈕都在畫面裡，沒有互相蓋住。
+      await app.page.send("Emulation.setDeviceMetricsOverride", { width: 960, height: 540, deviceScaleFactor: 1, mobile: false });
+      await app.page.settle();
+      await screen.shot("claude-logged-out");
+      expect(await app.page.eval(`[...document.querySelectorAll(".claude-row button")].map((b) => {
+        const { left, top, right, bottom } = b.getBoundingClientRect();
+        return [b.textContent, right <= innerWidth && b.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))];
+      })`)).toEqual([["翻譯名稱", true], ["登入 Claude", true], ["連接其他 Agent", true]]);
+      await app.page.send("Emulation.clearDeviceMetricsOverride");
+      await app.page.settle();
       await screen.click("登入 Claude");
       await shown("claude.example/login");
       await shown("按 Enter 完成");
