@@ -397,6 +397,19 @@ test.each([0, 100])("按下建立之後 %i 毫秒換了地圖，舊地圖的視�
   expect(document.querySelector("dialog")).toBeNull();
 });
 
+test("退回還沒有結果時換了地圖，不問要不要交給 Agent", async () => {
+  world.items = [HIDDEN];
+  world.answers.set_status = () => new Promise((done) => setTimeout(() => done({ changed: 0, hidden: 0, names: 1 }), 400));
+  await open();
+  button("退回重翻").click();
+  await wait(100);
+  expect(called("set_status")).toHaveLength(1);
+  button("換地圖").click();
+  await wait(1000);
+  expect(text()).toContain("已匯入的地圖");
+  expect(document.querySelector("dialog")).toBeNull();
+});
+
 test("問到進度之前，不顯示「有玩家名稱」", async () => {
   world.items = [HIDDEN];
   const { progress } = tools;
