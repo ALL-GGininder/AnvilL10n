@@ -453,6 +453,8 @@ export interface ServerCard {
   condition: ServerCondition;
   status: ServerStatus | null;
   problem: string | null;
+  /** 正在用的連接埠；設定檔讀不懂時是 `null`。 */
+  port: number | null;
 }
 export interface ServerWish {
   core: ServerCore; name: string; version: string; memory_mb: number; folder: string | null;
@@ -488,7 +490,7 @@ export type ServerTell =
 export type ServerHeard = { run: string } | { told: ServerTell } | "gone";
 export type ServerAsk = { do: "state" | "stop" | "backup" | "cancel_backup" | "restart"; id: number } | { do: "command"; id: number; text: string } | { do: "kill"; id: number; sure: boolean } | { do: "player"; id: number; act: PlayerAct }
   | { do: "packs"; id: number } | { do: "pack"; id: number; act: PackAct } | { do: "deliver"; id: number; command: string; version: string; to: string | null };
-export type ServerTrouble = "eula" | "java" | "port" | "address" | "memory" | "heap" | "world_used" | "world_broken" | "world_newer" | "mods" | "pack" | "unknown";
+export type ServerTrouble = "eula" | "java" | "port" | "address" | "memory" | "heap" | "world_used" | "world_broken" | "world_newer" | "mods" | "pack" | "hung" | "unknown";
 export interface ServerEvent {
   time: number;
   what: "refused" | "started" | "ready" | "stopped" | "cut_short" | "lost_ended" | "failed" | "crashed" | "killed" | "backed_up" | "backup_failed" | "restore_undone" | "records_reset" | "cloud_failed" | "act_failed" | "gave_up" | "unknown";
@@ -530,7 +532,7 @@ export const askServer = (link: number, ask: ServerAsk) => invoke<void>("server_
 export const leaveServer = (link: number) => invoke<void>("server_leave", { link });
 export const endLostServer = (id: string, sure: boolean) => invoke<void>("server_end_lost", { id, sure });
 export const serverEvents = (id: string) => invoke<{ events: ServerEvent[]; last: string }>("server_events", { id });
-export const serverPlace = (id: string) => invoke<{ lan: string | null; port: number; files: string; /** 看起來放在會同步到雲端的資料夾裡。 */ synced: boolean }>("server_place", { id });
+export const serverPlace = (id: string) => invoke<{ lan: string | null; port: number; /** 白名單打開時裡面有幾個人。 */ allowed: number | null; files: string; /** 看起來放在會同步到雲端的資料夾裡。 */ synced: boolean }>("server_place", { id });
 export const renameServer = (id: string, name: string) => invoke<void>("server_rename", { id, name });
 /** 移到資源回收筒；檔案在別的位置時只從清單拿掉。 */
 export const removeServer = (id: string) => invoke<void>("server_remove", { id });

@@ -33,7 +33,7 @@ function become(id: string, status: Any) {
   }
 }
 const COMMANDS: Record<string, (args: Any) => unknown> = {
-  server_list: () => [...servers.values()].map(({ card }) => card), server_check: () => [], server_events: () => ({ events: [], last: "" }), server_place: () => ({ lan: null, port: 25565, files: "D:\\x" }),
+  server_list: () => [...servers.values()].map(({ card }) => card), server_check: () => [], server_events: () => ({ events: [], last: "" }), server_place: () => ({ lan: null, port: 25565, allowed: null, files: "D:\\x" }),
   server_choices: () => ({ versions: ["26.4.1", "1.21.11"], memory_mb: 4096, total_mb: 16384, command_blocks: [], data_versions: {} }),
   server_start: ({ id }) => become(id, { ...RUNNING, state: "starting", players: [] }),
   server_open: ({ id, out }) => {

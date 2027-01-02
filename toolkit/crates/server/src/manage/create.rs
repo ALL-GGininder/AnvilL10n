@@ -625,7 +625,7 @@ fn free_port(servers: &Servers) -> u16 {
         .list()
         .iter()
         .filter_map(|folder| fs::read(folder.files(&folder.config().ok()?).join("server.properties")).ok())
-        .map(|text| check::port(&Properties::parse(&text)))
+        .map(|text| check::port(Properties::parse(&text).get("server-port")))
         .collect();
     (25_565..25_600).find(|port| !taken.contains(port) && !port_used(*port)).unwrap_or(25_565)
 }
