@@ -1607,23 +1607,24 @@ def test_a_wrong_guess_can_be_released(tmp_path):
         items = (await person("list_texts", query="玩家名稱", limit=500))["items"]
         assert [item["where"][-5:] for item in items] == [f"第 {line} 行" for line in (2, 3, 4, 5)]
         assert all("talk.mcfunction 第 1 行的指令" in item["reason"] and "退回重翻" in item["reason"] for item in items)
-        for action in ("confirm", "skip", "unskip"):
+        for action in ("confirm", "unskip"):
             assert (await person("set_status", ids=[items[0]["id"]], action=action))["changed"] == 0
+        assert await person("set_status", ids=[items[0]["id"]], action="release") == {"changed": 0, "hidden": 0, "names": 1}
         await work(helper)
         await person("confirm_names", all=True)
         assert (await work(helper))["stage"] == "done"
         assert name not in "\n".join(helper.seen)
 
-        assert (await person("set_status", ids=[items[0]["id"]], action="release"))["changed"] == 1
+        assert (await person("set_status", ids=[items[0]["id"]], action="release", allow_names=True))["changed"] == 1
         batch = await helper("next_batch")
         assert [item["text"] for item in batch["items"]] == [f"{name} is a lovely city"]
         await helper("submit_translations", batch=batch["batch"], translations=[fake(item) for item in batch["items"]])
-        assert (await person("set_status", ids=[items[2]["id"]], action="release"))["changed"] == 2  # 同名的物品
+        assert (await person("set_status", ids=[items[2]["id"]], action="release", allow_names=True))["changed"] == 2  # 同名的物品
         assert [item["text"] for item in (await helper("next_batch"))["items"]] == [f"{name} Key"]
         assert f"Nobody left {name}" not in "\n".join(helper.seen)
         await person.result("build")
         [snapshot] = (await person("list_snapshots"))["snapshots"]
-        await person("set_status", ids=[items[1]["id"]], action="release")
+        await person("set_status", ids=[items[1]["id"]], action="release", allow_names=True)
         await person.result("restore", id=snapshot["id"])
         assert (await person("list_texts", query="玩家名稱"))["total"] == 1
 
@@ -1634,7 +1635,7 @@ def test_a_wrong_guess_can_be_released(tmp_path):
     assert [record.line for record in hidden_texts(path)] == [3]
     (path / records.HIDDEN_TEXTS).unlink()
     with pytest.raises(WorkspaceError, match="重新匯入"):
-        Progress(path).set_status([hidden_texts(path)[0].uid], "release")
+        Progress(path).release([hidden_texts(path)[0].uid], allow_names=True)
 
 
 def test_released_names_keep_the_mechanism_working(tmp_path):
@@ -1645,7 +1646,7 @@ def test_released_names_keep_the_mechanism_working(tmp_path):
 
     async def scenario(person, helper):
         [item] = (await person("list_texts", query="玩家名稱"))["items"]
-        await person("set_status", ids=[item["id"]], action="release")
+        await person("set_status", ids=[item["id"]], action="release", allow_names=True)
         await work(helper)
         await person("confirm_names", all=True)
         await person.result("build")

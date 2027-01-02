@@ -153,5 +153,5 @@ def test_groups_follow_a_name_that_is_shown_again(tmp_path):
     progress = Progress(path)
     other = progress.found[1]
     assert uids(progress._group(other)) == [other.uid]
-    progress.set_status([hidden.uid], "release")
+    progress.release([hidden.uid], allow_names=True)
     assert uids(progress._group(other)) == [hidden.uid, other.uid]

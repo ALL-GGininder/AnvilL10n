@@ -11,7 +11,7 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from pathlib import Path
 
 from anvill10n.common.files import read_shared, write_atomic
@@ -147,20 +147,7 @@ class Players:
         names = self.names
         if not names:
             return {}
-        unusual = [name for name in names if _UNUSUAL.fullmatch(name)]
-
-        def mentioned(text: str) -> str | None:
-            """文字裡的第一個玩家名稱。"""
-            for word in _WORD.findall(PLACEHOLDER.sub(" ", text).casefold()):
-                for part in (word, *word.split("_")):
-                    for name in (part, part.removesuffix("s")):
-                        if name in names:
-                            return name
-                if _UNUSUAL.fullmatch(word) and (name := next((name for name in unusual if name in word), None)):
-                    return name
-            return None
-
-        hidden = {}
+        mentioned, hidden = finder(names), {}
         for record in records:
             if mentioned(record.context_hint):
                 record.context_hint = HIDDEN
@@ -171,6 +158,31 @@ class Players:
                 stored.hide(record)
                 record.anchor["player_from"] = HIDDEN if mentioned(names[name]) else names[name]
         return hidden
+
+
+def finder(names: Collection[str]) -> Callable[[str], str | None]:
+    """找出文字裡第一個玩家名稱的函式；名稱都是小寫。"""
+    unusual = [name for name in names if _UNUSUAL.fullmatch(name)]
+
+    def mentioned(text: str) -> str | None:
+        for word in _WORD.findall(PLACEHOLDER.sub(" ", text).casefold()):
+            for part in (word, *word.split("_")):
+                for name in (part, part.removesuffix("s"), part.removesuffix("es")):  # 複數和 glossary 的規則相同
+                    if name in names:
+                        return name
+            if _UNUSUAL.fullmatch(word) and (name := next((name for name in unusual if name in word), None)):
+                return name
+        return None
+
+    return mentioned
+
+
+def load_names(workspace: Path) -> set[str]:
+    """找到的玩家名稱；沒有名單（舊的工作區、模組專案）或損壞時是空的。"""
+    try:
+        return set(json.loads(read_shared(workspace / NAMES)))
+    except (OSError, ValueError, TypeError):
+        return set()
 
 
 def save_names(workspace: Path, names: Iterable[str]) -> None:

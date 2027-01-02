@@ -49,8 +49,9 @@ def shown(current: Reading) -> dict:
 
 def stored(current: Reading) -> dict:
     """物件裡的每一項內容。"""
-    return {key: value for key, value in vars(current).items() if key not in ("names", "styles", "hidden_texts")} | {
+    return {key: value for key, value in vars(current).items() if key not in ("names", "styles", "hidden_texts", "private")} | {
         "names": current.names, "styles": current.styles, "hidden_texts": current.hidden_texts,
+        "private": (current.private._sources, current.private._allowed),
     }  # fmt: skip
 
 

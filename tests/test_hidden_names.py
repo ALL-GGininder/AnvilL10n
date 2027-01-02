@@ -8,10 +8,12 @@ from test_serve import imported, tellraw
 
 from anvill10n import workspace as workspaces
 from anvill10n.build import build
+from anvill10n.common.errors import WorkspaceError
 from anvill10n.extract import extract
+from anvill10n.media import pictures
 from anvill10n.server import servercheck
 from anvill10n.serve import agent_tools
-from anvill10n.translate import glossary, table, translate
+from anvill10n.translate import glossary, suggest_terms, table, translate
 from anvill10n.translate.chunking import chunk
 from anvill10n.translate.engines import FakeEngine
 from anvill10n.translate.names import version_of
@@ -76,12 +78,13 @@ def test_a_person_can_read_and_fill_them(tmp_path):
         await helper("progress")
 
         # 先遮回去，再按一次才是放行
-        assert (await person("set_status", ids=[item["id"]], action="release"))["changed"] == 1
+        assert await person("set_status", ids=[item["id"]], action="release") == {"changed": 1, "hidden": 1, "names": 0}
         [back] = (await person("list_texts", filter="hidden"))["items"]
         assert (back["text"], back["translation"]) == (item["text"], None) and again["item"]["id"] == back["id"]
         assert (await helper("next_batch"))["items"] == []
-        assert NAME not in "\n".join(helper.seen)
-        await person("set_status", ids=[item["id"]], action="release")
+        assert await person("set_status", ids=[item["id"]], action="release") == {"changed": 0, "hidden": 0, "names": 1}
+        assert (await helper("next_batch"))["items"] == [] and NAME not in "\n".join(helper.seen)
+        await person("set_status", ids=[item["id"]], action="release", allow_names=True)
         assert [item["text"] for item in (await helper("next_batch"))["items"]] == [f"{NAME} guards the gate"]
 
     run(scenario, ui(root), agent(root))
@@ -106,7 +109,7 @@ def test_names_are_filled_together_and_never_looked_up(tmp_path):
         assert (await helper("lookup_names", query=NAME))["names"] == (await helper("lookup_names", query="老柯維"))["names"] == []
         assert (await person("set_status", ids=[items[1]["id"]], action="release"))["changed"] == 2
         assert (await person("progress"))["counts"]["hidden"] == 2
-        assert name not in {term.source for term in glossary.load(path)}
+        assert "老柯維" not in repr(await helper("lookup_names", limit=500))
         assert NAME not in "\n".join(helper.seen)
 
     run(scenario, ui(root), agent(root))
@@ -129,35 +132,43 @@ def test_a_style_the_name_does_not_fit_waits_for_the_person(tmp_path):
     assert "柯維" in result_of(path).splitlines()[3]
 
 
+class Listening(FakeEngine):
+    """記下送出去的全部內容。"""
+
+    def __init__(self):
+        super().__init__()
+        self.sent = ""
+
+    def translate(self, batches):
+        self.sent += "".join(map(repr, batches))
+        return super().translate(batches)
+
+
 def test_command_line_translation_never_sends_them(tmp_path, monkeypatch):
     """命令列也會把文字送出去：重翻不合格的、伺服器檢查退回的，都不能包含它們。"""
     path = imported(tmp_path / "root", [SEEN, tellraw(f"{NAME} guards the Old Gate"), tellraw("The Old Gate is shut")])
     fill(path, 2, "柯維守著舊門")
-    sent = []
-
-    class Listening(FakeEngine):
-        def translate(self, batches):
-            sent.extend(repr(batch) for batch in batches)
-            return super().translate(batches)
-
+    engine = Listening()
     found = records.load(path)
     for record in found:
         if record.has_player:
             record.status, record.reason = records.GUARD_FAILED, "不合格"
     records.save(path, found)
-    translate(path, Listening(), None, retry_failed=True)
-    assert line(path, 3).status == records.TRANSLATED and sent and NAME not in "".join(sent)
+    translate(path, engine, None, retry_failed=True)
+    assert line(path, 3).status == records.TRANSLATED and engine.sent and NAME not in engine.sent
     assert not any(NAME in term.source for term in glossary.update(path, None))
 
     fill(path, 2, "柯維守著舊門")
     build(path)
-    issue = servercheck.ServerIssue("talk.mcfunction", "壞掉了")
+    # 找不到行號時整個檔案都算，訊息又附上檔案的內容，而且可能只有半個名稱
+    issue = servercheck.ServerIssue(f'missed input: "{NAME[3:]} guards"', line(path, 2).file)
     answers = iter([([issue], None), ([], None)])
     monkeypatch.setattr(servercheck, "check_server", lambda *_: next(answers))
-    monkeypatch.setattr(servercheck, "_blame", lambda workspace, issues, found: {r.uid: (r, issue) for r in found if r.has_player})
-    servercheck.heal(path, Listening(), None)
+    monkeypatch.setattr(servercheck, "_blame", lambda workspace, issues, found: {r.uid: (r, issue) for r in found if r.translation})
+    engine.sent = ""
+    servercheck.heal(path, engine, None)
     assert (line(path, 2).status, line(path, 2).reason) == (records.MANUAL, records.SERVER_ERROR)
-    assert NAME not in "".join(sent)
+    assert "遊戲無法載入這個譯文" in engine.sent and NAME[3:] not in engine.sent
 
 
 def test_even_a_pending_one_is_not_sent(tmp_path):
@@ -215,3 +226,156 @@ def test_a_damaged_original_only_affects_these(tmp_path):
     assert item["text"] == records.HIDDEN
     with pytest.raises(Exception, match="重新匯入"):
         fill(path, 2, "柯維")
+
+
+def names_of(path, number: int = 2) -> str:
+    return line(path, number).uid
+
+
+def looked_up(path) -> list[str]:
+    return [name["source"] for name in Progress(path).lookup(limit=500)["names"]]
+
+
+def test_the_glossary_never_gives_them_away(tmp_path):
+    """名稱表不是一筆文字，遮住之後還留著譯名；不論怎麼操作，Agent 和建議譯名都拿不到。"""
+    path = imported(tmp_path / "root", [SEEN, f'give @s stone[custom_name="Old {NAME}"]', f'give @s stick[custom_name="Old {NAME}"]', "say The Ferry left. Take the Ferry"])
+    fill(path, 2, "老柯維")
+    for number in (2, 3):
+        Progress(path).set_status([names_of(path, number)], "separate")
+    for number in (2, 3):
+        assert Progress(path).set_status([names_of(path, number)], "release") == 1
+    assert line(path, 2).raw_text_joined == records.HIDDEN and looked_up(path) == []
+
+    (tmp_path / "again").mkdir()
+    path = imported(tmp_path / "again" / "root", [SEEN, f'give @s stone[custom_name="Old {NAME}"]', "say The Ferry left. Take the Ferry"])
+    fill(path, 2, "老柯維")
+    for action in ("skip", "unskip"):
+        Progress(path).set_status([names_of(path)], action)
+        engine = Listening()
+        suggest_terms(path, engine, None)
+        assert NAME not in engine.sent and NAME not in repr(looked_up(path))
+    assert NAME in repr(glossary.load(path)) and not all(term.target for term in glossary.load(path))
+    # 使用者在命令列自己加的
+    terms = glossary.load(path)
+    glossary.save(path, [*terms, glossary.Term(f"Old {NAME}", "老柯維", True), glossary.Term(NAME, "柯維", True)])
+    assert NAME not in "".join(looked_up(path))
+    engine = Listening()
+    translate(path, engine, None)
+    assert engine.sent and NAME not in engine.sent and "柯維" not in engine.sent
+
+
+def test_plurals_are_found_the_same_way_everywhere(tmp_path):
+    """名稱表認得 Marshes，找玩家時也要認得，否則人名會當成參考譯名送出去。"""
+    path = imported(tmp_path / "root", ["tag Marsh add seen", 'give @s stone[custom_name="Marsh"]', tellraw("Cross the Marshes at night")])
+    assert [line(path, number).raw_text_joined for number in (2, 3)] == [records.HIDDEN] * 2
+    fill(path, 2, "馬許")
+    # 以前抽取的工作區沒有遮住這一句
+    content = records.load_hidden(path)[line(path, 3).uid]
+    found = records.load(path)
+    for record in found:
+        if record.line == 3:
+            records.show(record, content)
+            record.allowed = False
+    records.save(path, found)
+    current = Progress(path)
+    while (batch := current.next_batch(100, None))["stage"] != "text":  # 先翻完名稱
+        current.submit(batch["batch"], [{"id": item["id"], "text": f"譯名{number}"} for number, item in enumerate(batch["items"])])
+        current.confirm_names()
+    assert "馬許" not in repr(batch)
+    batch["items"] = [item for item in batch["items"] if "Marshes" in item["text"]]
+    answer = current.submit(batch["batch"], [{"id": batch["items"][0]["id"], "text": "晚上穿越沼澤"}])
+    assert answer["rejected"] == []
+
+
+def test_pictures_leave_them_out(tmp_path):
+    path = imported(tmp_path / "root", [SEEN, tellraw("Go home now")])
+    texts = [pictures.Text(words, [0, 0, 9, 9], 9, True) for words in (f"{NAME}'s Shop", "Danger")]
+    pictures.save(path, [pictures.PictureItem("a", "a.png", False, texts)])
+    engine = Listening()
+    assert pictures.translate(path, engine, None) == (1, 1)
+    assert "Danger" in engine.sent and NAME not in engine.sent
+
+
+@pytest.mark.parametrize("reason", [records.REBUILD_FAILED, records.SERVER_ERROR])
+def test_shared_texts_that_did_not_fit_can_still_be_changed(tmp_path, reason):
+    """物品說明共用譯文；放不回地圖之後，改寫和退回都要有作用，沒有玩家名稱的也一樣。"""
+    path = imported(tmp_path / "root", [SEEN, *(f'give @s stone[lore=["{words}"]]' for words in (f"{NAME} made this", "Made in a cave"))])
+    for number in (2, 3):
+        fill(path, number, "手工製作")
+        found = records.load(path)
+        for record in found:
+            if record.line == number:
+                record.status, record.reason = records.MANUAL, reason
+        records.save(path, found)
+        fill(path, number, "親手做的")
+        assert (line(path, number).status, line(path, number).translation) == (records.TRANSLATED, "親手做的")
+        records.save(path, found)
+        assert Progress(path).set_status([names_of(path, number)], "release") == 1
+    assert (line(path, 2).raw_text_joined, line(path, 3).status) == (records.HIDDEN, records.PENDING)
+
+
+def test_an_exception_is_filled_alone(tmp_path):
+    """單獨翻譯的那一處填好之後，其他同名的仍然遮著；變成待確認的話，Agent 會整個停下來。"""
+    path = imported(tmp_path / "root", [SEEN, *(f'give @s {item}[custom_name="Old {NAME}"]' for item in ("stone", "stick"))])
+    for alone, number in ((2, 2), (2, 3)):
+        before = records.load(path)
+        Progress(path).set_status([names_of(path, alone)], "separate")
+        fill(path, number, "老柯維")
+        assert line(path, number).translation == "老柯維"
+        other = line(path, 5 - number)
+        assert (other.reason, other.raw_text_joined) == (records.PLAYER_NAME, records.HIDDEN)
+        after = records.load(path)
+        assert not [record for record in after if record.reason == records.NEEDS_PERSON]
+        extract(path)
+        assert records.load(path) == after
+        records.save(path, before)
+    Progress(path).set_status([names_of(path, 2)], "separate")
+    Progress(path).set_status([names_of(path, 2)], "join")
+    assert line(path, 2).reason == records.PLAYER_NAME
+
+
+def test_a_new_name_after_hiding_marks_the_sentences(tmp_path):
+    path = imported(tmp_path / "root", [SEEN, f'give @s stone[custom_name="Old {NAME}"]', tellraw(f"Old {NAME} left town")])
+    fill(path, 2, "老柯維")
+    fill(path, 3, "老柯維走了")
+    Progress(path).set_status([names_of(path)], "release")
+    fill(path, 2, "柯老")
+    assert line(path, 3).reason == records.NAME_CHANGED
+
+
+@pytest.mark.parametrize("damage", [lambda file: file.unlink(), lambda file: file.write_text("{", encoding="utf-8")])
+def test_the_only_copy_is_never_removed(tmp_path, damage):
+    path = imported(tmp_path / "root", [SEEN, tellraw(f"{NAME} left town")])
+    fill(path, 2, "柯維走了")
+    damage(path / records.HIDDEN_TEXTS)
+    with pytest.raises(WorkspaceError, match="沒有改變"):
+        Progress(path).set_status([names_of(path)], "release")
+    assert (line(path, 2).raw_text_joined, line(path, 2).translation) == (f"{NAME} left town", "柯維走了")
+
+
+def test_what_cannot_be_translated_does_not_release_the_same_text(tmp_path):
+    """巨集那一筆看不出和玩家名稱有關；對它按退回，不能把內容相同的一起交出去。"""
+    path = imported(tmp_path / "root", [SEEN, f'$tellraw @a "{NAME} guards $(n)"', f'tellraw @a "{NAME} guards $(n)"'])
+    before = records.load(path)
+    assert Progress(path).release([names_of(path, 2)], allow_names=True) == {"changed": 0, "hidden": 0, "names": 0}
+    assert records.load(path) == before
+
+
+@pytest.mark.parametrize("words", ['tellraw @a "{}"', 'give @s stone[custom_name="{}"]', 'give @s stone[lore=["{}"]]'])
+def test_a_person_can_keep_the_english(tmp_path, words):
+    """決定保留英文之後就不再提醒；恢復時遮回去，不會變成待翻。"""
+    path = imported(tmp_path / "root", [SEEN, words.format(f"Old {NAME}"), words.format(f"Old {NAME}"), tellraw("Go home now")])
+    current = Progress(path)
+    waiting = current.summary()["counts"]["hidden"]
+    assert waiting == 2 and current.set_status([names_of(path), names_of(path, 3)], "skip") == 2
+    counts = Progress(path).summary()["counts"]
+    assert (counts["hidden"], counts["skipped"]) == (0, 2)
+    extract(path)
+    current = Progress(path)
+    assert current.summary()["counts"] == counts and looked_up(path) == []
+    assert current.pending and NAME not in repr(current.next_batch(100, None))
+    fill(path, 4, "回家吧")
+    build(path)
+    assert result_of(path).splitlines()[1] == words.format(f"Old {NAME}")
+    assert Progress(path).set_status([names_of(path), names_of(path, 3)], "unskip") == 2
+    assert Progress(path).summary()["counts"]["hidden"] == 2 and line(path, 2).raw_text_joined == records.HIDDEN

@@ -194,6 +194,7 @@ test("建立之後找殘留英文要等時，進度留在畫面上；找不到�
   world.answers = { ...job(() => ({ state: "done", message: "", percent: 100, result: RESULT })), build: () => ({ job: "job-1" }), check: () => new Promise((_, no) => { fail = no; }) };
   await open();
   button("建立中文地圖").click();
+  await wait(10);
   button("建立").click();
   await wait(4000);
   expect(boxText()).toContain("整理殘留英文清單（已經");
@@ -210,6 +211,7 @@ const buildOnce = async (result: object, leftovers: object[] = []) => {
   world.answers = { ...world.answers, ...job(() => ({ state: "done", message: "", percent: 100, result: { ...RESULT, ...result } })),
     build: () => ({ job: "job-1" }), check: () => ({ errors: [], warnings: [], leftovers }) };
   button("建立中文地圖").click();
+  await wait(10);
   const before = boxText();
   button("建立").click();
   await wait(10);
@@ -274,21 +276,108 @@ test("含有玩家名稱的：不說都翻好了，可以只看這幾筆、自�
   expect(filter().hidden).toBe(true);
 });
 
-test("含有玩家名稱的交給 Agent 之前要先問", async () => {
-  world.items = [HIDDEN, item(2)];
-  world.answers.set_status = () => ({ changed: 1 });
+/** 和元件一樣：還遮著的要先同意，填過的只會遮回去。 */
+const release = ({ ids, allow_names }: Record<string, unknown>) => {
+  const answer = { changed: 0, hidden: 0, names: 0 };
+  world.items = world.items.map((i) => {
+    if (!(ids as string[]).includes(i.id)) return i;
+    if (i.status === "hidden" && !allow_names) return answer.names++, i;
+    answer.changed++;
+    if (i.id !== "t9") return { ...i, status: "pending", translation: null };
+    if (i.status === "hidden") return { ...i, status: "pending" };
+    return answer.hidden++, HIDDEN;
+  });
+  if (answer.changed) world.revision++;
+  return answer;
+};
+const choose = (row: number) => document.querySelectorAll<HTMLElement>(".kit-list .kit-tr")[row].querySelector<HTMLElement>(".kit-cell")!
+  .dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true }));
+
+test("含有玩家名稱的交給 Agent 之前要先問；自己填過的只會遮回去", async () => {
+  world.items = [{ ...HIDDEN, status: "translated", translation: "柯維守著大門" }, item(2)];
+  world.answers.set_status = release;
   await open();
   button("退回重翻").click();
-  expect([boxText().includes("連同裡面的名稱"), called("set_status").length]).toEqual([true, 0]);
-  button("取消").click();
+  await wait(10);
+  expect([boxText(), document.body.textContent!.includes("已經遮回去了")]).toEqual(["", true]);
+  await wait(1100);
   button("退回重翻").click();
+  await wait(10);
+  expect(boxText()).toContain("連同裡面的名稱");
+  button("取消").click();
+  expect(world.items[0].status).toBe("hidden");
+  button("退回重翻").click();
+  await wait(10);
   button("交給 Agent").click();
   await wait(10);
-  expect(called("set_status").at(-1)!.args).toMatchObject({ ids: ["t9"], action: "release" });
-  document.querySelectorAll<HTMLElement>(".kit-list .kit-tr")[1].querySelector<HTMLElement>(".kit-cell")!
-    .dispatchEvent(new PointerEvent("pointerdown", { button: 0, bubbles: true }));
+  expect(called("set_status").at(-1)!.args).toMatchObject({ ids: ["t9"], action: "release", allow_names: true });
+  choose(1);
   button("退回重翻").click();
-  expect([boxText(), called("set_status").length], "一般的不問").toEqual(["", 2]);
+  await wait(10);
+  expect(boxText(), "一般的不問").toBe("");
+});
+
+test("清單還沒重讀時再按一次退回，仍然會先問", async () => {
+  world.items = [{ ...HIDDEN, status: "translated", translation: "柯維守著大門" }];
+  world.answers.set_status = release;
+  await open();
+  world.answers.list_texts = () => new Promise(() => {});
+  button("退回重翻").click();
+  await wait(10);
+  button("退回重翻").click();
+  await wait(10);
+  expect(called("set_status").map(({ args }) => args.allow_names)).toEqual([undefined, undefined]);
+  expect([boxText().includes("連同裡面的名稱"), world.items[0].status]).toEqual([true, "hidden"]);
+});
+
+test("問要不要交給 Agent 時清單變了，送出的仍然是問的那一筆", async () => {
+  world.items = [HIDDEN, item(8, { text: "Corvelle left", status: "hidden" })];
+  world.answers.set_status = release;
+  await open();
+  button("退回重翻").click();
+  await wait(10);
+  world.items = world.items.slice(1);
+  world.revision++;
+  await wait(1100);
+  button("交給 Agent").click();
+  await wait(10);
+  expect(called("set_status").at(-1)!.args).toMatchObject({ ids: ["t9"], allow_names: true });
+});
+
+test("打好字直接按建立：先存好，再說還有幾筆英文", async () => {
+  world.items = [translated(1), HIDDEN];
+  const filled = { ...HIDDEN, translation: "柯維守著大門", status: "translated" as const, version: "v10" };
+  world.answers.edit_text = async () => { await wait(50); world.items = [translated(1), filled]; world.revision++; return { item: filled }; };
+  await open();
+  edit(1, "柯維守著大門");
+  button("建立中文地圖").click();
+  await wait(100);
+  expect(boxText()).toContain("每次都從原圖重新建立");
+  expect(boxText()).not.toContain("玩家名稱");
+});
+
+test("只選一部分的項目：說明沒有選的仍是英文", async () => {
+  world.items = [translated(1), translated(2)];
+  await open();
+  world.answers = { ...world.answers, ...job(() => ({ state: "done", message: "", percent: 100, result: { ...RESULT, written: 0 } })), build: () => ({ job: "job-1" }), check: () => ({ errors: [], warnings: [], leftovers: [] }) };
+  button("建立中文地圖").click();
+  await wait(10);
+  for (const name of ["語言檔與說明", "資料包文字"]) [...document.querySelectorAll<HTMLElement>("dialog label")].find((label) => label.textContent!.includes(name))!.click();
+  button("建立").click();
+  await wait(10);
+  expect(called("build").at(-1)!.args.batches).toEqual([3, 4]);
+  expect(boxText()).toContain("選的項目裡沒有譯文");
+  expect(boxText()).toContain("沒有選的仍是英文");
+});
+
+test("問到進度之前，不顯示「有玩家名稱」", async () => {
+  world.items = [HIDDEN];
+  const { progress } = tools;
+  world.answers.progress = (args) => new Promise((done) => setTimeout(done, 3000)).then(() => progress(args));
+  await open();
+  expect(button("有玩家名稱").hidden).toBe(true);
+  await wait(3000);
+  expect(button("有玩家名稱").hidden).toBe(false);
 });
 
 test("建立前後都說有幾筆含有玩家名稱；殘留英文不重複同一句", async () => {
@@ -610,6 +699,7 @@ test("還原換好譯文、成品卻沒換上時會提醒，重新開啟也看�
   };
   const build = async (...boxes: string[]) => {
     button("建立中文地圖").click();
+    await wait(10);
     for (const label of boxes) [...document.querySelectorAll("dialog label")].find((l) => l.textContent === label)!.querySelector("input")!.click();
     button("建立").click();
     await wait(10);
@@ -643,6 +733,7 @@ test("還原換好譯文、成品卻沒換上時會提醒，重新開啟也看�
   expect(text()).not.toContain("還原還沒做完");
   // 做完之後就是一般的建立。
   button("建立中文地圖").click();
+  await wait(10);
   expect(text()).not.toContain("還原還沒做完");
   button("取消").click();
   expect(await build("世界存檔")).toEqual({ batches: [1, 2, 4], workspace: "map-1" });
@@ -689,6 +780,7 @@ test("工作做很久時，畫面顯示做了幾秒，頁籤也看得到進度�
   world.answers = { ...job(() => ({ state, message: "抽取文字", percent: 50, result: RESULT })), build: () => ({ job: "job-1" }) };
   await open();
   button("建立中文地圖").click();
+  await wait(10);
   button("建立").click();
   await wait(1500);
   expect(boxText()).toContain("抽取文字");
@@ -1006,6 +1098,7 @@ test("在背景建立時換了地圖：做完只通知是哪一張，不提供�
   };
   await open();
   button("建立中文地圖").click();
+  await wait(10);
   button("建立").click();
   await wait(10);
   button("在背景繼續").click();
@@ -1033,6 +1126,7 @@ test("工作做到一半元件停止：說明沒有完成、舊的沒變、再�
   };
   await open();
   button("建立中文地圖").click();
+  await wait(10);
   button("建立").click();
   await wait(10);
   button("在背景繼續").click();

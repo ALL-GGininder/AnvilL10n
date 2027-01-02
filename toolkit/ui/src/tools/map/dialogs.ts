@@ -81,19 +81,27 @@ function showChecked(result: Checked): void {
   });
 }
 
-/** `leftovers` 是殘留的英文；查不到時是 `null`。`counts` 是這份地圖用的筆數，查不到時不提。 */
-export const builtDialog = (desk: Desk, title: string, result: Built, leftovers: Leftover[] | null, counts: Counts | undefined, onExport: () => void): void =>
-  desk.later(title, () => showBuilt(desk, title, result, leftovers, counts, onExport), { map: true });
+/** `leftovers` 是殘留的英文；查不到時是 `null`。`counts` 是這份地圖用的筆數，查不到時不提。`partial` 是只選了一部分的項目。 */
+interface Outcome {
+  result: Built;
+  leftovers: Leftover[] | null;
+  counts: Counts | undefined;
+  partial: boolean;
+}
 
-function showBuilt(desk: Desk, title: string, result: Built, leftovers: Leftover[] | null, counts: Counts | undefined, onExport: () => void): void {
+export const builtDialog = (desk: Desk, title: string, outcome: Outcome, onExport: () => void): void =>
+  desk.later(title, () => showBuilt(desk, title, outcome, onExport), { map: true });
+
+function showBuilt(desk: Desk, title: string, { result, leftovers, counts, partial }: Outcome, onExport: () => void): void {
   const found = findings(result.report, leftovers ?? [], result.kept_english);
   // 只選一部分項目，或還原到還沒翻的時候，寫入 0 筆是正常的，但不能看起來像翻好了。
   const empty = result.written === 0 && result.report.errors.length === 0;
   const box: HTMLDialogElement = desk.boundDialog({
     title, wide: found.length > 0, calm: true,
     body: [
-      empty ? kit.message("warning", "沒有寫入任何譯文，地圖裡的文字和原圖一樣。")
+      empty ? kit.message("warning", partial ? "選的項目裡沒有譯文，地圖裡的文字和原圖一樣。" : "沒有寫入任何譯文，地圖裡的文字和原圖一樣。")
         : kit.message(result.report.errors.length ? "error" : "done", `寫入 ${result.written} 筆，改了 ${result.changed_files} 個檔案，花了 ${result.seconds.toFixed(1)} 秒。`),
+      ...(partial ? [kit.message("warning", "這次只選了一部分的項目，沒有選的仍是英文。")] : []),
       ...remaining(counts),
       ...found,
     ],

@@ -20,6 +20,7 @@ from anvill10n.server.process import LogEntry, Server, require_eula
 from anvill10n.translate import translate
 from anvill10n.translate.engines import Engine
 from anvill10n.translate.glossary import OfficialTerms
+from anvill10n.translate.private import private_in
 from anvill10n.workspace import BUILT, export_world, lock, read_build, records
 from anvill10n.workspace.records import NAME_KINDS, Record
 
@@ -140,9 +141,12 @@ def heal(
         rounds += 1
         last = rounds > MAX_ROUNDS
         progress(f"第 {rounds} 輪：{len(issues)} 個錯誤，" + ("改回原文" if last else f"重翻 {len(blamed)} 筆"))
-        feedback = {}
+        feedback, private = {}, private_in(workspace, found)
+        named = {record.file for record in found if record.has_player or record.reason == records.PLAYER_NAME}
         for uid, (record, issue) in blamed.items():
-            feedback[uid] = (record.translation, [f"遊戲無法載入這個譯文：{issue.message[:300]}"])
+            # 遊戲的訊息常附上檔案的內容，而且可能只有半個名稱，所以檔案裡有玩家名稱時都不附
+            detail = "" if issue.file in named or issue.message in private else f"：{issue.message[:300]}"
+            feedback[uid] = (record.translation, [f"遊戲無法載入這個譯文{detail}"])
             record.translation = None
             keep = last or record.has_player  # 含有玩家名稱的不能送去重翻
             record.status, record.reason = (records.MANUAL, records.SERVER_ERROR) if keep else (records.PENDING, None)

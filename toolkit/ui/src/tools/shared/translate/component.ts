@@ -125,7 +125,8 @@ interface Tools {
   edit_text: [{ id: string; translation: string; base_version: string; keep_simplified?: boolean } & Target, Edited];
   /** 補上顏色資料，不會改變譯文。 */
   add_styles: [Target, Job<{ styles: number }>];
-  set_status: [{ ids: string[]; action: Action } & Target, { changed: number }];
+  /** 退回含有玩家名稱的：自己填過的只會遮回去（`hidden` 筆）；還遮著的不會改變（`names` 筆），使用者同意交給 AI 之後才帶 `allow_names`。 */
+  set_status: [{ ids: string[]; action: Action; allow_names?: boolean } & Target, { changed: number; hidden?: number; names?: number }];
   confirm_names: [{ ids?: string[]; all?: boolean } & Target, { confirmed: number; stage: Stage }];
   /** 省略 `batches` 是全部；上次還原沒做完時，是那份紀錄當時選的。 */
   build: [{ batches?: number[] } & Target, Job<Built>];

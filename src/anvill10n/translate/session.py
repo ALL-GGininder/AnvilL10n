@@ -15,6 +15,7 @@ from anvill10n.translate import glossary, guardrail
 from anvill10n.translate.chunking import Chunk, Task, chunk, load_calls, shared_kind
 from anvill10n.translate.engines import Batch, Engine
 from anvill10n.translate.glossary import OfficialTerms, occurs
+from anvill10n.translate.private import private_in, sendable
 from anvill10n.translate.progress import Progress
 from anvill10n.workspace import records
 from anvill10n.workspace.records import NAME_KINDS, SHARED_KINDS, Record
@@ -83,7 +84,8 @@ def translate(
                 _apply(outcome, [record])
         records.save(workspace, current)
 
-    session = Session(engine, glossary.locked(glossary.load(workspace)), official, found, progress)
+    terms = sendable(glossary.load(workspace), private_in(workspace, found))
+    session = Session(engine, glossary.locked(terms), official, found, progress)
     session.rejected |= feedback or {}
     quota = session.run(chunks, save)
     save(session.outcomes)
@@ -147,7 +149,7 @@ class Session:
         self._attempts: Counter[str] = Counter()
         self.rejected: dict[str, tuple[str, list[str]]] = {}  # uid → 上次的譯文與問題
         # 全地圖共用譯文的類型中，先前已經翻好的：標記文字 → 譯文
-        done = [r for r in found if r.translation and r.status == records.TRANSLATED]
+        done = [r for r in found if r.translation and r.status == records.TRANSLATED and not r.has_player]
         self._shared = {
             (shared_kind(r.kind), r.markup): r.translation for r in done if r.kind in SHARED_KINDS and not r.separate
         }
@@ -263,13 +265,14 @@ class Session:
 
 def suggest_terms(workspace: Path, engine: Engine, official: OfficialTerms | None) -> int:
     """請模型替還沒有譯名的名詞提出建議；只填入，不鎖定。回傳填入的數量。"""
-    terms = glossary.update(workspace, official)
-    empty = {f"term_{index}": term for index, term in enumerate(terms) if not term.target}
+    terms, found = glossary.update(workspace, official), records.load(workspace)
+    allowed = sendable(terms, private_in(workspace, found))
+    empty = {f"term_{index}": term for index, term in enumerate(allowed) if not term.target}
     if not empty:
         return 0
     tasks = [Task(uid, "entity_name", "地圖的專有名詞", term.source, [uid]) for uid, term in empty.items()]
     engine.prepare()
-    session = Session(engine, glossary.locked(terms), official, records.load(workspace), lambda message: None)
+    session = Session(engine, glossary.locked(allowed), official, found, lambda message: None)
     session.run([Chunk(tasks[start : start + 50]) for start in range(0, len(tasks), 50)], lambda outcomes: None)
     filled = 0
     for uid, term in empty.items():

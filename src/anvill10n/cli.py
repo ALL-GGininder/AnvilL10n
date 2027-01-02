@@ -368,7 +368,10 @@ def _media(arguments: argparse.Namespace) -> None:
                 print(f"      {text.source}")
         print(f"辨識錯誤的字、漏掉的文字（調整 box 的範圍）可以在這裡校正：{workspace / pictures.LIST}")
     elif arguments.step == "translate":
-        print(f"翻譯了 {pictures.translate(workspace, _engine(arguments), _official(workspace))} 段")
+        done, kept = pictures.translate(workspace, _engine(arguments), _official(workspace))
+        print(f"翻譯了 {done} 段")
+        if kept:
+            print(f"另有 {kept} 段含有玩家名稱，沒有送出；請自己在 {folder / 'pictures.json'} 填 translation")
     elif arguments.step == "render":
         for item in pictures.render(workspace, load_settings("media").get("font", pictures.FONT)):
             print(f"  {item.id}  {folder / f'{item.id}.preview.png'}" + ("（已確認）" if item.is_approved else ""))

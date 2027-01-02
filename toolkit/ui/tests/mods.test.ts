@@ -431,6 +431,7 @@ test("一邊正在工作，另一邊照常；換專案不會關掉另一邊的�
   world.answers.build = () => ({ job: "job-map" });
   world.answers.job_status = () => ({ state: "running", message: "寫入譯文", percent: 40 });
   button("建立中文地圖", panel("map")).click();
+  await wait(10);
   button("建立").click();
   await wait(300);
   button("在背景繼續").click();

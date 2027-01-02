@@ -23,9 +23,14 @@ function actionsOf(work: Work) {
       desk.failed("地圖沒有匯出", error);
     }
   };
-  /** `before`：開始之前的筆數。建立時 Agent 可能還在翻，做完才問的話，會和寫進去的對不起來。還原會換掉譯文，所以做完才問。 */
-  const built = async (title: string, start: () => Promise<Job<Built>>, before?: Counts): Promise<void> => {
+  /**
+   * `building`：建立時 Agent 可能還在翻，做完才問筆數的話，會和寫進去的對不起來，所以先問。還原會換掉譯文，做完才問。
+   * `partial`：只選了一部分的項目。
+   */
+  const built = async (title: string, start: () => Promise<Job<Built>>, { building = false, partial = false } = {}): Promise<void> => {
     try {
+      const ask = async (): Promise<Counts | undefined> => (await here("progress", {}).catch(() => null))?.counts;
+      const before = building ? await ask() : undefined;
       let leftovers: Leftover[] | null = null;
       // 大地圖要找好幾秒，所以進度留在畫面上。找不到清單不影響已經做好的成品。
       const list = async () => { leftovers = work.isLeft() ? null : await here("check", {}).then((found) => found.leftovers).catch(() => null); };
@@ -33,20 +38,22 @@ function actionsOf(work: Work) {
       // 已經換到別張地圖：匯出會變成那一張，所以只通知。
       if (work.isLeft()) kit.toast(`${title}：完成`, `「${project.map_name}」已經做好，換回這張地圖就可以匯出。`, 10);
       else {
-        const counts = before ?? (await here("progress", {}).catch(() => null))?.counts;
-        builtDialog(desk, `${title}：完成`, result, leftovers, counts, () => void exportMap());
+        const counts = before ?? await ask();
+        builtDialog(desk, `${title}：完成`, { result, leftovers, counts, partial }, () => void exportMap());
       }
     } catch (error) {
       desk.failed(work.isLeft() ? `「${project.map_name}」${title}：沒有完成` : `${title}：沒有完成`, error);
     }
     await refresh();
   };
-  const build = () => {
-    const counts = work.progress()?.counts;
+  const build = () => work.act("不能建立", async () => {
+    // 打好字直接按這裡時，那一筆正在存。
+    if (!(await work.saved())) return;
+    const { counts } = await here("progress", {});
     const unfinished = Boolean(now.restoring?.batches);
     buildDialog(desk, counts, unfinished,
-      (batches) => void built("建立中文地圖", () => here("build", batches ? { batches } : {}), unfinished ? undefined : counts));
-  };
+      (batches) => void built("建立中文地圖", () => here("build", batches ? { batches } : {}), { building: !unfinished, partial: batches !== undefined }));
+  });
   const restore = () => act("不能還原", async () => {
     const { snapshots } = await here("list_snapshots", {});
     if (work.isLeft()) return;

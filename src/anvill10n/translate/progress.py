@@ -13,7 +13,8 @@
 """
 
 import re
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from functools import partial
 
 from anvill10n.common.errors import WorkspaceError
 from anvill10n.textcomp.markup import MarkupError, split_markup, tags_of, visible_text
@@ -36,7 +37,7 @@ from anvill10n.translate.names import (
 from anvill10n.translate.reading import DONE, MAX_CHARS, NAMES, WAITING
 from anvill10n.translate.state import save_state
 from anvill10n.translate.styling import restyle
-from anvill10n.translate.writing import Writing
+from anvill10n.translate.writing import Groups, Writing
 from anvill10n.workspace import records
 from anvill10n.workspace.records import AGENT, MOD_KINDS, MOD_NAME, NAME_KINDS, PERSON, SHARED_KINDS, Record
 
@@ -126,6 +127,7 @@ class Progress(Writing):
         batch, chosen = Batch(answer, shared=self.is_mods), []
         known = {source: term.target for source, term in self.terms.items() if term.target}
         known |= {name.source: name.target for name in self.names.values() if name.target and not name.separate}
+        known = {source: target for source, target in known.items() if source not in self.private}
         for task in tasks[: max(1, min(max_items, MAX_ITEMS))]:
             if not batch.add(self._item(task, known, official)):
                 break
@@ -217,7 +219,7 @@ class Progress(Writing):
         except MarkupError as error:  # 標記壞掉的讀不出文字，只退這一筆
             return self._reject(group, text, str(error), used)
         shown, source = visible_text(text), visible_text(task.text)
-        locked = self.enforced
+        locked = {source: target for source, target in self.enforced.items() if source not in self.private}
         exact = None
         if task.kind in NAME_KINDS:
             exact = self._decided(group[0])
@@ -272,7 +274,7 @@ class Progress(Writing):
         keep_simplified 是人看過退回的原因，確認要保留像簡體字的寫法。
         """
         if record.reason == records.PLAYER_NAME:
-            return self._fill(record, translation, keep_simplified)
+            return self._open(record, lambda: self.decide(record, translation, keep_simplified=keep_simplified))
         if not (is_translatable(record) or record.reason in UNUSABLE):
             return [f"這段文字不能修改：{self.view(record)['reason']}"]
         text = guardrail.normalize(record.markup, restyle(record, translation, self.styles) or translation)
@@ -288,8 +290,8 @@ class Progress(Writing):
                 self._accept(same, text, PERSON, confirmed=True)
         return []
 
-    def _fill(self, record: Record, translation: str, keep_simplified: bool) -> list[str]:
-        """使用者自己填因為玩家名稱遮住的文字。原文只是放回來，不算放行，Agent 仍然拿不到。
+    def _open(self, record: Record, decide: Callable[[], list[str]]) -> list[str]:
+        """放回因為玩家名稱遮住的原文，讓使用者自己填或決定不翻譯。不算放行，Agent 仍然拿不到。
 
         共用譯文的一起處理。名稱和機關有關，所以同名的都要放回來：有一處填不進去時，建立地圖才知道整組要保留英文。
         """
@@ -297,14 +299,16 @@ class Progress(Writing):
         opened = [
             r for r in self.found
             if r.reason == records.PLAYER_NAME and (original := self.original(r)) and source_of(original) == source
-            and (r is record or r.kind in SHARED_KINDS and (r.kind == record.kind or {r.kind, record.kind} <= NAME_KINDS))
+            and (r is record or not (r.separate or record.separate)
+                 and r.kind in SHARED_KINDS and (r.kind == record.kind or {r.kind, record.kind} <= NAME_KINDS))
         ]  # fmt: skip
         for one in opened:
             records.reveal(one, self.hidden_texts[one.uid])
         self.regroup()
-        problems = self.decide(record, translation, keep_simplified=keep_simplified)
+        problems = decide()
         for one in opened:
-            if problems or (one.status != records.TRANSLATED and one.kind not in NAME_KINDS):
+            is_decided = one.status == records.TRANSLATED or is_kept(one)
+            if problems or not (is_decided or one.kind in NAME_KINDS):
                 records.hide(one)
             elif one.status == records.PENDING:
                 self._reopen(one)
@@ -407,21 +411,54 @@ class Progress(Writing):
     def set_status(self, uids: Collection[str], action: str) -> int:
         """confirm 同意譯文；release 交還給 Agent 重翻；skip 不翻譯；unskip 恢復。
 
-        separate 把一處名稱標成例外（同名但意思不同），join 併回同名的。因為玩家名稱遮住的，release
-        代表使用者確認那不是玩家，放行；自己填了譯文的則先清掉譯文、遮回去。回傳改變的筆數。
+        separate 把一處名稱標成例外（同名但意思不同），join 併回同名的。回傳改變的筆數。含有玩家名稱的
+        release 見 release；unskip 則是遮回去。
         """
+        if action == "release":
+            return self.release(uids)["changed"]
         if action in ("separate", "join"):
             count = sum(self._set_separate(record, action == "separate") for record in map(self._record, uids))
             if count:
                 self._save(terms=True)
             return count
-        private = [record for record in map(self._record, uids) if record.has_player or record.reason == records.PLAYER_NAME]
-        if action == "release" and private:
-            hidden = [record for record in private if record.reason == records.PLAYER_NAME]
-            filled = [record for record in private if record.reason != records.PLAYER_NAME]
-            released = (self._show(hidden) if hidden else 0) + sum(map(self._hide, filled))
+        private = []
+        if action == "skip":
+            private = [record for record in map(self._record, uids) if self.is_hidden(record)]
+            for record in private:
+                if record.reason == records.PLAYER_NAME:  # 前面同名的可能已經一起決定了
+                    self._open(record, partial(self._skip, record))
+        elif action == "unskip":
+            private = [record for record in map(self._record, uids) if record.has_player and is_kept(record)]
+            for record in private:
+                self._hide(record)
+        if private:
             self._save(terms=True)
-            return released + (self.set_status(rest, action) if (rest := set(uids) - {r.uid for r in private}) else 0)
+            rest = set(uids) - {record.uid for record in private}
+            return len(private) + (self._set_ordinary(rest, action) if rest else 0)
+        return self._set_ordinary(uids, action)
+
+    def release(self, uids: Collection[str], *, allow_names: bool = False) -> dict[str, int]:
+        """交還給 Agent 重翻。含有玩家名稱的不會直接交出去：
+
+        使用者自己填了譯文，或決定不翻譯的，先清掉、遮回去（hidden 是筆數）。還遮著的要使用者確認那不是玩家，
+        也就是 allow_names，才會放行；沒有確認時不改變，names 是這樣的筆數。changed 是改變的筆數。
+        """
+        chosen = list(map(self._record, uids))
+        waiting = [record for record in chosen if self.is_hidden(record)]
+        filled = [record for record in chosen if record.has_player and record.reason != records.PLAYER_NAME]
+        rest = {record.uid for record in chosen if not record.has_player and record.reason != records.PLAYER_NAME}
+        hidden = sum(map(self._hide, filled))
+        released = self._show(waiting) if waiting and allow_names else 0
+        if hidden or released:
+            self._save(terms=True)
+        changed = self._set_ordinary(rest, "release") if rest else 0
+        return {"changed": changed + hidden + released, "hidden": hidden, "names": 0 if allow_names else len(waiting)}
+
+    def _skip(self, record: Record) -> list[str]:
+        self.keep(record)
+        return []
+
+    def _set_ordinary(self, uids: Collection[str], action: str) -> int:
         chosen = {same.uid: same for uid in uids for same in self._group(self._record(uid))}
         changed = [record for record in chosen.values() if self._applies(record, action)]
         names = {record.name: self._decided(record) for record in changed if record.kind in NAME_KINDS}
@@ -469,13 +506,21 @@ class Progress(Writing):
         if record.reason == records.PLAYER_NAME:
             return 0  # 和前面的同一組，已經遮住了
         is_name = record.kind in NAME_KINDS
-        group = [r for r in (self.groups.names[record.name] if is_name else self._group(record)) if r.has_player]
-        if is_name and not record.separate:
-            self.terms.pop(source_of(record), None)
+        if is_name:
+            group = self.groups.names[record.name]
+        elif record.kind in SHARED_KINDS:
+            group = self.groups.shared[Groups.key(record)]
+        else:
+            group = [record]
+        group, source = [r for r in group if r.has_player], source_of(record)
+        if any(r.uid not in self.hidden_texts for r in group):
+            raise WorkspaceError("找不到這段文字的備份，遮起來就救不回來了，所以沒有改變。請按「還原」選一份之前的紀錄，或重新匯入地圖")
         for same in group:
             records.hide(same)
             self.state.forget(same.uid)
         self.regroup()
+        if is_name and source not in self.groups.sources:
+            self._undecide(source)  # 記住舊譯名，之後改填別的時，才找得到用過它的句子
         return len(group)
 
     def _set_separate(self, record: Record, separate: bool) -> bool:
@@ -496,6 +541,8 @@ class Progress(Writing):
             return False
         record.separate, record.confirmed = separate, False
         self.regroup()
+        if record.reason == records.PLAYER_NAME:
+            return True  # 還遮著，沒有譯文要處理
         if not separate and (target := self._decided_elsewhere(record)) and not self._adapt(record, target, AGENT):
             self._reopen(record)
         return True

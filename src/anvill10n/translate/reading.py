@@ -32,6 +32,7 @@ from anvill10n.translate.names import (
     status_of,
     version_of,
 )
+from anvill10n.translate.private import Private
 from anvill10n.translate.state import STATE, load_state
 from anvill10n.translate.styling import spans
 from anvill10n.workspace import records
@@ -67,11 +68,13 @@ class Reading:
 
     @cached_property
     def hidden_texts(self) -> dict[str, dict]:
-        """因為玩家名稱遮住的原文。檔案損壞時是空的：只影響這幾筆，不必讓整張地圖打不開。"""
-        try:
-            return records.load_hidden(self.workspace)
-        except WorkspaceError:
-            return {}
+        """因為玩家名稱遮住的原文。"""
+        return records.hidden_or_none(self.workspace)
+
+    @cached_property
+    def private(self) -> Private:
+        """含有玩家名稱、不能給 Agent 的名稱。"""
+        return Private(self.workspace, self.found, self.hidden_texts)
 
     def original(self, record: Record) -> Record | None:
         """遮住的那一筆原本的樣子，只能給使用者看；沒有遮住，或找不到原文時是 None。"""
@@ -168,7 +171,7 @@ class Reading:
         if record.reason == records.PLAYER_NAME and (source := record.anchor.get("player_from")):
             reason += f"（判斷的依據：{source}）"
             if is_hidden:
-                reason += "。可以自己填譯文，不會送給 AI；確定那不是玩家的名稱時，選「退回重翻」交給 Agent"
+                reason += "。可以自己填譯文，或選「不翻譯」保留英文，都不會送給 AI；確定那不是玩家的名稱時，選「退回重翻」交給 Agent"
         if record.status == records.TRANSLATED and not reason:  # 合格但值得看一下的
             reason = "；".join(guardrail.notices(record.markup, record.translation, record.kind)) or None
         return {
@@ -241,14 +244,13 @@ class Reading:
 
     def lookup(self, query: str = "", limit: int = 50) -> dict:
         """名稱表裡已有譯名的詞。Agent 也會用，所以不列含有玩家名稱的。"""
-        private = {source_of(record) for record in self.found if record.has_player}
         known = {
             term.source: {"source": term.source, "target": term.target, "confirmed": term.locked}
             for term in self.terms.values()
-            if term.target and term.source not in private
+            if term.target and term.source not in self.private
         }
         for name in self.names.values():
-            if name.target and not name.separate and name.source not in private:
+            if name.target and not name.separate and name.source not in self.private:
                 known[name.source] = {"source": name.source, "target": name.target, "confirmed": name.confirmed}
         found = [item for item in known.values() if _matches(query, item["source"], item["target"])]
         return {"names": list(_within(found[: max(1, limit)], MAX_CHARS - 20))}

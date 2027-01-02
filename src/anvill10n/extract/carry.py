@@ -22,13 +22,16 @@ def extract(workspace: Path) -> ExtractResult:
         # 含有玩家名稱、由使用者自己填了譯文的；同名的要一起
         filled = [record for record in old if record.has_player and record.reason != records.PLAYER_NAME]
         uids = {record.uid for record in filled}
-        names = {record.raw_text_joined.strip() for record in filled if record.kind in NAME_KINDS}
+        names = {record.raw_text_joined.strip() for record in filled if record.kind in NAME_KINDS and not record.separate}
+        alone = {record.uid for record in old if record.separate}
         for record in result.records:
             if (content := result.hidden.get(record.uid)) is None:
                 continue
             if record.uid in allowed:
                 records.show(record, content)
-            elif record.uid in uids or (record.kind in NAME_KINDS and content["raw_text_joined"].strip() in names):
+            elif record.uid in uids:
+                records.reveal(record, content)
+            elif record.kind in NAME_KINDS and record.uid not in alone and content["raw_text_joined"].strip() in names:
                 records.reveal(record, content)
         _keep_translations(result.records, old)
         for record in result.records:

@@ -70,6 +70,7 @@ class Writing(Reading):
     def regroup(self) -> None:
         """紀錄的名稱、原文或例外改過之後呼叫；整份換成新的清單時不用。"""
         self._groups = None
+        self.__dict__.pop("private", None)
 
     @property
     def names(self) -> dict[str, Name]:
@@ -173,7 +174,11 @@ class Writing(Reading):
             return self._same_name(record)
         if record.kind in SHARED_KINDS:
             same = self.groups.shared.get(Groups.key(record), ())
-            return [r for r in same if is_translatable(r) and r.reason not in (NOT_CHOSEN, SAME_ENGLISH)]
+            unusable = record.reason in UNUSABLE
+            return [
+                r for r in same
+                if (is_translatable(r) and r.reason not in (NOT_CHOSEN, SAME_ENGLISH)) or (unusable and r.reason in UNUSABLE)
+            ]  # fmt: skip
         return [record]
 
     def _spread(self, decided: Record, target: str, by: str) -> None:

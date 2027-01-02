@@ -155,6 +155,14 @@ def load_hidden(workspace: Path) -> dict[str, dict]:
         raise damaged(HIDDEN_TEXTS, error) from None
 
 
+def hidden_or_none(workspace: Path) -> dict[str, dict]:
+    """遮住的原文。檔案損壞時是空的：只影響這幾筆，不必讓整張地圖打不開。"""
+    try:
+        return load_hidden(workspace)
+    except WorkspaceError:
+        return {}
+
+
 def save_styles(workspace: Path, styles: dict[str, dict]) -> None:
     write_atomic(workspace / STYLES, f"{json.dumps(styles, indent=0, sort_keys=True)}\n".encode())
 
